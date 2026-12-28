@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
-from .time import aware, local_midnight, parse_date, zone_info
+from .time import aware, dated_span, local_midnight, parse_date, zone_info
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
@@ -597,6 +597,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     ends = [aware(s['end']) for s in shifts]
     session_signatures = [(tuple(s['service_ids']), s['location_id'], s['assignment_type_id'], usual_assignee_ids(s))
                           for s in shifts]
+    setups = defaultdict(list)  # Sessions a scope without dates cannot tell apart, by index.
+    for i, signature in enumerate(session_signatures):
+        setups[signature].append(i)
     day_of = lambda t: (t.astimezone(tz).date() - first).days
 
     def span(lo, hi):  # the rota days that [lo, hi) touches
@@ -753,25 +756,32 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         if key in hit_cache:
             return hit_cache[key]
         hits = []
-        for i, s in enumerate(shifts):
-            if data['types'][s['assignment_type_id']]['department_id'] != copy['department_id'] or not within_dates(copy, starts[i], ends[i], zone):
+        timed = clocks and not every_day_all_day(clocks)
+        always = copy.get('active', True) and not copy.get('starts_on') and not copy.get('ends_on')
+        for signature, indexes in setups.items():
+            if data['types'][signature[2]]['department_id'] != copy['department_id']:
                 continue
-            # Date-set scopes also read the duty's local start day; other scopes retain their shared signatures.
-            sig = (pkey, session_signatures[i],
-                   starts[i].astimezone(tz).date() if date_scoped else None)
-            if sig not in match_cache:
-                match_cache[sig] = scope_matches_throughout(data, plain, None, s, starts[i], ends[i])
-            if not match_cache[sig]:
-                continue
-            if clocks and not every_day_all_day(clocks):
-                if (ckey, i) not in clock_cache:
-                    clock_cache[(ckey, i)] = bool(scope_intervals(data, clocks, None, starts[i], ends[i]))
-                if not clock_cache[(ckey, i)]:
+            for i in indexes:
+                if not always and not within_dates(copy, starts[i], ends[i], zone):
                     continue
-            # A leave-buffer restriction depends on each person's leave: mapped() keeps the sessions worked within it.
-            if rule['kind'] == 'restriction' and not rule.get('leave_buffer_days') and not restricted_intervals(data, copy, starts[i], ends[i]):
-                continue
-            hits.append(i)
+                # Date-set scopes also read the duty's local start day; other scopes retain their shared signatures.
+                sig = (pkey, signature, starts[i].astimezone(tz).date() if date_scoped else None)
+                if sig not in match_cache:
+                    match_cache[sig] = scope_matches_throughout(data, plain, None, shifts[i], starts[i], ends[i])
+                if not match_cache[sig]:
+                    if date_scoped:
+                        continue
+                    break  # One answer for every session with this setup.
+                if timed:
+                    if (ckey, i) not in clock_cache:
+                        clock_cache[(ckey, i)] = bool(scope_intervals(data, clocks, None, starts[i], ends[i]))
+                    if not clock_cache[(ckey, i)]:
+                        continue
+                # A leave-buffer restriction depends on each person's leave: mapped() keeps the sessions worked within it.
+                if rule['kind'] == 'restriction' and not rule.get('leave_buffer_days') and not restricted_intervals(data, copy, starts[i], ends[i]):
+                    continue
+                hits.append(i)
+        hits.sort()
         hit_cache[key] = hits
         return hits
 
@@ -1031,9 +1041,9 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
         for line in lines if dated(line)]
     number = rule_number(shown_rule)
     shown = {i: k for k, i in enumerate(i for i, line in enumerate(lines) if dated(line))}
-    display_index = {copy.get('template_line', {}).get('line'): shown[index]
-                     for copy in mine if copy.get('template_line')
-                     for index, line in enumerate(lines) if line.get('id') == copy['template_line'].get('id') and index in shown}
+    shown_ids = {lines[index].get('id'): position for index, position in shown.items()}
+    display_index = {template.get('line'): shown_ids[template.get('id')] for copy in mine
+                     if (template := copy.get('template_line')) and template.get('id') in shown_ids}
     return {'id': p['id'], 'name': p['name'], 'kind': 'catalogue', 'catalogue_id': catalogue['id'],
             'rule_version': p.get('revision') if isinstance(p.get('revision'), int) and p.get('revision') >= 1 else None,
             **({'_display_source_ids': p['_display_source_ids']} if p.get('_display_source_ids') else {}),
@@ -1130,8 +1140,7 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
         if not within_dates(c, a, b, zone):
             continue
         scope = c['definition']['scope']
-        lo = max(a, local_midnight(date.fromisoformat(str(c['starts_on'])), zone)) if c.get('starts_on') else a
-        hi = min(b, local_midnight(date.fromisoformat(str(c['ends_on'])), zone)) if c.get('ends_on') else b
+        lo, hi = dated_span(c, a, b, zone)
         key = (json.dumps(scope, sort_keys=True), lo, hi, c['department_id'])
         if key not in seen:
             listed = _listed(scope)
@@ -1197,11 +1206,6 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             readers[display_key, *context] = path_reader(trees[display_key], holds())
         return readers[display_key, *context](bucket)
 
-    def copy_span(copy):
-        first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
-        last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
-        return first, last
-
     def areas_of(tree, tree_key, shown, field, records):
         """{bucket: [(clinic or place, what holds there)]} of a whole line, for the rule editor without a loaded rota."""
         unfiltered = not next(_lines(tree, {field}), None) and not next(_lines(shown, {field}), None)
@@ -1230,7 +1234,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         for copy in counted:
             if within_dates(copy, a, b, zone):
                 segment_cuts.setdefault((json.dumps(copy['definition']['scope'], sort_keys=True), copy['department_id']),
-                                        set()).update(copy_span(copy))
+                                        set()).update(dated_span(copy, a, b, zone))
         segment_cuts = {group: sorted(bounds) for group, bounds in segment_cuts.items()}
     for copy in counted:
         if not within_dates(copy, a, b, zone):
@@ -1282,7 +1286,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                                                               holds=lambda: rule_holds(view, pid, duty, start, end)))
                                     found.setdefault(pid, set()).update(paths)
                 return found
-            first, last = copy_span(copy)
+            first, last = dated_span(copy, a, b, zone)
             if loaded:
                 scope_people[key] = people_between(first, last)
             else:

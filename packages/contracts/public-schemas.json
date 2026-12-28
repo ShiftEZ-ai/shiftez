@@ -3745,6 +3745,22 @@
         ],
         "title": "MeDutyType",
         "type": "object"
+      },
+      "MeSupport": {
+        "additionalProperties": false,
+        "description": "Set in a support session: read only, in the organisation that approved it, until this moment.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at"
+        ],
+        "title": "MeSupport",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -3887,6 +3903,17 @@
             "type": "null"
           }
         ]
+      },
+      "support": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/MeSupport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       },
       "duty_types": {
         "items": {
@@ -27688,6 +27715,18 @@
         "default": null,
         "title": "Current Availability Revision"
       },
+      "base_evaluated_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Base Evaluated At"
+      },
       "validation_job_id": {
         "anyOf": [
           {
@@ -42341,7 +42380,8 @@
         "description": "A rule grouped in the Rules explained view.",
         "properties": {
           "rule_id": {
-            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "maxLength": 160,
+            "minLength": 1,
             "title": "Rule Id",
             "type": "string"
           },
@@ -43336,7 +43376,8 @@
     "description": "A rule grouped in the Rules explained view.",
     "properties": {
       "rule_id": {
-        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "maxLength": 160,
+        "minLength": 1,
         "title": "Rule Id",
         "type": "string"
       },
@@ -59619,6 +59660,18 @@
             ],
             "default": null,
             "title": "Current Availability Revision"
+          },
+          "base_evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Evaluated At"
           },
           "validation_job_id": {
             "anyOf": [
@@ -118492,6 +118545,19 @@
         },
         "title": "Date Set Markers",
         "type": "object"
+      },
+      "tight_turnaround_hours": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.",
+        "title": "Tight Turnaround Hours"
       }
     },
     "required": [
@@ -125581,6 +125647,431 @@
     "title": "FeatureRolloutList",
     "type": "object"
   },
+  "SupportRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "department_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Department Id",
+        "type": "string"
+      },
+      "hours": {
+        "maximum": 72,
+        "minimum": 1,
+        "title": "Hours",
+        "type": "integer"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "department_id",
+      "hours",
+      "reason"
+    ],
+    "title": "SupportRequest",
+    "type": "object"
+  },
+  "SupportGrantView": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "department": {
+        "title": "Department",
+        "type": "string"
+      },
+      "requested_by": {
+        "title": "Requested By",
+        "type": "string"
+      },
+      "mine": {
+        "title": "Mine",
+        "type": "boolean"
+      },
+      "reason": {
+        "title": "Reason",
+        "type": "string"
+      },
+      "hours": {
+        "title": "Hours",
+        "type": "integer"
+      },
+      "state": {
+        "enum": [
+          "pending",
+          "lapsed",
+          "declined",
+          "active",
+          "expired",
+          "ended"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "decided_by": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decided By"
+      },
+      "decided_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decided At"
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expires At"
+      },
+      "ended_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ended At"
+      }
+    },
+    "required": [
+      "id",
+      "department",
+      "requested_by",
+      "mine",
+      "reason",
+      "hours",
+      "state",
+      "created_at",
+      "decided_by",
+      "decided_at",
+      "expires_at",
+      "ended_at"
+    ],
+    "title": "SupportGrantView",
+    "type": "object"
+  },
+  "SupportGrantList": {
+    "$defs": {
+      "SupportGrantView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "lapsed",
+              "declined",
+              "active",
+              "expired",
+              "ended"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "required": [
+          "id",
+          "department",
+          "requested_by",
+          "mine",
+          "reason",
+          "hours",
+          "state",
+          "created_at",
+          "decided_by",
+          "decided_at",
+          "expires_at",
+          "ended_at"
+        ],
+        "title": "SupportGrantView",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "grants": {
+        "items": {
+          "$ref": "#/$defs/SupportGrantView"
+        },
+        "title": "Grants",
+        "type": "array"
+      }
+    },
+    "required": [
+      "grants"
+    ],
+    "title": "SupportGrantList",
+    "type": "object"
+  },
+  "PlatformSupport": {
+    "$defs": {
+      "SupportDepartment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "SupportDepartment",
+        "type": "object"
+      },
+      "SupportGrantView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "lapsed",
+              "declined",
+              "active",
+              "expired",
+              "ended"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "required": [
+          "id",
+          "department",
+          "requested_by",
+          "mine",
+          "reason",
+          "hours",
+          "state",
+          "created_at",
+          "decided_by",
+          "decided_at",
+          "expires_at",
+          "ended_at"
+        ],
+        "title": "SupportGrantView",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "grants": {
+        "items": {
+          "$ref": "#/$defs/SupportGrantView"
+        },
+        "title": "Grants",
+        "type": "array"
+      },
+      "departments": {
+        "items": {
+          "$ref": "#/$defs/SupportDepartment"
+        },
+        "title": "Departments",
+        "type": "array"
+      }
+    },
+    "required": [
+      "grants",
+      "departments"
+    ],
+    "title": "PlatformSupport",
+    "type": "object"
+  },
   "BillingPlanInput": {
     "$defs": {
       "PlanLimitValues": {
@@ -126424,6 +126915,11 @@
         "title": "Number Prefix",
         "type": "string"
       },
+      "bill_paused": {
+        "default": false,
+        "title": "Bill Paused",
+        "type": "boolean"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -126488,6 +126984,10 @@
           "number_prefix": {
             "title": "Number Prefix",
             "type": "string"
+          },
+          "bill_paused": {
+            "title": "Bill Paused",
+            "type": "boolean"
           }
         },
         "required": [
@@ -126497,9 +126997,51 @@
           "tax_name",
           "tax_rate_bp",
           "due_days",
-          "number_prefix"
+          "number_prefix",
+          "bill_paused"
         ],
         "title": "InvoiceSettings",
+        "type": "object"
+      },
+      "PaymentProviderView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "provider": {
+            "const": "moyasar",
+            "title": "Provider",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_hint": {
+            "title": "Key Hint",
+            "type": "string"
+          },
+          "live": {
+            "title": "Live",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "provider",
+          "enabled",
+          "key_hint",
+          "live"
+        ],
+        "title": "PaymentProviderView",
         "type": "object"
       }
     },
@@ -126514,10 +127056,31 @@
             "type": "null"
           }
         ]
+      },
+      "provider": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PaymentProviderView"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "key_storage": {
+        "title": "Key Storage",
+        "type": "boolean"
+      },
+      "test_keys": {
+        "title": "Test Keys",
+        "type": "boolean"
       }
     },
     "required": [
-      "settings"
+      "settings",
+      "provider",
+      "key_storage",
+      "test_keys"
     ],
     "title": "InvoiceSettingsReply",
     "type": "object"
@@ -127072,6 +127635,25 @@
         },
         "title": "Payments",
         "type": "array"
+      },
+      "pay_online": {
+        "anyOf": [
+          {
+            "enum": [
+              "live",
+              "test"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pay Online"
+      },
+      "checkout_open": {
+        "title": "Checkout Open",
+        "type": "boolean"
       }
     },
     "required": [
@@ -127081,9 +127663,83 @@
       "balance_minor",
       "details",
       "invoices",
-      "payments"
+      "payments",
+      "pay_online",
+      "checkout_open"
     ],
     "title": "BillingAccount",
+    "type": "object"
+  },
+  "PaymentProviderInput": {
+    "additionalProperties": false,
+    "description": "How organisations pay online. The key is write-only: leave it out to keep the saved one.",
+    "properties": {
+      "provider": {
+        "const": "moyasar",
+        "title": "Provider",
+        "type": "string"
+      },
+      "secret_key": {
+        "anyOf": [
+          {
+            "maxLength": 300,
+            "minLength": 8,
+            "pattern": "^sk_(test|live)_[!-~]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Secret Key"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "provider",
+      "enabled",
+      "reason"
+    ],
+    "title": "PaymentProviderInput",
+    "type": "object"
+  },
+  "CheckoutReply": {
+    "additionalProperties": false,
+    "description": "The provider's own payment page, where the card is typed.",
+    "properties": {
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "title": "CheckoutReply",
+    "type": "object"
+  },
+  "CheckoutRefresh": {
+    "additionalProperties": false,
+    "properties": {
+      "received": {
+        "title": "Received",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "received"
+    ],
+    "title": "CheckoutRefresh",
     "type": "object"
   },
   "PlatformOrganisationCreate": {
@@ -127552,6 +128208,10 @@
       "organisation": {
         "$ref": "#/$defs/PlatformOrganisation"
       },
+      "pause_billed": {
+        "title": "Pause Billed",
+        "type": "boolean"
+      },
       "events": {
         "items": {
           "$ref": "#/$defs/PlatformOrganisationEvent"
@@ -127576,6 +128236,7 @@
     },
     "required": [
       "organisation",
+      "pause_billed",
       "events",
       "department_admins"
     ],

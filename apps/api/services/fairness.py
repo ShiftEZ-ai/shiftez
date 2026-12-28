@@ -7,7 +7,7 @@ writes; the preview belongs to the rule form, which they cannot use); staff see 
 
 from packages.domain.leadership import lead_turn_pairs
 from packages.domain.recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
-from packages.domain.weekends import participant_days
+from packages.domain.weekends import participant_days, weekend_shape
 from packages.domain.time import now as clock_now
 import json
 import itertools
@@ -568,7 +568,7 @@ def history(db, data, policies, alternations=None):
     if f.legacy_semantics(data):
         return _legacy_history(db, data, policies)
     from packages.domain.validation import index_person_rows
-    from packages.domain.fairness_distribution import counted_groups, numeric_groups
+    from packages.domain.fairness_distribution import counted_groups, numeric_groups, present_partners
 
     prepare_history_window(db, data)
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
@@ -650,9 +650,7 @@ def history(db, data, policies, alternations=None):
                         day = f.local_day(participant['start'], context['organisation']['timezone'])
                         if pid not in raw or not raw[pid][0] <= day < raw[pid][1]:
                             continue
-                        pairs = ({p['person_id']: 1 for p in shift['participants'] if p.get('person_id') != pid}
-                                 if rule.get('pairing', 'present') == 'present' else {})
-                        entries.append((shift, participant, 1, pairs))
+                        entries.append((shift, participant, 1, present_partners(rule, shift, pid)))
                 for row in numeric_groups(counted_groups(context, policy, entries, include_history=False)):
                     group = request['distribution'][row['person_id'], row['bucket'], row['partner_id']]
                     for field in ('total', 'selected'):
@@ -871,7 +869,7 @@ def _legacy_history(db, data, policies):
             result[f.goal_identity(policy)] = {'people': people, 'pairs': dict(pairs)}
     bounds = [window for _, requested in distributions for window in requested.values()]
     if bounds:
-        from packages.domain.fairness_distribution import counted_groups, numeric_groups
+        from packages.domain.fairness_distribution import counted_groups, numeric_groups, present_partners
         published = published_snapshots(db, department, min(a for a, _ in bounds), max(b for _, b in bounds))
         for policy, requested in distributions:
             totals = defaultdict(lambda: {'total': 0.0, 'selected': 0.0})
@@ -886,9 +884,8 @@ def _legacy_history(db, data, policies):
                         day = f.local_day(participant['start'], context['organisation']['timezone'])
                         if pid not in requested or not requested[pid][0] <= day < requested[pid][1]:
                             continue
-                        pairs = ({p['person_id']: 1 for p in shift['participants'] if p.get('person_id') != pid}
-                                 if policy['definition']['rule'].get('pairing', 'present') == 'present' else {})
-                        entries.append((shift, participant, 1, pairs))
+                        entries.append((shift, participant, 1,
+                                        present_partners(policy['definition']['rule'], shift, pid)))
                 for row in numeric_groups(counted_groups(context, policy, entries, include_history=False)):
                     group = totals[row['person_id'], row['bucket'], row['partner_id']]
                     for field in ('total', 'selected'):
@@ -1304,13 +1301,15 @@ SESSION_GROUPS = {'service_ids': ('services', 'service'), 'assignment_type_ids':
 FILTER_NAMES = {'assignment_type_ids': 'duty types', 'service_ids': 'clinics', 'location_ids': 'places'}
 
 
-def metric_rule(metric, type_ids, service_ids, pairing='present', location_ids=None):
-    """The rule dict a dashboard read sums (the same keys a Balance goal sums)."""
+def metric_rule(metric, type_ids, service_ids, pairing='present', location_ids=None, *, weekend_days):
+    """The rule dict a dashboard read sums (the same keys a Balance goal sums). No rule names a weekend here, so the
+    department's own (`weekend_days`) is counted."""
     known = metric in f.LEDGER_KEY or metric in f.WISH_METRICS or metric == 'pair_exposure'
     require(known, 'VALUE_INVALID', 'Unknown measure')
     require(metric not in f.WISH_METRICS or not (type_ids or service_ids or location_ids), 'VALUE_INVALID',
             'Preferences are not counted per duty type, clinic or place')
-    return {'metric': metric, 'pairing': pairing, **goal_filters(type_ids, service_ids, location_ids)}
+    return {'metric': metric, 'pairing': pairing, **goal_filters(type_ids, service_ids, location_ids),
+            **(weekend_shape(weekend_days) if metric == 'weekends' else {})}
 
 
 def distribution(db, actor, metric='duties', who=None, type_ids=None, service_ids=None, starts_on=None, ends_on=None, group_by=None,
@@ -1335,7 +1334,8 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
     # The shared audience's stamp is read before its inputs (see department_data).
     inputs = _dashboard_inputs(db, actor, None)[0] if audience else None
     data = department_data(db, actor, first, last, include_offers=metric not in f.WISH_METRICS)
-    rule = metric_rule(metric, type_ids, service_ids, location_ids=places(data['locations'], location_ids, within))
+    rule = metric_rule(metric, type_ids, service_ids, location_ids=places(data['locations'], location_ids, within),
+                       weekend_days=data['department'].get('weekend_days'))
     group_keys = {}  # ledger key -> group id, when grouping by what the work was
     if group_by in SESSION_GROUPS:
         require(metric not in f.WISH_METRICS, 'VALUE_INVALID', 'Preferences are not counted per duty type, clinic or place')
@@ -1596,7 +1596,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         # The goal owns its counted scope; dashboard distribution filters describe a different number.
         type_ids, service_ids, location_ids = None, None, None
     rule = metric_rule(metric, type_ids, service_ids, pairing,
-                       places(place_tree(db, actor.department_id), location_ids, within) if location_ids else None)
+                       places(place_tree(db, actor.department_id), location_ids, within) if location_ids else None,
+                       weekend_days=db.get(m.Department, actor.department_id).weekend_days)
     person = person_access(db, actor, person_id)
     other = person_access(db, actor, other_person_id) if other_person_id and metric == 'pair_exposure' else None
     first, last = period(starts_on, ends_on)

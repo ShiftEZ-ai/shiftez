@@ -3547,12 +3547,19 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return True
 
     staffing_keys = {}
+    said_staffing_keys = {}
 
     def staffing_key(policy):
         key = id(policy)
         if key not in staffing_keys:
-            staffing_keys[key] = staffing_policy_key(policy), reported_staffing_key(policy)
+            staffing_keys[key] = staffing_policy_key(policy)
         return staffing_keys[key]
+
+    def said_staffing_key(policy):
+        key = id(policy)
+        if key not in said_staffing_keys:
+            said_staffing_keys[key] = reported_staffing_key(policy)
+        return said_staffing_keys[key]
 
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
             explanation=None, counted_trainees=None, earlier_place=None, evidence_state=None, lead_reading=None):
@@ -3583,7 +3590,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # Fix list can group it with any related quota observations.
             extra = {**(extra or {}), **leave_classification}
         # One gap that a rule finds on the draft's lists and on today's is said once. The schedulers get both readings.
-        cover_key, said_key = staffing_key(policy) if code == 'SCOPED_COVERAGE_GAP' else (None, None)
+        cover_key = staffing_key(policy) if code == 'SCOPED_COVERAGE_GAP' else None
+        said_key = said_staffing_key(policy) if code == 'SCOPED_COVERAGE_GAP' else None
         # Keep a comparable population without copying trainee identities into the finding.
         population = digest(sorted(p['person_id'] for p in counted_trainees)) if counted_trainees is not None else None
         key = (code, shift, person, str(a), str(b), rule, str(extra), said_key, population)
@@ -4012,7 +4020,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     spread_policies = [p for p in counted_policies if p['definition']['rule']['kind'] == 'spread_evenly']
 
     def cover_peers(policy, a, b):
-        key = (staffing_key(policy)[0], a, b)
+        key = (staffing_key(policy), a, b)
         if key in peer_cache:
             return peer_cache[key]
         peer_cache[key] = staffing_peers(data, policy, a, b, shifts=shifts)

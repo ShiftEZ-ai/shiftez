@@ -674,7 +674,8 @@ def test_validator_required_cover_deficit_matches_the_coverage_receipt(h, monkey
         assert 'required cover' in warnings[0]
 
 
-@pytest.mark.parametrize('obligation', ['pooled-cover', 'duty-lead', 'concurrent-lead',
+@pytest.mark.parametrize('obligation', ['pooled-cover', 'captured-and-live-pooled-cover',
+                                        'duty-lead', 'concurrent-lead',
                                         'captured-and-live-duty', 'captured-and-live-concurrent'])
 def test_coverage_receipt_retains_the_source_of_live_safety_obligations(h, obligation):
     from apps.api.workspace_baselines import _distinct_live_policy
@@ -685,7 +686,7 @@ def test_coverage_receipt_retains_the_source_of_live_safety_obligations(h, oblig
     shift = data['shifts'][0]
     captured = obligation.startswith('captured-and-live-')
     scope = None
-    if obligation == 'pooled-cover':
+    if obligation.endswith('pooled-cover'):
         rule = {'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'}
         scope = {'service_ids': shift['service_ids']}
         code = 'SCOPED_COVERAGE_GAP'
@@ -715,8 +716,8 @@ def test_coverage_receipt_retains_the_source_of_live_safety_obligations(h, oblig
         # A rule read twice says one gap, while the measure below still holds both readings.
         assert len(gaps) == 1 and gaps[0]['rule_id'] == policy['id']
         coverage, = (row for row in result['objectives'] if row['name'] == 'coverage')
-        # A duty has one binding floor. Concurrent requirements each count their own group.
-        assert coverage['value'] == (480 if obligation == 'captured-and-live-concurrent' else 240)
+        # A duty has one binding floor. Pooled cover and concurrent lead readings each count their own floor.
+        assert coverage['value'] == (480 if obligation in ('captured-and-live-pooled-cover', 'captured-and-live-concurrent') else 240)
         assert not coverage.get('solver_inconsistency', False), result['warnings']
         assert coverage['proven_optimal']
 

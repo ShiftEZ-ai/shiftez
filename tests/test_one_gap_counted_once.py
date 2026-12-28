@@ -52,3 +52,44 @@ def test_two_different_gaps_of_one_rule_both_stay(h):
     h.configure('date_sets', {'name': 'Synthetic days', 'entries': [*days, {'name': 'One more', 'first_day': '2026-11-09', 'last_day': '2026-11-09'}]},
                 dates['id'], dates['revision'])
     assert missing() == [1, 2]
+
+
+def test_scoped_cover_callback_emits_cp_sat_floor_key_for_both_readings(h):
+    """The scoped-cover hook passes the exact 1-part staffing_policy_key so CP-SAT floor joins match both readings."""
+    from apps.api.workspace_baselines import _distinct_live_policy
+    from packages.domain import cp_sat
+    from packages.domain.conditions import active_rules
+    from packages.domain.validation import counting_views, evaluate, staffing_policy_key
+    from tests.test_coverage_tier_loop import tier_loop_data
+    from tests.test_engine_workload_review import policy as synthetic_policy
+
+    data = tier_loop_data(h)
+    shift = data['shifts'][0]
+    policy = synthetic_policy(data, {'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'},
+                              {'service_ids': shift['service_ids']})
+    live = _distinct_live_policy({**policy, '_current_safety_scope': True})
+    data['policies'].extend([policy, live])
+
+    captured_gaps = []
+
+    def record(finding, _, key, lead):
+        captured_gaps.append({**finding, '_scoped_cover_key': key, '_lead_source': lead})
+        return True
+
+    validation = evaluate({**data, '_on_scoped_cover_gap': record})
+    reported = [row for row in finding_observations(validation) if row['code'] == 'SCOPED_COVERAGE_GAP']
+    assert len(reported) == 1 and reported[0]['rule_id'] == policy['id']
+    # CP-SAT builds floor keys from counting_views(data, active_rules(...)); the hook must emit those exact 1-part keys.
+    views = counting_views(data, active_rules([policy, live], context=data))
+    expected_keys = [staffing_policy_key(item) for item in views]
+    assert [row['_scoped_cover_key'] for row in captured_gaps] == expected_keys
+    floor_rows = [
+        {'shift_id': shift['id'], 'code': 'SCOPED_COVERAGE_GAP', 'minimum': 2, 'minutes': 240, 'weight': 1,
+         'start': shift['start'], 'end': shift['end'], 'rule_id': policy['id'],
+         '_scoped_cover_key': key}
+        for key in expected_keys
+    ]
+    deficit = cp_sat._required_coverage_deficit({**validation, '_coverage_floor_rows': floor_rows,
+                                                 '_scoped_cover_gaps': captured_gaps})
+    # Empty 4-hour duty with minimum 2: 2 seats * 240 minutes for each of the two readings.
+    assert deficit == 960

@@ -3374,7 +3374,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             extra = {**(extra or {}), 'rule_severity': rule['definition']['severity'],
                      'rule_strength': rule['definition'].get('strength', 'medium'),
                      **{k: line[k] for k in ('line', 'slot') if k in line},
-                     **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {})}
+                     **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {}),
+                     **({'older_version': True} if rule.get('_older_version') else {})}
         if policy:
             rule = reported_rule_id(policy)
         rule_version = None
@@ -4859,6 +4860,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ranked = ranked_goals(data) if not quota_only else []
     ranked_turns = None if trial or skip_rounds else ranked_report(
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
+    if data.get('_older_rules'):
+        # Where today's rule is broken as well, only today's is said.
+        def place(finding):
+            return tuple(finding[key] for key in ('code', 'shift_id', 'person_id', 'start', 'end'))
+        broken = {place(f) for f in findings if f['severity'] == 'error'}
+        findings = [f for f in findings if not (f['detail'] or {}).get('older_version') or place(f) not in broken]
     findings = checked_findings(findings, data)
     check()
     if '_published_session_checks' in data:

@@ -6017,6 +6017,7 @@ FIX_ACTION_LABELS = {
     'choose_cover': 'Choose cover', 'adjust_rota': 'Allow for this rota…',
     'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it', 'open_leave': 'See the leave',
     'open_rotation': 'See the rotation', 'refresh_sessions': 'Refresh sessions',
+    'review_changes': 'Review department changes',
 }
 FIX_GROUP_LABELS = {'plan_duties': 'Plan more duties', 'share_work': 'Share work more evenly',
                     'who_can_work': 'Check who can work', 'review_rule': 'Review a rule'}
@@ -6025,6 +6026,7 @@ FIX_ACTION_GROUPS = {
     'add_sessions': 'plan_duties', 'rebalance': 'share_work', 'choose_cover': 'who_can_work',
     'open_eligibility': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
     'adjust_rota': 'review_rule', 'review_targets': 'review_rule', 'refresh_sessions': 'review_rule',
+    'review_changes': 'review_rule',
 }
 FixListLevel = Literal['must', 'could']
 FixListSort = Literal['priority', 'new']  # `priority`: the server's one cause order; `new`: safety first, then new causes first.

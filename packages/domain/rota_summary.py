@@ -174,6 +174,9 @@ def cause_reconciliation(causes):
             'merged_finding_count': raw - unique, 'deduplicated': raw > len(causes) or raw > unique}
 
 
+CHANGED_RULE_SENTENCE = 'The department has changed this rule'
+
+
 def fix_list(check, places, accepted_issues=(), *, context=None):
     """The single cause-counting projection. Findings and strict validation remain immutable evidence.
 
@@ -210,6 +213,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         return (row.get('classification') or
                 (row.get('cause') or {}).get('classification') or
                 (row.get('detail') or {}).get('classification'))
+    def older(row):
+        """A limit the department has replaced since this draft was made (`conditions.active_rules`)."""
+        return row['severity'] == 'warning' and (row.get('detail') or {}).get('older_version')
     def is_safety(row):
         kind = source_for(row).get('kind')
         # Advisory targets may use a safety primitive; only a mandatory breach is a safety finding.
@@ -225,7 +231,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         observations.append(rows)
         safety.append(any(is_safety(row) for row in rows))
         for row in rows:
-            if row['code'] not in COVERAGE_CODES:
+            if row['code'] not in COVERAGE_CODES or older(finding):
                 continue
             coverage.add(i)
             for sid in (row.get('detail') or {}).get('affected_shift_ids') or [row.get('shift_id')]:
@@ -254,7 +260,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     groups = {}
     for i, finding in enumerate(findings):
         level = 'must' if finding['severity'] == 'error' or safety[i] else 'could'
-        if finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and level != 'must':
+        if older(finding) and level != 'must':
+            identity = ('changed_rule', level, None, finding.get('rule_id'), False, None, None)
+        elif finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and level != 'must':
             identity = ('fairness', 'could')
         elif finding['severity'] == 'warning' and finding['code'] in NOT_BREACHES:
             continue
@@ -314,6 +322,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                   else 'autoschedule_scoped' if family == 'quota' else 'open_line')
         if family == 'structural_shortfall':
             action = 'open_line'
+        if family == 'changed_rule':
+            action = 'review_changes'
         if any(row['code'] == 'TYPE_VERSION_CHANGED' for i in indices for row in observations[i]):
             action = 'refresh_sessions'
         if family == 'coverage' and action == 'autoschedule_scoped' and any(
@@ -324,7 +334,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         if family == 'coverage' and identity[2] == 'capacity_short' and any(
                 row.get('rule_id') for i in indices for row in observations[i]):
             action = 'open_line'
-        signature = (family if family in {'coverage', 'fairness', 'leave_conflict'} else 'rules', level,
+        signature = (family if family in {'coverage', 'fairness', 'leave_conflict', 'changed_rule'} else 'rules', level,
                      identity[2] if family in {'coverage', 'leave_conflict'} else None, action, safe,
                      identity[4] if family == 'coverage' else None,
                      identity[5] if family == 'coverage' else identity[6] if family == 'issue' else None)
@@ -634,6 +644,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         if closure_messages and len(closure_messages) < len(evidence):
             closure_messages.append(fact_sentence if late_rules else cause_sentence + '.')
         display_sentence = ' '.join(dict.fromkeys(closure_messages)) or session_words(fact_sentence or cause_sentence)
+        if family == 'changed_rule':
+            display_sentence = CHANGED_RULE_SENTENCE + (f': {rules}' if rules else '')
         session_findings = {}
         for row in evidence:
             for sid in row['shift_ids']:

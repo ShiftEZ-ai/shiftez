@@ -11,6 +11,7 @@ import threading
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
 
+from .conditions import with_older_limits
 from .solver_rules import COMPILER_VERSION, compatibility_issues
 from .input_manifest import duty_authority_changes, live_safety_scope_inputs, quota_advice_inputs
 
@@ -158,7 +159,7 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
     if (snapshot.get('workspace') or {}).get('starts_on') and compatibility_issues({'policies': [], **snapshot}):
         return None
     return _checked_resume_key(snapshot, options, feasibility_only, diagnostic_proposal,
-                               advice=quota_advice_inputs(snapshot), legacy=legacy)
+                               advice=quota_advice_inputs(with_older_limits(snapshot)), legacy=legacy)
 
 
 def raw_personal_conversion(snapshot):

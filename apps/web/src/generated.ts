@@ -2940,7 +2940,7 @@ export type FixList = {
 };
 
 export type FixListAction = {
-  "kind": "assign" | "assign_supervisor" | "autoschedule_scoped" | "clash" | "open_line" | "review_targets" | "rebalance" | "choose_cover" | "adjust_rota" | "add_sessions" | "open_eligibility" | "open_leave" | "open_rotation" | "refresh_sessions";
+  "kind": "assign" | "assign_supervisor" | "autoschedule_scoped" | "clash" | "open_line" | "review_targets" | "rebalance" | "choose_cover" | "adjust_rota" | "add_sessions" | "open_eligibility" | "open_leave" | "open_rotation" | "refresh_sessions" | "review_changes";
   "scope": Record<string, unknown>;
   "available"?: boolean;
   "unavailable_reason"?: string | null;
@@ -3012,7 +3012,7 @@ export type FixListLean = {
 };
 
 export type FixListLeanAction = {
-  "kind": "assign" | "assign_supervisor" | "autoschedule_scoped" | "clash" | "open_line" | "review_targets" | "rebalance" | "choose_cover" | "adjust_rota" | "add_sessions" | "open_eligibility" | "open_leave" | "open_rotation" | "refresh_sessions";
+  "kind": "assign" | "assign_supervisor" | "autoschedule_scoped" | "clash" | "open_line" | "review_targets" | "rebalance" | "choose_cover" | "adjust_rota" | "add_sessions" | "open_eligibility" | "open_leave" | "open_rotation" | "refresh_sessions" | "review_changes";
   "label": string;
   "scope": FixListLeanActionScope;
   "available"?: boolean;
@@ -9304,8 +9304,8 @@ export const ISSUE_LIST_LIMIT = 5 as const;
 export const GENERATION_SCOPE_CAPABILITY = {"fields": ["capability_ids", "category_ids", "cohort_ids", "eligible_service_ids", "person_ids", "programme_ids", "roles", "rotation_type_ids", "tags"], "protections": ["keep_existing", "rebalance_selected"], "default_protection": "keep_existing"} as const;
 export const CONTACT_KIND_ACTIONS = {"phone": "call", "pager": "call", "extension": "call", "email": "email"} as const;
 export const DEFAULT_CONTACT_TYPES = [{"id": "f0136000-0000-4000-8000-000000000001", "name": "Mobile", "kind": "phone", "legacy_field": "work_phone", "sort_order": 20, "visibility": {"mode": "everyone", "roles": []}, "one_tap": true, "action_off": false}, {"id": "f0136000-0000-4000-8000-000000000002", "name": "Extension", "kind": "extension", "legacy_field": "work_extension", "sort_order": 30, "visibility": {"mode": "roles", "roles": ["admin", "coordinator", "approver"]}, "one_tap": false, "action_off": false}, {"id": "f0136000-0000-4000-8000-000000000003", "name": "Pager", "kind": "pager", "legacy_field": "pager", "sort_order": 10, "visibility": {"mode": "everyone", "roles": []}, "one_tap": false, "action_off": false}, {"id": "f0136000-0000-4000-8000-000000000004", "name": "Work email", "kind": "email", "legacy_field": "work_email", "sort_order": 40, "visibility": {"mode": "roles", "roles": ["admin", "coordinator", "approver"]}, "one_tap": true, "action_off": false}] as const;
-export const FIX_ACTION_LABELS = {"assign": "Assign someone", "assign_supervisor": "Assign a supervisor", "autoschedule_scoped": "Auto-schedule these", "clash": "See the clash", "open_line": "Change the rule\u2026", "review_targets": "Review targets", "rebalance": "Rebalance", "choose_cover": "Choose cover", "adjust_rota": "Allow for this rota\u2026", "add_sessions": "Add sessions", "open_eligibility": "Who can work it", "open_leave": "See the leave", "open_rotation": "See the rotation", "refresh_sessions": "Refresh sessions"} as const;
-export const FIX_ACTION_GROUPS = {"assign": "plan_duties", "assign_supervisor": "plan_duties", "autoschedule_scoped": "plan_duties", "add_sessions": "plan_duties", "rebalance": "share_work", "choose_cover": "who_can_work", "open_eligibility": "who_can_work", "clash": "review_rule", "open_line": "review_rule", "adjust_rota": "review_rule", "review_targets": "review_rule", "refresh_sessions": "review_rule"} as const;
+export const FIX_ACTION_LABELS = {"assign": "Assign someone", "assign_supervisor": "Assign a supervisor", "autoschedule_scoped": "Auto-schedule these", "clash": "See the clash", "open_line": "Change the rule\u2026", "review_targets": "Review targets", "rebalance": "Rebalance", "choose_cover": "Choose cover", "adjust_rota": "Allow for this rota\u2026", "add_sessions": "Add sessions", "open_eligibility": "Who can work it", "open_leave": "See the leave", "open_rotation": "See the rotation", "refresh_sessions": "Refresh sessions", "review_changes": "Review department changes"} as const;
+export const FIX_ACTION_GROUPS = {"assign": "plan_duties", "assign_supervisor": "plan_duties", "autoschedule_scoped": "plan_duties", "add_sessions": "plan_duties", "rebalance": "share_work", "choose_cover": "who_can_work", "open_eligibility": "who_can_work", "clash": "review_rule", "open_line": "review_rule", "adjust_rota": "review_rule", "review_targets": "review_rule", "refresh_sessions": "review_rule", "review_changes": "review_rule"} as const;
 export const FIX_GROUP_LABELS = {"plan_duties": "Plan more duties", "share_work": "Share work more evenly", "who_can_work": "Check who can work", "review_rule": "Review a rule"} as const;
 export const DIAGNOSTICS_EXPORT_FORMATS = ["csv", "xlsx", "html"] as const;
 export const DUTY_RUN_MAX_DAYS = 31 as const;

@@ -33,7 +33,7 @@ from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_a
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
 from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reported_rule_id,
-                         safety_scope_inputs, scope_matches_throughout)
+                         safety_scope_inputs, scope_matches_throughout, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import coverage_boundaries, coverage_boundary_inputs
@@ -129,6 +129,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     `_prepared_cache`: a caller-owned dict that lets a later feasibility-only call with identical inputs reuse this
     call's prepared model. The caller scopes and clears it; it is never shared between tenants or rule sets.
     `release_memory`: called once the final check no longer needs the model, so its memory can go back to the system."""
+    snapshot = with_older_limits(snapshot)
     control = _control or SolverControl(progress, cancelled, search_control=search_control, close_search=close_search)
     if release_memory is not None:
         control.release_memory = release_memory

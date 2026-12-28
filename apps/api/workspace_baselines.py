@@ -432,7 +432,7 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
     bound_ids = bound_ids | independent_ids
     seeded_saved = {row["id"]: row for row in seeded_policies(captured.values(), saved_seeds)} if saved_seeds else captured
     seeded_live = seeded_policies(live, live_seeds) if live_seeds else live
-    retained, rechecks = set(), []
+    retained, rechecks, standing = set(), [], {}
     for policy, live_comparison in zip(live, seeded_live, strict=True):
         rule = policy["definition"]["rule"]
         if rule["kind"] in ("catalogue", "block_quota"):
@@ -456,9 +456,26 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
             if covered is not None:
                 if saved is not None:
                     retained.add(saved["id"])
+                    standing.setdefault(saved["id"], set()).update(covered)
                 policy = {**policy, "_draft_exclusions": {"advisory": True, "slots": covered}}
         rechecks.append(policy)
-    return rechecks, retained
+    return rechecks, retained, standing
+
+
+def _older_rules(frozen, current_by_id, unchanged, covered):
+    """The captured rules whose ordinary limits Submit no longer reads: replaced, changed or switched off since.
+
+    A slot in which the captured row stands for today's rule (`_draft_rechecks`) is still today's. A safety rule keeps both
+    its versions, and only the ordinary numbers beside a retired one are older."""
+    rows = []
+    for policy in frozen:
+        live, safety = current_by_id.get(policy["id"]), s.safety_rule(policy["definition"])
+        if (policy["status"] != "active" or not policy.get("active", True) or policy["id"] in unchanged
+                or live is not None and (safety or live.get("revision", 1) == policy.get("revision", 1))
+                or safety and policy["definition"]["rule"]["kind"] != "catalogue"):
+            continue
+        rows.append([policy["id"], policy.get("revision", 1), sorted(covered.get(policy["id"], ()))])
+    return rows
 
 
 def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=False):
@@ -1461,13 +1478,15 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_policies = checked_policy_shapes(current_policies)
     live_rows = current["policies"]
     check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
+    unconverted = set()
     if check_conversion:
         conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)
         if conversion:
             sources, targets = conversion
             # The captured rows already bind. Do not materialize their destinations a second time.
             current_policies = [p for p in current_policies if p["id"] not in targets]
-            replaced = targets | {p["id"] for p in sources}
+            unconverted = {p["id"] for p in sources}
+            replaced = targets | unconverted
             live_rows = sources + [p for p in live_rows if p["id"] not in replaced]
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
@@ -1568,12 +1587,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                      and (policy["id"] in current_safety_ids or include_mandatory and not current_mandatory
                          and (policy.get("definition") or {}).get("severity") == "mandatory") and
                      (policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True)) not in frozen_ids]
-    retained_objectives = set()
+    retained_objectives, standing, captured_policies = set(), {}, frozen_policies
     if policies_captured and not current_mandatory and live_policies:
-        live_policies, retained_objectives = _draft_rechecks(
+        live_policies, retained_objectives, standing = _draft_rechecks(
             frozen_policies, current_policies, live_policies, bound_ids,
             saved_seeds=saved_seeds, live_seeds=live_seeds, independent_ids=independent_ids)
     if include_mandatory and not current_mandatory:
+        if older := _older_rules(captured_policies, current_by_id, equivalent | unconverted, standing):
+            result["_older_rules"] = older
         filtered = [(policy, policy if policy["id"] in current_safety_ids else _mandatory_recheck_policy(policy))
                     for policy in live_policies]
         # A partly filtered policy still needs the captured numbers for the excluded slots.

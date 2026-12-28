@@ -4489,7 +4489,7 @@ def validate_catalogue_settings(entry, settings, prefix=()):
 def _catalogue_pair_errors(rule, entry, authoring=False):
     """Check resolved pairs, allowing a line to complete or clear inherited settings. `authoring` (the rule check and
     propose only) adds the Companion cover trigger, which stored rules from before it may lack."""
-    from .rule_catalogue import slot_for_number
+    from .rule_catalogue import counting_conflict, slot_for_number
     guards = {
         'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
                                          + _companion_errors(values)),
@@ -4514,6 +4514,11 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
     if authoring:
+        # A saved version stays readable and is listed for review (rule_lines.attention); a new one counts one way.
+        plain = rule.model_dump(mode='json', include={'id', 'catalogue_version', 'settings'})
+        errors.extend((('lines', n, 'numbers', 'max'), 'ambiguous_count', f'Line {n + 1}: {issue}')
+                      for n, line in enumerate(rule.lines)
+                      if (issue := counting_conflict(plain, line.model_dump(mode='json'))))
         if duty_relative_dates(rule.settings):
             errors.append((('settings',), 'duty_relative_date', DUTY_RELATIVE_REASON))
         errors.extend((('lines', n, name), 'duty_relative_date', f'Line {n + 1}: {DUTY_RELATIVE_REASON}')

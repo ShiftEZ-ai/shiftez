@@ -146,3 +146,6 @@ export const DRAFT_CONFIG_TITLE='This rota’s configuration';
 export const EXPORTS_UNLINKED_LINE='Link your account to a person record to subscribe to your own duties in a calendar app.';
 /** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
 export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';
+/** A saved maximum that could count two ways (rule_lines.ambiguous_counts), in Needs attention and on a person's page. */
+export const AMBIGUOUS_COUNT = 'the settings beside a maximum say more than one way to count it';
+export const ambiguousCountText = (what: string) => `${what}: ${AMBIGUOUS_COUNT}. It counts as before until someone corrects it`;

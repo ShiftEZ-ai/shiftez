@@ -17,6 +17,7 @@ import {profileSection,profileRow} from './person_profile.js';
 import {levelWords} from './rule_numbers.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
+import {ambiguousCountText} from './terms.js';
 import {mayDecide} from './independence.js';
 import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 
@@ -57,7 +58,7 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
       l.who?.conditions.length?`When ${treeText(l.who,names,'')}`:'',f.kind!=='overtime_offer'&&l.where?.conditions.length?treeText(l.where,names,''):'',
       f.kind!=='overtime_offer'?daysText(l):'',f.kind!=='overtime_offer'?prorationDetail(l):'',limits.length?`Needs ${limits.map(id=>labelOf(ctx.catalogues.policies?.find(r=>r.id===id))||'a required limit').join(', ')}`:'',
       f.kind==='overtime_offer'&&f.status==='active'&&f.on!==false&&!effective(f)?'Not effective today: review its dates, conditions and required limits.':'',
-      ...((f.counting_attention||[]) as {counting_end:string;validity_end:string|null}[]).map(a=>'⚠ '+countingEndText(a)),l.note,f.reason].filter(Boolean).join(' · ');};
+      ...((f.counting_attention||[]) as {kind:string;counting_end:string;validity_end:string|null}[]).map(a=>'⚠ '+(a.kind==='ambiguous_count'?ambiguousCountText('Maximum'):countingEndText(a))),l.note,f.reason].filter(Boolean).join(' · ');};
   const when=(f:Row)=>el('span',{},validText(f.data.line));
   const decide=(f:Row,action:string,title:string,text:string,label:string,said:string)=>{
     const kind=`${FAMILY[f.kind]}.${action}`;

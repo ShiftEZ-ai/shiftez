@@ -369,15 +369,16 @@ def test_what_a_duty_lacks_concerns_the_two_only_where_the_swap_makes_it(h, code
         "requirements": [{"from_minute": 0, "to_minute": None, "minimum": 2 if code == "COVERAGE_GAP" else 1, "target": None, "maximum": 6,
                           "distinct_capability_seats": bool(clauses), "capabilities": clauses}],
         **({"lead": {"minimum": 1, "maximum": None, "capability_ids": [skill], "category_ids": []}} if code == "LEAD_GAP" else {})}})
-    w = fast_shift(h, fast_workspace(h), *DAY, typ=typ["id"], people=[s, t])["workspace"]
+    w = fast_shift(h, fast_workspace(h), *DAY, typ=typ["id"], people=[
+        {**dict(zip(("start", "end"), DAY)), "person_id": person, "team_lead": code == "LEAD_GAP" and person == (s if when == MADE else t)}
+        for person in (s, t)])["workspace"]
     pid = fast_publish(h, w)["publication_id"]
     identity(h, "staff_taker", ["staff"], c)
-    counts_no_more = {(MADE, "LEAD_GAP"): (c, t), (THERE, "LEAD_GAP"): (s, c), (MADE, "DISTINCT_PERSON_GAP"): (c,)}.get((when, code), ())
     with transaction(h.app.state.engine, write=True) as db:
-        for person in counts_no_more:
-            for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == person)):
+        if when == MADE and code != "SCOPED_COVERAGE_GAP":
+            for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == c)):
                 grant.revoked = True
-        if (code, when) == ("SCOPED_COVERAGE_GAP", MADE):
+        elif when == MADE:
             db.scalar(select(m.Membership).where(m.Membership.person_id == c)).category_id = h.seed["trainee_category"]
         db.get(m.Organisation, h.seed["organisation_id"]).input_revision += 1
     if code == "SCOPED_COVERAGE_GAP":
@@ -392,10 +393,11 @@ def reads_a_gap(h, offer, role, taker, code, when):  # noqa: F811
     listed = next(choice for choice in h.get(role, f"/api/swaps/options?kind=give&assignment_id={offer['assignment_id']}")["recipients"] if choice["id"] == taker)
     refused = h.command(role, "swap.offer", {**offer, "kind": "give", "recipient_person_id": taker, "reason": "",
                                              "expires_at": (m.now() + timedelta(hours=1)).isoformat()}, status=422)["error"]
-    expected = {"code": code, "message": "This swap fails a required scheduling check. Ask the coordinator to arrange cover."} if when == MADE else \
-        {"code": swaps.SWAP_WAITS, "message": swaps.SWAP_WAITS_MESSAGE}
-    assert (listed["findings"], listed["message"]) == ([expected], expected["message"])
-    assert refused["details"]["findings"] == [expected]
+    codes, words = ([swaps.SWAP_WAITS], swaps.SWAP_WAITS_MESSAGE) if when == THERE else (
+        [code, *(["LEAD_NOT_QUALIFIED"] if code == "LEAD_GAP" else [])],  # the lead's place goes along, and C may not lead
+        "This swap fails a required scheduling check. Ask the coordinator to arrange cover.")
+    assert listed["message"] == words and refused["details"]["findings"] == listed["findings"]
+    assert sorted((f["code"], f["message"]) for f in listed["findings"]) == [(each, words) for each in codes]
 
 
 @pytest.mark.parametrize("when", [MADE, THERE])

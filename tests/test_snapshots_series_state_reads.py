@@ -301,7 +301,7 @@ def test_a_draft_reads_the_requested_neighbours_once(backend, monkeypatch):
         patch.setattr(snapshots, 'frozen_series_states', through_snapshot)
         expected, _ = shifts()
     assert text(actual) == text(expected)
-    assert {ident for week in weeks for ident in week.sessions} <= {row['id'] for row in actual}
+    assert {ident for week in weeks for ident in week.sessions}.issubset({row['id'] for row in actual})
     assert (len(today.batched), len(today.full)) == (1, 0)
 
 

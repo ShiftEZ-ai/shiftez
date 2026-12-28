@@ -1,5 +1,6 @@
 """Weekly availability: staff propose, a coordinator approves, and only then does it count in rota checks."""
 from datetime import date, timedelta
+import re
 
 import pytest
 from sqlalchemy import select
@@ -207,7 +208,8 @@ def test_requests_swap_history_bounds_offer_and_wish_budget_snapshot_reads(reque
     def query(_connection, _cursor, statement, parameters, _context, _many):
         if 'FROM publications' in statement and 'publications.snapshot' in statement:
             values = parameters.values() if isinstance(parameters, dict) else parameters
-            snapshots.append({value.isoformat() if isinstance(value, date) else value for value in values})
+            full = bool(re.search(r'(?:SELECT|,)\s+publications\.snapshot(?: AS \w+)?\s*(?:,|FROM)', statement))
+            snapshots.append((full, {value.isoformat() if isinstance(value, date) else value for value in values}))
 
     for role in ['staff_two', 'coordinator']:
         h.client(role)
@@ -221,8 +223,12 @@ def test_requests_swap_history_bounds_offer_and_wish_budget_snapshot_reads(reque
         assert set(indexed) == {*history, public['id'], own['id']}
         if role == 'staff_two':
             budget = page['wishes']
-            # The header reserves frozen wish charges in today's period, even while filtering to swaps.
-            assert snapshots == [{publication, 'shared'}, {h.seed['department_id'], budget['start'], budget['end'], 'shared'}]
+            # The header reserves frozen wish charges in today's period via a wishes projection, never a whole snapshot.
+            wishes_params = {'wishes', '\\u0000', 0} if database == 'pg' else {'$."wishes"'}
+            assert snapshots == [
+                (True, {publication, 'shared'}),
+                (False, {h.seed['department_id'], budget['start'], budget['end'], 'shared', *wishes_params}),
+            ]
             assert budget == {'budget_points': 10, 'period': 'month', 'start': '2026-10-01',
                               'end': '2026-11-01', 'used': 0, 'multiplier': 1}
             assert 'reason' not in indexed[public['id']] and 'workspace_id' not in indexed[public['id']]

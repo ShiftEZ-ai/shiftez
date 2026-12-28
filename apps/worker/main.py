@@ -195,14 +195,18 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
         if changes:
             zone = publication.snapshot.get('timezone', 'UTC')
+            goes_on = [('', duty_text(duty, zone)) for duty in changes.get('goes_on', ())]
             was, now = duty_changes_text(changes, zone)
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
             # SW3-B-08: the rota is named (a person can be on several).
             from apps.api.services.common import neutral_rota_name
             workspace = db.get(m.Workspace, publication.workspace_id)
             name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")
-            return f'Your duties in {name} changed', notification_summary('', [('Was: ', was), ('Now: ', now)],
-                suffix + ' Open Schedule for the full change.')
+            if goes_on and not changes['removed'] and not changes['added']:
+                return f'Your duty in {name} goes on', notification_summary('', goes_on,
+                    ' The rota was archived. This duty stays yours, and in Schedule, until it ends.')
+            return f'Your duties in {name} changed', notification_summary('', [('Was: ', was), ('Now: ', now), *(
+                ('Goes on until it ends: ', words) for _, words in goes_on)], suffix + ' Open Schedule for the full change.')
         workspace = db.get(m.Workspace, publication.workspace_id)
         from apps.api.services.common import neutral_rota_name
         name = rota_label or (neutral_rota_name(workspace.name) if workspace else f"Version {publication.sequence}")
@@ -1052,6 +1056,7 @@ def recover_checkpoint_candidate(snapshot, result):
         return review_allocation_quality(snapshot, coerce_diagnostic_candidate(snapshot, result))
     diagnostic = bool((snapshot or {}).get('diagnostic_proposal') or result.get('diagnostic_proposal'))
     from packages.domain.proposal_reconciliation import overlay
+    from packages.domain.work_limits import rota_work_limits
 
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
@@ -1061,6 +1066,7 @@ def recover_checkpoint_candidate(snapshot, result):
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
     return review_allocation_quality(snapshot, {**result, 'status': status, 'validation': validation,
+        'summary': {**(result.get('summary') or {}), 'work_limits': rota_work_limits(candidate)},
         'optimality_proven': False,
         'message': (DIAGNOSTIC_PROPOSAL_MESSAGE
                     if diagnostic else 'Best schedule found before the run stopped. Review it before applying.')})
@@ -4384,7 +4390,7 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
         while not stopped.is_set():
             if dispatch:
                 try:
-                    worked = process_push_one(engine, settings, record_worker_heartbeat=True)
+                    worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 except (DatabaseWriteDeferred, DatabaseWriteTimeout, SQLAlchemyError) as exc:
                     log.warning('notification_dispatch_deferred', extra={'error_code': type(exc).__name__})
                     worked = False

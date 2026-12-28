@@ -171,6 +171,7 @@ export interface Line{key:string;name:string;full:string;code:string;facts:{key:
 export interface Group{key:string;name:string;hue:string;code:string;lines:Line[];cover:(Cover|null)[]|null;sessions:number}
 export interface LayoutModel{layout:Layout;title:string;rowHead:string;groupHead:string;columns:Column[];groups:Group[];fields:FieldKey[];
   /** Whole-range cover by column, when the groups cannot carry it. */cover:(Cover|null)[]|null;
+  /** Its counts and marks are of a check that is out of date. */old:boolean;
   /** Everyone on a duty here, and the places of the whole range filled of needed: only when the check speaks for every session. */
   people:number;filled:Cover|null;
   total:number;drawn:number;hidden:{closed:number};earlier:number;zone:string;days:ReadonlySet<string>;personRows:boolean;weekStart:number;
@@ -190,15 +191,20 @@ export function dayAt(iso:string,from:string,zone:string):number{
   const local=toLocal(iso,zone);
   return Math.round((Date.parse(local.slice(0,10))-Date.parse(from))/DAY)+(Number(local.slice(11,13))*60+Number(local.slice(14,16)))/1440;
 }
+/** A stretch of time by the department's clock: when it begins and ends, how many dates later that is, and whether it runs a day or more. */
+export function timeParts(start:string,end:string,zone:string):{from:string;to:string;days:number;long:boolean}{
+  const a=toLocal(start,zone),b=toLocal(end,zone),days=Math.round((Date.parse(b.slice(0,10))-Date.parse(a.slice(0,10)))/DAY);
+  return {from:a.slice(11),to:b.slice(11),days,long:days>0&&Date.parse(end)-Date.parse(start)>=DAY};
+}
 /** "20:00–08:00"; a duty of a day or more says how much longer it runs ("08:00–08:00 +1 day"). */
 export function timeWords(start:string,end:string,zone:string):string{
-  const a=toLocal(start,zone),b=toLocal(end,zone),days=Math.round((Date.parse(b.slice(0,10))-Date.parse(a.slice(0,10)))/DAY),long=Date.parse(end)-Date.parse(start)>=DAY;
-  return `${a.slice(11)}–${b.slice(11)}${long&&days>0?` +${plural(days,'day')}`:''}`;
+  const t=timeParts(start,end,zone);return `${t.from}–${t.to}${t.long?` +${plural(t.days,'day')}`:''}`;
 }
 export const hoursWords=(h:number)=>`${Math.round(h*10)/10} h`;
 
-/** The hours worked: a person's recorded segments when they have them (a gap between two is not worked), else their span. */
-const workedHours=(s:PrintSession,p:PrintParticipant|null):number=>(p?.segments?.length?p.segments:[{start:p?.start||s.start,end:p?.end||s.end}]).reduce((a,x)=>a+(Date.parse(x.end)-Date.parse(x.start))/HOUR,0);
+/** When it is worked: a person's recorded segments when they have them (a gap between two is not worked), else their span. */
+export const workedSpans=(s:PrintSession,p:PrintParticipant|null):readonly {start:string;end:string}[]=>p?.segments?.length?p.segments:[{start:p?.start||s.start,end:p?.end||s.end}];
+export const workedHours=(s:PrintSession,p:PrintParticipant|null):number=>workedSpans(s,p).reduce((a,x)=>a+(Date.parse(x.end)-Date.parse(x.start))/HOUR,0);
 
 const PSEUDO={open:['~open','Open places'],lead:['~role-lead',ROLE_GAP_WORDS.lead],role:['~role-role',ROLE_GAP_WORDS.role],none:['~none','No one assigned'],closed:['~zclosed','Closed']} as const;
 type Unit={s:PrintSession;p:PrintParticipant|null;state:Item['state']};
@@ -215,7 +221,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
   // Names: the view's label or the layout's own, told apart where two people would read the same. Someone on a draft
   // whose record is gone has the screen's words for one, whatever the label, and never an id.
   const row=(id:string):Row=>{const p=data.people[id];return {id,revision:0,display_name:fullNameOf(p as Row|undefined),short_code:p?.short_code||'',pager:p?.pager||'',staff_number:p?.staff_number||''};};
-  const rows=new Map<string,Row>();for(const s of sessions)for(const p of [...s.participants,...(s.proposed_additions||[])])if(!rows.has(p.person_id))rows.set(p.person_id,row(p.person_id));
+  const rows=new Map<string,Row>();for(const id of [...(data.everyone||[]),...sessions.flatMap(s=>[...s.participants,...(s.proposed_additions||[])].map(p=>p.person_id))])if(!rows.has(id))rows.set(id,row(id));
   const label=paperLabels(rows.values(),l.label||data.label),names=new Map<string,string>(),same=new Map<string,string[]>();
   for(const [id,r] of rows){const n=data.people[id]&&label(r)||r.display_name!;names.set(id,n);same.set(n,[...(same.get(n)||[]),id]);}
   for(const [n,ids] of same)if(ids.length>1){const codes=ids.map(id=>shortCode(rows.get(id))),plain=new Set(codes).size===ids.length&&codes.every(c=>c&&c!=='—');
@@ -370,7 +376,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     whole.out=[...bands?at.keys():cards].reduce((a,id)=>a+(at.get(id)||0),0);}
   if(countCover)for(const g of out)for(const line of g.lines)(line as Line&{covers?:Map<string,Cover|null>}).covers=new Map([...groups.get(g.key)!.lines.get(line.key)!.units].map(([k,us])=>[k,cover(us)]));
   return {layout:l,title:layoutTitle(l),rowHead:l.kind==='list'?'':l.rows==='none'?'Duty':axisName(l.rows,false),groupHead:l.group_by==='none'?'':axisName(l.group_by,false),columns,groups:out,fields,
-    cover:range,people:byPerson||has('people')?new Set(live.flatMap(s=>s.participants.filter(p=>!p.absent).map(p=>p.person_id))).size:0,filled:whole&&whole.known===whole.sessions&&whole.need>0?whole:null,total,drawn:drawnIds.size,hidden,earlier:l.kind==='bars'?data.earlier||0:0,zone,days:inRange,personRows:l.rows==='person',weekStart:data.week_start,none:data.people_partial?'People not shown':PSEUDO.none[1],dayBars:l.kind==='bars'&&(l.bars==='day'||data.days.length>HOUR_BAR_DAYS),status};
+    cover:range,people:byPerson||has('people')?new Set(live.flatMap(s=>s.participants.filter(p=>!p.absent).map(p=>p.person_id))).size:0,filled:whole&&whole.known===whole.sessions&&whole.need>0?whole:null,total,drawn:drawnIds.size,hidden,earlier:l.kind==='bars'?data.earlier||0:0,zone,days:inRange,personRows:l.rows==='person',weekStart:data.week_start,none:data.people_partial?'People not shown':PSEUDO.none[1],dayBars:l.kind==='bars'&&(l.bars==='day'||data.days.length>HOUR_BAR_DAYS),status,old:!!data.check_old};
 }
 /** A count cell's places filled of needed, where the reader's coverage is what the count says. */
 export const coverOfCell=(line:Line,key:string):Cover|null=>(line as Line&{covers?:Map<string,Cover|null>}).covers?.get(key)||null;

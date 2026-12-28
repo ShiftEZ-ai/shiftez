@@ -528,7 +528,10 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         checked['_supervision_commitments'] = supervision_commitments(data)
         validation_data = {**checked, '_partial': partial} if partial is not None else checked
         result = evaluate_complete(validation_data, _skip_rounds=_skip_rounds)
-        if not amendment_scope:
+        if amendment_scope:
+            from packages.domain.published_problems import compare_with_published
+            result = compare_with_published(validation_data, result)
+        else:
             result['score'] = schedule_score(checked, result, defaults)
             if trial is not None:
                 return complete(result, previous_check, accepted_issues)
@@ -588,9 +591,13 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         admit_assignment_change(db, None, workspace, creation_before, 'CREATE_INVALID', staffing_gaps_only=True,
                                 evaluated=(None if amendment_scope else result, full_data))
     if amendment_scope:
-        from .published_changes import retain_issued_checks
+        from packages.domain.published_problems import with_absences_alone
+        from .published_changes import only_absences, retain_issued_checks, with_older_problems_setting
         result = retain_issued_checks(db, workspace, data, result)
         result["scope"] = "published_changes"
+        if away := only_absences(db, workspace, data):
+            result = with_absences_alone(result, away)
+        result = with_older_problems_setting(workspace, result)
         result["base_publication_id"] = workspace.base_publication_id
         base_until = db.get(m.Publication, workspace.base_publication_id).effective_until
         result['base_effective_until'] = base_until.isoformat() if base_until else None
@@ -1246,7 +1253,8 @@ def rota_fix_list(workspace, *, validation=None, summary=None):
 
 def health(workspace, *, validation=None, summary=None, summary_cache=None):
     """A short summary of the stored rota check, so lists can say what needs doing without loading the rota."""
-    v = (workspace.validation if validation is None else validation) or None
+    from .published_changes import with_older_problems_setting
+    v = with_older_problems_setting(workspace, workspace.validation if validation is None else validation) or None
     if not v:
         return {"checked": False}
     from packages.domain.rota_summary import rota_summary
@@ -2196,7 +2204,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                       if f['person_id'] in overridden - allowed and not assignment_reason_allowed(known['assignment_inputs'], f)),
                      None)
         require(False, 'EDIT_INVALID',
-                (exclusion_text(first['code']) + ' ' if first else '')
+                (exclusion_text(first['code']).rstrip('.') + '. ' if first else '')
                 + 'This edit introduces a conflict that a manual reason cannot override', 422,
                 {'findings': known.get('override_findings', [])})
     needs_reason = overridden - known.get('existing_allowed_people', set())
@@ -3333,7 +3341,7 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
             input_token=data['fingerprint'] if preparation else None,
             defer=bool(preparation and preparation['kind'] == 'shift.update' and not reason_ask))
 
-    def enforce(comparison, checked):
+    def enforce(comparison, checked, workspace=workspace):
         findings = comparison['new_or_worse_findings']
         if code == 'SWAP_INVALID':
             touched_ids = {row['id'] for row in admission.touched}
@@ -3343,6 +3351,9 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
             findings.extend(f for f in current_calendar
                             if (f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) not in known_findings)
         findings = admission.blocking_findings(findings)
+        if code == 'SWAP_INVALID':
+            from .published_changes import only_new_problems
+            findings = only_new_problems(db, workspace, findings)
         require(comparison['comparison_complete'], 'CHECK_INCOMPLETE', 'The edit could not be checked completely', 422)
         if reason_ask:
             if findings:
@@ -3357,13 +3368,19 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         current_rule = next((f['rule_id'] for f in findings if (f.get('detail') or {}).get('live_zero')), None)
         if current_rule:
             refusal_message = (message or refusal_message) + f' (current department rule {current_rule})'
+        details = refusal_details(findings)
+        if refusal_code == 'EDIT_INVALID' and findings:
+            from .published_changes import exchange_may_pass
+            if exchange_may_pass(workspace, findings):
+                details['exchange_in_one_step'] = True
         require(not findings, refusal_code, refusal_message or (findings[0]['message'] if findings else 'The edit introduces a blocking issue'),
-                422, refusal_details(findings))
+                422, details)
 
     if computed is None:
         # Only rollback preparation speculates; the writer, or a preview once its trial still stands, enforces it.
         if trial := db.info.get('_preview_trial'):
-            trial.conclusions.append(lambda _db, _workspace, verdict: enforce(*verdict))
+            # The trial's own row is gone by then: what it reads of the rota comes from the one that still stands.
+            trial.conclusions.append(lambda _db, standing, verdict: enforce(*verdict, workspace=standing))
         if actor is not None:
             retain_assignment_authority(db, workspace, before, actor, authority)
         return None
@@ -3942,10 +3959,11 @@ def never_allowed_text(data, findings, people):
 
 def refusal_details(findings):
     """The planner needs the clash, never the whole score, coverage or diagnostic graph."""
+    from .staffing import reason_rows
     return {'findings': [{key: row[key] for key in (
         'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
         'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
-        for row in findings if row.get('severity') == 'error']}
+        for row in reason_rows((row for row in findings if row.get('severity') == 'error'), cause_codes=False)]}
 
 
 def swap(db, actor, command, *, pick=False, named=None):
@@ -4941,7 +4959,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if receipt is not None:
             check['wish_receipt'] = receipt
         workspace.validation = check
-        workspace.review_snapshot = reviews.resolve_route(db, workspace)
+        # The setting that holds now, as the change is sent, decides on Approve and Publish too; the rules are always today's.
+        from .published_changes import older_problems_stop
+        sent_with = ({'older_problems_stop': older_problems_stop(workspace)} if check.get('scope') == 'published_changes' else {})
+        workspace.review_snapshot = {**reviews.resolve_route(db, workspace), **sent_with}
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
@@ -5031,6 +5052,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                     'details': approval_error.details}}
             raise
         if approval_error is not None:
+            from .published_changes import out_of_date
+            approval_error.message = out_of_date(db, workspace, workspace.validation, checked) or approval_error.message
             raise approval_error
         from .approved_rules import compare, recorded, used_rules
         rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))

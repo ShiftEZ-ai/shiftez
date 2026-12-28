@@ -62,7 +62,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 82: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
 #     last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
 #     the work is its own (#4930, #5044).
-ALGORITHM_VERSION = "bounded-greedy-82"
+# 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
+ALGORITHM_VERSION = "bounded-greedy-84"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -2837,7 +2838,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         source = by_id[removal['shift_id']]
         removal.update(duty_labels(data, source))
     from .wish_reasons import declined_wishes
-    summary = replacement_summary(data, removals)
+    from .work_limits import rota_work_limits
+    summary = {**replacement_summary(data, removals), 'work_limits': rota_work_limits(data)}
     if any(s['type_snapshot']['definition'].get('extra_cover', False) for s in shifts if s['id'] in focus):
         from .solver_summary import summarise
         summary.update(summarise(data, validation, [], focus & selected, trial_limit=0))

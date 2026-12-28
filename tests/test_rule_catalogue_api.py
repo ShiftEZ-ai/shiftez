@@ -443,7 +443,9 @@ def test_migration_preview_reports_fixed_reasons_for_invalid_rule_settings(h, ca
         assert row['reason'] == 'its settings do not fit a catalogue line'
     assert {row['reason_code'] for row in (reported, blocked, census)} == {'invalid_rule_settings'}
     assert invalid_maximum not in str(v1) and invalid_maximum not in str(v2)
-    assert invalid_maximum in caplog.text
+    assert invalid_maximum not in caplog.text
+    assert any(record.message.startswith('Rule migration invalid_rule_settings for rule ')
+               and record.error_type == 'ValidationError' for record in caplog.records)
 
 
 @pytest.fixture(scope='module')

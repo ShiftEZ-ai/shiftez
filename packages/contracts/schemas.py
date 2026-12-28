@@ -2751,6 +2751,9 @@ PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
+# What stops a change to a published rota (#4952), kept in the department's display settings. `older_problems_stop`: a
+# mandatory problem the published rota had already stops it too, not only what the change causes or makes worse.
+PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": False}
 
 
 class DepartmentSettingsInput(Schema):
@@ -2771,6 +2774,7 @@ class DepartmentSettingsInput(Schema):
         le=OFFLINE_DUTIES_TTL_HOURS_LIMITS["maximum"],
         strict=True,
     )
+    older_problems_stop: bool | None = Field(default=None, strict=True)
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
         description='Recursively merges explicitly supplied fields into versioned department defaults; omitted groups and fields are preserved.')
@@ -6233,6 +6237,10 @@ class FixListCause(Schema):
     finding_keys: list[str]
     evidence_hash: str
     acknowledgeable: bool
+    # A mandatory problem that the published rota had before this change, no smaller (#4952).
+    already_published: bool = Field(default=False, exclude_if=lambda value: not value)
+    # What a change that only reports an absence leaves in the absent person's own other duties: shown, it never stops.
+    from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
@@ -6283,6 +6291,8 @@ class FixListLeanCause(Schema):
     fixes: list[FixListLeanAction] = Field(default_factory=list, max_length=4)
     safety: bool
     acknowledgeable: bool
+    already_published: bool = Field(default=False, exclude_if=lambda value: not value)
+    from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
     new: bool
     detail_line: str = ''
     supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
@@ -10968,12 +10978,23 @@ class RotationDecision(DecisionSession):
     skipped: list[DecisionSkippedPerson]
 
 
+class WorkLimitReach(Schema):
+    """Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where
+    the rules alone answer it: none is mandatory, or one holds for everybody, every day."""
+    mandatory: bool
+    advised: bool
+    people: int = Field(ge=0)
+    without: int = Field(ge=0)
+    partly: int = Field(ge=0)
+
+
 class GenerationSummary(BaseModel):
     """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
     model_config = ConfigDict(extra='allow')
     skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
     lead_decisions: list[LeadDecision] = Field(default_factory=list)
     rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+    work_limits: WorkLimitReach | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class JobResult(BaseModel):
@@ -12991,6 +13012,12 @@ PRINT_COVERAGE_KEYS = ("type", "service", "location")
 # What people with coverage bars may be grouped by, besides that coverage.
 PRINT_TEAM_KEYS = ("rank", "programme", "tag")
 PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
+# What the interactive schedule page can hold besides its Include choices, as the export window names it. The file leaves
+# the app for good, so what says most of a person is off until it is chosen.
+PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location",
+                    "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
+                    "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"}
+PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
@@ -13064,6 +13091,8 @@ class PrintSettings(Schema):
     groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
     # Absent: the view as on screen, as every preset saved before it reads.
     layout: PrintLayout | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The interactive page's parts (html without a layout); absent: all but PRINT_PAGE_ASKED.
+    page: list[Literal[tuple(PRINT_PAGE_PARTS)]] | None = Field(default=None, max_length=len(PRINT_PAGE_PARTS), exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -13071,6 +13100,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.page is not None and len(self.page) != len(set(self.page)):
+            raise ValueError("Each part of the page once")
         if self.groups is not None and self.format != "png":
             raise ValueError("Groups are only for the image format")
         return self
@@ -14629,16 +14660,18 @@ FINDING_MESSAGES = {
     'QUOTA_STRUCTURAL_SHORTFALL': 'Workload minimum exceeds available work',
     'COVERAGE_GAP': 'Fewer people than the minimum — this session still needs someone',
     'COVERAGE_TARGET': 'Fewer people than the preferred number (advisory)',
-    'TIME_OVERLAP': 'This person is already working at this time',
+    'TIME_OVERLAP': 'Already working another duty at this time',
     'EXTERNAL_ROTATION': 'This person is away on another rotation',
     'NOT_ELIGIBLE': 'This person is not eligible for this clinic on this date — check their rank, membership and clinic eligibility under People',
     'MEMBERSHIP_MISSING': 'This person has no current rank in the department — add one under People',
     'ELIGIBILITY_MISSING': 'This person is not eligible for this clinic — add clinic eligibility under People',
-    'PROGRAMME_MISSING': 'This person has no active required programme membership on this date — update programme membership under People',
+    'PROGRAMME_MISSING': 'Not in a programme this duty is for',
     'PERSON_INACTIVE': 'This person is marked inactive',
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",
     'TYPE_INACTIVE': 'This duty type is not active on this date — check its dates in Configuration › Duty types',
     'TYPE_VERSION_CHANGED': 'The duty type was edited after this session was added — refresh the session to use the new settings',
+    'TODAYS_SUPERVISION': 'The duty type changed after this rota was published — this session is now checked by the supervision it asks for today',
+    'TODAYS_SUPERVISION_MILDER': 'The duty type asks for less supervision than when this rota was published, or for none — this session is now checked by the supervision it asks for today',
     'SERVICE_INACTIVE': 'This clinic is not active on this date — check its dates in Configuration › Services',
     'SERVICE_REQUIRED': 'Choose a clinic for this staffed duty',
     'LOCATION_INACTIVE': 'This place, or the building it belongs to, is not active on this date',
@@ -14653,7 +14686,7 @@ FINDING_MESSAGES = {
     'OPEN_EXTRA_COVER': 'Extra cover still open — nobody allowed overtime has taken it yet',
     'EXTRA_COVER_NOT_OVERTIME': 'This extra-cover duty is overtime only — mark this person as overtime or pick someone allowed overtime',
     'DURATION_LIMIT': 'The session is longer than this duty type allows',
-    'MAXIMUM_PARTICIPANTS': 'More people are scheduled than allowed',
+    'MAXIMUM_PARTICIPANTS': 'Session is full: more people than it allows',
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
     'ROLE_SET_BY_HAND': 'The role set by hand is not the one this person has by rank and skill — open the session and choose Staff member to go by rank again',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',
@@ -14830,6 +14863,8 @@ class CalendarDuty(CalendarEvent):
     team_lead: bool
     overtime: bool
     own_report_status: PublishedAbsenceReportStatus | None = None
+    # It began before its rota was archived and is shown until it ends; it cannot be changed, offered or reported.
+    rota_archived: bool = False
     turnaround: DutyTurnaround | None = None
 
 
@@ -14986,6 +15021,8 @@ class PublishedScheduleShift(ReadRecord):
     pairing_credit: int = Field(default=0, ge=0)
     session_units: float | None = None
     staffing: PublishedScheduleStaffing | None = None
+    # As CalendarDuty.rota_archived.
+    rota_archived: bool = False
 
 
 class PublishedCoverageInterval(CoverageInterval):

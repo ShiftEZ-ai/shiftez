@@ -316,12 +316,14 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
             or (bool(units[path]) and times[path].keys() <= units[path].keys())
         )
         keep_postgres = bool(record.get("postgres")) and (path in failed or (unchanged and incomplete))
+        keep_web = bool(record.get("web")) and (path in failed or (unchanged and incomplete))
         files[path] = {
             "seconds": rounded(total), "unit": rounded(unit), "items": items,
             "cases": merged_cases,
-            "signature": current, "postgres": path in postgres or keep_postgres,
+            "signature": current,
+            "postgres": path in postgres or keep_postgres,
             # A failure may mean the web build was missing, so the next run provides it.
-            "web": path in failed or any(name.startswith(WEB_BUILD) for name in uses[path]),
+            "web": path in failed or keep_web or any(name.startswith(WEB_BUILD) for name in uses[path]),
         }
         if unknown & units[path].keys():
             if "unit" in record:

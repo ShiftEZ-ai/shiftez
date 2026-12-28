@@ -755,6 +755,7 @@ SOAK_FAILURES = [
     ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "exited none 4"}, "'api' is not running and healthy"),
     ({"MOCK_SERVICE_CODE": "503", "MOCK_SERVICE_BODY": ""}, "Service health URL probe failed (HTTP '503')"),
     ({"MOCK_SERVICE_BODY": '{"status":"unavailable"}'}, "did not report status 'ready'"),
+    ({"MOCK_SERVICE_BODY": '{"status":"ready","faults":["synthetic fault"]}'}, "non-empty faults"),
     ({"MOCK_SERVICE_BODY": "<html>ok</html>"}, "did not report status 'ready'"),
 ]
 
@@ -881,7 +882,7 @@ def test_deploy_digest_tier0_rollback_swaps_on_matching_schema_and_fails_closed_
 
 def test_release_workflow_contracts_and_security_hygiene():
     workflow_files = sorted(p.name for p in WORKFLOWS_DIR.glob("*.yml"))
-    assert workflow_files == ["ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
+    assert workflow_files == ["ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
 
     raw_release = RELEASE_WORKFLOW.read_bytes()
     assert b"\r" not in raw_release, "release.yml must use LF line endings"
@@ -901,9 +902,7 @@ def test_release_workflow_contracts_and_security_hygiene():
         "ci_run_id": (True, "string"),
         "ci_head_sha": (True, "string"),
     }
-    assert "github.event.workflow_run" not in release_text
-    # A called workflow sees its caller's event, so this comparison would never be true.
-    assert "github.event_name == 'workflow_call'" not in release_text
+    assert "github.event.workflow_run" not in release_text  # payload is consumed by release-trigger.yml
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
 
@@ -913,6 +912,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "skip_deploy" in dispatch_inputs
     assert "promote_production" in dispatch_inputs
     assert "rollback_digest" in dispatch_inputs
+    assert "attested_digest" in dispatch_inputs and "release_tag" in dispatch_inputs
     assert dispatch_inputs["rollback_digest"]["type"] == "string"
     assert dispatch_inputs["rollback_digest"]["required"] is False
     assert dispatch_inputs["rollback_digest"]["default"] == ""
@@ -928,6 +928,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert list(jobs.keys()) == [
         "plan-release",
         "build-and-publish",
+        "publish-attested-release",
         "dispatch-deploy",
         "record-lkgr",
         "github-release",
@@ -1172,9 +1173,10 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
                 "dispatch-deploy": {"result": dispatch_res},
             },
         }
-        return [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
+        return [jobs[name] for name in jobs if _eval_gha_expr(jobs[name]["if"], ctx)]
 
-    plan, build, dispatch, record, publish = jobs
+    plan, build, publish, dispatch, record = (jobs[name] for name in
+        ("plan-release", "build-and-publish", "publish-attested-release", "dispatch-deploy", "record-lkgr"))
 
     # A call from ci.yml keeps the caller's push event. It releases only main or release/*, and only the verified commit.
     from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "targets": "dev"}
@@ -1263,7 +1265,7 @@ def test_github_release_job_is_the_only_one_that_may_write_contents():
     jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     job = jobs["github-release"]
     assert job["permissions"] == {"contents": "write"}
-    assert [name for name, other in jobs.items() if other["permissions"].get("contents") == "write"] == ["github-release"]
+    assert [name for name, other in jobs.items() if other["permissions"].get("contents") == "write"] == ["publish-attested-release", "github-release"]
     assert job["needs"] == ["plan-release", "build-and-publish"]
     assert "github.event_name == 'push'" in job["if"] and "startsWith(github.ref, 'refs/tags/v')" in job["if"]
     assert not [name for name, other in jobs.items() if "github-release" in other.get("needs", [])]

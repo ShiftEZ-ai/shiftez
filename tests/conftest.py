@@ -895,7 +895,7 @@ def _postgres_test_requests_clone(node):
 
 
 def _postgres_schema_fingerprint(engine):
-    """Capture schema and policy objects whose mutation makes TRUNCATE reuse unsafe."""
+    """Capture schema and policy objects, and the recorded migration, whose mutation makes TRUNCATE reuse unsafe."""
     from sqlalchemy import text
     with engine.connect() as db:
         queries = (
@@ -922,6 +922,9 @@ def _postgres_schema_fingerprint(engine):
             "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
             "WHERE n.nspname=current_schema() ORDER BY p.proname,p.oid",
             "SELECT schemaname, sequencename FROM pg_sequences WHERE schemaname=current_schema() ORDER BY sequencename",
+            # TRUNCATE leaves these alone, and a migration can change nothing else.
+            "SELECT version_num FROM alembic_version ORDER BY version_num",
+            "SELECT obj_description(to_regclass('alembic_version'), 'pg_class')",
         )
         return tuple(tuple(tuple(row) for row in db.execute(text(query)).all()) for query in queries)
 

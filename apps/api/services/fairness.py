@@ -722,8 +722,13 @@ def history(db, data, policies, alternations=None):
                 for (pid, bucket, partner), values in request['distribution'].items()]}
             continue
         people = {pid: row for pid, row in request['people'].items() if pid in request['eligible']}
+        # A weekend holding the rota's first day may also be present in the rota itself.
+        # Mark it per person so domain readers can count the boundary only once.
+        boundary = f.weekend_of(f.rota_dates(data)[0], rule)
         for pid, days in request['weekends'].items():
             people[pid]['value'] = len(days)
+            if boundary in days:
+                people[pid]['open_weekend'] = boundary.isoformat()
         if rule['metric'] in ('overtime_duties', 'overtime_hours'):
             intervals = defaultdict(list)
             for pid in people:

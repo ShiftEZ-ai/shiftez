@@ -11,7 +11,7 @@ from fractions import Fraction
 from itertools import islice
 
 from .fairness import (COUNT_METRICS, SCALE, comparison_goal, contribution, counts, expected_share_terms, goal_applies, goal_dials,
-                       goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources,
+                       goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources, open_weekends,
                        report_weights, rota_dates, scoring_settings, share_adjustment_terms, supervisable_partners, tolerance_settings)
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware
@@ -400,7 +400,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
         history = (data.get('fairness_history') or {}).get(goal_identity(comparison), {}).get('people', {})
         raw_prior = {pid: _quantity(history.get(pid, {}).get('value', 0)) for pid in who}
         planned, bound, contributions = {}, {}, []
-        weekends = defaultdict(lambda: defaultdict(list))
+        weekends, counted_weekends = defaultdict(lambda: defaultdict(list)), open_weekends(data, comparison)
         for (sid, pid), x in sorted(choices.items()):
             check()
             if sid not in shifts or pid not in eligible:
@@ -415,7 +415,8 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
             p = participants[sid, pid]
             if rule['metric'] == 'weekends':
                 for weekend in participant_weekends(p, zone, rule):
-                    weekends[pid][weekend].append(x)
+                    if weekend != counted_weekends.get(pid):
+                        weekends[pid][weekend].append(x)
                 continue
             if rule['metric'] in ('overtime_duties', 'overtime_hours'):
                 ot = overtime_choices.get((sid, pid))

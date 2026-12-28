@@ -44,9 +44,10 @@ def moved(duty=0, **values):
 class Kind:
     """A published rota with one problem `code`, and what each change makes of it."""
 
-    def __init__(self, code, seats, ways, rule=None, duties=(), scope=None, away=(), data=None, issued=(), definition=None, beside=()):
+    def __init__(self, code, seats, ways, rule=None, duties=(), scope=None, away=(), data=None, issued=(), definition=None, beside=(), sound=False):
         self.code, self.seats, self.ways, self.rule, self.scope, self.away = code, {key: dict(role) for key, role in seats.items()}, ways, rule, scope, away
         self.duties, self.data, self.issued, self.definition = duties, data, issued, definition or {}
+        self.sound = sound  # the published rota has nothing wrong, so only the change can cause it
         self.beside = beside  # duties of a neighbouring published rota: [day, kind, person]
 
     def build(self, away=(), on_leave=True):
@@ -110,6 +111,11 @@ class Kind:
 
 LEAD, TRAINEE = {'team_lead': True}, {'participation': 'trainee'}
 OTHER_TYPE, OTHER_PLACE = {'assignment_type_id': uid(LATE)}, {'location_id': ROOM_2}
+
+
+# Somebody whom rank and skill made a trainee or a supervisor, and the same place after a planner has saved it again: nobody chose
+# a role, so none is stored any more, and they are on the duty what they were.
+BY_RANK, SAVED = {'participation': 'trainee', 'source': 'auto_schedule'}, {'participation': 'staff', 'source': 'manual'}
 
 
 def under(person):
@@ -248,6 +254,23 @@ KINDS = {
         'one trainee for another': ([off(3), on(6, **TRAINEE)], NEW), 'one trainee more': ([on(6, **TRAINEE)], NEW), 'somebody there becomes a trainee': ([off(3), role(4, **TRAINEE)], NEW),
         'the supervisor taken off': ([off(0)], NEW), 'absent, the supervisor taken off': ([off(0)], NEW, 0), 'absent, the supervisor stays': ([on(8, ELSEWHERE)], OLDER, 0)},
         definition={'supervision': {**SUPERVISED, 'trainees_per_supervisor': 1}}, data=skilled(0, 5)),
+    'supervision, the roles by rank': Kind('SUPERVISION_GAP', {(0, 0): {'participation': 'supervisor', 'source': 'auto_schedule'}, (0, 1): BY_RANK, (0, 2): BY_RANK, (0, 3): BY_RANK, (0, 4): {}}, {
+        **moves(), 'saved again': ([role(n, **SAVED) for n in (0, 1, 2, 3)], OLDER), 'cut shorter, so all are saved again': ([moved(end=-1), *(role(n, **SAVED) for n in (0, 1, 2, 3))], OLDER),
+        'a planner says what the rank says': ([role(1, participation='trainee', source='manual')], OLDER), 'a planner makes somebody else a trainee': ([off(3), role(4, participation='trainee', source='manual')], NEW),
+        'one who supervises, for one more trainee by rank': ([off(0), on(6)], NEW), 'one of no use for the supervisor': ([off(0), on(7)], NEW), 'a trainee by rank for one who is none': ([off(4), on(6)], NEW),
+        'a trainee by rank for a trainee by rank': ([off(3), on(6)], NEW), 'one supervisor by rank for another': ([off(0), on(5)], OLDER),
+        'absent, the supervisor saved again': ([role(0, **SAVED)], OLDER, 0), 'absent, the supervisor taken off': ([off(0)], NEW, 0)},
+        definition={'supervision': {**SUPERVISED, 'trainees_per_supervisor': 1}}, data=both(skilled(0, 5), ranked(JUNIOR, 1, 2, 3, 6))),
+    'supervision that is there': Kind('SUPERVISION_GAP', {(0, 0): {'participation': 'supervisor', 'source': 'auto_schedule'}, (0, 1): BY_RANK, (0, 4): {}}, {
+        'nothing changes': ([], GONE), 'saved again': ([role(n, **SAVED) for n in (0, 1)], GONE), 'one of no use for the supervisor': ([off(0), on(7)], NEW), 'a trainee by rank for the supervisor': ([off(0), on(6)], NEW),
+        'a trainee by rank for one who is none': ([off(4), on(6)], NEW), 'one supervisor by rank for another': ([off(0), on(5)], GONE)},
+        definition={'supervision': {**SUPERVISED, 'trainees_per_supervisor': 1}}, data=both(skilled(0, 5), ranked(JUNIOR, 1, 6)), sound=True),
+    'supervision, a rank that ended': Kind('SUPERVISION_GAP', {(0, 0): {}, (0, 1): BY_RANK, (0, 2): BY_RANK, (0, 4): BY_RANK}, {
+        **moves(), 'whoever it is no longer about is saved again': ([role(4, **SAVED)], OLDER), 'they are taken off': ([off(4)], OLDER), 'a planner keeps them a trainee': ([role(4, participation='trainee', source='manual')], NEW)},
+        definition={'supervision': {**SUPERVISED, 'trainees_per_supervisor': 1}}, data=both(skilled(0, 5), ranked(JUNIOR, 1, 2))),
+    'away, the role by rank': Kind('UNAVAILABLE', {(0, 0): {}, (0, 1): BY_RANK}, {
+        'saved again': ([role(1, **SAVED)], OLDER), 'cut shorter, so all are saved again': ([moved(end=-1), role(1, **SAVED)], OLDER), 'a planner makes them a supervisor': ([role(1, participation='supervisor', source='manual')], NEW)},
+        definition={'supervision': SUPERVISED}, data=both(skilled(0), ranked(JUNIOR, 1)), away=[1]),
     'the handover': Kind('HANDOVER_OVERLAP', {(0, 0): {}, (1, 1): {}}, {
         'change elsewhere': ([on(8, ELSEWHERE)], OLDER), 'one for another': ([off(0), on(5)], OLDER), 'one more': ([on(5)], OLDER), 'nobody hands over': ([off(0)], NEW),
         'half an hour shorter': ([moved(end=-.5)], NEW), 'half an hour longer, still too short': ([moved(end=.5)], NEW), 'long enough': ([moved(end=1)], GONE)},
@@ -335,7 +358,7 @@ def test_a_problem_is_older_only_where_all_of_it_is_shown(name, way, on_leave):
     kind = KINDS[name]
     change, expected, *away = kind.ways[way]
     check, found = kind.check(change, away, on_leave)
-    assert kind.check([], away, on_leave)[1], 'the published rota has this problem'
+    assert bool(kind.check([], away, on_leave)[1]) is not kind.sound, 'the published rota has this problem'
     marks = [bool(f.get('already_published')) for f in found]
     assert (GONE if not found else OLDER if all(marks) else NEW) == expected, found
     # The setting: with it on every one of them stops the change, with it off only what is new.

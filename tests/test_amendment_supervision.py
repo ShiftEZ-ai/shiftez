@@ -195,3 +195,33 @@ def test_a_swap_that_leaves_a_session_without_its_supervisor_asks_nothing_of_the
         'message': 'A session of this rota needs a supervisor first. Your coordinator has to repair it.'}
     assert read('SUPERVISION_GAP', 'MIN_REST')['message'] == 'This rota does not pass its checks with the swap. Your coordinator can see why and decide.'
     assert read('SUPERVISION_GAP', already_published=True)['code'] == 'SWAP_WAITS'
+
+
+@pytest.mark.parametrize('chosen', [False, True], ids=['the role by rank', 'the role by a planner'])
+def test_a_session_cut_shorter_keeps_its_older_problem_whoever_gave_the_roles(store, chosen):
+    """Saving a session again keeps no role that nobody chose. The people on it are what they were, and so is the missing supervisor."""
+    ward = Published(store)
+    grant = store.command('credentialer', 'grant.create', {'person_id': ward.lead, 'capability_id': ward.other_skill, 'starts_on': '2020-01-01',
+                                                          'evidence': 'Synthetic certificate'})['record']
+    duty = store.configure('assignment_types', {'starts_on': '2020-01-01', 'name': 'Ward round',
+                                                'definition': ward.definition([ward.rank], ward.other_skill)})['record']['id']
+    rota = store.shift(store.workspace('Issued rota'), *OLD, people=[ward.trainee, ward.lead], typ=duty)['workspace']
+    with transaction(store.app.state.engine, write=True) as db:  # as Auto-schedule places them, or as a planner chose
+        for seat in db.query(m.Assignment).filter(m.Assignment.shift_id.in_(row['id'] for row in store.detail(rota)['shifts'])):
+            seat.participation = 'trainee' if seat.person_id == ward.trainee else 'supervisor'
+            seat.source = 'manual' if chosen else 'auto_schedule'
+        db.get(m.Organisation, store.seed['organisation_id']).input_revision += 1
+    publication = store.publish(store.detail(rota)['workspace'])['publication_id']
+    store.command('credentialer', 'grant.revoke', {'ends_on': '2026-10-01', 'reason': 'Synthetic end'}, grant['id'], grant['revision'])
+    draft = store.workspace('Amendment', base=publication)
+    row, = store.detail(draft)['shifts']
+    end = OLD[1].replace('12:00', '11:00')
+    saved = store.command('coordinator', 'shift.update', {
+        **{key: row[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'attributes')}, 'end': end,
+        'workspace_id': draft['id'], 'shift_id': row['id'], 'participants': [
+            {'person_id': p['person_id'], 'start': row['start'], 'end': end, 'participation': p['participation']} for p in row['participants']]},
+        revision=draft['revision'])['workspace']
+    roles = {p['person_id']: p['participation'] for p in store.detail(saved)['shifts'][0]['participants']}
+    assert roles[ward.trainee] == ('trainee' if chosen else 'staff'), 'what is stored tells nothing about who changed'
+    sent = store.lifecycle(saved, 'submit')['workspace']
+    assert [f.get('already_published') for f in sent['validation']['findings'] if f['code'] == 'SUPERVISION_GAP'] == [True]

@@ -21,8 +21,8 @@ from .feasibility import compare_findings
 from .finding_identity import finding_key
 from .recurrence import inactive, with_series_state
 from .time import aware, duration_hours
-from .validation import (check_by_todays_supervision, evaluate, finding_observations, index_person_rows,
-                         prepare_draft_type_safety, supervision_commitments, with_other_supervision_today)
+from .validation import (check_by_todays_supervision, chosen_role, evaluate, finding_observations, index_person_rows,
+                         participation_for, prepare_draft_type_safety, supervision_commitments, with_other_supervision_today)
 
 # A finding between two duties of one person, and where it names them.
 BETWEEN = {'MIN_REST': ('previous_shift_id', 'next_shift_id'), 'TRAVEL_BUFFER': ('previous_shift_id', 'next_shift_id'),
@@ -53,12 +53,22 @@ def unchecked(finding):
     return finding['code'] in UNCHECKED or finding.get('proven') is False or bool(finding.get('implementation_error'))
 
 
-def seats(shifts):
-    """Every person's place in these sessions, with all that decides how a rule counts it."""
+def roles_by_rank(data, shifts, published):
+    """{(person, session): role} by rank and skill on the session's day, for everybody whom only one side gives a chosen role.
+    A place that a planner saves again keeps no role that nobody chose, so what is stored says nothing about who changed."""
+    chosen = {(p['person_id'], row['id']): chosen_role(p) for row in published for p in row['participants']}
+    return {(p['person_id'], row['id']): participation_for(data, p['person_id'], row, aware(p['start']), aware(p['end']))
+            for row in shifts for p in row['participants']
+            if (p['person_id'], row['id']) in chosen and chosen_role(p) != chosen[p['person_id'], row['id']]}
+
+
+def seats(shifts, by_rank=None):
+    """Every person's place in these sessions, with all that decides how a rule counts it. The role is the one a planner chose,
+    or the one `by_rank`."""
     return {(p['person_id'], shift['id']): json.dumps([
         shift['assignment_type_id'], shift.get('location_id'), sorted(shift.get('service_ids') or []),
         aware(shift['start']).isoformat(), aware(shift['end']).isoformat(), aware(p['start']).isoformat(), aware(p['end']).isoformat(),
-        p.get('segments') or [], bool(p.get('overtime')), p.get('supervisor_person_id'), p.get('participation'), bool(p.get('team_lead'))],
+        p.get('segments') or [], bool(p.get('overtime')), p.get('supervisor_person_id'), chosen_role(p) or (by_rank or {}).get((p['person_id'], shift['id'])), bool(p.get('team_lead'))],
         default=str) for shift in shifts if not shift.get('cancelled') and not inactive(shift) for p in shift['participants']}
 
 
@@ -382,7 +392,8 @@ def mark_already_published(findings, before, shifts, published, data=None, check
     errors, old = mandatory(findings), read(before['findings'])
     if not errors or not old:
         return findings
-    placed = remembered(seats)
+    by_rank = roles_by_rank(data, shifts, published) if data else {}
+    placed = remembered(lambda rows: seats(rows, by_rank))
     older = known_problems(errors, old, before.get('counted_windows') or {}, shifts, published, placed, key)
 
     def alone(finding):

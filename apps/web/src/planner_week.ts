@@ -805,7 +805,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     const mine=(s.participants as Row[]).find(p=>p.person_id===me);
     return mine?[{id:String(s.id),start:mine.start||s.start,end:mine.end||s.end}]:[];
   }):[];
-  const turnarounds=ownDuties.length?computeDutyTurnarounds(ownDuties,zone):undefined;
+  const turnarounds=ownDuties.length?computeDutyTurnarounds(ownDuties,zone,planner?.data.tight_turnaround_hours??undefined):undefined;
   const hidePlanningBadges=!!(hooks as WeekHooks).hidePlanningBadges;
   const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown,turnarounds,hidePlanningBadges});
   // Each day's findings, in the findings' order: one pass, not every finding per day.

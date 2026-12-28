@@ -40,7 +40,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v9"  # v9: every place says its role on the duty, to staff only "trainee"
+_SESSIONS_ETAG_VERSION = "v10"  # v10: every place says its role on the duty, to staff only "trainee" (v9 is that of #5453)
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -1264,7 +1264,10 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     colleague_people = {i: people.pop(i) for i in colleague_ids - person_ids if i in people}
     locations = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(L.id, L.name, L.short_code).where(L.id.in_(location_ids)))} if location_ids else {}
     services = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(Sv.id, Sv.name, Sv.short_code).where(Sv.id.in_(service_ids)))} if service_ids else {}
+    from .person_workload import department_tight_turnaround
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
+                 # Only someone with duties of their own reads a turnaround.
+                 **({'tight_turnaround_hours': department_tight_turnaround(db, actor.department_id)} if actor.person_id else {}),
                  "current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,
                  **({'summary': summary['issued_counts']} if planner else {}),

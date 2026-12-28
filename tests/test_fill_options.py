@@ -1093,6 +1093,33 @@ def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
     assert 'MAXIMUM_PARTICIPANTS' not in {f['code'] for f in row['findings']}
 
 
+@pytest.mark.parametrize('source, role', [('auto_schedule', 'staff'), ('swap', 'staff'), ('manual', 'trainee')])
+def test_whoever_takes_a_place_over_has_a_role_only_if_a_planner_chose_it(source, role):
+    """#5418: a role by rank and skill was that of the person before; the next one is read by their own rank."""
+    from tests.test_schedule_score_scale import department
+
+    data = department()
+    shift = data['shifts'][0]
+    leaves, stays = shift['participants']
+    trainee_rank, skill = str(uuid.uuid4()), str(uuid.uuid4())
+    data['categories'][trainee_rank] = {'id': trainee_rank, 'active': True, 'starts_on': '2020-01-01'}
+    data['capabilities'][skill] = {'id': skill, 'name': 'Supervision', 'active': True}
+    next(m for m in data['memberships'] if m['person_id'] == leaves['person_id'])['category_id'] = trainee_rank
+    data['grants'].append({'id': str(uuid.uuid4()), 'person_id': stays['person_id'], 'capability_id': skill, 'active': True,
+                           'department_id': data['department']['id'], 'service_id': None, 'starts_on': '2020-01-01'})
+    definition = s.TypeDefinition(requirements=[{'minimum': 2, 'maximum': 3}], supervision={
+        'trainee_category_ids': [trainee_rank], 'capability_id': skill, 'trainees_per_supervisor': 2, 'require_pairing': True}).model_dump(mode='json')
+    shift['type_snapshot']['definition'] = data['types'][shift['assignment_type_id']]['definition'] = definition
+    data['shifts'], data['focus_ids'], data['policies'] = [shift], [shift['id']], []
+    leaves.update(participation='trainee', source=source, supervisor_person_id=stays['person_id'])
+    ordinary = next(pid for pid in data['people'] if pid not in {leaves['person_id'], stays['person_id']}
+                    and not any(a['person_id'] == pid for a in data['availability']))
+
+    [row], slot = staffing.check_people(data, shift, leaves, {ordinary})
+    assert slot['participation'] == role
+    assert ('supervision' in row) is (role == 'trainee')  # only a trainee needs a supervisor of their own
+
+
 def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):
     from tests.test_assignment_override_reason import payload
 

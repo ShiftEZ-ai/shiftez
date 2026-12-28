@@ -1032,9 +1032,10 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
 
 
 def fill_slot(shift, replaced=None):
-    """The exact participation checked and assigned, including a replacement's partial times."""
+    """The exact participation checked and assigned, including a replacement's partial times; the role only if a planner chose it."""
+    from packages.domain.validation import said_role
     slot = {'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False, 'segments': []}
-    return {key: replaced.get(key, value) for key, value in slot.items()} if replaced else slot
+    return {**{key: replaced.get(key, value) for key, value in slot.items()}, 'participation': said_role(replaced)} if replaced else slot
 
 
 def fill_options_workspace(db, actor, value, *, queued=False):

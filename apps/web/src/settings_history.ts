@@ -208,8 +208,11 @@ export async function copyAuditReference(e:Row){
 }
 
 /** One audit entry in full, beside the log. `events`: the entry, or every repeat the log folded into one row, newest first. */
-export function openAuditDetail(events:Row[],summary:string){
-  const e=events[0],zone=departmentTimeZone(),said=auditValues(e);
+export async function openAuditDetail(events:Row[],summary:string){
+  let e=events[0];
+  try{e={...e,...await get<Row>(`/api/audit/${encodeURIComponent(String(e.id))}`,{fresh:true})};}
+  catch(error){if(sessionChanged(error))return;notify(`Could not load the audit entry. ${(error as Error).message||''}`,'error',undefined,error);}
+  const zone=departmentTimeZone(),said=auditValues(e);
   const at=(x:Row)=>`${formatDay(toLocal(x.created_at,zone).slice(0,10),undefined,true)}, ${formatTime(x.created_at,zone)}`;
   const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];
   dockPanel({key:'audit-entry:'+e.id,title:'Audit entry',width:460,build:({body})=>{

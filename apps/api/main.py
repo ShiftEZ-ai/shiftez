@@ -5725,6 +5725,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             audit_log.mask_absence_category(db, actor, page['events'])
+            audit_log.bound_input_changes(page['events'])
             return {**page, "events": audit_log.subjects(db, actor.department_id, audit_log.name_departments(db, actor, page['events'])),
                     "offset": offset, "limit": limit,
                     "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
@@ -5859,6 +5860,24 @@ def create_app(settings: Settings | None = None, engine=None):
         if truncated:
             headers["X-Export-Truncated"] = str(cap)
         return StreamingResponse(stream(), media_type="application/x-ndjson; charset=utf-8", headers=headers)
+
+    @app.get("/api/audit/{event_id}")
+    def audit_event_detail(request: Request, event_id: s.ID, group: s.AuditGroup | None = None):
+        """Read one complete immutable audit event after applying the same scope and permission checks as the log."""
+        from .services import audit_log
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "audit.read")
+            query, reason = chosen_audit_events(db, actor, [event_id], group)
+            rows = list(db.execute(query.add_columns(reason)))
+            require(len(rows) == 1, "NOT_FOUND", "Audit event not found", 404)
+            event, display_name, actor_pid, visible_reason = rows[0]
+            projected = [{**record(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
+                          "actor_display_name": display_name, "actor_person_id": actor_pid}]
+            audit_log.mask_balance_details(db, actor, projected)
+            audit_log.mask_absence_category(db, actor, projected)
+            projected = audit_log.subjects(db, actor.department_id, projected)
+            return projected[0]
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)

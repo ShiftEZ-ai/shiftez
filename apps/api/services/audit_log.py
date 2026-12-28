@@ -1,6 +1,7 @@
 """Bounded audit runs; raw history and export retain every immutable event."""
 import base64
 import binascii
+from collections import Counter
 from dataclasses import dataclass
 import hmac
 import re
@@ -26,6 +27,8 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 AUDIT_CURSOR_OVERLAP_SECONDS = 60
+AUDIT_INPUT_CHANGES_PAGE_LIMIT = 100
+AUDIT_SIEM_LINE_MAX_BYTES = 64 * 1024
 _AUDIT_EXPORT_CURSOR_VERSION = "v1"
 _AUDIT_EXPORT_CURSOR_PURPOSE = b"audit-export-cursor:v1"
 FORMER_STAFF_MEMBER = "Former staff member"
@@ -833,6 +836,32 @@ def mask_absence_category(db, actor, events):
             event['detail'] = {key: value for key, value in event['detail'].items() if key != 'absence_category'}
 
 
+def bound_input_changes(events, *, limit=AUDIT_INPUT_CHANGES_PAGE_LIMIT):
+    """Bound only the list projection while retaining an explicit summary of omitted references.
+
+    Audit rows are append-only evidence. This copy-on-write projection deliberately never mutates the ORM detail or
+    the event dictionaries used by any attribution query, so a later full event read still returns every reference.
+    """
+    for event in events:
+        detail = event.get('detail')
+        changes = detail.get('input_changes') if isinstance(detail, dict) else None
+        if not isinstance(changes, list) or len(changes) <= limit:
+            continue
+        counts = Counter(
+            item.get('kind', 'unknown') if isinstance(item, dict) and isinstance(item.get('kind', 'unknown'), str)
+            else 'unknown'
+            for item in changes
+        )
+        event['detail'] = {
+            **detail,
+            'input_changes': changes[:limit],
+            'input_changes_truncated': True,
+            'input_changes_total': len(changes),
+            'input_changes_counts_by_kind': dict(sorted(counts.items())),
+        }
+    return events
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -1573,5 +1602,92 @@ def siem_lines(db, actor, batch):
             'correlation_id': e.correlation_id,
             'detail': detail,
         }
-        lines.append(json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n')
+        encoded = json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n'
+        if len(encoded.encode('utf-8')) <= AUDIT_SIEM_LINE_MAX_BYTES:
+            lines.append(encoded)
+            continue
+        changes = detail.get('input_changes') if isinstance(detail, dict) else None
+        require(isinstance(changes, list), 'AUDIT_EXPORT_ROW_TOO_LARGE',
+                'An audit event is too large to export safely', 413)
+        lines.extend(_siem_chunk_lines(payload, changes))
+    return lines
+
+
+def _siem_chunk_lines(payload, changes):
+    """Split a large input_changes array into bounded, explicitly numbered event parts.
+
+    The normal one-event representation remains byte-for-byte unchanged. Parts retain the same event id and all
+    metadata, with each part carrying a contiguous input_changes slice that can be concatenated in part order.
+    """
+    detail = payload['detail']
+
+    def build(chunks, parts):
+        result = []
+        for index, chunk in enumerate(chunks, 1):
+            part = {
+                **payload,
+                'part': index,
+                'parts': parts,
+                'detail': {**detail, 'input_changes': chunk},
+            }
+            encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
+            if len(encoded.encode('utf-8')) > AUDIT_SIEM_LINE_MAX_BYTES:
+                return None
+            result.append(encoded)
+        return result
+
+    # The part count contributes only a few bytes. Iterate once or twice so the final marker is exact while keeping
+    # the packing greedy and deterministic.
+    parts_hint = 1
+    chunks = []
+    for _ in range(4):
+        chunks = []
+        current = []
+        for item in changes:
+            candidate = [*current, item]
+            probe = build([candidate], parts_hint)
+            if probe is not None:
+                current = candidate
+            else:
+                if not current:
+                    # A single reference larger than the line ceiling needs a fragment representation. It is handled
+                    # below rather than silently dropping or shortening the reference.
+                    return _siem_fragment_lines(payload, changes)
+                chunks.append(current)
+                current = [item]
+        if current:
+            chunks.append(current)
+        if len(chunks) == parts_hint:
+            break
+        parts_hint = len(chunks)
+    result = build(chunks, len(chunks))
+    return result if result is not None else _siem_fragment_lines(payload, changes)
+
+
+def _siem_fragment_lines(payload, changes):
+    """Fallback for one unusually large reference, preserving its exact JSON text across bounded lines."""
+    detail = payload['detail']
+    fragments = []
+    for item_index, item in enumerate(changes):
+        raw = json.dumps(item, separators=(',', ':'), ensure_ascii=False)
+        # Keep enough room for the event envelope and fragment markers. The envelope is normally small, and the
+        # conservative size leaves ample room for unicode escaping differences.
+        width = max(1, AUDIT_SIEM_LINE_MAX_BYTES // 2)
+        fragments.extend((item_index, raw[start:start + width]) for start in range(0, len(raw), width))
+    parts = len(fragments)
+    lines = []
+    for index, (item_index, fragment) in enumerate(fragments, 1):
+        part = {
+            **payload,
+            'part': index,
+            'parts': parts,
+            'detail': {key: value for key, value in detail.items() if key != 'input_changes'},
+            'input_changes_item_index': item_index,
+            'input_changes_item_fragment': fragment,
+            'input_changes_item_fragments': sum(row[0] == item_index for row in fragments),
+        }
+        encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
+        require(len(encoded.encode('utf-8')) <= AUDIT_SIEM_LINE_MAX_BYTES, 'AUDIT_EXPORT_ROW_TOO_LARGE',
+                'An audit event is too large to export safely', 413)
+        lines.append(encoded)
     return lines

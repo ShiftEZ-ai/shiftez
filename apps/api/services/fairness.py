@@ -297,8 +297,10 @@ def on_publish(db, publication, trimmed=None, *, own_shifts=None, data=None, sha
     if trimmed is not None:
         rebuild(db, trimmed, shared_inputs=shared_inputs)
     rebuild(db, publication, own_shifts=own_shifts, data=data, shared_inputs=shared_inputs)
-    later = select(m.Publication).where(m.Publication.department_id == publication.department_id, m.Publication.current.is_(True),
-                                        m.Publication.starts_on > publication.starts_on).order_by(m.Publication.starts_on, m.Publication.sequence)
+    later = (select(m.Publication).options(defer(m.Publication.validation))
+             .where(m.Publication.department_id == publication.department_id, m.Publication.current.is_(True),
+                    m.Publication.starts_on > publication.starts_on)
+             .order_by(m.Publication.starts_on, m.Publication.sequence))
     for other in db.scalars(later).all():
         rebuild(db, other, shared_inputs=shared_inputs)
 
@@ -308,8 +310,10 @@ def restore_later_goals(db, publication):
     read it as history; rows rebuilt while the rota was archived left it out. Other facts keep their values and ids,
     and publications without goal receipts are skipped. Returns the number of publications rewritten."""
     L = m.FairnessLedger
-    later = select(m.Publication).where(m.Publication.department_id == publication.department_id, m.Publication.current.is_(True),
-                                        m.Publication.starts_on > publication.starts_on).order_by(m.Publication.starts_on, m.Publication.sequence)
+    later = (select(m.Publication).options(defer(m.Publication.validation))
+             .where(m.Publication.department_id == publication.department_id, m.Publication.current.is_(True),
+                    m.Publication.starts_on > publication.starts_on)
+             .order_by(m.Publication.starts_on, m.Publication.sequence))
     rewritten = 0
     for other in db.scalars(later).all():
         columns = (L.metric_key, L.person_id, L.other_person_id, L.bucket, L.value, L.expected)
@@ -329,7 +333,9 @@ def restore_later_goals(db, publication):
 
 def backfill(db, department_id=None):
     """Rebuild retained ledger facts oldest first, including archived publications for a later restore."""
-    query = select(m.Publication).where(m.Publication.current.is_(True)).order_by(m.Publication.starts_on, m.Publication.sequence)
+    query = (select(m.Publication).options(defer(m.Publication.validation))
+             .where(m.Publication.current.is_(True))
+             .order_by(m.Publication.starts_on, m.Publication.sequence))
     stale = select(m.Publication.id).where(m.Publication.current.is_(False))
     if department_id:
         query = query.where(m.Publication.department_id == department_id)
@@ -431,7 +437,7 @@ def issued_places(snapshot):
 
 def published_snapshots(db, department_id, start, end):
     return [(publication.id, in_force_snapshot(db, publication))
-            for publication in counted_publications(db, [department_id], start, end)]
+            for publication in counted_publications(db, [department_id], start, end, defer_validation=True)]
 
 
 def publication_facts(db, department_id, keys, start, end, people, snapshots=None, windows=None, policy=None, data=None,
@@ -1627,7 +1633,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
             value[pid] += float(v)
         from .schedule import in_force_snapshot
         legacy = []
-        for publication in db.scalars(select(m.Publication).where(m.Publication.id.in_(list(value)))):
+        for publication in db.scalars(select(m.Publication).options(defer(m.Publication.validation))
+                                      .where(m.Publication.id.in_(list(value)))):
             snapshot = in_force_snapshot(db, publication)
             if 'wishes' in snapshot:
                 wishes[publication.id] = [{**{k: w.get(k) for k in ('id', 'kind', 'first_day', 'last_day', 'points', 'outcome', 'limit', 'weekend_start', 'weekend_days')},
@@ -1644,7 +1651,8 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     elif goal is not None:
         from .schedule import in_force_snapshot
         snapshots = [(pub.id, in_force_snapshot(db, pub))
-                     for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id])]
+                     for pub in current_publications(db, [actor.department_id], workspace_ids=[workspace_id],
+                                                     defer_validation=True)]
         for publication_id, _, _, day, amount in publication_facts(db, actor.department_id, f.keys_for(rule),
                 first, last, [person_id], snapshots=snapshots, policy=goal, data=goal_data):
             value[publication_id] += amount
@@ -1679,7 +1687,9 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     publications, total, truncated = [], 0, False
     from .schedule import in_force_snapshot
     archived = {} if metric in f.WISH_METRICS or goal is not None else worked_days(db, actor.department_id)
-    counted = db.execute(select(P, WS.name).join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value))).order_by(P.starts_on, P.sequence)).all()
+    counted = db.execute(select(P, WS.name).options(defer(P.validation))
+                         .join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value)))
+                         .order_by(P.starts_on, P.sequence)).all()
     rotas = rota_names(db, actor.roles, actor.person_id, {pub.workspace_id: name for pub, name in counted})
     for pub, _ in counted:
         # Of an archived rota only the duties that were worked: a weekend's days can hold a withdrawn one too.

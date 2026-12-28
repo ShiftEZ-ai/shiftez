@@ -134,7 +134,8 @@ def counting(db, workspace):
         forget_archived(db)
 
 
-def _publications(db, department_ids, start, end, light, workspace_ids=None, *, archived=False, also=()):
+def _publications(db, department_ids, start, end, light, workspace_ids=None, *, archived=False, also=(),
+                  defer_validation=False):
     """`archived`: False leaves archived rotas out, except the publications in `also`; True takes only them, None both."""
     P, W = m.Publication, m.Workspace
     query = select(P).join(W, W.id == P.workspace_id).where(
@@ -154,13 +155,18 @@ def _publications(db, department_ids, start, end, light, workspace_ids=None, *, 
         query = query.where(func.coalesce(P.effective_until, P.ends_on) > start)
     if light:
         query = query.options(defer(P.snapshot), defer(P.validation))
+    elif defer_validation:
+        query = query.options(defer(P.validation))
     return query.order_by(P.starts_on, P.sequence)
 
 
-def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False, also=()):
-    """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation.
+def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False,
+                         also=(), defer_validation=False):
+    """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation;
+    `defer_validation` defers validation only.
     What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`."""
-    query = _publications(db, department_ids, start, end, light, workspace_ids, also=also)
+    query = _publications(db, department_ids, start, end, light, workspace_ids, also=also,
+                          defer_validation=defer_validation)
     return query if as_query else list(db.scalars(query))
 
 
@@ -176,19 +182,20 @@ class Worked:
         return getattr(self._publication, name)
 
 
-def _with_kept(db, department_ids, start, end, light, *, archived=None):
+def _with_kept(db, department_ids, start, end, light, *, archived=None, defer_validation=False):
     """(publication, `kept_until` where its rota is archived, else None), oldest first: one query for both kinds."""
     D, O, W = m.Department, m.Organisation, m.Workspace
-    query = (_publications(db, department_ids, start, end, light, archived=archived).join(D, D.id == m.Publication.department_id)
+    query = (_publications(db, department_ids, start, end, light, archived=archived, defer_validation=defer_validation)
+             .join(D, D.id == m.Publication.department_id)
              .join(O, O.id == D.organisation_id).add_columns(W.archived_at, O.timezone, W.archive_state['worked'].as_boolean()))
     restored = _counted_archived.get()
     for pub, archived_at, *rest in db.execute(query):
         yield pub, None if archived_at is None or pub.workspace_id == restored else kept_until(pub, archived_at, *rest)
 
 
-def _counted(db, department_ids, start, end, light):
+def _counted(db, department_ids, start, end, light, *, defer_validation=False):
     """(publication as far as it counts, whether it is archived), oldest first."""
-    for pub, kept in _with_kept(db, department_ids, start, end, light):
+    for pub, kept in _with_kept(db, department_ids, start, end, light, defer_validation=defer_validation):
         if kept is None:
             yield pub, False
         elif kept > max(pub.starts_on, start or pub.starts_on):
@@ -235,7 +242,7 @@ def _kept(db, department_id, start=None, end=None):
             if (end is None or pub.starts_on < end) and (start is None or until(pub) > start)]
 
 
-def counted_publications(db, department_ids, start=None, end=None, light=False):
+def counted_publications(db, department_ids, start=None, end=None, light=False, *, defer_validation=False):
     """The published duties that count for people, oldest first: rotas in force, and archived ones as far as they were
     worked.
 
@@ -243,7 +250,7 @@ def counted_publications(db, department_ids, start=None, end=None, light=False):
     limits and fairness, up to and including the department's day it was archived (a night that began that day counts
     whole). Its later days are withdrawn and count nowhere, as does a rota archived before its first day, and
     one a coordinator said was not worked (issue 2146)."""
-    return [pub for pub, _ in _counted(db, department_ids, start, end, light)]
+    return [pub for pub, _ in _counted(db, department_ids, start, end, light, defer_validation=defer_validation)]
 
 
 def counted_with_archived(db, department_ids, start=None, end=None):

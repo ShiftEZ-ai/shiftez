@@ -298,7 +298,7 @@ const {checkLines,checkBeforeProposing}=await mod('rule_catalogue.js');
 const line={id:'line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:1,level:'mandatory'}},settings:{}};
 const e={id:'workload_limit',catalogue_version:2},draft={on:true,lines:[line],day:'2026-10-08'};
 const effect=()=>lineEffect(e.id,{catalogue_version:2,line});
-const check=()=>checkLines(e,draft);
+const check=()=>checkLines(e,{...draft,reach_preview:false});
 const sent=[],checked={issues:[],warnings:[],duplicates:[],overlaps:[]};
 let drop='effect';
 globalThis.fetch=async(path,opts)=>{

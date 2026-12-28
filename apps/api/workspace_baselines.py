@@ -5,6 +5,7 @@ from copy import deepcopy
 from functools import lru_cache
 from itertools import chain
 import json
+import pickle
 import sys
 from threading import Lock
 from typing import Annotated, Any, get_args, get_origin
@@ -1286,6 +1287,17 @@ def _draft_catalogue_limits(key, row, before, live):
     return row
 
 
+def _with_todays_programme_limit(row, live):
+    """A duty type no session of the draft has yet, as a session added now gets it: today's limit alone holds (#4766)."""
+    today = live["definition"].get("supervision") or {}
+    supervision = row["definition"].get("supervision") or today
+    if not supervision:
+        return row
+    kept = {field: value for field, value in supervision.items() if field != "programme_required"}
+    limit = {field: value for field, value in today.items() if field == "programme_required"}
+    return {**row, "definition": {**row["definition"], "supervision": {**kept, **limit}}}
+
+
 def _destination_referenced(workspace, current, target_ids):
     # The captured source cannot stand in for an independently named destination.
     references = chain(current.get("exceptions") or (), current.get("policy_seed_lines") or (),
@@ -1801,9 +1813,42 @@ def _require_full_capture(payload):
 
 
 def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revision=None, reason=None,
-            schema_version=BASELINE_WRITE_SCHEMA_VERSION):
+            schema_version=BASELINE_WRITE_SCHEMA_VERSION, prepared=None, prepared_out=None):
     require(schema_version in BASELINE_READ_SCHEMA_VERSIONS, "BASELINE_CAPTURE_FAILED",
             "The draft baseline format is not supported", 409)
+    if prepared is not None:
+        canonical_payload = pickle.loads(prepared["canonical_payload_bytes"])
+        provenance = {**deepcopy(prepared["provenance"]), "captured_at": m.now().isoformat()}
+        row = m.WorkspaceBaseline(
+            department_id=workspace.department_id,
+            workspace_id=workspace.id,
+            workspace_revision=workspace.revision if workspace_revision is None else workspace_revision,
+            schema_version=prepared["schema_version"],
+            scope_mode=prepared["scope_mode"],
+            requested_sources=list(prepared["requested_sources"]),
+            included_sources=list(prepared["included_sources"]),
+            omitted_sources=list(prepared["omitted_sources"]),
+            dependency_closure=deepcopy(prepared["dependency_closure"]),
+            source_revisions=deepcopy(prepared["source_revisions"]),
+            provenance=provenance,
+            canonical_payload=canonical_payload,
+            payload_hash=prepared["payload_hash"],
+            actor_id=actor_id,
+        )
+        db.add(row)
+        db.flush()
+        from .baseline_manifest import PREPARED_MANIFEST_INFO_KEY, capture_manifest
+        prev_prepared = db.info.get(PREPARED_MANIFEST_INFO_KEY)
+        db.info[PREPARED_MANIFEST_INFO_KEY] = prepared["manifest"]
+        try:
+            capture_manifest(db, row, canonical_payload, prepared["included_sources"])
+        finally:
+            if prev_prepared is None:
+                db.info.pop(PREPARED_MANIFEST_INFO_KEY, None)
+            else:
+                db.info[PREPARED_MANIFEST_INFO_KEY] = prev_prepared
+        clear_baseline_rows(db, workspace.id)
+        return row
     full = schema_version == FULL_CAPTURE_SCHEMA_VERSION
     # A full capture takes every source group: department values are only defaults, never followed live.
     mode, requested, included, omitted, closure = _scope(None if full else scope)
@@ -1822,6 +1867,8 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
         if "rules" in omitted:
             provenance["omitted_mandatory_rules_hash"] = _mandatory_rules_hash(current, workspace)
             provenance["omitted_rules_workspace_scoped"] = True
+    source_revisions = _source_revisions(payload, included)
+    payload_hash = snapshot_hash(payload)
     row = m.WorkspaceBaseline(
         department_id=workspace.department_id,
         workspace_id=workspace.id,
@@ -1832,28 +1879,53 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
         included_sources=included,
         omitted_sources=omitted,
         dependency_closure=closure,
-        source_revisions=_source_revisions(payload, included),
+        source_revisions=source_revisions,
         provenance=provenance,
         canonical_payload=payload,
-        payload_hash=snapshot_hash(payload),
+        payload_hash=payload_hash,
         actor_id=actor_id,
     )
     db.add(row)
     db.flush()
     # Keep the aggregate baseline as authority while indexing every captured
     # payload row for explainability and paged dependency review.
-    from .baseline_manifest import capture_manifest
-    capture_manifest(db, row, payload, included)
+    from .baseline_manifest import PREPARED_OUT_INFO_KEY, capture_manifest
+    prev_out = db.info.get(PREPARED_OUT_INFO_KEY)
+    if prepared_out is not None:
+        db.info[PREPARED_OUT_INFO_KEY] = prepared_out
+    try:
+        capture_manifest(db, row, payload, included)
+    finally:
+        if prepared_out is not None:
+            if prev_out is None:
+                db.info.pop(PREPARED_OUT_INFO_KEY, None)
+            else:
+                db.info[PREPARED_OUT_INFO_KEY] = prev_out
+    if prepared_out is not None:
+        prepared_out.update({
+            "schema_version": schema_version,
+            "scope_mode": mode,
+            "requested_sources": list(requested),
+            "included_sources": list(included),
+            "omitted_sources": list(omitted),
+            "dependency_closure": deepcopy(closure),
+            "source_revisions": deepcopy(source_revisions),
+            "provenance": deepcopy(provenance),
+            "canonical_payload_bytes": pickle.dumps(payload, protocol=pickle.HIGHEST_PROTOCOL),
+            "payload_hash": payload_hash,
+        })
     clear_baseline_rows(db, workspace.id)
     return row
 
 
 def capture_draft_baseline(db, workspace, actor_id, scope=None, *, payload=None,
                            workspace_revision=None, reason="Captured draft baseline",
-                           schema_version=BASELINE_WRITE_SCHEMA_VERSION):
+                           schema_version=BASELINE_WRITE_SCHEMA_VERSION,
+                           prepared=None, prepared_out=None):
     """Capture one immutable draft baseline and fail closed unless it is readable immediately."""
     row = capture(db, workspace, actor_id, scope, payload=payload,
-                  workspace_revision=workspace_revision, reason=reason, schema_version=schema_version)
+                  workspace_revision=workspace_revision, reason=reason, schema_version=schema_version,
+                  prepared=prepared, prepared_out=prepared_out)
     saved = latest(db, workspace.id)
     require(saved is not None and saved.id == row.id, "BASELINE_CAPTURE_FAILED",
             "The draft baseline could not be saved; scheduling is unavailable", 409)
@@ -3019,6 +3091,8 @@ def _add_catalogue_changes(changes, base, current, workspace, included, unknown,
                     effective = booked_catalogue_row(key, live, captured or {}, draft_capacity=True)
                 if effective is not None:
                     effective = _draft_catalogue_limits(key, effective, captured, live)
+                    if key == "types" and live is not None:
+                        effective = _with_todays_programme_limit(effective, live)
                 model = _ReviewTag if key == "tags" else s.CATALOGUE_SCHEMAS[catalogue]
                 fields, missing = _review_fields(
                     _catalogue_review_row(key, old), _catalogue_review_row(key, new),
@@ -3032,7 +3106,8 @@ def _add_catalogue_changes(changes, base, current, workspace, included, unknown,
                     missing |= unknown_attributes
                 for field in fields:
                     if effective and "draft_safety" in effective and field["field"].split(".")[:2] in (
-                            ["definition", "requirements"], ["definition", "supervision"]):
+                            ["definition", "requirements"], ["definition", "supervision"]) and (
+                            field["field"] != "definition.supervision.programme_required"):  # today's alone holds
                         field["both_limits"] = True
                 incomplete |= missing
                 if fields:
@@ -3121,7 +3196,8 @@ def _refresh_comparison(db, actor, command, *, applying=False):
     from .services.training import catalogue_scope
     from .services.workspace_access import require_edit
 
-    workspace = scoped(db, m.Workspace, command.target_id, actor)
+    # A preview does not need the saved check, which grows with the rota.
+    workspace = scoped(db, m.Workspace, command.target_id, actor, options=() if applying else (defer(m.Workspace.validation),))
     if applying:
         require_edit(db, actor, workspace)
     require(workspace.status == "draft" and workspace.archived_at is None, "WORKFLOW_STATE",

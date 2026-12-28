@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -696,7 +697,9 @@ def preview(db, actor, command):
     from .workspace_access import require_visible
 
     require_role(actor, "coordinator")
-    workspace = scoped(db, m.Workspace, command.target_id, actor)
+    # A read needs neither the saved check nor the review evidence, which grow with the rota.
+    workspace = scoped(db, m.Workspace, command.target_id, actor, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     require_visible(db, actor, workspace)
     read = ItemRead(db, workspace)
     rows = read.listed()

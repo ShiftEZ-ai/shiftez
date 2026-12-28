@@ -7,7 +7,7 @@ hours use the same intervals. Earlier snapshots without segments remain valid.
 from datetime import timedelta
 from functools import cache
 from packages.contracts.schemas import ABSENT_WORD, ParticipantInput
-from .time import aware
+from .time import aware, same_clock
 
 
 def _presence_intervals(person_id, start, end, participation, overtime, segments):
@@ -90,6 +90,17 @@ def shifted_segments(participant: dict, offset: timedelta) -> list[dict]:
     return [{"start": (aware(part["start"]) + offset).isoformat(),
              "end": (aware(part["end"]) + offset).isoformat()}
             for part in participant.get("segments", [])]
+
+
+def on_another_day(session: dict, days: int, zone: str) -> dict:
+    """The session as it is `days` local days later: every time in it keeps its place on the wall. Its real length, which
+    hours and rest count, can therefore change with the clocks."""
+    def moved(part):
+        return {key: same_clock(part[key], days, zone) for key in ('start', 'end')}
+    return {**session, **moved(session), 'participants': [
+        {**person, **moved(person), **({'segments': [{key: stamp.isoformat() for key, stamp in moved(part).items()}
+                                                     for part in person['segments']]} if 'segments' in person else {})}
+        for person in session['participants']]}
 
 
 def replaced_participants(participants, replacements, *, redirect_supervision=True):

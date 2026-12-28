@@ -225,7 +225,8 @@ def test_the_limit_of_today_holds_whatever_the_draft_saw_before(issued, captured
     duty = {'revision': 3, 'definition': definition(live)}
     if captured != live:
         duty['draft_safety'] = {'captured': definition(captured), 'live': definition(live)}
-    data = {'workspace': {'id': 'draft'}, 'organisation': {'timezone': 'UTC'}, 'types': {'duty': duty}}
+    data = {'workspace': {'id': 'draft', 'status': 'draft', 'base_publication_id': None},
+            'organisation': {'timezone': 'UTC'}, 'types': {'duty': duty}}
     data['_draft_type_safety'] = prepare_draft_type_safety(data, [session])
     assert effective_type_definition(data, session) == definition(live)
     assert session['type_snapshot']['definition'] == definition(issued)
@@ -319,8 +320,8 @@ def test_supervision_set_later_holds_and_taken_away_keeps_only_the_supervisor(li
     session = {'id': 'session', 'workspace_id': 'draft', 'assignment_type_id': 'duty', 'type_revision': 1,
                'type_snapshot': {'definition': old}, 'start': '2026-10-04T08:00:00+00:00',
                'end': '2026-10-04T12:00:00+00:00'}
-    data = {'workspace': {'id': 'draft'}, 'organisation': {'timezone': 'UTC'},
-            'types': {'duty': {'revision': 2, 'definition': new}}}
+    data = {'workspace': {'id': 'draft', 'status': 'draft', 'base_publication_id': None},
+            'organisation': {'timezone': 'UTC'}, 'types': {'duty': {'revision': 2, 'definition': new}}}
     data['_draft_type_safety'] = prepare_draft_type_safety(data, [session])
     kept = effective_type_definition(data, session)['supervision']
     assert kept == whole if limited else kept == {key: value for key, value in whole.items() if key not in LIMITED}

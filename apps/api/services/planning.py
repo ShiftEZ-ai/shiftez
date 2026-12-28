@@ -4660,7 +4660,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.submitted_at = m.now()
         workspace.status = "submitted"
         workspace.return_note = None
-        on_reviewed(db, actor, workspace, value.reason)
+        on_reviewed(db, actor, workspace, value.reason, fresh=True)
         # Submission can change preference reservations. Preserve the checked inputs when there are none.
         if data['wishes']:
             data = domain_snapshot(db, workspace)

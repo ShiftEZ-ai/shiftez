@@ -1196,7 +1196,7 @@ def require_own_roles(db, workspace, data):
                         409, {'change_ids': [change['id']]})
 
 
-def on_reviewed(db, actor, workspace, reason):
+def on_reviewed(db, actor, workspace, reason, *, fresh=False):
     if workspace.status == 'draft':
         drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
@@ -1225,25 +1225,25 @@ def on_reviewed(db, actor, workspace, reason):
                          states=("queued", "retry", "available_in_app"))
     if workspace.status == 'submitted':
         # Submission has just stored the immutable route snapshot and a current
-        # check.  Derive the first incomplete step from that snapshot directly
-        # instead of rebuilding the full review progress projection here.  The
-        # projection is still built by readers and approval, while submission
-        # only needs the decision rows that choose the notice's audience.
-        decisions = reviews.decisions(db, workspace)
+        # check. Fresh submission has no decisions at its current content
+        # revision because every reopen, return and rejection advances that
+        # revision first. Approval and restore retain the full decision path.
+        decisions = () if fresh else reviews.decisions(db, workspace)
         pending = next((step for step in (workspace.review_snapshot or {}).get('steps', ())
                         if sum(decision.step_key == step['key'] for decision in decisions) < step['approvals_required']), None)
         if pending is not None:
             action = 'submitted' if not decisions else 'step'
-            active = db.scalar(select(m.Outbox).where(
-                m.Outbox.department_id == workspace.department_id,
-                m.Outbox.event_key.startswith(f'review:{workspace.id}:'),
-                m.Outbox.state.in_(("queued", "retry", "available_in_app")),
-                m.Outbox.payload["step_key"].as_string() == pending['key'],
-                m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision,
-                or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
-                    m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
-            if active is not None:
-                return
+            if not fresh:
+                active = db.scalar(select(m.Outbox).where(
+                    m.Outbox.department_id == workspace.department_id,
+                    m.Outbox.event_key.startswith(f'review:{workspace.id}:'),
+                    m.Outbox.state.in_(("queued", "retry", "available_in_app")),
+                    m.Outbox.payload["step_key"].as_string() == pending['key'],
+                    m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision,
+                    or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
+                        m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
+                if active is not None:
+                    return
             # A different step, or a newly restored/resubmitted review, replaces
             # the old queued notice before opening the current seat.
             supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),

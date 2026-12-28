@@ -17,6 +17,7 @@ from apps.api.snapshots import shift_records, workspace_shifts, project_series_s
 from apps.api.services import former_staff, schedule
 from apps.api.services.events import schedule_occurrences
 from apps.api.services.date_sets import data as date_set_data
+from apps.api.services.leave_disclosure import leave_setting
 from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
 from packages.domain import conditions
@@ -39,7 +40,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v8"  # v8: every place says its role on the duty
+_SESSIONS_ETAG_VERSION = "v9"  # v9: every place says its role on the duty
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -183,7 +184,7 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
     source_sig = tuple((s['id'], s.get('kind'), s.get('name'), s.get('status'), v) for s, _, v in rows)
     return (organisation.revision, organisation.input_revision, organisation.availability_revision,
             organisation.timezone, department.revision, department.catalogue_revision,
-            department.leave_reason_display, source_sig, agg)
+            leave_setting(department, actor), source_sig, agg)
 
 
 def _operational_expiry(rows):
@@ -1151,7 +1152,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     tag = etag(representation, start, end, actor.organisation_id, actor.department_id,
                actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,
-               organisation.availability_revision, department.catalogue_revision, department.leave_reason_display,
+               organisation.availability_revision, department.catalogue_revision, leave_setting(department, actor),
                today,
                [(shift['id'], shift['absence_reports']) for shift in shifts if shift.get('absence_reports')],
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
@@ -1263,7 +1264,10 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     colleague_people = {i: people.pop(i) for i in colleague_ids - person_ids if i in people}
     locations = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(L.id, L.name, L.short_code).where(L.id.in_(location_ids)))} if location_ids else {}
     services = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(Sv.id, Sv.name, Sv.short_code).where(Sv.id.in_(service_ids)))} if service_ids else {}
+    from .person_workload import department_tight_turnaround
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
+                 # Only someone with duties of their own reads a turnaround.
+                 **({'tight_turnaround_hours': department_tight_turnaround(db, actor.department_id)} if actor.person_id else {}),
                  "current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,
                  **({'summary': summary['issued_counts']} if planner else {}),

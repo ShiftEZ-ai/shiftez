@@ -106,9 +106,8 @@ def test_phone_planner_bar_is_two_compact_rows(browser, live_server, h):
         navigate(page, "planner")
         bar = page.locator(".topbar .planner-bar")
         expect(bar).to_have_class(re.compile(r"\btightest\b"))
-        validate = page.get_by_role("button", name="Submit for review…", exact=True)  # icon-only on a phone
-        expect(validate).to_be_visible()
-        assert validate.locator(".label").evaluate("e => e.getBoundingClientRect().width") <= 1  # clipped, still read out
+        # The bar has what a phone's work needs; the other steps are in Rota tools (test_browser_phone_schedule_top.py).
+        assert [b.get_attribute("aria-label") for b in bar.locator(".icon-button:visible, .button:visible").all()][-2:] == ["Rota tools", "Add session"]
         rows = page.evaluate("""() => {
           const items = [...document.querySelectorAll('.topbar.has-planner > *, .topbar .planner-bar > *')]
             .filter(e => getComputedStyle(e).display !== 'contents' && getComputedStyle(e).position !== 'absolute' && e.getBoundingClientRect().height > 4);

@@ -117,6 +117,7 @@ class Organisation(Record, Base):
     # Paused by a platform operator while set (services/organisation_pause.py). No rota reads either column.
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_reason: Mapped[str | None] = mapped_column(String(500))
+    pause_billed: Mapped[bool | None] = mapped_column(Boolean)  # None: as the invoice settings say (services/invoices.py)
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
@@ -217,6 +218,7 @@ class InvoiceSettings(Record, Base):
     tax_name: Mapped[str] = mapped_column(String(20))
     tax_rate_bp: Mapped[int] = mapped_column(Integer)
     due_days: Mapped[int] = mapped_column(Integer)
+    bill_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     number_prefix: Mapped[str] = mapped_column(String(12))
     next_number: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     __table_args__ = (CheckConstraint("singleton", name="ck_invoice_settings_singleton"),)
@@ -253,6 +255,35 @@ class BillingInvoice(Record, Base):
     # A period is invoiced once, however often issuing runs.
     __table_args__ = (UniqueConstraint("organisation_id", "agreement", "period_starts_on",
                                        name="uq_billing_invoices_organisation_id_agreement_period_starts_on"),)
+
+
+class PaymentProviderSettings(Record, Base):
+    """The company that takes card payments (one row). Its key is encrypted and never shown again."""
+    __tablename__ = "payment_provider_settings"
+    singleton: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), unique=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    secret_ciphertext: Mapped[str] = mapped_column(Text, deferred=True)
+    key_hint: Mapped[str] = mapped_column(String(4))
+    live: Mapped[bool] = mapped_column(Boolean)
+    __table_args__ = (CheckConstraint("singleton", name="ck_payment_provider_settings_singleton"),)
+
+
+class BillingCheckout(Record, Base):
+    """One payment page opened with a provider. It only says where to ask: what was paid is the provider's answer."""
+    __tablename__ = "billing_checkouts"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    live: Mapped[bool] = mapped_column(Boolean)  # opened with a live key: a test key knows nothing of it, nor the reverse
+    # Part of the address the provider calls; it proves nothing about a payment.
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    reference: Mapped[str] = mapped_column(String(120))
+    url: Mapped[str] = mapped_column(String(2000))
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    opened_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class BillingPayment(Record, Base):
@@ -404,6 +435,8 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    # The SupportGrant this session works under: read only, in the grant's department (services/support_access.py).
+    support_grant_id: Mapped[str | None] = mapped_column(String(36))
 
 
 SessionActivity = Table('session_activity', Base.metadata,
@@ -554,6 +587,20 @@ class Effective:
 
 class DepartmentRecord:
     department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), index=True)
+
+
+class SupportGrant(Record, DepartmentRecord, Base):
+    """A platform operator's request to read one department, and the organisation's answer (services/support_access.py)."""
+    __tablename__ = "support_grants"
+    requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    reason: Mapped[str] = mapped_column(String(500))
+    hours: Mapped[int] = mapped_column(Integer)
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set by an approval alone
+    ended_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("expires_at IS NULL OR decided_at IS NOT NULL", name="ck_support_grants_decided"),)
 
 
 class IntegrationCredential(DepartmentRecord, Base):

@@ -291,12 +291,12 @@ assert.equal(unownedConflicts.length,0);
 ctx.catalogues.people=[{id:'p1',display_name:'Dr One'},{id:'p2',display_name:'Dr Two'}];
 const editForm=document.createElement('form');main.append(editForm);
 editForm.checkValidity=editForm.reportValidity=()=>true;
-let people=['p1','p2'];
+let people=['p1','p2'],refusedAs='EDIT_INVALID';
 commandCalls=[];
 globalThis.fetch=async(path,opts={})=>{
   const url=String(path);
   if(url==='/api/planner/preview'){
-    return new Response(JSON.stringify({error:{code:'PERSON_UNAVAILABLE',message:'On leave',details:{people:['p1','p2']}}}),
+    return new Response(JSON.stringify({error:{code:refusedAs,message:'On leave',details:{people:['p1','p2']}}}),
       {status:422,headers:{'content-type':'application/json'}});
   }
   if(url==='/api/commands'){
@@ -311,21 +311,29 @@ const sessionStub={
   // The rota does not move here.
   hold:()=>{},asked:()=>{},moved:()=>{},behind:()=>false,twin:()=>'',waiting:()=>'',asking:()=>false,sessions:()=>['s1'],
 };
-let saveWithoutDone=null;
+let saveWithoutDone=null,byReason=null;
 const saveEdit=draftImpact(editForm,ctx,async()=>{
   await Promise.resolve();
   return {kind:'shift.update',expected_revision:4,payload:{workspace_id:'w1',shift_id:'s1',participants:people.map(id=>({person_id:id}))}};
-},false,()=>['s1'],ids=>{
+},false,()=>['s1'],(ids,reason)=>{
+  byReason=reason;if(!reason)return;
   people=people.filter(id=>!ids.includes(id));
   editForm.dispatchEvent(new Event('participants-changed'));
   saveWithoutDone=ownErrors(saveEdit);
 },undefined,sessionStub);
 const calcBtn=[...editForm.querySelectorAll('button')].find(b=>b.textContent==='Calculate draft impact');
+const without=()=>[...editForm.querySelectorAll('button')].find(b=>b.textContent.startsWith('Save without '));
+// #4765: what no reason can allow offers the same way out, and says that the fill panel is none.
 calcBtn.click();
 await settle();
-const withoutBtn=[...editForm.querySelectorAll('button')].find(b=>b.textContent.startsWith('Save without '));
-assert.ok(withoutBtn,'Save without button must appear after PERSON_UNAVAILABLE preview refusal');
-withoutBtn.click();
+assert.ok(without(),'Save without button must appear after a final refusal that names people');
+without().click();
+assert.equal(byReason,false);
+refusedAs='PERSON_UNAVAILABLE';calcBtn.click();
+await settle();
+assert.ok(without(),'Save without button must appear after PERSON_UNAVAILABLE preview refusal');
+without().click();
+assert.equal(byReason,true);
 assert.ok(saveWithoutDone,'Save without must invoke save');
 const savedWithout=await saveWithoutDone;
 assert.equal(savedWithout.workspace.revision,5);

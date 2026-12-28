@@ -40,12 +40,11 @@ def proposed(h, key):
 
 
 def opened(browser, live_server):  # noqa: F811
-    """The new page as somebody meets it who takes a moment: the rule it opens on has been checked."""
+    """The new page as somebody meets it: opening it needs no rule check."""
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
-    with page.expect_response(lambda reply: reply.url.endswith('/check')):
-        navigate(page, 'rules')
+    navigate(page, 'rules')
     expect(page.locator('#main .wr')).to_be_visible()
     drawn(page)
     return context, page, errors
@@ -309,15 +308,21 @@ def test_shift_click_ticks_every_line_between(browser, live_server, h):
 
 
 def test_numbers_being_typed_stay_while_the_open_rules_check_answers(browser, live_server, h):
-    """The page opens on a rule and has it checked. Whoever is quicker than that answer keeps what they typed."""
+    """An edit to the open rule triggers a check. Whoever is quicker than that answer keeps what they typed."""
     two_rules(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     held, released = [], []
     page.route('**/api/rules/catalogue/*/check', lambda route: route.continue_() if released else held.append(route))
     try:
-        with page.expect_request(lambda asked: asked.url.endswith('/check')):
-            navigate(page, 'rules')
+        navigate(page, 'rules')
         expect(page.locator('#main .wr')).to_be_visible()
+        # Edit the open rule's first line so its 300 ms /check is in flight while Numbers… is opened.
+        page.locator('.wr-lines .wr-num').first.click()
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_label('Maximum', exact=True).fill('6')
+        with page.expect_request(lambda asked: asked.url.endswith('/check')):
+            panel.get_by_role('button', name='Keep change', exact=True).click()
+            page.get_by_role('button', name='Close panel', exact=True).click()
         tick(page, *BOTH)
         selection(page).get_by_role('button', name='Numbers…').click()
         window = page.get_by_role('dialog', name='Numbers')

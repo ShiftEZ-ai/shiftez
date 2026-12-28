@@ -369,12 +369,13 @@ def create_app(settings: Settings | None = None, engine=None):
         # Read-only previews must not write session activity or renew cookies.
         foreground = foreground and path not in {
             '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
-        monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
+        outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
+                                                       or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
         if bearer_endpoint:
             rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
         else:
-            rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
+            rejects_origin = not safe_method and not outside_notice and origin != settings.public_origin
         if bearer_endpoint and not app.state.settings.agent_access_enabled:
             response = Response(status_code=404)
         elif rejects_origin:
@@ -3299,7 +3300,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = revision_etag("workspace-part", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
+            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace), query.model_dump(mode="json"))
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3519,7 +3520,8 @@ def create_app(settings: Settings | None = None, engine=None):
                               if workspace.status == 'draft' else wishes)
             data["shifts"] = project_draft_type_labels(db, workspace, projected)
             from .services.people import duty_ranks
-            data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
+            data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
+                                        issued=workspace.status in ('published', 'superseded'))
             data['shifts'] = session_actions(db, actor, data['shifts'])
             data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
                                                               own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
@@ -3619,7 +3621,8 @@ def create_app(settings: Settings | None = None, engine=None):
             data["locations"] = {key: row for key, row in data["locations"].items() if key in visible_locations}
             data["services"] = {key: row for key, row in data["services"].items() if key in visible_services}
         from .services.people import duty_ranks
-        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'])
+        data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'], issued=True,
+                                    roles=actor.permits(*s.PERMISSIONS['publications.read_team']))
         return data
 
     @contextmanager
@@ -3653,8 +3656,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
             from .services.former_staff import checked
+            from .services.person_workload import department_tight_turnaround
             owner_workspace = db.get(m.Workspace, pub.workspace_id)
-            body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
+            body = {**({'tight_turnaround_hours': department_tight_turnaround(db, actor.department_id)} if actor.person_id else {}),
+                    "current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                     "operational": operational, "snapshot": data,
                     "publication": {**record(pub, exclude=("snapshot", "validation")),
                                     "archived": bool(owner_workspace and owner_workspace.archived_at is not None)},
@@ -5245,7 +5250,41 @@ def create_app(settings: Settings | None = None, engine=None):
     def invoice_settings(request: Request):
         from .services import invoices
         with transaction(engine) as db:
-            return invoices.settings_view(db, actor_for(request, db))
+            return invoices.settings_view(db, actor_for(request, db), settings)
+
+    @app.post("/api/billing/checkout", response_model=s.CheckoutReply)
+    def open_checkout(request: Request):
+        from .services import checkouts
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            prepared = checkouts.prepare(db, actor_for(request, db, write=True), settings)
+        if isinstance(prepared, str):
+            return {"url": prepared}
+        enforce(engine, "billing-checkout", [prepared.organisation_id], 20, 3600,
+                "Too many payment pages were opened for this organisation; try again later")
+        page = checkouts.open_page(prepared)  # no transaction is open during the provider's answer
+        return {"url": retry_write(engine, lambda db: checkouts.keep(
+            db, actor_for(request, db, write=True), prepared, page))}
+
+    @app.post("/api/billing/checkout/refresh", response_model=s.CheckoutRefresh)
+    def refresh_checkout(request: Request):
+        from .services import checkouts
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_permission(actor, "billing.manage")
+        enforce(engine, "billing-refresh", [actor.organisation_id], 60, 3600,
+                "The provider was asked too often; try again later")
+        return {"received": checkouts.sync(engine, actor.organisation_id, settings)}
+
+    @app.post("/api/billing/notices/{organisation_id}/{token}", status_code=204, response_class=Response)
+    def payment_notice(organisation_id: str, token: str, request: Request):
+        """The provider says that something changed. Its message is not read: what was paid is asked of the provider."""
+        from .services import checkouts
+        request.state.database.write_intent = True
+        enforce(engine, "billing-notice-address", [peer_key(request)], 120, 60, "Too many requests; wait a minute and try again")
+        checkouts.notice(engine, organisation_id, token, settings)
+        return Response(status_code=204)
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
@@ -5341,10 +5380,10 @@ def create_app(settings: Settings | None = None, engine=None):
         return platform_organisations.create(engine, platform_writer(request), data, settings, request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/pause", response_model=s.PlatformOrganisationChanged)
-    def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+    def pause_platform_organisation(organisation_id: s.ID, data: s.PlatformOrganisationPause, request: Request):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
-                                                 settings, request.state.correlation_id)
+                                                 settings, request.state.correlation_id, data.billed)
 
     @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
     def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):

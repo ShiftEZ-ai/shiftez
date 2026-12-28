@@ -843,5 +843,10 @@
     "class": "destructive",
     "sha256": "2d29e673f3e83d0466dc98351db7a29bb636d238ebac107da8c363b5278a3f4f",
     "review": "Creates the empty department-owned support_grants relation, forces row-level security on that new table only, and adds one nullable column to sessions. No existing column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
+  },
+  "0186_payment_provider": {
+    "class": "destructive",
+    "sha256": "bc710b72466952dd0c2eaa0ad9328137ca0e30332c0135e404afe48b79e582bb",
+    "review": "Creates the empty payment_provider_settings and billing_checkouts relations, with forced row-level security on the second one, which an organisation owns, and refuses updates and deletes of the issued billing_invoices and received billing_payments rows. Adds a defaulted column to invoice_settings and a nullable one to organisations. No existing row changes; the class reflects the row-security statements, which the source classifier does not prove additive. Confirm this revision after a verified backup."
   }
 }

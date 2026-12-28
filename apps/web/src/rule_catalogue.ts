@@ -4,7 +4,7 @@
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
 import {alive,returnFocus} from './dom.js';
 import {ruleReview,openChange,runBulk} from './openers.js';
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour,whenPressEnds} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
@@ -727,10 +727,13 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     primedCheck=null;
     timer=window.setTimeout(()=>{const controller=new AbortController();inFlight=controller;
       void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day},controller.signal),isCheckEmpty).then(outcome=>{
-        if(version!==checkVersion||controller.signal.aborted)return;
-        checkOutcome=outcome;
-        if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
-        found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
+        // The answer comes by itself and draws the lines and the list of rules anew: never from under a press that has begun.
+        whenPressEnds(target.closest('#main')||target,()=>{
+          if(version!==checkVersion||controller.signal.aborted)return;
+          checkOutcome=outcome;
+          if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
+          found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
+        });
       }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
   /** An acknowledgement holds for the overlap as it was seen: the same line giving way to the same lines. */
@@ -884,6 +887,9 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     {key:'overlaps',label:'Overlaps',hidden:true,cell:()=>'',facet:r=>(found?issuesOf(r.line.id).some(x=>x.kind==='both'):(e.line_overlaps?.[r.line.id]||[]).some(o=>o.winner==null&&o.people>0&&!isPureSafetyBoth(r.line.id,o.line_id)))?'Overlaps':'No overlap'},
     ...(editable?[{key:'check',label:'Check',class:'rc-col-narrow',cell:(r:LineRow)=>marks.stamp(checkCell(r.line))}]:[]),
   ];
+  // Beside an open line the table is narrow: a number no line has, and a place, day or date all of them share, leave their
+  // room to the names; the open line's panel says both.
+  for(const c of columns)if(c.key.startsWith('n_'))c.gives='—';else if(['where','mode','measure','days','valid'].includes(c.key))c.gives='same';
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);

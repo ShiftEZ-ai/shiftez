@@ -3560,6 +3560,13 @@ def has_quota_policy(rule):
 
 
 WHOLE_COUNT_METRICS = ('duties', 'lead_turns', 'weekends')
+
+
+def quota_setting_error(field, message):
+    """A refusal that names its setting: a reader can point at the field without repeating what is stored in it."""
+    return PydanticCustomError('value_error', message, {'field': field})
+
+
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
@@ -3625,9 +3632,13 @@ class BlockQuota(Schema):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
-        if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
-                self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
-            raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
+        if self.repeat:  # an open end alone is allowed
+            invalid = ('ends_on' if length is not None and length <= 0 else
+                       'prorate_department_days' if self.prorate_department_days else
+                       'window_days' if self.window_alignment == 'rolling' and not self.window_days else None)
+            if invalid:
+                raise quota_setting_error(
+                    invalid, 'Repeating quotas need a counting window and valid dates, without department-day proration')
         if self.window_days and length is not None and self.window_days > length and self.window_alignment == 'rolling':
             raise ValueError('The effective quota period must contain a complete rolling window')
         if (self.window_anchor_on is not None or self.prorate_partial_windows) and self.window_alignment != 'fixed':
@@ -3635,7 +3646,7 @@ class BlockQuota(Schema):
         if self.prorate_partial_windows and self.prorate_department_days:
             raise ValueError('Choose partial-window or department-day proration')
         if self.window_alignment == "fixed" and not self.window_days:
-            raise ValueError("Repeating blocks need a block length in days")
+            raise quota_setting_error('window_days', 'Repeating blocks need a block length in days')
         if self.window_alignment in ("calendar_week", "calendar_month") and self.window_days:
             raise ValueError("Calendar weeks and months have their own length; leave the day count empty")
         if self.prorate_department_days and (self.comparison != 'target' or self.window_days):
@@ -5040,6 +5051,8 @@ class InvoiceSettingsInput(InvoiceParty):
     tax_rate_bp: int = Field(strict=True, ge=0, le=10_000)
     due_days: int = Field(strict=True, ge=0, le=INVOICE_LIMITS['due_days'])
     number_prefix: str = Field(default='', max_length=INVOICE_LIMITS['number_prefix'], pattern=r'^[A-Za-z0-9/-]*$')
+    # Whether an organisation pays for the days it is paused, unless the person who pauses it says otherwise.
+    bill_paused: bool = Field(default=False, strict=True)
     reason: Reason
 
 
@@ -5050,10 +5063,48 @@ class InvoiceSettings(InvoiceParty):
     tax_rate_bp: int
     due_days: int
     number_prefix: str
+    bill_paused: bool
+
+
+# The companies that can take card payments, by the name stored with each payment (services/payment_providers.py).
+PAYMENT_PROVIDERS = {'moyasar': 'Moyasar'}
+PaymentProviderName = Literal['moyasar']
+
+
+class PaymentProviderInput(Schema):
+    """How organisations pay online. The key is write-only: leave it out to keep the saved one."""
+    provider: PaymentProviderName
+    secret_key: str | None = Field(default=None, min_length=8, max_length=300, pattern=r'^sk_(test|live)_[!-~]+$', repr=False)
+    enabled: bool = Field(strict=True)
+    reason: Reason
+
+
+class PaymentProviderView(Schema):
+    id: ID
+    revision: int
+    provider: PaymentProviderName
+    enabled: bool
+    key_hint: str
+    # A test key takes no real money.
+    live: bool
 
 
 class InvoiceSettingsReply(Schema):
     settings: InvoiceSettings | None
+    provider: PaymentProviderView | None
+    # Whether this server can store a key (its data key is set).
+    key_storage: bool
+    # Whether this deployment takes a test key, whose payments are not real money.
+    test_keys: bool
+
+
+class CheckoutReply(Schema):
+    """The provider's own payment page, where the card is typed."""
+    url: str
+
+
+class CheckoutRefresh(Schema):
+    received: int
 
 
 class InvoiceLine(Schema):
@@ -5125,6 +5176,10 @@ class BillingAccount(Schema):
     details: BillingDetails | None
     invoices: list[Invoice]
     payments: list[Payment]
+    # How the balance can be paid online, null when it cannot.
+    pay_online: Literal['live', 'test'] | None
+    # A payment page was opened and has not reported back yet.
+    checkout_open: bool
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
@@ -7158,8 +7213,10 @@ class AssignmentSource(Schema):
 
 
 class ParticipantRecord(ParticipantInput, AssignmentSource):
-    # Dated rank is a read-only schedule label; assignments never store it.
+    # Read-only schedule labels; assignments never store them. `role_on_duty` is the role by rank and skill, or the one a
+    # planner chose, sent only where it is not `participation`; who does not plan the rota gets it only where it says "trainee".
     rank: str = ''
+    role_on_duty: ParticipationKind | None = None
     id: ID
     shift_id: ID
     revision: int
@@ -8008,9 +8065,20 @@ class RuleMapEntry(Schema):
     lines: list[RuleMapCatalogueLine | PersonAmount]
 
 
+class RuleMapUnresolvedLine(Schema):
+    """A line that no check can read, without its content: which one it is, and the setting to correct."""
+    rule_id: ID
+    rule_name: str | None
+    line_id: ID
+    line: int = Field(ge=0, strict=True)
+    field: str
+    mandatory: bool
+
+
 class RuleMapResponse(Schema):
     model_config = ConfigDict(extra='allow')
     rules: list[RuleMapEntry]
+    unresolved_lines: list[RuleMapUnresolvedLine] = Field(default_factory=list)
 
 
 class RuleMapProposal(Schema):
@@ -9164,8 +9232,15 @@ class PlatformDepartmentAdmin(Schema):
     display_name: str
 
 
+class PlatformOrganisationPause(Decision):
+    # Whether these days are billed. Left out: as the invoice settings say when it is reactivated.
+    billed: bool | None = Field(default=None, strict=True)
+
+
 class PlatformOrganisationDetail(Schema):
     organisation: PlatformOrganisation
+    # Whether the present pause is billed; for an active organisation, whether its next one would be.
+    pause_billed: bool
     events: list[PlatformOrganisationEvent]
     # Who may be the first administrator of a department added here (department.create). None: none can be added here.
     department_admins: list[PlatformDepartmentAdmin] | None
@@ -14482,6 +14557,7 @@ FINDING_MESSAGES = {
     'DURATION_LIMIT': 'The session is longer than this duty type allows',
     'MAXIMUM_PARTICIPANTS': 'More people are scheduled than allowed',
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
+    'ROLE_SET_BY_HAND': 'The role set by hand is not the one this person has by rank and skill — open the session and choose Staff member to go by rank again',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',
     'SUPERVISION_LEVEL': 'Selected members are not spread evenly across the session supervisors',
     'SUPERVISION_CONTINUITY': 'Trainee did not meet recurring supervision continuity across the continuing rotation',
@@ -14649,6 +14725,7 @@ class CalendarDuty(CalendarEvent):
     participation: str
     supervisor_person_id: str | None
     rank: str
+    role_on_duty: ParticipationKind | None = None
     trainee_ids: list[str]
     supervisor_not_on_session: bool
     pair_ranks: dict[str, str]
@@ -14752,6 +14829,7 @@ class PublishedScheduleParticipant(ReadRecord):
     team_lead: bool
     segments: list[ScheduleReadSegment]
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleStaffing(ReadProjection):
@@ -14769,6 +14847,7 @@ class PublishedScheduleColleague(ReadProjection):
     team_lead: bool
     overtime: bool
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleShift(ReadRecord):
@@ -14840,6 +14919,8 @@ class ScheduleWindow(ReadProjection):
     locations: dict[str, SchedulePlace]
     services: dict[str, SchedulePlace]
     date_set_markers: dict[str, list[DateSetMarker]]
+    tight_turnaround_hours: float | None = Field(default=None,
+        description="Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.")
 
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"

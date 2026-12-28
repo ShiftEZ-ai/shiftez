@@ -400,7 +400,7 @@ def earlier_duties(changes, zone):
     def people(row):
         return words(row), [row.get(key) for key in DUTY_ROLES]
     def rest(row):
-        return {key: value for key, value in row.items() if key not in DUTY_ROLES}
+        return {key: value for key, value in row.items() if key not in (*DUTY_ROLES, 'role_on_duty')}
     left, found = list(changes['removed']), [None] * len(changes['added'])
     for same in (rest, people, words):
         for at, duty in enumerate(changes['added']):
@@ -414,6 +414,11 @@ def duty_role(duty):
     return duty.get('participation') or 'staff', bool(duty.get('overtime'))
 
 
+def named_role(duty):
+    """What the person is on this duty, in words: by rank and skill where nobody chose (`duty_role` says what was chosen)."""
+    return duty.get('role_on_duty') or duty_role(duty)[0]
+
+
 def roles_text(duty, was):
     """What a publication changed in who leads this duty and who supervises whom, for everybody it is about; `was`: the same
     duty before, if there was one. The stored text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
@@ -425,7 +430,7 @@ def roles_text(duty, was):
     if was is not None and was.get('supervisor_person_id') != supervisor:
         if supervisor:
             said.append('new supervisor')
-        elif duty_role(duty)[0] in ('trainee', duty_role(was)[0]):  # whoever has another role now needs none
+        elif named_role(duty) in ('trainee', named_role(was)):  # whoever has another role now needs none
             said.append('no supervisor yet')
     if (was or {}).get('trainee_person_ids') != trainees:
         said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
@@ -437,8 +442,8 @@ def duty_changes_text(changes, zone):
     """(what was, what is now). Where the role or the overtime of a duty changed and nothing else in its words, that is said;
     then who leads it and who supervises whom (roles_text)."""
     def text(duty, other):
-        role, overtime = duty_role(duty)
-        return duty_text(duty, zone) + (f" · as {role}{', overtime' if overtime else ''}" if other and duty_role(other) != (role, overtime) else '')
+        return duty_text(duty, zone) + (f" · as {named_role(duty)}{', overtime' if duty.get('overtime') else ''}"
+                                        if other and duty_role(other) != duty_role(duty) else '')
     before = earlier_duties(changes, zone)
     now = [text(duty, was) + roles_text(duty, was) for duty, was in zip(changes['added'], before)]
     later = [next((duty for duty, was in zip(changes['added'], before) if was is row), None) for row in changes['removed']]
@@ -3202,11 +3207,14 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
 
 
 _invoices_issued = WeakKeyDictionary()
+PAYMENT_LOOKUP_SECONDS = 60
+_payment_lookup_ended = WeakKeyDictionary()  # engine -> the organisation asked about last: the next pass starts after it
 
 
-def issue_invoices(engine):
+def issue_invoices(engine, settings=None):
     """Issue the invoices of the paid periods that have started, hourly, one organisation in each transaction. A paused
     organisation's wait until it is reactivated."""
+    from apps.api.services.checkouts import sync
     from apps.api.services.invoices import issue_for
     if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
         return 0
@@ -3215,21 +3223,35 @@ def issue_invoices(engine):
             return 0
         organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
                                         .order_by(m.Organisation.id)))
-    issued = 0
+    ended = _payment_lookup_ended.get(engine, '')
+    organisations.sort(key=lambda organisation_id: organisation_id <= ended)
+    # A slow provider holds the worker for this long at most; the organisations not reached come first in the next pass.
+    issued, until = 0, time.monotonic() + PAYMENT_LOOKUP_SECONDS
     for organisation_id in organisations:
+        _touch_alive_file()
         try:
             issued += retry_write(organisation_engine(engine, organisation_id), lambda db, own=organisation_id: issue_for(db, own))
         except Exception as exc:  # one organisation's fault never stops the others' invoices
             if organisation_faults.database_fault(exc):
                 raise
             log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
+        if time.monotonic() > until:
+            continue
+        _payment_lookup_ended[engine] = organisation_id
+        try:  # a notice that never arrived
+            sync(engine, organisation_id, settings or Settings.from_env(), until=until)
+        except Exception as exc:
+            if organisation_faults.database_fault(exc):
+                raise
+            log.warning("payment_sync_failed", extra={"organisation_id": organisation_id,
+                                                      "error_code": getattr(exc, 'code', type(exc).__name__)})
     _invoices_issued[engine] = time.monotonic()
     return issued
 
 
 def housekeeping(engine, settings):
     try:
-        issue_invoices(engine)
+        issue_invoices(engine, settings)
     except DatabaseWriteDeferred:
         raise
     except Exception as exc:  # housekeeping must never stop the work itself

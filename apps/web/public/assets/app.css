@@ -2335,7 +2335,7 @@ html:has(>body>dialog:modal) .page.page-contained{overflow-y:hidden}
 .plan-use{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-1) var(--space-4)}
 .plan-use progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
 .plan-use progress.full{accent-color:var(--warn)}
-.billing>.table-scroll{margin-bottom:var(--space-4)}
+.billing>:is(.table-scroll,.actions){margin-bottom:var(--space-4)}
 .invoice{display:grid;gap:var(--space-4)}
 .invoice-parties{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:var(--space-4)}
 .invoice-parties>div{display:grid;gap:var(--space-1);align-content:start;white-space:pre-line}
@@ -2705,14 +2705,18 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .fact::before{content:'·';content:'·'/'';position:absolute;left:5px;color:var(--muted)}
 
 /* Service operations */
-.ops-tile .ov-stat-label{display:flex;align-items:center;gap:calc(var(--space-2) - var(--space-px))}
+/* Operations: the verdict, then a card for each part. */
+.ops-now{display:flex;flex-direction:column;gap:var(--space-4)}
+.ops-head{display:flex;align-items:flex-start;gap:var(--space-3)}.ops-head>div{flex:1;min-width:0}.ops-head h2{margin:0;font-size:var(--text-lg)}
+.ops-verdict{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:var(--r-full);background:var(--ok-soft);color:var(--ok-text)}.ops-verdict.warn{background:var(--warn-soft);color:var(--warn-text)}.ops-verdict.na{background:var(--sub);color:var(--muted)}
+.ops-wrong{margin:var(--space-1) 0;padding-left:var(--space-4);font-size:var(--text-sm)}.ops-facts{display:block;overflow-wrap:anywhere}
 .ops-dot{width:8px;height:8px;border-radius:var(--r-full);background:var(--line-2)}
 .ops-tile.ok .ops-dot{background:var(--ok)}.ops-tile.warn .ops-dot{background:var(--warn)}.ops-tile.err .ops-dot{background:var(--err)}
 .ops-tile.err{border-color:var(--err-line)}.ops-tile.warn{border-color:var(--warn-line)}
-.ops-tile strong.text{font-size:calc((var(--text-lg) + var(--text-xl)) / 2);line-height:1.35;padding-top:var(--space-1)}
-.ops-queues{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:var(--space-3)}
-.ops-queue{border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--space-3) var(--space-3-5)}
-.ops-queue h3{font-size:var(--text-sm);margin:0 0 var(--space-2-5)}
+.ops-queues{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:var(--space-3)}
+.ops-queue{display:flex;flex-direction:column;gap:var(--space-1-5);min-width:0;border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--space-3) var(--space-3-5)}
+.ops-queue h3{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-sm);font-weight:500;color:var(--ink-2);margin:0}
+.ops-queue>strong{font-size:var(--text-lg)}.ops-queue>small{color:var(--muted)}
 .ops-states{display:flex;flex-wrap:wrap;gap:var(--space-1-5)}
 .ops-state{display:inline-flex;align-items:baseline;gap:var(--space-1-5);padding:calc(var(--space-1) - var(--space-px)) var(--space-2-5);border-radius:var(--r-full);background:var(--sub);font-size:var(--text-xs);color:var(--muted)}
 .ops-state b{font-size:var(--text-sm);color:var(--ink-2);font-variant-numeric:tabular-nums}
@@ -3631,8 +3635,6 @@ details>summary{padding:var(--space-1-5) 0}
 .ov-stat{padding:var(--space-2-5) var(--space-3-5);gap:var(--space-0-5)}
 .ov-stat strong{font-size:var(--text-4xl)}
 .ov-stat small{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.ops-tile.warn small,.ops-tile.err small{-webkit-line-clamp:unset} /* a warning is read in full */
-@media(min-width:601px){.ov-stats.ops-stats{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}} /* Operations: the six tiles share the row */
 .stats{gap:var(--space-2-5);margin-bottom:var(--space-3-5)}
 .stat{padding:var(--space-3) var(--space-3-5)}
 .stat .stat-value{font-size:var(--text-4xl);margin-top:var(--space-0-5)}
@@ -3755,6 +3757,8 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-none{margin:0;padding:var(--space-2) var(--space-3);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .ag-gap{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-2);width:100%;padding:var(--space-2-5) var(--space-3);border:1px dashed var(--control-line);border-radius:var(--r-lg);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);text-align:left;cursor:pointer}
 .ag-gap:hover{background:var(--hover)}
+.ag-gap.ag-earlier{align-items:center;justify-content:flex-start}.ag-earlier>:first-child{flex:1}
+.ag>[data-linked]{scroll-margin-top:calc(var(--sticky-top,var(--top-h)) + var(--planner-toolbar-height,0px) + var(--space-2))}
 /* Planner on phones: open places on the session, and adding a session to that day from its header */
 .ag-what{flex:1}
 .ag-open{flex:none;align-self:center;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border:1px dashed var(--warn);border-radius:var(--radius-full);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--warn-text);background:var(--warn-soft)}
@@ -5676,9 +5680,13 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
   [data-table=rule-line-db] .dt-table .dt-check+th:not(.dt-sized){z-index:2}
   [data-table=rule-line-db] .dt-table :is(td,th):first-child:not(.dt-check,.dt-sized,[colspan]){position:sticky;left:0;z-index:1}
   [data-table=rule-line-db] .dt-table th:first-child:not(.dt-check,.dt-sized){z-index:2}
-  /* Under 960px the table scrolls anyway: its words get room to stay whole instead of a row twelve lines tall. */
+  /* Under 960px the table scrolls anyway: its words get room to stay whole instead of a row twelve lines tall. Columns that
+     tell no line from another (Column.gives) make that room; a person's name takes two lines, whole in its title. */
   @container collection (max-width:960px){
-    [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]):not(.dt-sized){min-width:104px}
+    [data-table=rule-line-db] .dt-table .dt-gives{display:none}
+    [data-table=rule-line-db] .dt-table td[data-col=who]:not(.dt-sized){min-width:204px}
+    [data-table=rule-line-db] .dt-table td[data-col=who] .pill-list>.pill-item>.rp.person{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+    [data-table=rule-line-db] .dt-table td[data-col=where]:not(.dt-sized){min-width:104px}
     [data-table=rule-line-db] .dt-table td[data-col=note]:not(.dt-sized){min-width:200px}}}
 [data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:normal}
 [data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}

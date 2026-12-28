@@ -1,4 +1,5 @@
 import {request} from './api.js';
+import {dutyRole} from './terms.js';
 import type {LeadContext,LeadContextFailure,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
 
 /** A named association from the checked plan or the recorded assignment; never inferred from rank or leadership. */
@@ -20,7 +21,7 @@ export type TeamEntry<T extends Paired>={p:T;
   /** Distinct trainees beneath this participant. */trainees:number};
 /** Supervises on this session (the S mark, every view): recorded as its supervisor, or anyone on the session names them
  *  as theirs (the tree hangs them beneath), whatever their own participation says. */
-export const supervises=(p:Paired,participants:readonly Paired[])=>p.participation==='supervisor'||
+export const supervises=(p:Paired,participants:readonly Paired[])=>dutyRole(p)==='supervisor'||
   participants.some(x=>x.person_id!==p.person_id&&x.supervisor_person_id===p.person_id);
 /** The session's participants in team order: each supervisor once, their named trainees right beneath them. Partial
  *  attendance rows of one person stay separate entries (their own times); a supervisor with two rows heads the team once.

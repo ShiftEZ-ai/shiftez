@@ -17,7 +17,7 @@ from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment
 from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, day_words, duration_refusal, local_midnight,
                                   local_stamp, within_duty_duration_limit)
 from packages.domain.participation import shifted_segments
-from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
+from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, stored_role, trainee_intervals,
                                         rule_coverage_people, supervision_commitments, policy_applies)
 from packages.domain.date_sets import DateSetRangeError
 from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adjusted_rules,
@@ -2233,6 +2233,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             for key, field in fields.items() if key != 'fixed'))
         provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
                       else assignment_source(actor, source))
+        # Compared with the place before, not the whole row: new hours or overtime do not make its role a chosen one.
+        fields['participation'] = stored_role(fields['participation'], provenance['source'], prior and {
+            'participation': prior.participation, 'source': prior.source})
         # A reason was typed for these times: a duty that moves, also with its recurring pattern, needs its own.
         provenance['override_reason'] = (
             reason if participant.person_id in needs_reason else None if prior and prior.id in carried
@@ -2430,7 +2433,8 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
             batch['links'].append(m.Assignment(id=new_id, shift_id=row.id, **restored,
                                   **provenance,
                                   person_id=p["person_id"], start=aware(p["start"]) + offset,
-                                  end=aware(p["end"]) + offset, participation=p["participation"], overtime=p["overtime"],
+                                  end=aware(p["end"]) + offset, participation=stored_role(p["participation"], provenance['source'], p),
+                                  overtime=p["overtime"],
                                   fixed=p.get('fixed', bool(old.get('series_id'))),
                                   supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
                                   segments=shifted_segments(p, offset)))
@@ -2556,7 +2560,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
                 return local_stamp(target + (local.date() - a.date()), local.time().isoformat(), zone)
             participants = [s.ParticipantInput(person_id=p['person_id'], start=aligned(p['start']), end=aligned(p['end']),
                 fixed=p.get('fixed', bool(old.get('series_id'))),
-                participation=p['participation'], overtime=p['overtime'],
+                participation=stored_role(p['participation'], 'manual', p), overtime=p['overtime'],
                 supervisor_person_id=p.get('supervisor_person_id'), team_lead=p.get('team_lead', False),
                 segments=[{key: aligned(part[key]).isoformat()
                     for key in ('start', 'end')} for part in p.get('segments', [])])
@@ -3211,6 +3215,7 @@ def _edited_session(actor, prior, value, ids):
             continue
         source = ({key: old[key] for key in s.AssignmentSource.model_fields} if same else
                   json_value(assignment_source(actor, 'manual')))
+        fields['participation'] = stored_role(fields['participation'], source['source'], old)
         people.append({'id': ids[participant.person_id], 'created_at': None, 'revision': 1, 'shift_id': prior['id'],
                        **fields, **source, 'override_reason': retained_override_reason(
                            previous, participant.person_id, prior['start'], prior['end'])})
@@ -3644,12 +3649,16 @@ def copy_shifts(db, actor, command):
 def replace_participants(db, actor, workspace, before, replacements, supervisors=None, *, pick=False, named=None):
     """Hand these places of a draft over ({assignment id: person id}): whoever comes is what `joined_participants` says, and
     `name_supervisors` names their supervisor (`supervisors`, `pick`: see there; `named`: {trainee who comes: whom an earlier
-    form of the same change named}, who stays while they may). `before` is the draft's content."""
-    from packages.domain.validation import joined_participants
+    form of the same change named}, who stays while they may). `before` is the draft's content. Returns {person id: role} of
+    whoever changes sessions with a role chosen against their rank."""
+    from packages.domain.validation import carried_role, joined_participants
     from .supervisor_options import name_supervisors
     touched = {row['id']: row for row in before['shifts'] if any(p['id'] in replacements for p in row['participants'])}
     data = domain_snapshot(db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False)
-    after = {ident: {**row, 'participants': [dict(p) for p in joined_participants(data, row, replacements)]}
+    coming = set(replacements.values())
+    roles = {p['person_id']: role for row in touched.values() for p in row['participants']
+             if p['id'] in replacements and p['person_id'] in coming and (role := carried_role(data, row, p))}
+    after = {ident: {**row, 'participants': [dict(p) for p in joined_participants(data, row, replacements, roles)]}
              for ident, row in touched.items()}
     was = {p['id']: p for row in touched.values() for p in row['participants']}
     for p in (p for row in after.values() for p in row['participants'] if named and p['person_id'] != was[p['id']]['person_id']):
@@ -3667,6 +3676,7 @@ def replace_participants(db, actor, workspace, before, replacements, supervisors
                 for key, field in changes.items():
                     setattr(seat, key, field)
                 seat.revision += 1
+    return roles
 
 
 def refusal_details(findings):
@@ -3697,9 +3707,10 @@ def swap(db, actor, command, *, pick=False, named=None):
     require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
         {**row, 'participants': [{**p, 'person_id': exchanged.get(p['id'], p['person_id'])} for p in row['participants']]}
         for row in before['shifts']]})
-    replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick, named=named)
+    chosen = replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick, named=named)
     for participant in (one, two):
-        for key, field in assignment_source(actor, 'swap').items():
+        # A role that went along was chosen by hand, and stays so.
+        for key, field in assignment_source(actor, 'manual' if participant.person_id in chosen else 'swap').items():
             setattr(participant, key, field)
     for row in (a, b):
         if row.series_id:
@@ -3731,8 +3742,8 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     Move and the supervisor options share it. The caller has checked the draft and its expected revision. This
     checks the placement, both sessions and their locks, the named supervisor's access at the proposed target,
     change authority over the after-state and access to the moved person, all before it looks at who is on the
-    target. The moved seat keeps its id and takes the target's interval, no segments, the person's own role and
-    overtime there (`joining_fields`), no team lead and exactly `supervisor_person_id` (None clears its link).
+    target. The moved seat keeps its id and takes the target's interval, no segments, the person's own overtime there
+    (`joining_fields`), a role only if one was chosen against their rank (`carried_role`), no team lead and exactly `supervisor_person_id` (None clears its link).
     Nothing is named automatically."""
     assignment = db.get(m.Assignment, assignment_id)
     require(assignment is not None, 'NOT_FOUND', 'Assignment not found', 404)
@@ -3751,9 +3762,16 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     proposed = {**before, 'shifts': proposed_shifts}
     shifts = {row['id']: row for row in proposed_shifts if row['id'] in touched_ids}
     participant = next(p for p in shifts[source.id]['participants'] if p['id'] == assignment.id)
+    placed = dict(participant)
     shifts[source.id]['participants'].remove(participant)
     participant.update(start=shifts[target.id]['start'], end=shifts[target.id]['end'], segments=[], team_lead=False,
                        supervisor_person_id=supervisor_person_id)
+    from packages.domain.validation import carried_role, joining_fields
+    there = {**shifts[target.id], 'participants': list(shifts[target.id]['participants'])}
+    data = domain_snapshot(
+        db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False, include_manifest=False)
+    participant.update(joining_fields(data, there, assignment.person_id),
+                       participation=carried_role(data, shifts[source.id], placed) or 'staff')
     shifts[target.id]['participants'].append(participant)
     if supervisor_person_id is not None:
         # Access at the proposed target, checked afresh even for the seat's former supervisor: an id the actor may
@@ -3766,11 +3784,6 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
         require(supervisor_person_id != assignment.person_id and any(
             p['person_id'] == supervisor_person_id for p in shifts[target.id]['participants']),
             'MOVE_INVALID', 'Name a supervisor who is on the target session; no assignment was moved')
-    from packages.domain.validation import joining_fields
-    there = {**shifts[target.id], 'participants': [p for p in shifts[target.id]['participants'] if p is not participant]}
-    participant.update(joining_fields(domain_snapshot(
-        db, workspace, own_shifts=before['shifts'], include_fairness=False, include_objectives=False, include_manifest=False),
-        there, assignment.person_id))
     return before, proposed
 
 

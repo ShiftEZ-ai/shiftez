@@ -1,4 +1,6 @@
 """Operations identifies the deployment, independently of runtime security mode."""
+import re
+
 import pytest
 from playwright.sync_api import expect
 
@@ -20,8 +22,7 @@ def test_operations_and_footer_identify_the_same_deployment(browser, live_server
         me = page.evaluate("fetch('/api/me').then(response => response.json())")
         assert me['deployment'] == deployment
         navigate(page, 'system/operations')
-        service = page.locator('.ops-tile').filter(has=page.get_by_text('Service', exact=True))
-        expect(service.locator('strong')).to_have_text('Production' if deployment == 'production' else 'Test')
+        expect(page.locator('.ops-facts')).to_have_text(re.compile('^Production · ' if deployment == 'production' else '^Test · '))
         expect(page.locator('.env-badge')).to_contain_text('Production' if deployment == 'production' else 'Test')
     finally:
         context.close()

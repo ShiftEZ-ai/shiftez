@@ -5449,8 +5449,21 @@ def create_app(settings: Settings | None = None, engine=None):
     def leave_support(request: Request):
         from .services import support_access
         request.state.database.write_intent = True
-        return moved_session(retry_write(engine, lambda db: support_access.leave(
-            db, actor_for(request, db, write=True, support_too=True), settings, request.state.correlation_id)))
+        ended = {}
+
+        def operation(db):
+            actor = actor_for(request, db, write=True, support_too=True)
+            ended["session_id"] = actor.session_id
+            return support_access.leave(db, actor, settings, request.state.correlation_id)
+
+        try:
+            values = retry_write(engine, operation)
+        except Problem as refused:
+            if refused.code == "SUPPORT_ENDED" and (session_id := ended.get("session_id")):
+                retry_write(engine, lambda db: revoke_session(
+                    db.scalar(select(m.Session).where(m.Session.id == session_id).with_for_update()), cleanup=False))
+            raise
+        return moved_session(values)
 
     @app.get("/api/support-access", response_model=s.SupportGrantList)
     def support_requests(request: Request):

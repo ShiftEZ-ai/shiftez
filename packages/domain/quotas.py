@@ -849,7 +849,7 @@ def rounded_quota_amount(raw, rounding, metric):
     return math.floor(raw) if rounding == 'down' else math.ceil(raw) if rounding == 'up' else math.floor(raw + Fraction(1, 2))
 
 
-def planned_amount(amount, days, full_days, rounded, *, earlier=0, horizon=None, freed=None):
+def planned_amount(amount, days, full_days, rounded, *, earlier=0, horizon=None, freed=None, prefer_int=False):
     """The one proration of a configured amount: (exact share, amount for these days, amount given to earlier days).
 
     Shares are rounded on the running total of the period. The parts of a period split across rotas therefore add up
@@ -866,8 +866,9 @@ def planned_amount(amount, days, full_days, rounded, *, earlier=0, horizon=None,
             share *= min(max(Fraction(*horizon), 0), 1)
         share *= _left(freed)
         raw = Fraction(str(amount)) * share
-        # On a tie the rounded whole count is kept, so an export reads 1 and not 1.0.
-        return raw, amount if share == 1 else min(max(0, rounded(raw)), amount)
+        # Explicit exports keep the rounded int on a tie (`1`, not `1.0`); legacy preserves `amount`'s type.
+        capped = min(max(0, rounded(raw)), amount) if prefer_int else min(amount, max(0, rounded(raw)))
+        return raw, amount if share == 1 else capped
 
     raw, total = through(earlier + days)
     if not earlier:
@@ -907,7 +908,8 @@ def _day_scope(policy, cache):
 def proration_dates(data, policy, lo, hi, cache, *, allow_empty=False):
     """The working days a department or rotation basis divides by: (dates, calendar, duty dates, facts to report).
 
-    The rule's own weekdays and dates limit them, so a part of the period without such a day asks for nothing. Chosen
+    The rule's own weekdays and dates limit them when the full window has at least one matching date, so a partial
+    slice without such a day asks for nothing while an unreachable full period keeps its shortfall finding. Chosen
     proration weekdays are the department's alternative basis: they are kept, and the days on which the rule counts
     no duty are reported.
     """
@@ -915,12 +917,12 @@ def proration_dates(data, policy, lo, hi, cache, *, allow_empty=False):
     scope = policy['definition']['scope']
     duty = quota_duty_dates(data, scope, lo, hi, cache)
     working, calendar_id = department_working_dates(data, lo, hi, cache,
-                                                    allow_empty=allow_empty or chosen is None and duty is not None)
+                                                    allow_empty=allow_empty or chosen is None and bool(duty))
     if chosen is not None:
         working = {day for day in working if day.weekday() in chosen}
         unmatched = len(working - duty) if duty is not None else 0
         return working, calendar_id, None, {'weekdays': chosen, **({'unmatched_days': unmatched} if unmatched else {})}
-    if duty is None:
+    if not duty:
         return working, calendar_id, None, {}
     named = sorted(set(scope.get('weekdays') or ()))
     # A rule naming closed weekdays (e.g. Fri–Sat or Fri–Sun on a Sun–Thu calendar) counts those named days too,
@@ -935,20 +937,6 @@ def proration_dates(data, policy, lo, hi, cache, *, allow_empty=False):
         return counted or set(duty), calendar_id, duty, {'weekdays': named}
     # A dated rule without a weekday restriction divides by its working days, or its closed days if none are open.
     return working & duty or set(duty), calendar_id, duty, {}
-
-
-def _unreachable_whole_minimum(data, policy, lo, hi, whole_period, cache):
-    """A complete mandatory minimum with zero matching weekdays/dates in its whole period keeps its shortfall."""
-    definition = policy['definition']
-    if not whole_period or definition.get('severity', 'mandatory') != 'mandatory' or definition['rule']['comparison'] != 'minimum':
-        return False
-    duty = quota_duty_dates(data, policy['definition']['scope'], lo, hi, cache)
-    weekdays = policy['definition']['rule'].get('proration_weekdays')
-    if weekdays is not None:
-        selected = frozenset(lo + timedelta(days=n) for n in range((hi - lo).days)
-                             if (lo + timedelta(days=n)).weekday() in weekdays)
-        duty = selected if duty is None else duty & selected
-    return duty == frozenset()
 
 
 def explicit_proration(rule):
@@ -1103,7 +1091,6 @@ def _explicit_days(data, policy, pid, cache, budget):
     reasons, present = {}, set()
     for a, b in spans:
         present.update(departmental_dates(data, pid, scope, a, b, budget=budget, reasons=reasons))
-    whole_present = spans == [(first, last)] and bool(present)
     freed = None if session_based else freed_days(data, policy, pid, present, spans, cache)
     left = None
     if freed:
@@ -1149,8 +1136,7 @@ def _explicit_days(data, policy, pid, cache, budget):
             excluded.append((day, reasons.get(day, 'out_of_scope') if planned_day else 'outside_planned_period'))
         cache[key] = ([day.isoformat() for day in sorted(counted)], len(full_dates),
                       [{'date': day.isoformat(), 'reason': reason} for day, reason in sorted(excluded)],
-                      calendar_id, first, last, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None,
-                      whole_present)
+                      calendar_id, first, last, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None)
         return cache[key]
     # A calendar that resolves to no working days is a verified zero-day period; a missing one stays unresolved.
     working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=True)
@@ -1174,7 +1160,7 @@ def _explicit_days(data, policy, pid, cache, budget):
     # Both exact sides and their findings share the same read-only date evidence.
     cache[key] = ([day.isoformat() for day in sorted(counted)], len(working),
                   [{'date': day.isoformat(), 'reason': reason} for day, reason in sorted(excluded)],
-                  calendar_id, first, last, None, facts, left, whole_present)
+                  calendar_id, first, last, None, facts, left)
     return cache[key]
 
 
@@ -1187,18 +1173,14 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
     reads dated records only (calendar, membership, rotation, leave, scope, nominal sessions), never solver choices.
     """
     rule = policy['definition']['rule']
-    counted, full, excluded, calendar_id, first, last, horizon, facts, freed, whole_present = _explicit_days(
+    counted, full, excluded, calendar_id, first, last, horizon, facts, freed = _explicit_days(
         data, policy, pid, cache, budget)
     days = len(counted)
     configured = Fraction(str(amount))
-    unreachable = (not days and not full and whole_present and not horizon
-                   and _unreachable_whole_minimum(data, policy, date.fromisoformat(first), date.fromisoformat(last), True, cache))
     if not prorated_bound(rule):
         status, raw, effective = 'fixed', configured, amount
     elif days and not full:
         raise ValueError('Rotation days are open but the department calendar has no working days for proration')
-    elif unreachable and (not freed or not freed[1] or freed[0]):
-        status, raw, effective = 'full', configured, amount
     elif not days or freed and freed[1] and not freed[0]:
         status, raw, effective = 'zero', Fraction(0), 0
     elif not horizon and days >= full and _left(freed) == 1:
@@ -1207,7 +1189,7 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
         status = 'prorated'
         raw, effective, _ = planned_amount(
             amount, days, full, lambda raw: rounded_quota_amount(raw, rule['rounding'], rule['metric']),
-            horizon=horizon, freed=freed)
+            horizon=horizon, freed=freed, prefer_int=True)
     exact = rule.get('workload_mode') == 'exact'
     side = rule['comparison']
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
@@ -1249,8 +1231,6 @@ def window_proration(data, policy, pid, amount, cache, budget):
     present = _present_dates(data, policy, pid, start, stop, cache, budget)
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
     weekdays = rule.get('proration_weekdays')
-    whole_period = start == first and stop == last
-    unreachable_whole = bool(present) and _unreachable_whole_minimum(data, policy, lo, hi, whole_period, cache)
     freed = None
     if basis not in {'countable_session_days', 'eligible_duty_days'}:
         key = ('proration_freed', pid, json.dumps(policy['definition']['scope'], sort_keys=True), start, stop)
@@ -1262,20 +1242,29 @@ def window_proration(data, policy, pid, amount, cache, budget):
     if not freed and weekdays is None and basis == DEFAULT_QUOTA_PRORATION_BASIS and len(present) == (hi-lo).days:
         return amount, None  # Full windows retain even fractional configured amounts.
     # A minimum counts the neighbouring rotas' work, so their days need no share of their own. A target counts this
-    # rota alone: the earlier planned days of the period, issued or in the context draft, already carry their share.
-    before = () if rule['comparison'] != 'target' else tuple(
-        day for a, b in planned_spans(data, max(first, rule['starts_on'], policy.get('starts_on') or first), start)
-        for day in _present_dates(data, policy, pid, a, b, cache, budget))
+    # rota alone: contiguous earlier planned days immediately before this rota already carry their running-total share.
+    window_start = max(first, rule['starts_on'], policy.get('starts_on') or first)
+    window_stop = min(last, rule['ends_on'], policy.get('ends_on') or last)
+    before = ()
+    if rule['comparison'] == 'target':
+        prior_spans = planned_spans(data, window_start, start)
+        if prior_spans and prior_spans[-1][1] == start:
+            before = _present_dates(data, policy, pid, *prior_spans[-1], cache, budget)
     working, calendar_id, facts = None, None, {}
     session_based = basis in {'countable_session_days', 'eligible_duty_days'}
     if weekdays is not None or not session_based:
-        working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=unreachable_whole)
-        if unreachable_whole and not working and (not freed or not freed[1] or freed[0]):
-            return amount, None
+        working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache)
         # Only a department or rotation basis reads the rule's own days here: matching sessions already follow them.
         kept = working if weekdays is not None else duty
         if kept is not None:
             present, before = (tuple(day for day in days if day in kept) for days in (present, before))
+            # A minimum counts work from published/context rotas in the same period; when this draft holds none of the
+            # rule's own days but those neighbouring rotas do, keep their days so a completed period never erases a shortfall.
+            if rule['comparison'] == 'minimum' and weekdays is None and not session_based and not present:
+                spans = planned_spans(data, window_start, window_stop)
+                if spans != [(start, stop)]:
+                    planned = tuple(day for a, b in spans for day in _present_dates(data, policy, pid, a, b, cache, budget))
+                    present = tuple(day for day in planned if day in kept)
     if session_based:
         facts.pop('unmatched_days', None)
         eligible = basis == 'eligible_duty_days'
@@ -1301,8 +1290,7 @@ def window_proration(data, policy, pid, amount, cache, budget):
             )
         # Presence already includes calendar selection, scope and absence. For a
         # partial plan, resolve_zero has also required evidence for zero credit.
-        zero_confirmed = (not present or (horizon is not None and days == 0)) and not (
-            unreachable_whole and not full_days and (not freed or not freed[1] or freed[0]))
+        zero_confirmed = not present or (horizon is not None and days == 0)
         earlier = countable_session_days(data, policy, pid, before, lo, hi, cache, budget, working=working,
                                          eligible=eligible)[0] if before else 0
         return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon,

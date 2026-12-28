@@ -179,11 +179,12 @@ def test_a_dated_condition_limits_the_days_like_a_weekday(working_data, first, a
     {'proration_bounds': 'minimum', 'proration_basis': 'rotation_weekdays', 'rounding': 'up'},
 ], ids=['legacy', 'legacy-rotation', 'explicit-min', 'explicit-both', 'explicit-rotation'])
 def test_unreachable_whole_period_keeps_mandatory_shortfall_end_to_end(working_data, settings):
-    """Invariant (b): a whole Sunday-only mandatory minimum whose proration weekday is Monday keeps its shortfall."""
+    """Invariant (b): a whole period whose scope intersects a weekday with a mismatched date set keeps its shortfall."""
     data, pid = working_data
-    period(data, '2026-09-27', '2026-09-28')
-    add_quota(data, pid, amount=2, starts_on='2026-09-27', ends_on='2026-09-28',
-              window_alignment='rolling', proration_weekdays=[0], **settings)
+    # Full week [2026-09-27, 2026-10-04); scope requires Monday (weekday 0) AND Wednesday's date set (2026-09-30):
+    # zero dates in the entire week can satisfy both, yet the mandatory minimum stays an error in legacy & explicit.
+    scope = {**date_scope(data, 'date_set', '2026-09-30'), 'weekdays': [0]}
+    add_quota(data, pid, amount=2, scope=scope, **settings)
     checked, row = checked_row(data)
     assert (row['amount'], row['status']) == (2, 'below_minimum'), row
     short = [f for f in checked['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM']

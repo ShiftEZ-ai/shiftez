@@ -12,7 +12,7 @@ export interface LeftOut{names:string[];/** Whether anything filters; else the s
   /** A view with a row for each person, as it is drawn: who has a row, and who would have one. */rows?:{drawn:string[];all:string[]}|null;
   /** Sessions the view keeps, but wholly outside the hours it draws ("07:00–19:00"). */hours?:{of:string;sessions:string[]}|null;
   /** Sessions it keeps on weekdays it hides; `told`: its own headings show which days it has. */days?:{told:boolean;sessions:{id:string;day:string}[]}|null}
-interface Sheet{filters:string[];left?:LeftOut|null;layout?:{kind:string;rows:string;columns:string;closed:boolean}|null;schedule?:{days:readonly string[];sessions:readonly {id:string;day:string;closed?:boolean;participants:readonly {person_id:string}[]}[]}}
+interface Sheet{filters:string[];left?:LeftOut|null;layout?:{kind:string;rows:string;columns:string;closed:boolean;coverage?:boolean;properties?:readonly {key:string;on?:boolean|null}[]|null}|null;schedule?:{days:readonly string[];checked?:boolean;tallies?:boolean;sessions:readonly {id:string;day:string;closed?:boolean;context?:boolean;hidden_count?:number;cover?:unknown;participants:readonly {person_id:string}[]}[]}}
 
 /** "Sat, Sun": the weekdays of these dates, each once, from Monday. */
 const dayNames=(days:readonly string[])=>[...new Set(days.map(d=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7))].sort().map(n=>WEEKDAYS[n].slice(0,3)).join(', ');
@@ -45,6 +45,8 @@ function unseen(srcs:readonly Sheet[],data:boolean,status:boolean):string[]{
   const at=dayNames([...off.values()]);
   return [...(late.size?[`${plural(late.size,'session')} outside ${hours}`]:[]),...(off.size?[`${plural(off.size,'session')} on ${at}`]:[]),...(shut.size?[`${plural(shut.size,'closed session')} left out`]:[])];
 }
+/** Places filled are the session's, whoever of it the view shows: said where a sheet has both. */
+const whole=(srcs:readonly Sheet[])=>srcs.some(({layout:x,schedule:z})=>x&&z?.checked&&z.tallies&&(x.coverage||x.properties?.some(p=>p.key==='places'&&p.on))&&z.sessions.some(s=>s.hidden_count&&s.cover&&!s.closed&&!s.context));
 /** At most two filters by name, then how many more. */
 const brief=(names:readonly string[]):string[]=>[...names.slice(0,NAMED).map(cut),...(names.length>NAMED?[`+${names.length-NAMED}`]:[])];
 /** The same for a file the server writes: it holds the sessions chosen with everybody on them, so only sessions are counted;
@@ -60,5 +62,5 @@ export function filteredWords(srcs:readonly Sheet[],include:readonly string[],da
   // A group hidden in one week may have nobody in the next: the part that names most stands for all.
   const most=(of:(z:Sheet)=>string[])=>srcs.map(of).reduce((a,b)=>b.length>a.length||b.length===a.length&&b.join('').length>a.join('').length?b:a,[]);
   const count=counted(srcs),rest=unseen(srcs,data,include.includes('status')),names=most(z=>z.left?.names||[]);
-  return [...(include.includes('filters')?most(z=>z.filters):count?brief(names):[]),count,...rest].filter(Boolean).join(' · ');
+  return [...(include.includes('filters')?most(z=>z.filters):count?brief(names):[]),count,...rest,whole(srcs)?'places count everybody':''].filter(Boolean).join(' · ');
 }

@@ -769,7 +769,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             publish_issues([{'code': row['code'], 'person_id': row['person_ids'][0],
                              'failure_class': row.get('failure_class', 'configuration'),
                              'remediation_type': 'configuration',
-                             'rule_id': None if row['rule_ids'][0] in fact_ids else row['rule_ids'][0]}
+                             'rule_id': None if row['rule_ids'][0] in fact_ids else row['rule_ids'][0],
+                             'maximum_rule_id': (row.get('maximum') or {}).get('rule_id')}
                             for row in shortfalls], 'unresolved' if diagnostic_proposal or _diagnostic_continuation
                             else 'blocking')
             result['precheck_issues'] = control.context['precheck_issues']

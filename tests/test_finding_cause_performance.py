@@ -67,6 +67,53 @@ def test_department_missing_session_cause_cpu_budget(department_finding_causes):
 
 
 @pytest.fixture(scope='module')
+def department_opposing_maxima(department_quota_preparation):
+    """Every other rule asks each person for more than the rules between allow, with the sessions to do it."""
+    _, _, source, *_ = department_quota_preparation
+    data = copy.deepcopy(source)
+    data['rotations'] = []
+    for n, policy in enumerate(data['policies']):
+        for line in policy['definition']['rule']['lines']:
+            line['numbers'] = {'max': {'value': 1, 'level': 'mandatory'}} if n % 2 else {'min': {'value': 2, 'level': 'mandatory'}}
+        policy['definition'] = PolicyDefinition.model_validate(policy['definition']).model_dump(mode='json')
+    before = copy.deepcopy(data)
+    read = Counter()
+    original = quotas.evaluate_quotas
+
+    def counted(source, *args, **kwargs):
+        if source.get('quota_subjects') is not None:
+            read['passes'] += 1
+            read['policies'] += len(source['_quota_policies'])
+        return original(source, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(quotas, 'evaluate_quotas', counted)
+        gc.collect()
+        began = time.process_time()
+        checked = evaluate(data, quota_only=True)
+        elapsed = time.process_time() - began
+    return data, before, checked, read, elapsed
+
+
+def test_a_department_of_opposing_maxima_reads_each_line_for_its_own_person(department_opposing_maxima):
+    data, before, checked, read, elapsed = department_opposing_maxima
+    assert data == before
+    below = [f for f in checked['findings'] if f['code'] == 'QUOTA_BELOW_MINIMUM']
+    assert len(below) >= 150 and {f['cause']['code'] for f in below} == {'maximum_below_minimum'}, Counter(
+        f['cause']['code'] for f in below)
+    # One reading a person and unit; a line that names somebody is never read for the others.
+    assert read['passes'] <= 2 * len(data['people']), (read, elapsed)
+    assert read['policies'] <= 4 * sum(len(p['definition']['rule']['lines']) for p in data['policies']), (read, elapsed)
+
+
+@pytest.mark.cpu_budget
+def test_department_opposing_maxima_cpu_budget(department_opposing_maxima):
+    *_, elapsed = department_opposing_maxima
+    # Nearly all of it is the reading every minimum needs: 11.2 s without naming the maximum, 11.6 s with it (shared host).
+    assert elapsed < python_budget(15), elapsed
+
+
+@pytest.fixture(scope='module')
 def department_coverage_causes(department_quota_preparation):
     _, _, source, *_ = department_quota_preparation
     data = copy.deepcopy(source)

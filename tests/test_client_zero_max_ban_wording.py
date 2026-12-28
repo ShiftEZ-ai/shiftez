@@ -126,6 +126,7 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
         const cause = {
           zero: findings.causeText({cause:{code:'above_limit',required:0,actual:1}}),
           positive: findings.causeText({cause:{code:'above_limit',required:2,actual:3}}),
+          against: findings.causeText({cause:{code:'maximum_below_minimum',required:2,possible:0,maximum:{text:'At least 2 here, none allowed by line 2'}}}),
         };
 
         console.log(JSON.stringify({zeroSentences,nonZeroSentences,pills,ranges,cause}));
@@ -196,6 +197,7 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
 
     assert got['cause']['zero'] == 'More than the rule allows: 1 assigned; none allowed'
     assert got['cause']['positive'] == 'More than the rule allows: 3 assigned; at most 2'
+    assert got['cause']['against'] == 'A maximum stands against this minimum: At least 2 here, none allowed by line 2'
 
 
 def test_catalogue_zero_max_lint_across_every_applicable_entry(client_modules):

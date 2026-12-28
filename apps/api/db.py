@@ -2095,7 +2095,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:
-                if snapshot:
+                if snapshot and engine.dialect.name == 'postgresql':
                     connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
                 with connection.begin():
                     activity(connection)

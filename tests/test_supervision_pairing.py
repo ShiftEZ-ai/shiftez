@@ -437,3 +437,20 @@ def test_hand_placed_trainee_with_keep_existing_is_protected(h):
     participant = next(p for p in shift['participants'] if p['person_id'] == trainee)
     assert role_on_duty(snapshot, shift, participant) == 'trainee'
     assert protects_existing(snapshot, shift, participant)
+
+
+def test_hand_placed_counted_and_exact_supervision_have_same_outcome(h):
+    from copy import deepcopy
+    from packages.domain.cp_sat import generate
+
+    counted = _hand_placed_supervision_snapshot(h)
+    exact = deepcopy(counted)
+    trainee = h.seed['people'][0]
+    next(p for p in exact['shifts'][0]['participants'] if p['person_id'] == trainee)['participation'] = 'trainee'
+    counted_result = generate(counted, 5, deterministic=True)
+    exact_result = generate(exact, 5, deterministic=True)
+    assert counted_result['status'] == exact_result['status']
+    assert counted_result['solver_status'] == exact_result['solver_status']
+    assert counted_result.get('score') == exact_result.get('score')
+    assert counted_result['validation']['error_count'] == exact_result['validation']['error_count']
+    assert counted_result['validation']['warning_count'] == exact_result['validation']['warning_count']

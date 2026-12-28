@@ -1,5 +1,6 @@
 """A number for a part of the work in place of everyone's limit (#4930): a stricter one stands beside the limit, a looser one
 holds where all the work is its own. Each week goes through the check and through both schedulers."""
+import random
 from datetime import date, datetime, time, timezone
 
 import pytest
@@ -7,8 +8,9 @@ import pytest
 from apps.api.services import person_workload, staffing
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.rule_map import reach
-from packages.domain.validation import EvaluationSnapshot, index_person_rows
+from packages.domain.validation import EvaluationSnapshot, finding_observations, index_person_rows
 from tests.rota_strategies import CLINIC, RANK, policy, uid
+from tests.test_lines_inside_a_week import catalogue, ranked
 from tests.test_replaced_limits import (CODES, ELSEWHERE, OTHER_RANK, SECOND_WEEK, SPAN, WEEKLY, all_of, cited, evaluate, one_of, placed,
                                         rota)
 
@@ -153,6 +155,7 @@ def test_a_rule_for_a_rank_is_what_the_clinics_number_is_compared_with(form):
 
 DAY_SHIFTS = all_of(one_of('assignment_type_ids', uid('day')))
 EACH = all_of({**one_of('service_ids', CLINIC, THIRD), 'count': 'each'})
+EACH_LINE = {'where': {'conditions': EACH['conditions']['conditions']}}
 STEPS_BACK = {  # the limits, then (the work, what is broken, how many fit)
     'a number for each clinic': ([(40, None), own('each', 48, EACH)], [('AAAACCC', {'general'}, 5), ('AAAAAA', {'general'}, 5), ('AACC', set(), 4)]),
     'a limit for day shifts only': ([(40, DAY_SHIFTS), own('A', 48), own('C', 56)],
@@ -305,3 +308,42 @@ def test_other_peoples_numbers_add_no_second_finding_and_no_weight(form, others,
         return found, [(row['name'], row['value']) for row in result['objectives']]
     alone, beside = read(None), read(others)
     assert alone == beside and alone[0] == [('A', 40), ('general', 40)]
+
+
+def told_of_each(data):
+    """The broken numbers for each clinic: (number, count)."""
+    out = {'A': [], 'C': []}
+    for f in finding_observations(evaluate(data)):
+        if f['severity'] == 'error' and f['code'] in CODES:
+            [clinic] = [name for name in out if CLINICS[name] in str(f['detail']['count_bucket'])]
+            out[clinic].append((f['detail'].get('amount', f['detail'].get('maximum', f['detail'].get('hours'))), f['detail']['actual']))
+    return {name: sorted(rows) for name, rows in out.items()}
+
+
+@pytest.mark.parametrize('kind,rule,field,one', [
+    ('duties a week', {'kind': 'max_duties', 'window': 'week'}, 'maximum', 1), ('hours a week', {'kind': 'max_hours', 'window': 'week'}, 'hours', 8),
+    ('a quota', {**QUOTA[0][0], 'metric': 'duties'}, 'amount', 1)], ids=lambda value: value if isinstance(value, str) else '')
+def test_each_clinic_counts_as_if_there_were_no_other(kind, rule, field, one):
+    """A rank, or an own number, for some days in the middle. "Each" is one limit for each clinic: the last duty of one clinic neither
+    ends nor begins another number in the other one. The scheduler places no more than that allows."""
+    rng, hit = random.Random(kind), 0
+
+    def rotas(work, numbers, first, end, put=True):
+        limits = catalogue(rule, field, ('general', numbers[0] * one, None, EACH_LINE), ('middle', numbers[1] * one, all_of(one_of('category_ids', OTHER_RANK)), EACH_LINE))
+        return ranked(week(work, limits, put), (one_of('category_ids', RANK), 0), (one_of('category_ids', OTHER_RANK), first), (one_of('category_ids', RANK), end))
+    for n in range(40):
+        work, numbers, first = ''.join(rng.choice('AAACC.') for _ in range(7)), (rng.randint(1, 4), rng.randint(0, 3)), rng.randint(1, 4)
+        work, numbers, first, end = ('AAAC...', (4, 1), 2, 3) if n == 0 else (work, numbers, first, first + rng.randint(1, 2))
+        together = told_of_each(rotas(work, numbers, first, end))
+        for name, broken in together.items():
+            alone = ''.join(at if at == name else '.' for at in work)
+            assert broken == (told_of_each(rotas(alone, numbers, first, end))[name] if name in work else []), (work, numbers, first, end, name)
+        hit += any(together.values())
+        if n < 4:
+            empty = rotas(work, numbers, first, end, put=False)
+            result = cp_sat(empty, 5, deterministic=True)
+            chosen = {row['shift_id'] for row in result['additions']}
+            taken = ''.join(work[day] if day in {d for d, shift in zip([i for i, at in enumerate(work) if at != '.'], empty['shifts']) if shift['id'] in chosen} else '.'
+                            for day in range(7))
+            assert taken.strip('.') and not any(told_of_each(rotas(taken, numbers, first, end)).values()), (work, numbers, first, end, taken)
+    assert hit > 15

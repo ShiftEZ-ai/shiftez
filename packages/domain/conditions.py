@@ -963,12 +963,16 @@ def counting_views(data, policies):
     """Bind each counting bucket to the same condition evaluator; old rules retain their exact object and definition."""
     out, beside = [], {}
 
-    def chosen(other, key, where):
-        if (id(other), key) not in beside:
-            definition, scope = other['definition'], other['definition']['scope']
-            beside[id(other), key] = ({**other, 'definition': {**definition, 'scope': {**scope, 'conditions': _with_choice(scope['conditions'], where)}}}
-                                      if _asks_a_strength(scope.get('conditions')) else other)
-        return beside[id(other), key]
+    def chosen(other, bucket, where):
+        """A number beside this one, of the same choice: its work of another clinic, place or duty type is no work here."""
+        if (id(other), bucket['values'][0]) not in beside:
+            scope = other['definition']['scope']
+            tree = scope.get('conditions')
+            if tree and where and _asks_a_strength(tree):  # each with the strength it has in this choice
+                tree = _with_choice(tree, where)
+            beside[id(other), bucket['values'][0]] = {**other, 'definition': {**other['definition'], 'scope': {
+                **scope, 'conditions': {'match': 'all', 'conditions': [*([tree] if tree else []), bucket]}}}}
+        return beside[id(other), bucket['values'][0]]
     for policy in policies:
         data.get('_check_budget', lambda: None)()
         scope = policy['definition']['scope']
@@ -986,8 +990,8 @@ def counting_views(data, policies):
             counted = {field: without_level(bound, OVERRIDDEN) for field in ('_counted_scope', '_own_scope') if field in policy}
             if '_others' in policy:  # all work of the numbers beside it, of this clinic, place or duty type
                 counted['_counted_scope'] = bind(policy['_counted_scope'], _work_tree(tree))
-                if where:  # each with the strength it has in this choice
-                    counted['_others'] = [chosen(other, key, where[key]) for other in policy['_others']]
+                [bucket] = counted['_counted_scope']['conditions']['conditions']
+                counted['_others'] = [chosen(other, bucket, where[key] if where else None) for other in policy['_others']]
             out.append({**{field: value for field, value in policy.items() if field not in ('_read_as', '_hours_by')}, 'count_bucket': key, '_count_scope': scope,
                         **counted,
                         'definition': {**policy['definition'], 'scope': bound}})

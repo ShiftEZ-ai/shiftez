@@ -105,3 +105,43 @@ console.log(JSON.stringify([said(save),said({{...save,no_restore:true}})]));proc
     assert run.returncode == 0, run.stderr[-2000:]
     plain, lost = json.loads(run.stdout.strip().splitlines()[-1])
     assert 'restored' not in plain and lost == plain + 'This save can’t be restored: its settings were not found.'
+
+
+def test_open_audit_detail_only_fetches_truncated_entries_and_discards_stale_replies(client_modules):
+    """Home's self-approved rows are already complete, while organisation rows may need the scoped detail read."""
+    script = FOOTER_DOM + f"""
+const {{pathToFileURL}} = await import('node:url');
+const {{openAuditDetail}} = await import(pathToFileURL({json.dumps(str(client_modules / 'settings_history.js'))}).href);
+globalThis.location = {{hash:'', search:'', pathname:'/'}};
+document.body.append(document.createElement('div'));
+document.body.lastChild.className = 'shell';
+const requests = [], pending = [];
+globalThis.fetch = (url, init) => {{
+  requests.push(String(url));
+  return new Promise(resolve => pending.push(resolve));
+}};
+const base = {{id:'complete', created_at:'2026-12-28T10:00:00Z', actor_id:'a', actor_display_name:'Synthetic Admin',
+  action:'catalogue.create', correlation_id:'complete-correlation', detail:{{changes:[]}}, reason:'complete'}};
+await openAuditDetail([base], 'Complete self-approved entry');
+const completeRequests = requests.slice();
+const older = {{...base, id:'older', correlation_id:'older-correlation', detail:{{input_changes_truncated:true}}}};
+const newer = {{...base, id:'newer', correlation_id:'newer-correlation', detail:{{input_changes_truncated:true}}}};
+const oldRead = openAuditDetail([older], 'Older organisation entry', 'organisation');
+const newRead = openAuditDetail([newer], 'Newer organisation entry', 'organisation');
+await Promise.resolve();
+const requestedWhilePending = requests.slice();
+pending[1]({{ok:true, status:200, headers:new Headers({{'content-type':'application/json'}}), json:async()=>({{...newer, detail:{{changes:[{{field:'week_start', before:0, after:1}}]}}}})}});
+await newRead;
+pending[0]({{ok:true, status:200, headers:new Headers({{'content-type':'application/json'}}), json:async()=>({{...older, detail:{{changes:[{{field:'week_start', before:0, after:2}}]}}}})}});
+await oldRead;
+const panels = document.body.all().filter(n => n.classList?.contains('dock-panel'));
+console.log(JSON.stringify({{completeRequests, requestedWhilePending, panelText:panels.at(-1)?.textContent||''}}));
+process.exit(0);
+"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    got = json.loads(run.stdout.strip().splitlines()[-1])
+    assert got['completeRequests'] == []
+    assert got['requestedWhilePending'] == ['/api/audit/older?group=organisation', '/api/audit/newer?group=organisation']
+    assert 'Newer organisation entry' in got['panelText']
+    assert 'newer-correlation' in got['panelText'] and 'older-correlation' not in got['panelText']

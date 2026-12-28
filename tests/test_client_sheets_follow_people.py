@@ -87,3 +87,63 @@ def test_the_interactive_page_holds_only_whom_people_shows(client_modules):
         assert not any('s' in w for s in got['page']['sessions'] for w in s.get('w', [])), how
         assert (len(got['page']['away']), len(got['page']['rot']), len(got['page']['goal'])) == (1, 1, 1), how
         assert got['page']['left'] == line and line in got['says'], how
+
+
+def told_everywhere():
+    """The same draft where those left out also stand in findings, absences, notes, a closure, the lead's place and a suggestion."""
+    text = json.dumps({'names': NAMES, 'rota': ROTA})
+    for k, name in NAMES.items():
+        for old in (f'"{k}": ', f'"person_id": "{k}"', f'"supervisor_person_id": "{k}"'):
+            text = text.replace(old, old.replace(f'"{k}"', f'"id-{name.lower()}"'))
+    given = json.loads(text)
+    said = 'Alpha Sample and Beta Sample overlap, Gamma Sample is off, Delta Sample wrote this'
+    for s in given['rota']:
+        s |= {'notes': said, 'note': said, 'cancellation_reason': said, 'attributes': {'note': said}}
+        s['absence_reports'] = [{'person_id': p['person_id'], 'assignment_id': p['id'], 'request_id': 'req', 'status': 'submitted', 'note': said} for p in s['participants'] if p['person_id'] != 'id-alpha']
+        for p in s['participants']:
+            p |= {'id': 'seat-of-' + p['person_id'], 'team_lead': p['person_id'] != 'id-alpha', 'notes': said}
+    given['rota'][1]['participants'][0]['participation'] = 'trainee'  # with nobody to supervise them: a sheet says so in words
+    codes = ('SUPERVISION_PAIRING', 'LEAD_GAP', 'TIME_OVERLAP', 'COVERAGE_GAP', 'LEAD_NOT_QUALIFIED', 'UNAVAILABLE')
+    check = {**CHECK, 'findings': [{'code': c, 'severity': 'error', 'shift_id': s['id'], 'person_id': p['person_id'], 'message': said, 'detail': {'person_ids': list(given['names']), 'note': said}}
+                                   for c in codes for s in given['rota'] for p in s['participants']]}
+    return {**given, 'check': check, 'proposal': {'additions': [{'shift_id': 's1', 'participant': {'person_id': 'id-delta'}}, {'shift_id': 's2', 'participant': {'person_id': 'id-alpha'}}], 'removals': []}}
+
+
+def test_nobody_left_out_is_in_any_byte_of_a_saved_sheet(client_modules):
+    """Not as a finding's words, a title or label, an absence, a note, a team lead, a suggestion or an id: the web page of every sheet with
+    every field and part on, what is drawn with all its attributes, and the data. The control: with nobody left out, the same files name them all."""
+    given = told_everywhere()
+
+    def files(find):
+        return run(client_modules, SHEETS.replace('tallies: true, whom', 'tallies: true, whom, proposal: input.proposal') + """
+            const include = ['title', 'period', 'status', 'key', 'filters', 'page_numbers', 'printed_by', 'signature'], out = {};
+            return (async () => { for (const k of input.keys) { const base = layout(k), l = layout(k, {properties: x.fieldsOf(base).map(f => ({key: f.key, on: true}))});
+                const src = {title: 'Week', department: 'Dept', period: '5–7 Oct', status: 'Rota', draft: true, by: 'Me', filters: ['by search'], left, schedule: data, layout: l, view: null, days: {asked: data.days, shown: data.days}};
+                const root = r.renderLayout(x.buildLayout(data, l)).root;
+                // Bars are measured in a browser before they are written: here as they are drawn, by the file's own writer.
+                out[k] = [k === 'bars' ? r.markup(root) : await htmlOf([src], {...p.STANDARD, include, layout: l}, () => false), said(root), layoutCsv([src], include)]; } return out; })();""",
+                   {**given, 'find': find, 'hidden': None, 'keys': LAYOUTS}, **NEEDS, htmlOf='schedule_export', layoutCsv='schedule_export')
+    for key, both in files('').items():
+        assert all(f'{n} Sample' in text for text in both for n in NAMES.values()), key
+    for key, both in files('alpha').items():
+        assert key == 'totals' or 'Needs supervisor' in both[1], key  # so a finding's words had their chance
+        for text in both:
+            assert 'Alpha Sample' in text, key
+            assert not [w for n in ('Beta', 'Gamma', 'Delta') for w in (n, f'id-{n.lower()}') if w in text] and 'wrote this' not in text and 'overlap' not in text, key
+
+
+def test_nobody_left_out_is_in_any_byte_of_the_interactive_page(client_modules):
+    """The same people and the same places to stand in, with every part on, and leave, rotations and targets read for everybody."""
+    given = told_everywhere()
+
+    def text(find):
+        return run(client_modules, SHEETS.replace('tallies: true, whom', 'tallies: true, whom, proposal: input.proposal') + """
+            const rows = {away: new Map(names.map(([id]) => [id, new Set(data.days)])), targets: names.map(([id]) => ({person_id: id, have: 8, amount: 40, period: 'Week'})),
+                rotations: names.map(([id, n]) => ({person_id: id, first: '2026-10-05', last: '2026-10-07', name: 'Block ' + n, hue: 'sky'}))};
+            const page = pageData({schedule: data, title: 'Week', department: 'Dept', period: '5–7 Oct', draft: true, status: 'Rota', by: 'Me', made: 'now', revision: 1, left, filters: ['by search'], name: pageNames(data), ...rows}, PAGE_PARTS, true);
+            return pageFile(page, 'Week', {css: '', tokens: '', font: '', program: ''}, 'organisation department');""",
+                   {**given, 'find': find, 'hidden': None}, buildPrintData='schedule_print', whomShown='planner_people', pageData='page_data', pageNames='page_data', PAGE_PARTS='page_data', pageFile='page_file')
+    whole, one = text(''), text('alpha')
+    assert all(f'{n} Sample' in whole and f'Block {n}' in whole for n in NAMES.values())
+    assert 'Alpha Sample' in one and 'Block Alpha' in one and 'Needs supervisor' in one
+    assert not [w for n in ('Beta', 'Gamma', 'Delta') for w in (n, f'id-{n.lower()}') if w in one] and 'id-alpha' not in one and 'wrote this' not in one and 'overlap' not in one

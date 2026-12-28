@@ -477,7 +477,9 @@ function openFlow(run:BulkRun,s:State){
         if(e instanceof ApiError&&(e.code==='STALE_PREVIEW'||e.code.startsWith('STALE_')))s.stale=true;else{s.error=(e as Error).message;s.cause=e;}
         if(d.body.isConnected)draw();else notify((e as Error).message,'error',undefined,e);return;}
       s.busy=false;s.reply=reply;markChanged(run,reply);committed();
-      hold.settled();sayRepeated(said(run,reply),d.body.isConnected?[]:reply.repeated_times);  // else Results says ittry{await run.onDone?.(reply);}finally{hold.thaw();}
+      hold.settled();
+      sayRepeated(said(run,reply),d.body.isConnected?[]:reply.repeated_times);  // an open panel says it on Results
+      try{await run.onDone?.(reply);}finally{hold.thaw();}
       // A reviewed change always ends on Results (with its Undo), however clean: the panel never closes by itself.
       // The dock reuses its aside for another bulk-change review (d.panel stays connected): only our own body says we are still shown.
       if(!d.body.isConnected)return;

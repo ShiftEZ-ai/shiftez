@@ -902,8 +902,12 @@ def _repeated_times(db, actor, value, items, rows):
         if source := _workspace_source(items[row["index"]]):
             found += session_repeats(ident, source["workspace_id"], after, zone, fields)
         elif kind == "availability.update":
-            name = db.get(m.Person, after["person_id"]).display_name
-            found += [{"availability_id": ident, "name": name, **at} for at in repeated_ends(zone, *(after[f] for f in fields))]
+            found += [{"availability_id": ident, "name": after["person_id"], **at}
+                      for at in repeated_ends(zone, *(after[field] for field in fields))]
+    people = {told["name"] for told in found if "availability_id" in told}
+    if people:
+        names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(people))).all())
+        found = [{**told, "name": names.get(told["name"], told["name"])} for told in found]
     return {"repeated_times": found} if found else {}
 
 

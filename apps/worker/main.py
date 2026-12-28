@@ -4388,7 +4388,7 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
         while not stopped.is_set():
             if dispatch:
                 try:
-                    worked = process_push_one(engine, settings, record_worker_heartbeat=True)
+                    worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 except (DatabaseWriteDeferred, DatabaseWriteTimeout, SQLAlchemyError) as exc:
                     log.warning('notification_dispatch_deferred', extra={'error_code': type(exc).__name__})
                     worked = False

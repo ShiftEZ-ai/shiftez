@@ -41,8 +41,10 @@ class ClosingStreamingResponse(StreamingResponse):
             raise
         except Exception as exc:
             # The request line already reported the status sent with the first byte.
+            state = scope.get("state")
+            correlation_id = state.get("correlation_id") if isinstance(state, dict) else getattr(state, "correlation_id", None)
             log.error("response_stream_failed", exc_info=exc, extra={
-                "correlation_id": scope.get("state", {}).get("correlation_id"), "error_code": type(exc).__name__})
+                "correlation_id": correlation_id, "error_code": type(exc).__name__})
             raise
         finally:
             with CancelScope(shield=True):

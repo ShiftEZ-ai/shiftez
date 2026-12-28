@@ -136,14 +136,16 @@ def test_failed_database_heartbeat_never_pings(h, monkeypatch, monitor):
 
 def test_notification_dispatch_does_not_record_worker_liveness(h, monkeypatch):
     stopped = threading.Event()
+    observed = []
 
     def dispatch(engine, settings, *, record_worker_heartbeat=True):
-        assert record_worker_heartbeat is False
+        observed.append(record_worker_heartbeat)
         stopped.set()
         return False
 
     monkeypatch.setattr(worker, 'process_push_one', dispatch)
     worker.notification_loop(h.app.state.engine, h.settings, stopped)
+    assert observed == [False]
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(m.WorkerHeartbeat.worker_id)) is None
 

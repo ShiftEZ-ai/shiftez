@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from threading import Event
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -10,6 +11,7 @@ from starlette.requests import ClientDisconnect
 
 from apps.api import models as m
 from apps.api.db import WRITE_LOCK_KEY, transaction
+from apps.api.logging_setup import JsonFormatter
 from apps.api.streaming import ClosingStreamingResponse
 from packages.contracts import schemas as s
 
@@ -141,7 +143,8 @@ def test_stream_accepts_async_iterators_without_a_close_method():
 def test_stream_failure_is_logged_without_exception_text(caplog):
     def rows():
         yield "first"
-        raise ValueError("SYNTHETIC-PRIVATE-INPUT")
+        private_input = "SYNTHETIC-PRIVATE-INPUT"
+        raise ValueError(private_input)
 
     async def run():
         response = ClosingStreamingResponse(rows())
@@ -162,6 +165,38 @@ def test_stream_failure_is_logged_without_exception_text(caplog):
     assert len(records) == 1
     assert records[0].correlation_id == "stream-correlation"
     assert records[0].error_code == "ValueError"
+    assert "SYNTHETIC-PRIVATE-INPUT" not in JsonFormatter().format(records[0])
+
+
+@pytest.mark.parametrize("state, correlation_id", [
+    (None, None),
+    (SimpleNamespace(correlation_id="attr-corr"), "attr-corr"),
+])
+def test_stream_failure_logs_and_reraises_with_none_or_attribute_state(state, correlation_id, caplog):
+    def rows():
+        yield "first"
+        private_input = "SYNTHETIC-PRIVATE-INPUT"
+        raise ValueError(private_input)
+
+    async def run():
+        response = ClosingStreamingResponse(rows())
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        async def send(_message):
+            pass
+
+        with pytest.raises(ValueError, match="SYNTHETIC-PRIVATE-INPUT"):
+            await response({"type": "http", "asgi": {"spec_version": "2.4"}, "state": state}, receive, send)
+
+    with caplog.at_level(logging.ERROR, logger="rota.api"):
+        anyio.run(run)
+    records = [record for record in caplog.records if record.message == "response_stream_failed"]
+    assert len(records) == 1
+    assert records[0].correlation_id == correlation_id
+    assert records[0].error_code == "ValueError"
+    assert "SYNTHETIC-PRIVATE-INPUT" not in JsonFormatter().format(records[0])
 
 
 @pytest.mark.postgres

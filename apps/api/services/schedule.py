@@ -289,8 +289,9 @@ def worked_days(db, department_id):
 
 
 def _just_archived(moment):
-    """An archived rota a duty of which can still run: a condition without the duties themselves, for every read asks it."""
-    return m.Workspace.archived_at > moment - MAX_DUTY_DURATION
+    """An archived rota a duty of which can still run: a condition without the duties themselves, for every read asks it.
+    The greatest length is one on the wall: a duty lasts longer by the time that comes twice when the clocks go back."""
+    return m.Workspace.archived_at > moment - MAX_DUTY_DURATION - timedelta(hours=3)
 
 
 def any_just_archived(department_id):

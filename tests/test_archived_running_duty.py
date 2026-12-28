@@ -1,7 +1,12 @@
 """A duty that had begun when its rota was archived stays visible until it ends, is only shown, and whoever is on it hears
 that once (issue 5049). It is 3 October, 09:00 in the department."""
+from datetime import timedelta
+
 import pytest
 
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts.schemas import MAX_DUTY_DURATION_MINUTES
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .test_archived_rota_counts import archive, published_in_parts, rota, rotas  # noqa: F401
@@ -89,6 +94,35 @@ def test_a_night_stays_until_it_ends_on_the_next_day(rotas, pages, monkeypatch):
     assert len(h.get('staff', tomorrow)['shifts']) == len(h.get('coordinator', tomorrow)['shifts']) == 1
     later(h, monkeypatch, 8, on=4)
     assert pages() == shown() and h.get('staff', tomorrow)['shifts'] == []
+
+
+@pytest.mark.parametrize('start, end', [('2026-10-17T08:59:00+01:00', '2026-10-18T20:59:00+01:00'),
+                                        ('2026-10-24T08:59:00+01:00', '2026-10-25T20:59:00+00:00')],
+                         ids=['36 hours', '37 hours, the clocks go back'])
+def test_the_longest_duty_begun_just_before_the_archive_stays_until_its_end(rotas, monkeypatch, start, end):  # noqa: F811
+    h, person = rotas, me(rotas)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Europe/London'
+    typ = h.configure('assignment_types', {'name': 'Longest duty', 'starts_on': '2020-01-01', 'definition': {
+        'maximum_duration_minutes': MAX_DUTY_DURATION_MINUTES, 'requirements': [{'minimum': 0}]}})['record']['id']
+    w = h.publish(h.shift(h.workspace('October rota', '2026-10-12', '2026-10-26'), start, end, typ=typ)['workspace'])['workspace']
+    begun, over, minute = aware(start), aware(end), timedelta(minutes=1)
+
+    def at(moment):
+        freeze_clock(monkeypatch, moment)
+        h.clients.clear()
+
+    def seen():
+        day = over.date()
+        rows = h.get('staff', f'/api/schedule/sessions?start={day}&end={day + timedelta(days=1)}')['shifts']
+        return len(rows), len(h.get('staff', f'/api/people/{person}/card')['today'])
+
+    at(begun + minute)
+    archive(h, w)
+    at(over - minute)
+    assert seen() == (1, 1)
+    at(over + minute)
+    assert seen() == (0, 0)
 
 
 @pytest.mark.parametrize('when', ['with the archive', 'afterwards'])

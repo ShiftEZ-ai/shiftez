@@ -528,7 +528,7 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
     from .clock_support import freeze_clock
     h = rotas
     a, b, w = two_people(h)
-    # C is on the rota too, with a duty that is running only: nothing of theirs is withdrawn, so they hear that it goes on, and nothing of the return.
+    # C is on the rota too, with a duty that is running only: nothing of theirs is withdrawn.
     c = next(p for p in h.seed['people'] if p not in (a, b))
     identity(h, 'staff_c', ['staff'], person=c)
     change = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-03', 'ends_on': '2026-10-10',
@@ -539,7 +539,7 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
     archived = archive(h, w)
     deliver(h)
     assert {role: len(inbox(h, role)) - n for role, n in known.items()} == {'staff': 1, 'staff_b': 1, 'staff_c': 1}
-    goes_on = inbox(h, 'staff_c')
+    goes_on = inbox(h, 'staff_c')  # C is on duty at the archive, so C hears once that the duty goes on, and nothing of the return
     assert goes_on[0][0] == 'Your duty in October rota goes on' and 'Was:' not in goes_on[0][1]
     minute = m.now() + timedelta(minutes=1)
     freeze_clock(monkeypatch, lambda: minute)

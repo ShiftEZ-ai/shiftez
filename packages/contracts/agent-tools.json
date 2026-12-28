@@ -3053,6 +3053,19 @@
           },
           "title": "Date Set Markers",
           "type": "object"
+        },
+        "tight_turnaround_hours": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.",
+          "title": "Tight Turnaround Hours"
         }
       },
       "required": [

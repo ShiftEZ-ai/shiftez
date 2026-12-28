@@ -7,6 +7,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import planning
+from apps.api.services.timeline import _evaluate_rota_eligibility
 from packages.domain import candidate_evidence as candidates, validation
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.cp_sat import generate
@@ -61,6 +62,20 @@ def test_remembered_answers_match_fresh_ones(pair, order, caches):
         session = sessions[index]
         assert asked(view, session) is bool(index)
         assert candidate_evidence(view, 'a', session) == candidate_evidence(snapshot, 'a', session)
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)], ids=['refused first', 'accepted first'])
+@pytest.mark.parametrize('pair', PAIRS)
+def test_timeline_rota_eligibility_keeps_duties_apart(pair, order):
+    sessions = [deepcopy(PAIRS[pair][index]) for index in order]
+    snapshot = data(sessions)
+    snapshot['policies'] = []
+    snapshot['focus_ids'] = [session['id'] for session in sessions]
+    if pair != 'supervised ranks':
+        snapshot['programme_memberships'] = [{'id': 'joined-row', 'person_id': 'a', 'department_id': 'd',
+                                              'programme_id': 'joined', 'starts_on': '2020-01-01'}]
+    eligible, count = _evaluate_rota_eligibility(snapshot, ['a'])
+    assert (eligible, count) == ({'a': True}, 2)
 
 
 def duty_types(h):

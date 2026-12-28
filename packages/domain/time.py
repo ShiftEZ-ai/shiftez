@@ -74,6 +74,13 @@ def local_midnight(day: date | str, zone: str) -> datetime:
     return datetime.combine(day, time(), zone_info(zone)).astimezone(UTC)
 
 
+def dated_span(record, start: datetime, end: datetime, zone: str) -> tuple[datetime, datetime]:
+    """[start, end) clipped to a record's own whole-day dates (`ends_on` exclusive; a missing date does not clip)."""
+    first, last = record.get('starts_on'), record.get('ends_on')
+    return (max(start, local_midnight(str(first), zone)) if first else start,
+            min(end, local_midnight(str(last), zone)) if last else end)
+
+
 def _local_candidates(local: datetime, zone: ZoneInfo) -> list[datetime]:
     first = local.replace(tzinfo=zone)
     second = first.replace(fold=1)

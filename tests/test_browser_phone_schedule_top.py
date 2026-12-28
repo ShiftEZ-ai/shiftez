@@ -150,3 +150,22 @@ def test_a_phone_says_on_the_folded_button_that_saved_views_failed(browser, live
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_a_phone_schedule_calls_a_rest_tight_where_the_department_does(browser, live_server, h):
+    """12.5 h is short on Home where the department's minimum is 11 h, and so on the Schedule: this week's and an issue's."""
+    own = h.seed['people'][0]
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    w = h.workspace('Rest rota', '2026-10-04', '2026-10-11')
+    for start, end in (('05T08:00', '05T19:30'), ('06T08:00', '06T16:00')):
+        w = h.shift(w, f'2026-10-{start}:00+02:00', f'2026-10-{end}:00+02:00', [own])['workspace']
+    issued = h.publish(w)['publication_id']
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        for query in ('', f'?source={issued}'):
+            navigate(page, 'schedule/week/2026-10-05' + query)
+            tight = page.locator('#schedule-view .ag-list .turnaround-meta.tight')
+            expect(tight).to_have_count(2)
+            expect(tight.nth(1)).to_have_text('Tight turnaround · Rest 12.5 h before · 2 days in a row')
+    finally:
+        context.close()

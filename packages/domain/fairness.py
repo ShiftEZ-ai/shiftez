@@ -19,9 +19,9 @@ from functools import lru_cache, reduce
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
-from .time import aware, duration_hours, local_midnight, local_stamp, parse_date, zone_info
+from .time import aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date, zone_info
 from .score_normalization import goal_cost, share_satisfaction
-from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
 
@@ -294,10 +294,18 @@ def _member_days(data, pid, first, last):
     return days
 
 
-def offered_amounts(data, first, last, people=None):
-    """Available offered hours in [first, last), from the scheduler's resolved overtime lines."""
+def offered_context(data):
+    """The resolved overtime lines one or more offered-hours reads of the same inputs share."""
+    from .rule_lines import overtime_offer_context
+    from .validation import index_person_rows
+    return overtime_offer_context({**data, '_person_rows': index_person_rows(data)})
+
+
+def offered_amounts(data, first, last, people=None, *, context=None):
+    """Available offered hours in [first, last), from the scheduler's resolved overtime lines.
+    `context`: `offered_context` of the same inputs, when several periods are read."""
     return {pid: sum((duration_hours(a, b) for a, b in intervals), 0.0)
-            for pid, intervals in offered_intervals(data, first, last, people).items()}
+            for pid, intervals in _available_offers(data, first, last, people, context=context)[0].items()}
 
 
 def offered_intervals(data, first, last, people=None):
@@ -353,10 +361,10 @@ def overtime_service_sets(data, department, first, last):
     return by_day
 
 
-def _available_offers(data, first, last, people, duty_filter=None):
+def _available_offers(data, first, last, people, duty_filter=None, *, context=None):
     from .generation import overtime_duties, overtime_offer_windows, overtime_requirement_windows, overtime_scope_choices
-    from .rule_lines import expand, fact_policy, overtime_offer_context
-    from .validation import index_person_rows, named_people, person_rows
+    from .rule_lines import expand, fact_policy
+    from .validation import named_people, person_rows
 
     department, zone = data['workspace']['department_id'], data['organisation']['timezone']
     who = set(people if people is not None else (r['person_id'] for r in data.get('memberships', [])
@@ -364,7 +372,7 @@ def _available_offers(data, first, last, people, duty_filter=None):
     available = {pid: [] for pid in who}
     if first >= last or not who:
         return available, []
-    context = overtime_offer_context({**data, '_person_rows': index_person_rows(data)})
+    context = offered_context(data) if context is None else context
     start, end = local_midnight(first, zone), local_midnight(last, zone)
     offers, choices, duties = defaultdict(list), {}, {}
     service_sets = overtime_service_sets(data, department, first, last)
@@ -375,9 +383,7 @@ def _available_offers(data, first, last, people, duty_filter=None):
             successors[fact['replaces_id']].append(fact)
 
     def bounds(record):
-        lo = max(start, local_midnight(date.fromisoformat(str(record['starts_on'])), zone)) if record.get('starts_on') else start
-        hi = min(end, local_midnight(date.fromisoformat(str(record['ends_on'])), zone)) if record.get('ends_on') else end
-        return lo, hi
+        return dated_span(record, start, end, zone)
 
     def windows(policy, pid, *, historical=False):
         discover = overtime_requirement_windows if historical else overtime_offer_windows
@@ -788,7 +794,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
     The report and compiler share the same dated clinical qualification and presence predicates;
     the compiler supplies candidate attendance, the report supplies assigned attendance.
     """
-    from .validation import effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
+    from .validation import chosen_role, effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
     pid = supervisor['person_id']
     if trainee_attendance is None:
         trainee_attendance = {}
@@ -797,7 +803,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
             continue
         if index not in trainee_attendance:
             intervals = trainee_intervals(data, shift, trainee)
-            if not intervals and not effective_type_definition(data, shift).get('supervision') and trainee['participation'] == 'trainee':
+            if not intervals and not effective_type_definition(data, shift).get('supervision') and chosen_role(trainee) == 'trainee':
                 intervals = presence_intervals(trainee)
             trainee_attendance[index] = intervals
         intervals = trainee_attendance[index]
@@ -854,8 +860,9 @@ def _goal_context_key(data, policy):
         return None  # Historical workload audiences depend on assigned people.
 
     def inputs(source):
+        # One monthly rule is a goal for each month of the rota, and only its period tells them apart.
         return ({key: source.get(key) for key in ('id', 'revision', 'name', 'definition', 'starts_on', 'ends_on',
-                 'template_line', 'count_bucket', '_count_scope')},
+                 'template_line', 'count_bucket', '_count_scope', '_period_override', '_comparison_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
 
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}
@@ -1251,8 +1258,20 @@ def workload_report(data, policy, planned_values=None):
             **{key: (policy.get('template_line') or {}).get(key) for key in ('line', 'slot')}}
 
 
+def open_weekends(data, policy):
+    """Return each person's boundary weekend already counted in fairness history."""
+    history = data.get('fairness_history')
+    if not history or policy['definition']['rule']['metric'] != 'weekends':
+        return {}
+    people = history.get(goal_identity(policy), {}).get('people', {})
+    return {pid: date.fromisoformat(row['open_weekend']) for pid, row in people.items() if row.get('open_weekend')}
+
+
 def planned(data, policy, who=None, partners=None):
-    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions."""
+    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions.
+
+    A weekend already counted by the goal history is excluded so the combined total counts it once.
+    """
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
     tz = zone_info(zone)
     who = set(who if who is not None else goal_people(data, policy)['who'])
@@ -1295,8 +1314,9 @@ def planned(data, policy, who=None, partners=None):
                         pairs[pid, q] += 1
             else:
                 values[pid] += contribution(metric, shift, p)
+    counted = open_weekends(data, policy)
     for pid, weekends in days.items():
-        values[pid] = len(weekends)
+        values[pid] = len(weekends - {counted.get(pid)})
     return values, pairs
 
 

@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,toggleClass,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -305,7 +305,7 @@ export const numBoth=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds)
 /** The binding value for the number shown: a person's own line's, else the rule's. */
 const bindsOf=(r:MapRule,own?:Row)=>(own?own.binding_value:r.binding_value)??null;
 const STATE:Record<string,[string,string,string]>={breach:['err','!','Broken'],warning:['warn','!','Warning'],met:['ok','✓','Met'],unchecked:['na','–','Not checked yet'],off:['na','–','Switched off for this rota'],replaced:['na','↷','Replaced here']};
-const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota'};
+const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota',unresolved_line:'Line not readable'};
 /** Who made a change: "You", the server's name for them, or nothing (an identity id is never shown). */
 const byWho=(by:unknown,name?:unknown)=>by&&by===ctxNow?.me.identity_id?'you':name?String(name):'';
 const markerWho=(m:Marker&{by_name?:string|null})=>{const who=byWho(m.by,m.by_name);return who||m.at?`${['rota_adjustment','target_override'].includes(m.kind)?'Changed':'Approved'}${who?' by '+who:''}${m.at?' · '+formatDate(m.at.slice(0,10)):''}`:'';};
@@ -600,6 +600,10 @@ function placePanelFocus(aside:HTMLElement,focus:boolean,had:FocusHint|null,from
   into();
   if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
 }
+function syncHostPanel(el:HTMLElement|null|undefined=host){
+  if(!el)return;
+  toggleClass(el,'has-rk-panel',typeof el.querySelector==='function'&&!!el.querySelector(':scope>.rk-panel'));
+}
 function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   // Live refreshes redraw the panel: whoever was typing in its search, or on a rule, stays there.
   // When mountRules draws a replacement off screen (`fromPanel`), read focus and scroll from the live panel without
@@ -616,7 +620,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   if(!keep)current?.remove();
   endStalePreview();
   document.querySelector('.rules-pill')?.setAttribute('aria-expanded',String(!!pinned&&pinned.target.kind==='rota'));
-  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();return;}
+  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();syncHostPanel();return;}
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
   const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
@@ -636,6 +640,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());
   if(!keep){aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!(e.target as Element).closest('.rk-num-input')){e.stopPropagation();panelGuard!.tryClose();}});host.append(aside);}
+  syncHostPanel();
   panelOf.set(aside,state);
   if(!ready()){
     const err=mapFailure();
@@ -1216,7 +1221,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // drops its focus: it comes back on mount (an Esc before the next frame closes the panel, not the selection behind it)
   // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
   // Re-inserting an element restarts its CSS animation: the moved panel stays where it is instead of rising again.
-  if(keep){keep.classList.add('rk-steady');host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
+  if(keep){const prevHost=keep.parentElement;keep.classList.add('rk-steady');host.append(keep);syncHostPanel(prevHost);syncHostPanel();endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
   else drawPanel(false,same?old:null);
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.

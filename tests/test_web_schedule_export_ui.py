@@ -188,6 +188,11 @@ def test_a_server_file_is_told_what_the_view_leaves_out(run):
                    None, 'Only my duties', None, True]
 
 
+def test_a_file_of_what_is_shown_says_that_its_sessions_are_whole_only_where_somebody_is_not_shown(run):
+    assert run('return [exp.shownHereWords(1), exp.shownHereWords(3), exp.shownHereWords(1, true), exp.shownHereWords(3, true)];', None) == [
+        'Shown here (1 session)', 'Shown here (3 sessions)', 'Shown here (1 session, with everybody on it)', 'Shown here (3 sessions, with everybody on them)']
+
+
 def test_a_file_of_what_is_shown_is_of_the_days_shown(run):
     """It holds sessions of the screen's days alone, so it names no other days, whatever range is chosen."""
     rota = {'source': {'kind': 'draft', 'id': 'ws-1', 'revision': 5}, 'name': 'Draft rota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'draft': True}

@@ -6,7 +6,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import swaps
-from .test_added_person_has_own_role import listed
+from .test_added_person_has_own_role import listed, own_places
 from .test_published_changes import change
 
 pytestmark = pytest.mark.postgres
@@ -69,16 +69,16 @@ def test_published_pairing_survives_changes(h, kind):
     result = change(h, pub, source, **values)
     rows = h.detail(result['workspace'])['shifts']
     first = next(sh for sh in rows if sh['start'] == source['start'])
+    here, there = own_places(h, result['workspace'])
     if kind.startswith('move'):
-        moved = next(sh for sh in rows if sh['start'] == target['start'])
         # The supervisor of the duty they come to, the only one there: no link to somebody who stays behind.
-        assert {p['person_id']: (p['participation'], p['supervisor_person_id']) for p in moved['participants']} == {
+        assert {person: (p['participation'], p['supervisor_person_id']) for person, p in there.items()} == {
             trainee['person_id']: ('trainee', replacement['person_id']), replacement['person_id']: ('supervisor', None)}
         assert (replacement['person_id'] == supervisor['person_id']) == (kind == 'move_with_supervisor')
         assert result['validation']['valid']
     elif kind == 'replace_trainee':
         # Whoever comes is a supervisor by their own skills: nothing of the trainee's goes to them.
-        assert {p['person_id']: (p['participation'], p['supervisor_person_id']) for p in first['participants']} == {
+        assert {person: (p['participation'], p['supervisor_person_id']) for person, p in here.items()} == {
             supervisor['person_id']: ('supervisor', None), replacement['person_id']: ('supervisor', None)}
         came = next(p for p in first['participants'] if p['person_id'] == replacement['person_id'])
         assert (came['overtime'], came['team_lead'], came['fixed'], came['segments'], came.get('override_reason')) == (False, False, False, [], None)
@@ -103,8 +103,7 @@ def test_another_trainee_in_the_place_keeps_the_named_supervisor(h):
     h.command('credentialer', 'eligibility.create', {'person_id': coming, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
     proposal = listed(h, pub, source, coming, leaving['person_id'])['supervision']['proposal']
     result = change(h, pub, source, assignment_id=leaving['id'], person_id=coming, supervisor_person_id=proposal['supervisor_person_id'])
-    first = next(sh for sh in h.detail(result['workspace'])['shifts'] if sh['start'] == source['start'])
-    assert {p['person_id']: (p['participation'], p['supervisor_person_id']) for p in first['participants']} == {
+    assert {person: (p['participation'], p['supervisor_person_id']) for person, p in own_places(h, result['workspace'])[0].items()} == {
         supervisor: ('supervisor', None), coming: ('trainee', supervisor)}
     assert (result['change']['must_fix'], result['validation']['valid']) == ([], True)
 

@@ -766,3 +766,69 @@ def test_a_filtered_file_of_an_old_check_says_both(h):
     assert [{coverage_of(row) for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
     assert "Coverage" in now["Schedule"][0] and "Coverage (not checked since the last change)" in old["Schedule"][0]
     assert now["Filtered"] == old["Filtered"] == [{"Filtered": "Clinic A · 1 of 2 sessions"}]
+
+
+def test_a_finding_names_a_person_only_where_the_schedule_beside_it_does(h, publication, monkeypatch):
+    """One of the days asked for names both; one of a day with the colleague alone names no one else. The number is last."""
+    source, _, both, other = publication
+    mine, peer = h.seed["people"][:2]
+    from apps.api.services import former_staff
+    found = [{"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "shift_id": None, "person_id": pid,
+              "start": "2026-10-04T06:00:00+00:00", "end": "2026-10-11T06:00:00+00:00"} for pid in (mine, peer)]
+    stored = former_staff.publication_checks
+    monkeypatch.setattr(former_staff, "publication_checks", lambda db, ids: {
+        key: {**check, "findings": found} for key, check in stored(db, ids).items()})
+    with transaction(h.app.state.engine) as db:
+        names = [db.get(m.Person, pid).display_name for pid in (mine, peer)]
+    for scope, said in (({}, names), ({"shift_ids": [other]}, ["", names[1]]), ({"person_id": peer}, [names[1]])):
+        book = workbook_rows(download(h, "coordinator", source, format="xlsx", grouping=None, include_findings=True, **scope).content)
+        assert [row["Person"] for row in book["Findings"]] == said
+        text = download(h, "coordinator", source, include_findings=True, **scope).content.decode("utf-8-sig")
+        lines = list(csv.reader(StringIO(text, newline="")))
+        at = lines.index(["Validation findings"]) + 1
+        assert [dict(zip(lines[at], row))["Person"] for row in lines[at + 1:]] == said
+        assert lines[0][-1] == lines[at][-1] == list(book["Schedule"][0])[-1] == list(book["Findings"][0])[-1] == "Session ID"
+        assert mine not in text and peer not in text
+
+
+@pytest.mark.parametrize("role", ["staff", "coordinator", "approver", "programme_lead", "auditor", "admin"])
+def test_the_names_in_the_findings_are_those_of_the_schedule_beside_them(h, publication, monkeypatch, role):
+    """For a published rota and for a draft, in both files. One finding is about somebody on none of these duties: no name."""
+    if role not in h.seed["identities"]:
+        identity(h, role, [role])
+    source, _, both, other = publication
+    draft = h.shift(h.workspace("Synthetic draft"), "2026-10-07T08:00:00+03:00", "2026-10-07T12:00:00+03:00", people=h.seed["people"][:2])
+    duty, draft = draft["shift_id"], h.lifecycle(draft["workspace"], "validate")["workspace"]
+    mine, peer, elsewhere = h.seed["people"]
+    with transaction(h.app.state.engine) as db:
+        name = {pid: db.get(m.Person, pid).display_name for pid in h.seed["people"]}
+    assert len(set(name.values())) == 3
+
+    def about(*pairs):
+        return [{"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "shift_id": sid, "person_id": pid,
+                 "start": "2026-10-04T06:00:00+00:00", "end": "2026-10-11T06:00:00+00:00"} for sid, pid in pairs]
+
+    from apps.api.services import former_staff
+    stored = former_staff.publication_checks
+    monkeypatch.setattr(former_staff, "publication_checks", lambda db, ids: {
+        key: {**check, "findings": about((both, mine), (both, peer), (other, peer), (None, elsewhere))} for key, check in stored(db, ids).items()})
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, draft["id"])
+        row.validation = {**row.validation, "findings": about((duty, mine), (duty, peer), (None, elsewhere))}
+
+    own = role == "staff"
+    for asked, said in ((source, [(both, name[mine])] if own else [(both, name[mine]), (both, name[peer]), (other, name[peer]), ("", "")]),
+                        (draft_source(draft), None if own else [(duty, name[mine]), (duty, name[peer]), ("", "")])):
+        if said is None:
+            download(h, role, asked, include_findings=True, status=403)
+            continue
+        text = download(h, role, asked, include_findings=True).content.decode("utf-8-sig")
+        lines = list(csv.reader(StringIO(text, newline="")))
+        at = next(i for i, line in enumerate(lines) if line and line[0].startswith("Validation findings"))
+        table = [[dict(zip(head, line)) for line in part] for head, part in ((lines[0], lines[1:at - 1]), (lines[at + 1], lines[at + 2:]))]
+        book = workbook_rows(download(h, role, asked, format="xlsx", grouping=None, include_findings=True).content)
+        for schedule, findings in (table, (book["Schedule"], next(rows for sheet, rows in book.items() if sheet.startswith("Findings")))):
+            assert [(row["Session ID"], row["Person"]) for row in findings] == said
+            assert {row["Person"] for row in findings} - {""} == {row["Person"] for row in schedule}
+        everything = text + str(book)
+        assert not [value for value in (*h.seed["people"], name[elsewhere], *([name[peer]] if own else [])) if value in everything]

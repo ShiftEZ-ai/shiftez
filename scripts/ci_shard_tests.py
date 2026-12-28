@@ -39,9 +39,6 @@ NO_TESTS_COLLECTED = 5
 # and a browser test 195s, in nine main runs (December 2026); the same test can take twice its usual time on a slow
 # runner. pytest-timeout lets a test's own @pytest.mark.timeout replace this.
 TEST_TIMEOUT_SECONDS = {"tests": 600, "browser": 400}
-# A test that runs this long prints every thread's stack once and goes on: pytest never stops, fails or repeats it for
-# this. It names a test stuck in native code, which no test timeout can end.
-STACK_DUMP_SECONDS = 180
 # Wall time for all pytest runs of a shard together, or less with CI_SHARD_LIMIT_SECONDS. The 30-minute job also needs time
 # to set up, stop the tests and upload its records.
 SHARD_LIMIT_SECONDS = 24 * 60
@@ -531,22 +528,44 @@ def percentile_75(values, default=5.0):
 
 
 def durations(history):
-    """The seconds a plan expects a test file to take at a depth. Without a record it is a typical file of its kind, and a
-    record without unit times counts in full, so that a new test never looks free."""
+    """Return whole-file and per-case estimates for each test bucket."""
     records = history["files"]
     defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
                                         if is_browser(path) == browser]) for browser in (False, True)}
+    per_case = {}
+    for browser in (False, True):
+        rates = []
+        for path, record in records.items():
+            if is_browser(path) != browser:
+                continue
+            cases = record.get("cases", {})
+            items = record.get("items", {})
+            count = sum(cases.get(name, 1) for name in (set(items) | set(cases)))
+            if count:
+                rates.append(record.get("seconds", defaults[browser]) / count)
+        per_case[browser] = percentile_75(rates, defaults[browser])
 
     def seconds(path, depth="full"):
         record = records.get(path, {})
         full = record.get("seconds", defaults[is_browser(path)])
         return record.get("unit", full) if depth == "unit" else full
+
+    def case_seconds(path):
+        return per_case[is_browser(path)]
+
+    seconds.case_seconds = case_seconds
     return seconds
 
 
 def item_names(source):
     """Module-level test names in order, or None when only pytest can tell what the file collects."""
-    tree = source if isinstance(source, ast.AST) else ast.parse(source)
+    if isinstance(source, ast.AST):
+        tree = source
+    else:
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            return None
     names = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -567,6 +586,58 @@ def item_names(source):
                 if any(name == "*" or name.startswith(("test", "Test")) for name in bound):
                     return None
     return names if len(names) == len(set(names)) else None
+
+
+def _parametrize_cases(node, constants):
+    """Return a safe case count for a parametrize values expression."""
+    if isinstance(node, ast.Name):
+        node = constants.get(node.id)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+        values = node.elts if not isinstance(node, ast.Dict) else node.keys
+        return max(1, len(values)) if all(value is not None for value in values) else 1
+    return 1
+
+
+def _estimated_items(source):
+    """Return safe module test or class names with static case counts."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    constants = {node.targets[0].id: node.value for node in tree.body
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                 and isinstance(node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict))}
+
+    def multiplier(decorators):
+        count = 1
+        for decorator in decorators:
+            if (isinstance(decorator, ast.Call) and len(decorator.args) > 1 and
+                    isinstance(decorator.func, ast.Attribute) and decorator.func.attr == "parametrize" and
+                    isinstance(decorator.func.value, ast.Attribute) and decorator.func.value.attr == "mark"):
+                count *= _parametrize_cases(decorator.args[1], constants)
+        return count
+
+    found = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            found.append((node.name, multiplier(node.decorator_list)))
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            methods = [(child, multiplier(child.decorator_list)) for child in node.body
+                       if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")]
+            if methods:
+                found.append((node.name, multiplier(node.decorator_list) * sum(count for _, count in methods)))
+    return found or None
+
+
+def estimate_unrecorded(source, typical, per_case=None):
+    """Estimate a new file from test functions without importing or executing it."""
+    items = _estimated_items(source)
+    if not items:
+        return None
+    per_case = typical if per_case is None else per_case
+    return {"seconds": sum(per_case * cases for _, cases in items),
+            "items": {name: per_case * cases for name, cases in items},
+            "cases": {name: cases for name, cases in items}}
 
 
 def pack(units, count):
@@ -722,12 +793,21 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
         if depth == "unit":
             pieces = [{"args": [path], "seconds": seconds, "longest": seconds}]
         else:
-            parsed_entry = pg_cache["parsed"].get(path) if seconds > limit else None
-            if parsed_entry is not None:
-                source = parsed_entry["tree"]
+            if browser:
+                source = source_for_flags or ""
+            elif seconds > limit or not record:
+                try:
+                    source = read(path)
+                except (OSError, UnicodeError):
+                    source = ""
             else:
-                source = (source_for_flags if source_for_flags is not None else read(path)) if seconds > limit else ""
-            pieces = split_file(path, record, seconds, limit, source)
+                source = ""
+            if not record and source:
+                estimated = estimate_unrecorded(source, seconds, expected.case_seconds(path))
+                if estimated:
+                    record, seconds = estimated, estimated["seconds"]
+            parsed_entry = pg_cache["parsed"].get(path) if seconds > limit else None
+            pieces = split_file(path, record, seconds, limit, parsed_entry["tree"] if parsed_entry is not None else source)
         units["browser" if browser else "tests"] += [{**piece, **flags} for piece in pieces]
     totals = [sum(max(unit["seconds"], 0.01) for unit in units[bucket]) for bucket in units]
     counts = allocate(totals, worker_count(sum(totals), max_workers, target, cores))
@@ -765,6 +845,8 @@ def pytest_configure(config):
         return
     file = Path(os.environ["CI_RUNNING_TESTS"]) / str(os.getpid())
     # A file each, because processes that write to the log together mix up their lines. It stays open for the handler.
+    # SIGUSR1 runs faulthandler once at the very end of a timed-out shard right before termination, so any cross-thread
+    # frame-walking crash cannot affect healthy tests.
     faulthandler.register(signal.SIGUSR1, file=os.open(f"{file}.stacks", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644))
     file.write_text("", encoding="utf-8")
     if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
@@ -814,8 +896,7 @@ def commands(shard, bucket, record=False):
             parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
             names, slices = parse_slices(shard[depth])
             plugins = ["-p", "scripts.ci_shard_tests", *(["-p", "scripts.ci_test_history"] if record else [])]
-            runs.append((["-m", "pytest", "-o", f"faulthandler_timeout={STACK_DUMP_SECONDS}", *parallel, *plugins,
-                          "-m", marks, *names], slices,
+            runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
     return runs
 

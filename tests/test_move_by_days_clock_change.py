@@ -3,6 +3,7 @@ change. A whole day stays a whole day, and Undo brings back the exact instants."
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -106,6 +107,27 @@ def test_leave_of_several_people_keeps_its_times_and_undo_restores_it(h, zone, d
     assert [(end - start) / timedelta(hours=1) for start, end in wanted] == [hours for *_, hours in cases]
     h.command('coordinator', **applied['undo'])
     assert spans(h, ids) == before
+
+
+def test_a_move_reads_the_zone_and_the_names_once_however_many_records_it_has(h):
+    """Every record ends on the time that comes twice, so each needs both. Saving a record reads the organisation, too: a
+    change of the leave type shows how often."""
+    in_zone(h, NEW_YORK)
+    kind, seen = h.get('admin', '/api/catalogues')['leave_types'][0]['id'], []
+    event.listen(h.app.state.engine, 'before_cursor_execute', lambda _conn, _cursor, sql, *_: seen.append(sql))
+
+    def reads(body, told):
+        fingerprint = preview(h, 'coordinator', body)['fingerprint']
+        seen.clear()
+        assert len(apply(h, body, fingerprint).get('repeated_times', [])) == told
+        return sum('FROM organisations' in sql for sql in seen), sum(sql.startswith('SELECT people.id, people.display_name \n') for sql in seen)
+    moved, retyped = [], []
+    for count in (2, 8):
+        ids = leave(h, *[(f'2027-10-30T{8 + n:02d}:00-04:00', '2027-10-31T01:30-04:00') for n in range(count)])
+        moved.append(reads(move('availability', ids, 7), count))
+        retyped.append(reads({**move('availability', ids, 7), 'changes': [{'field': 'leave_type_id', 'how': 'set', 'value': kind}]}, 0))
+    assert moved[1][0] - moved[0][0] == retyped[1][0] - retyped[0][0]
+    assert [names for _, names in moved] == [1, 1]
 
 
 def test_leave_that_only_ends_later_ends_at_midnight(h):

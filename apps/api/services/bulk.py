@@ -886,10 +886,18 @@ def _require_hours_on(start, days, zone):
         raise Problem(422, "BULK_DATE_OFFSET", error.words(), error.details()) from error
 
 
+def _zone(db, actor):
+    """The organisation's time zone, read once for all rows of a batch."""
+    state = db.info.get("bulk") or {}
+    if "timezone" not in state:
+        state["timezone"] = db.get(m.Organisation, actor.organisation_id).timezone
+    return state["timezone"]
+
+
 def _repeated_times(db, actor, value, items, rows):
     """What "Move by days" put on a time that comes twice, where `same_clock` took the first without asking."""
     from .planning import repeats_in_order, session_repeats
-    found, zone = [], db.get(m.Organisation, actor.organisation_id).timezone
+    found, zone = [], None
     for row in rows:
         if row["result"] not in {"ready", "changed"}:
             continue
@@ -898,6 +906,7 @@ def _repeated_times(db, actor, value, items, rows):
         fields = [field for field in ("start", "end") if field in moved]
         if not fields:
             continue
+        zone = zone or _zone(db, actor)
         ident, after = row["target_id"], row["record"]
         if source := _workspace_source(items[row["index"]]):
             found += session_repeats(ident, source["workspace_id"], after, zone, fields)
@@ -1010,7 +1019,7 @@ def _expand(db, actor, item, value):
         instants = [change for change in fields if change["field"] in interval and all(interval.values())]
         moves = {}  # the clock rule for each end of an interval that moves by days
         if any(change.get("how") == "move_by" for change in instants):
-            zone = db.get(m.Organisation, actor.organisation_id).timezone
+            zone = _zone(db, actor)
             moves = {"start": partial(same_clock, zone=zone), "end": partial(same_clock, zone=zone)}
         for change in fields:
             field = change["field"]

@@ -385,6 +385,72 @@ def test_browser_helper_chain_ignores_unrelated_postgres_symbols_and_caches_read
     assert reads["tests/pg_only_helper.py"] == 0
 
 
+def test_plan_shards_self_heals_poisoned_postgres_false_for_non_browser_tests(monkeypatch):
+    from scripts.ci_select_tests import Repository
+
+    targets = [
+        "tests/test_bulk_person_alias_witness.py",
+        "tests/test_resolve_issues.py",
+    ]
+    repo = Repository()
+    poisoned = {
+        "files": {
+            path: {"seconds": 10.0, "signature": repo.signature(path), "postgres": False, "web": False}
+            for path in targets
+        },
+        "sources": {},
+    }
+    for path in targets:
+        for needs in (repo.needs(poisoned), lambda _path: (False, False)):
+            planned = plan_shards({path: "full"}, poisoned, needs, max_workers=2, target=10, cores=1,
+                                  read=repo.text.__getitem__)
+            assert planned["tests"]
+            assert {arg.partition("::")[0] for shard in planned["tests"] for arg in shard["full"]} == {path}
+            assert all(shard["postgres"] is True for shard in planned["tests"])
+            monkeypatch.setenv("TEST_POSTGRES_URL", "postgresql+psycopg://synthetic")
+            monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
+            for index in range(1, len(planned["tests"]) + 1):
+                seen_urls = []
+                assert run_shard(planned, "tests", index,
+                                 call=lambda args, env, cwd: seen_urls.append("TEST_POSTGRES_URL" in env) or 0) == 0
+                assert seen_urls == [True]
+
+
+def test_non_browser_source_audit_ignores_comments_strings_and_non_backend_params():
+    sources = {
+        "tests/test_plain_comments.py": (
+            "# Mentioning postgres, pg and score_check_enabled in a comment or docstring.\n"
+            '"""Never uses postgres or pg fixtures."""\n'
+            "import pytest\n"
+            "from .pg_marked_helper import pure_helper\n"
+            "@pytest.fixture(params=[False, True])\n"
+            "def flag(request): return request.param\n"
+            "@pytest.mark.parametrize('host', ['localhost', 'postgres'])\n"
+            "def test_host(h, host, flag): return pure_helper(h)\n"
+            "@pytest.mark.parametrize('fake', ['pg_restore', 'pg_dump'])\n"
+            "def test_fake(fake): pass\n"
+        ),
+        "tests/pg_marked_helper.py": (
+            "import pytest\n"
+            "pytestmark = pytest.mark.postgres\n"
+            "@pytest.fixture\n"
+            "def h(request): return request.getfixturevalue('pg')\n"
+            "def pure_helper(h): return h\n"
+        ),
+    }
+    files = {"tests/test_plain_comments.py": {"seconds": 10.0, "postgres": False}}
+    planned = plan_shards(
+        {"tests/test_plain_comments.py": "full"},
+        {"files": files, "sources": {}},
+        lambda _path: (False, False),
+        max_workers=2,
+        target=60,
+        cores=4,
+        read=sources.__getitem__,
+    )
+    assert planned["tests"][0]["postgres"] is False
+
+
 def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
     needs = {"tests/test_pg.py": (True, False), "tests/test_web.py": (False, True), "tests/test_plain.py": (False, False)}
     files = {path: {"seconds": 10, "unit": 10} for path in needs}

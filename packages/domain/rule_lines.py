@@ -1751,12 +1751,13 @@ def _spans(rule, lines, policy=None):
 
 
 def _meets(x, y):
-    return max(x[0], y[0]) < min(x[1], y[1])
+    return x[0] < x[1] and y[0] < y[1] and max(x[0], y[0]) < min(x[1], y[1])
 
 
 def _pairs(members, spans):
     """(k, n), k before n in `members`, whose dates overlap: a sweep by start date, so members on dates that never meet
     are never compared (shortcut: members that all overlap still make every pair — that many pairs is the answer)."""
+    members = [m for m in members if spans[m][0] < spans[m][1]]
     at, active, out = {m: i for i, m in enumerate(members)}, [], []
     for m in sorted(members, key=lambda m: spans[m][0]):
         active = [a for a in active if spans[a][1] > spans[m][0]]  # ended before m starts: meets nothing later either
@@ -2082,6 +2083,7 @@ def uncounted_elsewhere(policy, by_number=None):
 def _cross_tier_pairs(members, tiers, spans):
     """(broad, narrow) pairs in `members` with different tiers and overlapping dates, never pairing same-tier lines."""
     import heapq
+    members = [m for m in members if spans[m][0] < spans[m][1]]
     by_tier = {}
     for m in sorted(members, key=lambda m: spans[m][0]):
         start, end, tm = spans[m][0], spans[m][1], tiers[m]
@@ -2389,10 +2391,12 @@ def inherited(policy, would=None, *, by_number=None):
                 if bucket not in sets:
                     continue
                 target = spans[n]
+                if target[0] >= target[1]:
+                    continue
                 # `spans` are normalized to half-open strings. Reject disjoint candidates with the two direct
                 # bounds before selecting the first source, avoiding a helper call for every blank line.
                 src = next((w for w in (holding(bucket, mine) if mine else sets[bucket])
-                            if target[0] < spans[w][1] and spans[w][0] < target[1]), None)
+                            if spans[w][0] < spans[w][1] and target[0] < spans[w][1] and spans[w][0] < target[1]), None)
                 if src is not None:
                     if has_value(lines[src], k):
                         source = lines[src]

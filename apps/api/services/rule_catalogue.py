@@ -2344,6 +2344,7 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     """(the lines with the dates the app gives those without, the refusals of new ones that would already be over). The check
     and the proposal both ask here, so the dates the check names are the dates that are saved. `start`: where a line begins
     that is no limit counted over one block (`_block_start`)."""
+    given = list(given)
     rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': version}
     starts, is_new, ended = [], [], []
     stored = _by_id(current.definition['rule'].get('lines')) if current else {}

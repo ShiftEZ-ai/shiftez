@@ -210,6 +210,35 @@ def test_date_sweeps_do_not_recheck_proven_overlaps(monkeypatch):
     assert calls == []
 
 
+@pytest.mark.parametrize('spans', [
+    [('2026-03-01', '2026-03-01'), ('2026-02-01', '2026-04-01')],
+    [('2026-04-01', '2026-02-01'), ('2026-02-01', '2026-05-01')],
+])
+def test_empty_or_inverted_spans_are_never_pairs(spans):
+    """Policy and block-quota clipping can produce empty or inverted half-open spans."""
+    assert not R._meets(spans[0], spans[1])
+    assert R._pairs([0, 1], spans) == []
+    assert list(R._cross_tier_pairs([0, 1], [1, 2], spans)) == []
+
+
+def test_inherited_rejects_empty_target_and_sources():
+    policy = made('duties_per_week', [
+        {'id': L(0), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}},
+         'starts_on': '2026-01-01', 'ends_on': '2026-01-01'},
+        {'id': L(1), 'who': {'conditions': [{'field': 'person_ids', 'values': [L(1000)]}]},
+         'numbers': {'min': {'value': 1, 'level': 'mandatory'}},
+         'starts_on': '2026-01-01', 'ends_on': '2026-01-01'},
+    ])
+    assert R.inherited(policy) == {}
+
+
+def test_dated_lines_accepts_an_iterator():
+    lines = ({'id': L(n), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}, 'weekdays': [n % 7]}
+             for n in range(3))
+    dated, ended = rule_catalogue._dated_lines(None, 'duties_per_month', {}, lines, 1, date(2026, 10, 4), date(2026, 10, 4))
+    assert len(dated) == 3 and ended == []
+
+
 # What a read loads ----------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('path', ['/api/policies/groups', '/api/rules/catalogue/migration', '/api/conditions/catalogue'])

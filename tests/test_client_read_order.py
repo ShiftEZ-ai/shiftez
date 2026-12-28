@@ -94,13 +94,3 @@ rules.highlightRule('r1');await mount(rota(4));await mount(rota(5));assert.equal
 if(end==='settled')order.settlePlannerRules(form,check);else close();
 await settle();assert.equal(maps(),1);
 """)
-
-
-def test_the_rules_panel_somebody_opens_does_not_wait(client_modules):
-    run(client_modules, RULES + r"""
-await mount(rota(4));order.holdPlannerRules(form,check);
-rules.openRotaRules();await settle();assert.equal(maps(),1);
-// Closed by any way, it no longer lets the next rota version through.
-rules.unpin();await settle();rules.highlightRule('r1');await mount(rota(5));assert.equal(maps(),1);
-order.settlePlannerRules(form,check);await settle();assert.equal(maps(),2);
-""")

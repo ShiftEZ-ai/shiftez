@@ -5,11 +5,11 @@ from datetime import timedelta
 
 import pytest
 from pydantic import TypeAdapter
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import CalendarResponse, ParticipantInput, ROLE_NAMES, ScheduleWindow
+from packages.contracts.schemas import CalendarResponse, DEPARTMENT_MEMBER_ROLES, ParticipantInput, ScheduleWindow
 from packages.domain.time import pin_clock, now, aware
 from packages.domain.validation import finding_observations
 from . import once_a_minute
@@ -1531,7 +1531,7 @@ def test_schedule_source_warnings_reuse_the_visible_duty_overlap_evaluation(h, m
 def test_all_roles_only_receive_authorized_warnings_and_actions(h):
     _, pub, _ = issue(h)
     absence(h, 'leave')
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         user = 'operational-' + role
         identity(h, user, [role], person=h.seed['people'][0] if role == 'staff' else None)
         items = attention(h, user)
@@ -1664,11 +1664,11 @@ def test_who_is_away_costs_one_read_however_many_they_are(h):
         schedule_view._schedule_etags.clear()
         schedule_view._operational_cache.clear()
         statements.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.listen(h.app.state.engine, read)
         try:
             assert client.get(url).status_code == 200
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', read)
+            once_a_minute.remove(h.app.state.engine, read)
         return len(statements), sum('availability.kind NOT IN' in ' '.join(s.split()) for s in statements)
 
     def read(_connection, _cursor, statement, _parameters, _context, _many):

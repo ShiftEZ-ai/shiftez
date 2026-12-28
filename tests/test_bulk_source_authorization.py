@@ -43,6 +43,10 @@ def test_bulk_programme_source_authority_precedes_wrong_revision_for_every_role(
     for role in s.ROLE_NAMES:
         if role not in h.seed["identities"]:
             identity(h, role, [role], person=h.seed["people"][0])
+        if role == s.BILLING_ROLE:
+            response = h.client(role).post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': change})
+            assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+            continue
         check = checks[role] = preview(h, role, change)
         if role in {"admin", "coordinator"}:
             assert check["items"][0]["issues"][0]["code"] == "STALE_REVISION"
@@ -149,6 +153,10 @@ def test_bulk_request_source_decision_scope_precedes_revision_for_every_role(sou
     for role in s.ROLE_NAMES:
         if role not in h.seed["identities"]:
             identity(h, role, [role], person=h.seed["people"][0])
+        if role == s.BILLING_ROLE:
+            response = h.client(role).post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': change})
+            assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+            continue
         check = checks[role] = preview(h, role, change)
         if role in {"admin", "approver"}:
             assert check["items"][0]["issues"][0]["code"] == "STALE_REVISION", check

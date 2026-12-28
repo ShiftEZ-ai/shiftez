@@ -141,7 +141,9 @@ def test_bottom_bars_take_their_layer_from_the_one_scale():
     for selector in (r'\.selection-bar\{', r'\.rk-spot\{position:fixed'):
         rule = re.search(selector + r'[^}]*\}', css).group(0)
         assert 'z-index:var(--z-bottom-bar)' in rule, rule
-    assert re.search(r'html:has\(\.selection-bar:not\(\[hidden\]\)\) \.rk-spot\{bottom:calc\([^}]*--selection-bar-h', css)
+    assert re.search(r'html\.has-selection-bar \.rk-spot\{bottom:calc\([^}]*--selection-bar-h', css)
+    selection_bar = (SRC / 'selection_bar.ts').read_text(encoding='utf-8')
+    assert "toggleClass(document.documentElement,'has-selection-bar'," in selection_bar
 
 
 def test_footer_links_and_legend_overflow_draw_their_focus_ring_inside_the_clipped_strip():

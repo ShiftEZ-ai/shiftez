@@ -99,7 +99,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         m.WorkspaceForkBase, m.Workspace.id == m.WorkspaceForkBase.source_workspace_id).where(
             m.WorkspaceForkBase.workspace_id == workspace.id)).first() if has_fork else None)
     stamp.append(tuple(parent) if parent is not None else None)
-    return revision_etag("workspace-detail-v2", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-detail-v3", workspace.id, actor.organisation_id, actor.department_id,
                         actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test, stamp)
 
 
@@ -239,7 +239,7 @@ def rule_map_etag(db, actor, workspace):
         .where(m.Workspace.id == workspace.id)
     ).one()
     saved, *inputs = row
-    return revision_etag("workspace-rule-map-v5", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-rule-map-v6", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
                          fingerprint_environment(db, actor, workspace), display_contract(),
                          workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
@@ -268,7 +268,7 @@ def rule_map_content_stamp(db, actor, workspace):
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
         .where(m.Workspace.id == workspace.id)
     ).one()
-    return digest(['rule-map-content-v2', workspace.id, *(str(value) for value in row),
+    return digest(['rule-map-content-v3', workspace.id, *(str(value) for value in row),
                    workspace.rule_adjustments or [], workspace.target_overrides or [],
                    fingerprint_environment(db, actor, workspace),
                    *draft_policy_hint(workspace).values(), *context_draft_hint(db, workspace).values(),

@@ -10,7 +10,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.availability_patterns import expand, occurrences
 from apps.api.services.overtime_availability import _clock
-from packages.domain.time import aware, local_midnight, local_stamp
+from packages.domain.time import aware, dated_span, local_midnight, local_stamp
 from .test_finding_causes import cause_data, cause_snapshot  # noqa: F401
 from .test_quota_working_day_proration import working_data  # noqa: F401
 
@@ -273,3 +273,12 @@ def test_leave_disclosure_excludes_an_occurrence_after_the_finding(h, weekly_pat
     with transaction(h.app.state.engine) as db:
         assert disclose_leave(db, actor, finding) is finding
     assert finding["leave"] == {"type": "Synthetic leave", "starts_on": "2027-03-13", "ends_on": "2027-03-13"}
+
+
+def test_a_records_whole_day_dates_clip_a_span_at_local_midnight():
+    zone = 'Europe/London'  # the clocks change on 2026-10-25: the last day ends an hour later in UTC
+    start, end = aware('2026-10-24T10:00:00Z'), aware('2026-10-27T10:00:00Z')
+    whole = {'starts_on': date(2026, 10, 25), 'ends_on': '2026-10-26'}
+    assert dated_span(whole, start, end, zone) == (aware('2026-10-24T23:00:00Z'), aware('2026-10-26T00:00:00Z'))
+    assert dated_span({'starts_on': None}, start, end, zone) == (start, end)
+    assert dated_span({'starts_on': '2026-01-01', 'ends_on': '2027-01-01'}, start, end, zone) == (start, end)

@@ -86,7 +86,7 @@ def quota_shortfalls(data):
     # the same expanded policies as the generation candidate checks.
     data = quota_lookup_context(data)
     if '_overtime_originals' not in data:
-        data = prepare_assignment_trials(with_tags(data))
+        data = prepare_assignment_trials(with_tags(dict(data)))
     selected = set(selected_session_ids(data))
     editable = {s['id'] for s in data['shifts'] if s['id'] in selected and not s['locked']
                 and not data['workspace'].get('base_publication_id')}
@@ -173,7 +173,7 @@ def quota_shortfalls(data):
             intervals.append((frozenset(trainee_ids), places))
         return intervals
 
-    def assess(policy, pid, a, b, amount, **_):
+    def assess(policy, pid, a, b, amount, *, catalogue=None, **_):
         check()
         if not mandatory_minimum(policy):
             return
@@ -212,12 +212,17 @@ def quota_shortfalls(data):
         possible = len(weekend_anchors) if weekend_metric else sum(opportunities.values())
         if whole:
             possible, _ = causes.duty_capacity.bound(pid, rule, opportunities)
+        against = causes.opposing_maximum.find(policy, pid, a, b, amount, possible, opportunities, catalogue)
+        if against:
+            possible = against[0]
         prefill = causes.prefill(policy, a, b, pid, (shifts[sid] for sid in opportunities))
         result = {'rule_ids': [policy.get('_source_policy_id', policy['id'])], 'person_ids': [pid],
                   'assignment_type_ids': sorted(set(prefill['assignment_type_ids']) or types),
                   'starts_on': prefill['starts_on'], 'ends_on': prefill['ends_on'], 'metric': rule['metric'],
                   'required': amount, 'possible': possible, 'series_ids': []}
-        if possible + 1e-9 < amount:
+        if against:
+            rows.append({**result, 'code': 'MINIMUM_ABOVE_MAXIMUM', 'failure_class': 'configuration', 'maximum': against[1]})
+        elif possible + 1e-9 < amount:
             first = max(prefill['starts_on'], data['workspace']['starts_on'])
             last = min(prefill['ends_on'], data['workspace']['ends_on'])
             if first < last:
@@ -293,7 +298,7 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v4'
+DIAGNOSTIC_VERSION = 'finding-causes-v6'
 
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
@@ -388,6 +393,7 @@ class FindingCauses:
         self.series, self.selectors = {}, {}
         self.patterns = {}
         self.capacities = {}
+        self.definitions = {}
         self.present = {}
         self.coverage_pools = {}
         self.coverage_roles = {}
@@ -433,6 +439,11 @@ class FindingCauses:
         from .quota_capacity import DutyCapacity
         return DutyCapacity(self.data)
 
+    @cached_property
+    def opposing_maximum(self):
+        from .opposing_maximum import OpposingMaximum
+        return OpposingMaximum(self.data, self.duty_capacity)
+
     def leave_classification(self, person_id, shift_id=None):
         shift_ids = approved_leave_duty_ids(self.data, person_id)
         if shift_id is not None and shift_id not in shift_ids:
@@ -444,7 +455,11 @@ class FindingCauses:
         key = pid, shift['id']
         if key not in self.candidates:
             from .candidate_evidence import candidate_evidence, placement_exclusions
-            evidence = candidate_evidence(self.data, pid, shift)
+            from .validation import _effective_type_definition_view
+            sid = shift['id']
+            if sid not in self.definitions:
+                self.definitions[sid] = _effective_type_definition_view(self.data, shift)
+            evidence = candidate_evidence(self.data, pid, shift, definition=self.definitions[sid])
             reasons = placement_exclusions(evidence, retained=(shift['id'], pid) in self.duty_capacity.kept)
             self.candidates[key] = frozenset(r['code'] for r in reasons)
         return self.candidates[key]
@@ -617,7 +632,8 @@ class FindingCauses:
                    'empty_population': ['open_rotation'],
                    'capacity_short': ['raise_capacity', 'add_sessions'], 'person_unavailable': ['open_leave'],
                    'partial_window': ['add_sessions'], 'unfilled': ['run_auto_schedule'],  # Sessions, not rota dates.
-                   'above_limit': ['review_assignments']}[code]
+                   'above_limit': ['review_assignments'],
+                   'maximum_below_minimum': ['open_rule']}[code]
         if code == 'person_unavailable' and 'EXTERNAL_ROTATION' in unavailable:
             actions = (['open_leave'] if 'UNAVAILABLE' in unavailable else []) + ['open_rotation']
         hints = [{'action': action, 'prefill': prefill, 'matching_series':
@@ -644,7 +660,7 @@ class FindingCauses:
         self.capacities[key] = min(maxima) if maxima else None
         return self.capacities[key]
 
-    def quota(self, policy, pid, a, b, amount, *, state=None, actual=None, proration=None):
+    def quota(self, policy, pid, a, b, amount, *, state=None, actual=None, proration=None, catalogue=None):
         from .generation_scope import population_allows
         from .quotas import quota_opportunity
         from .validation import person_rows
@@ -689,7 +705,7 @@ class FindingCauses:
             eligible, unavailable, intervals, possible, absence_only = set(), set(), [], 0, False
             places, blocked_capacity = 0, False
             opportunities = set(self.duty_capacity.recorded(policy, pid, a, b)) if whole else set()
-            weekends = set()
+            weekends, credits = set(), {}
             for shift in sessions:
                 data.get('_check_budget', lambda: None)()
                 credit = self.duty_capacity.opportunity(policy, pid, shift, a, b)
@@ -717,6 +733,7 @@ class FindingCauses:
                              if metric == 'session_units' else credit['credits'] if metric.endswith('credit') else 0)
                 intervals.extend(credit['intervals'])
                 weekends.update(credit['weekends'])
+                credits[shift['id']] = metric_credit(metric, credit)
             if rule['metric'] in {'scheduled_hours', 'reserved_hours'}:
                 possible = union_hours(intervals)
             elif rule['metric'] == 'weekends':
@@ -737,12 +754,18 @@ class FindingCauses:
                         days += 1
             if whole:
                 possible, _ = self.duty_capacity.bound(pid, rule, opportunities)
-            self.quota_facts[key] = (eligible, unavailable, possible, absence_only, places, blocked_capacity, days)
-        eligible, unavailable, possible, absence_only, places, blocked_capacity, days = self.quota_facts[key]
-        # Precedence: upper bounds first; an empty rota whose lower bound proration actually reduced keeps the
+                credits = dict.fromkeys(sorted(opportunities), 1)
+            self.quota_facts[key] = (eligible, unavailable, possible, absence_only, places, blocked_capacity, days, credits)
+        eligible, unavailable, possible, absence_only, places, blocked_capacity, days, credits = self.quota_facts[key]
+        against = (self.opposing_maximum.find(policy, pid, a, b, amount, possible, credits, catalogue)
+                   if state == 'below_minimum' else None)
+        if against:
+            possible = against[0]
+        # Precedence: upper bounds first; then a maximum no session or person can help against; an empty rota whose lower bound proration actually reduced keeps the
         # partial-window cause reviewed; otherwise proration is metadata and the real blocker wins.
         scaled = bool(proration) and proration['amount'] < proration['configured_amount']
         code = ('above_limit' if state in {'above_maximum', 'above_target'} else
+                'maximum_below_minimum' if against else
                 'partial_window' if not sessions and scaled else
                 'no_candidate_sessions' if not sessions else 'person_unavailable' if not eligible and absence_only
                 else 'no_eligible_people' if not eligible
@@ -753,6 +776,17 @@ class FindingCauses:
                               matching_series=lambda: self.matching_series(prefill, matches, selector_key), actions=actions)
         result['cause']['days_in_window'] = (last-first).days
         result['cause'].update(self.leave_classification(pid))
+        if against:
+            from .conditions import reported_rule_id
+            maximum, line = against[1], policy.get('template_line') or {}
+            result['cause']['maximum'] = maximum
+            # The way to each side: only a change to one of the two lines helps.
+            sides = [(reported_rule_id(policy), line.get('line'), line.get('id'))]
+            if maximum['rule_id'] is not None:
+                sides.append((maximum['rule_id'], maximum['line'], maximum['line_id']))
+            [hint] = result['fix_hints']
+            result['fix_hints'] = [{**hint, 'prefill': {**prefill, 'rule_id': rid, 'line': number, 'line_id': line_id}}
+                                   for rid, number, line_id in dict.fromkeys(sides)]
         if actual is not None:
             result['cause']['actual'] = actual
         if proration:
@@ -772,6 +806,7 @@ class FindingCauses:
         unbounded = False
         definition = _effective_type_definition_view(data, shift)
         for peer in peers:
+            peer_definition = definition if peer is shift else _effective_type_definition_view(data, peer)
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
             # Shifts sharing type, services, location, window, programme requirements and usual assignees
             # share the same hypothetical pool; keep coverage_roles keyed by canonical (shift_id, a, b).
@@ -790,7 +825,7 @@ class FindingCauses:
                     roles = PotentialRoles(data, peer, a, b)
                     self._coverage_roles_by_pool[key] = roles
                     self.coverage_roles[role_key] = roles
-                    able = self.qualified_people(peer, _effective_type_definition_view(data, peer), a, b)
+                    able = self.qualified_people(peer, peer_definition, a, b)
                     pool = {pid: 1 for pid in present if pid in able}
                     # A restriction reads the person, the duty's setup and the time, never who else is on it.
                     named = [named_people(policy['definition']['scope']) for policy in self.restrictions(peer)]
@@ -804,7 +839,7 @@ class FindingCauses:
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}
             if policy and code != 'LEAD_GAP':
                 if detail.get('supervisor_shortfalls'):
-                    supervision = definition.get('supervision')
+                    supervision = peer_definition.get('supervision')
                     candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
                         {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
@@ -826,7 +861,7 @@ class FindingCauses:
                         data, policy['definition']['scope'], (pid for pid in data['people'] if pid not in triggers), peer, a, b)
                 population.update(population_choices)
                 if key not in self.qualified_pools:
-                    self.qualified_pools[key] = self.qualified_people(peer, definition, a, b)
+                    self.qualified_pools[key] = self.qualified_people(peer, peer_definition, a, b)
                 qualified_population.update(set(population_choices) & self.qualified_pools[key])
             capacity = self.capacity(peer, a, b)
             unbounded |= capacity is None

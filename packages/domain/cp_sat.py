@@ -23,27 +23,27 @@ from ortools.sat.python import cp_model
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (answers_for_rest, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope,
+from .validation import (answers_for_rest, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
                          keep_assignment,
-                         replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
+                         replacement_summary, citation_finding_key, coverage_findings,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
-from .conditions import (EvaluationSnapshot, active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reads_count_buckets, reported_rule_id,
+from .conditions import (EvaluationSnapshot, counting_views, cover_trigger_ids, policy_rule_ids, reads_count_buckets, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout, scope_tree)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
-from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
-from .validation import coverage_boundaries, coverage_boundary_inputs
+from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
+from .validation import coverage_boundaries, coverage_boundary_inputs, duty_requirements
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
 from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
 from .fairness import goal_applies, ranked_turns
 from packages.contracts.schemas import safety_rule
 
-from .solver_rules import COMPILER_VERSION, SUPPORTED_RULES, compatibility_issues, PLANNING_LIMITS, session_span_days
+from .solver_rules import COMPILER_VERSION, compatibility_issues, PLANNING_LIMITS, session_span_days
 from .solver_control import SolverControl, Cancelled, TimeLimit, StopGraceExpired
 from .solver_progress import precheck_issues
 from .solver_provenance import policy_name
@@ -426,6 +426,16 @@ def runs(rows, key):
     return [group[0] if len(group) == 1 else (*group[0][:4], sum(row[4] for row in group)) for group in merged]
 
 
+def reads_supervisor(policy, generating):
+    """A cap counted per supervisor, or a preference that depends on which supervisor a trainee has."""
+    rule = policy['definition']['rule']
+    if rule['kind'] == 'max_duties':
+        return rule.get('group_by') == 'supervisor'
+    return rule['kind'] == 'allocation_preference' and bool(
+        has_supervisor_preference(rule) or rule.get('balance_by') in {'supervisor', 'supervisor_group'}
+        or generating and (rule.get('first_trainee_places') or rule.get('trainee_place')))
+
+
 def session_reach(data):
     """A cheap first test before asking a rule about each person: whether it can apply to anybody on this duty and time.
 
@@ -672,6 +682,8 @@ def _discard_build_tables(data):
         del data[key]  # by name, so a table added to the build later goes too
     if hasattr(data, '_fair_share_measurement_cache'):
         del data._fair_share_measurement_cache
+    if type(data) is EvaluationSnapshot:  # A restored preparation may be a plain dict.
+        data.forget_answers()
     for key in ('_supervision_commitments', '_candidate_evidence_policy_source', '_policy_name_static', '_resource_sessions'):
         data.pop(key, None)
     _start_lookup_tables(data)
@@ -728,7 +740,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     _start_lookup_tables(data)
     data['_line_index_cache'] = {}
     from .conditions import resolved_rule_context
-    data = resolved_rule_context(data)
+    # Tags and rules are resolved: from here on only participants and private tables change, never a fact.
+    data = EvaluationSnapshot(resolved_rule_context(data))
     order_rules = allocation_order_rules(data['policies'])
     if snapshot.get('_repair_first_stage_bound') is not None:
         ranked = any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
@@ -795,7 +808,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             publish_issues([{'code': row['code'], 'person_id': row['person_ids'][0],
                              'failure_class': row.get('failure_class', 'configuration'),
                              'remediation_type': 'configuration',
-                             'rule_id': None if row['rule_ids'][0] in fact_ids else row['rule_ids'][0]}
+                             'rule_id': None if row['rule_ids'][0] in fact_ids else row['rule_ids'][0],
+                             'maximum_rule_id': (row.get('maximum') or {}).get('rule_id')}
                             for row in shortfalls], 'unresolved' if diagnostic_proposal or _diagnostic_continuation
                             else 'blocking')
             result['precheck_issues'] = control.context['precheck_issues']
@@ -1159,7 +1173,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             by_shift[sid].append(pid)
 
     control.context.update(prepared_sessions=len(shifts), total_sessions=len(shifts))
-    shortages = (direct_coverage_shortages({**data, 'focus_ids': selected}, evidence, editable)
+    shortages = (direct_coverage_shortages(data.view(focus_ids=selected), evidence, editable)
                  if minimum_repair_people is None and not _for_reconciliation else [])
     publish_issues(shortages, 'unresolved', 'preparing')
     if shortages:
@@ -1363,10 +1377,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return [pid for pid in by_shift[sid] if any(lo <= a and b <= hi
                     for lo, hi in presence(sid, pid))]
         shift = shift_lookup[sid]
-        # New choices already passed canonical whole-duty evidence. Kept work covers exactly when the check says so,
-        # also during leave with a stored reason.
+        # New choices already passed canonical whole-duty evidence. Kept work uses the duty type that holds for the draft now,
+        # matching the rota check rather than the stale issued definition.
         covering = {p['person_id'] for p in rule_coverage_people(
-            data, shift, a, b, definition=shift['type_snapshot']['definition'], overlap_pairs=data['_kept_overlap_pairs'])}
+            data, shift, a, b, definition=None, overlap_pairs=data['_kept_overlap_pairs'])}
         return [pid for pid in present_people(sid, a, b, False) if (sid, pid) in decisions or pid in covering]
 
     def distinct(terms):
@@ -1655,13 +1669,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # `named_without_order` leaves out the ranked lines: which duties would name pairs without them. The order itself
     # always names them: it must know whose trainees a replaced supervisor had.
     named_without_order = bool(round_rules) or any(
-        p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
-        or p['definition']['rule']['kind'] == 'allocation_preference' and (
-            has_supervisor_preference(p['definition']['rule'])
-            or generating and (p['definition']['rule'].get('first_trainee_places')
-                               or p['definition']['rule'].get('trainee_place'))
-            or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'})
-        or supervised_goal(p) and not ranked_turns(p)
+        reads_supervisor(p, generating) or supervised_goal(p) and not ranked_turns(p)
         for p in data['policies'])
     from .ranked_turns import (KEPT_LINKS, VOLUME_PREFIX, add_links, compile_ranked, held_places, level_terms, ranked_goals,
                                replaceable, total_links)
@@ -1702,10 +1710,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                      for pid in by_shift[sid] for a, b in intervals)
                              for p in data['policies'])
         if sensitive or spread_present or attachments_on(shift) or any((assignment_fixed(shift, p) or protects_existing(data, shift, p)) and (
-                p['participation'] == 'trainee' or p.get('supervisor_person_id')) for p in shift['participants']):
+                role_on_duty(data, shift, p) == 'trainee' or p.get('supervisor_person_id')) for p in shift['participants']):
             return None
         limits_here = [policy for policy in supervision_limits if reaches(policy, shift, start, end)]
-        trainees = sorted(pid for pid in by_shift[sid] if participants[sid, pid]['participation'] == 'trainee')
+        trainees = sorted(pid for pid in by_shift[sid] if role_on_duty(data, shift, participants[sid, pid]) == 'trainee')
         supervisors = sorted(pid for pid in by_shift[sid]
                              if is_supervisor(sid, pid, start, end))
         caps, named, named_sources = None, None, set()
@@ -1842,9 +1850,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if sid not in editable:
             if sid in focus:
                 for a, b in duty_intervals:
-                    interval_requirements = [r for r in definition['requirements']
-                        if start + timedelta(minutes=r['from_minute']) <= a and b <= (
-                            start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)]
+                    interval_requirements = duty_requirements(definition, start, end, a, b)
                     append_coverage_score_row(sum(choices[sid, pid] for pid in present_at(shift, a, b, True)),
                         interval_requirements, (b - a) // timedelta(microseconds=1))
             continue
@@ -1870,13 +1876,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if groups:
                         round_members[pid] = groups
         pair_readers = lambda policies: supervision and (round_members or companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
-            (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'} or
-            p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
-            or p['definition']['rule']['kind'] == 'allocation_preference' and (
-                has_supervisor_preference(p['definition']['rule'])
-                or generating and (p['definition']['rule'].get('first_trainee_places')
-                                   or p['definition']['rule'].get('trainee_place'))
-                or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'}) or supervised_goal(p))
+            (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'}
+             or reads_supervisor(p, generating) or supervised_goal(p))
             and reaches(p, shift, start, end) and any(policy_applies(data, p, pid, shift, a, b)
                     for pid in by_shift[sid] for a, b in duty_intervals)
             for p in policies))
@@ -2156,39 +2157,40 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 limited = []  # supervisors with a supervision limit: their trainees need a named pairing
                 limits_by_supervisor = defaultdict(list)
                 limits_here = [policy for policy in supervision_limits if reaches(policy, shift, a, b)]
-                for supervisor in supervisors:
-                    paired = {pid: pairings.get((sid, pid, supervisor), int(
-                        participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
-                    used = sum(paired.values())
-                    if not isinstance(used, int) or used > cap:
-                        model.add(used <= cap + (allowance(len(trainees)) if 'SUPERVISOR_CAPACITY' in breaches else 0))
-                    for policy in limits_here:
-                        rule = policy['definition']['rule']
-                        if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
-                            continue
-                        limited.append(choices[sid, supervisor])
-                        limits_by_supervisor[supervisor].append(policy)
-                        ranks = set(rule['trainee_category_ids'])
-                        scope_data = safety_scope_inputs(data, rule)
-                        if rule['mode'] == 'allowed_ranks':
-                            for pid, pair in sorted(paired.items()):
-                                if not ranks & categories_for(scope_data, pid, a, b) and (
-                                        not isinstance(pair, int) or pair):  # a kept pairing of 0 forbids nothing
-                                    model.add(pair == 0).with_name(policy_name(policy, data=data, person_ids=[supervisor, pid], session_ids=[sid], start=a, end=b))
-                        else:
-                            counted = {pid: pair for pid, pair in sorted(paired.items())
-                                if not ranks or ranks & categories_for(scope_data, pid, a, b)}
-                            extra = 0
-                            if rule.get('overflow_maximum', 0):
-                                extra = model.new_int_var(0, rule['overflow_maximum'], 'supervision_overflow')
-                                model.add(extra <= sum(pair for pid, pair in sorted(counted.items())
-                                    if set(rule.get('overflow_category_ids', [])) & categories_for(scope_data, pid, a, b)))
-                            used = sum(counted.values())
-                            if not isinstance(used, int) or used > rule['maximum']:  # kept pairings within the limit: nothing to add
-                                if 'SUPERVISOR_SCOPED_CAPACITY' in breaches:
-                                    extra += allowance(len(counted))
-                                model.add(used <= rule['maximum'] + extra).with_name(policy_name(
-                                    policy, data=data, person_ids=[supervisor, *counted], session_ids=[sid], start=a, end=b))
+                if sid not in counted_shifts:
+                    for supervisor in supervisors:
+                        paired = {pid: pairings.get((sid, pid, supervisor), int(
+                            participants[sid, pid].get('supervisor_person_id') == supervisor)) for pid in trainees}
+                        used = sum(paired.values())
+                        if not isinstance(used, int) or used > cap:
+                            model.add(used <= cap + (allowance(len(trainees)) if 'SUPERVISOR_CAPACITY' in breaches else 0))
+                        for policy in limits_here:
+                            rule = policy['definition']['rule']
+                            if rule['kind'] != 'supervision_limit' or not policy_applies(data, policy, supervisor, shift, a, b):
+                                continue
+                            limited.append(choices[sid, supervisor])
+                            limits_by_supervisor[supervisor].append(policy)
+                            ranks = set(rule['trainee_category_ids'])
+                            scope_data = safety_scope_inputs(data, rule)
+                            if rule['mode'] == 'allowed_ranks':
+                                for pid, pair in sorted(paired.items()):
+                                    if not ranks & categories_for(scope_data, pid, a, b) and (
+                                            not isinstance(pair, int) or pair):  # a kept pairing of 0 forbids nothing
+                                        model.add(pair == 0).with_name(policy_name(policy, data=data, person_ids=[supervisor, pid], session_ids=[sid], start=a, end=b))
+                            else:
+                                counted = {pid: pair for pid, pair in sorted(paired.items())
+                                    if not ranks or ranks & categories_for(scope_data, pid, a, b)}
+                                extra = 0
+                                if rule.get('overflow_maximum', 0):
+                                    extra = model.new_int_var(0, rule['overflow_maximum'], 'supervision_overflow')
+                                    model.add(extra <= sum(pair for pid, pair in sorted(counted.items())
+                                        if set(rule.get('overflow_category_ids', [])) & categories_for(scope_data, pid, a, b)))
+                                used = sum(counted.values())
+                                if not isinstance(used, int) or used > rule['maximum']:  # kept pairings within the limit: nothing to add
+                                    if 'SUPERVISOR_SCOPED_CAPACITY' in breaches:
+                                        extra += allowance(len(counted))
+                                    model.add(used <= rule['maximum'] + extra).with_name(policy_name(
+                                        policy, data=data, person_ids=[supervisor, *counted], session_ids=[sid], start=a, end=b))
                 def _session_spread_bounds(target_members, target_loads, active_supervisors):
                     """Compute active-peer min/max trainee loads for session spread or tie-breaking."""
                     upper = len(target_members)
@@ -2611,7 +2613,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Normalize exact goal weights; the complete component is inactive until focused work exists.
         fairness_numerator = fairness_denominator = 0
         from fractions import Fraction
-        from math import gcd, lcm
         from functools import reduce
         fractions = [Fraction(str(w)) for w, _ in goals]
         weight_unit = lcm(*(weight.denominator for weight in fractions))

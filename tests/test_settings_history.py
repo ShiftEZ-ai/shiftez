@@ -13,6 +13,7 @@ from apps.api.db import transaction
 from apps.api.services import github_integrations, settings_history
 from packages.contracts import schemas as s
 from packages.domain import time as domain_time
+from . import once_a_minute
 from .conftest import grant_branding_editor
 from .governance_support import identity
 from .test_organisation_isolation import OTHER
@@ -438,15 +439,14 @@ def test_pages_follow_one_another_without_a_gap_or_a_repeat(h, monkeypatch):
 
 
 def test_a_long_history_takes_the_same_few_queries(h):
-    from sqlalchemy import event
     def count():
         seen = []
         listen = lambda *args: seen.append(args[2])
-        event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+        once_a_minute.listen(h.app.state.engine, listen)
         try:
             h.get('admin', PATH + '?limit=100')
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+            once_a_minute.remove(h.app.state.engine, listen)
         return len(seen)
     for cap in range(1, 4):
         save(h, swap_open_offer_cap=cap)
@@ -732,7 +732,6 @@ def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(
 
 def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_database(on_each):
     """The organisation is a condition in the query, never a list of its departments; only the page's own are named."""
-    from sqlalchemy import event
     h = on_each
     grant_branding_editor(h)
     count, engine = 4000, h.app.state.engine
@@ -748,11 +747,11 @@ def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_databas
 
         def listen(_connection, _cursor, statement, parameters, _context, _many):
             seen.append((statement, len(parameters)))
-        event.listen(engine, 'before_cursor_execute', listen)
+        once_a_minute.listen(engine, listen)
         try:
             page = h.get('admin', f'{PATH}?section=branding&limit=3' + (f'&cursor={cursor}' if cursor else ''))
         finally:
-            event.remove(engine, 'before_cursor_execute', listen)
+            once_a_minute.remove(engine, listen)
         return page, seen
 
     with transaction(engine, write=True) as db:

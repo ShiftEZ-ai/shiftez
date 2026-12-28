@@ -7,7 +7,7 @@ import {dockPanel} from './side_panel.js';
 import {request,instant} from './api.js';
 import {type Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
-import type {StaffingSuggestionsInput} from './generated.js';
+import type {StaffingSuggestionsInput,StaffingSupervisionPlan} from './generated.js';
 import {mandatoryFindingsRemain} from './findings.js';
 import {normalSearch,sameSearch,type SearchOptions} from './search.js';
 
@@ -42,7 +42,8 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
     for(const input of [mode.input,start.input,end.input,role.input,overtime.input])input.addEventListener('input',invalidate);
     mode.input.addEventListener('change',invalidate);
     const review=(result:Row,candidate:Row)=>button('Review '+candidate.display_name+' in draft',()=>{
-      const updated=structuredClone(shift),participant={person_id:candidate.person_id,...result.slot};
+      const updated=structuredClone(shift),proposal=(candidate.supervision as StaffingSupervisionPlan|null|undefined)?.proposal,
+        participant={person_id:candidate.person_id,...result.slot,...(proposal?{supervisor_person_id:proposal.supervisor_person_id}:{})};  // whom the check named
       updated.participants=result.replace_assignment_id?updated.participants.map((p:Row)=>p.id===result.replace_assignment_id?participant:p):[...updated.participants,participant];
       epoch++;close();shiftForm(ctx,data,updated);
     },candidate.person_blockers?'secondary':'primary');

@@ -50,10 +50,10 @@ def seat_of(shift, person):
 
 
 def replacing(w, shift, old, new, reason=None, **seat):
-    """The page's command: everyone else as they are, and the new person in the old one's times."""
+    """The page's command: everyone else as they are, and the new person in the old one's times, with no role chosen."""
     kept = [{key: p[key] for key in ParticipantInput.model_fields} for p in shift['participants'] if p['person_id'] != old]
     leaving = seat_of(shift, old)
-    joining = {**{key: leaving[key] for key in ('start', 'end', 'participation', 'overtime', 'segments')},
+    joining = {**{key: leaving[key] for key in ('start', 'end', 'overtime', 'segments')},
                'person_id': new, **seat}
     return {'kind': 'shift.update', 'expected_revision': w['revision'], 'payload': {
         **{key: shift[key] for key in ShiftInput.model_fields}, 'workspace_id': w['id'], 'shift_id': shift['id'],
@@ -347,7 +347,8 @@ def test_somebody_already_on_the_session_cannot_take_a_second_place_on_it(h):
 
 
 def test_a_part_time_place_is_taken_over_with_its_own_hours(h):
-    """The old person is away from the session for an hour, and so is whoever takes the place. The hour is no free hour."""
+    """The old person is away from the session for an hour, and so is whoever takes the place. The hour is no free hour.
+    The overtime was the old person's own, on a duty that is no extra cover: it does not come along."""
     old, new, colleague = h.seed['people']
     day = '2026-10-05T{}:00+02:00'.format
     parts = [{'start': day('08:00'), 'end': day('09:30')}, {'start': day('10:30'), 'end': day('12:00')}]
@@ -360,13 +361,13 @@ def test_a_part_time_place_is_taken_over_with_its_own_hours(h):
     def instants(rows):
         return [tuple(datetime.fromisoformat(part[key]) for key in ('start', 'end')) for part in rows]
     assert (row['status'], row['findings']) == ('ok', [])
-    assert instants(result['slot']['segments']) == instants(parts) and result['slot']['overtime'] is True
+    assert instants(result['slot']['segments']) == instants(parts) and result['slot']['overtime'] is False
 
     command = replacing(w, shift, old, new, **result['slot'])
     preview(h, command)
     saved = save(h, command, fingerprint=result['assignment_stamp'])['workspace']
     after = session(h, saved, target)
-    assert instants(seat_of(after, new)['segments']) == instants(parts) and seat_of(after, new)['overtime'] is True
+    assert instants(seat_of(after, new)['segments']) == instants(parts) and seat_of(after, new)['overtime'] is False
     assert seat_of(after, colleague) == seat_of(shift, colleague)
 
     # Back again, and now the new person works elsewhere in exactly that hour: still two duties at once.

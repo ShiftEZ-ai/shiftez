@@ -388,6 +388,7 @@ CACHES = {
     **_names("api/services/fairness", "_department_data_cache _eligibility_cache _goals_building "
              "_department_data_building _eligibility_building", scoped("departments")),
     "api/services/home:_HOME_CACHE": scoped("departments"),
+    "api/services/people:_issued_roles_cache": scoped("publications"),
     "api/services/issues:PLANS": scoped("workspaces"),
     **_names("api/services/rule_catalogue", "_catalogue_cache _catalogue_building _baseline_catalogue_cache",
              scoped("departments")),
@@ -395,6 +396,7 @@ CACHES = {
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
+    "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
@@ -420,7 +422,7 @@ CACHES = {
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "
              "condition_field_definition", platform("Validation schema")),
     "domain/conditions:_is_date_field": platform("Field metadata"),
-    **_names("domain/conditions", "_bucket_descriptor _bucket_tree _choice_scope _own_bucket", scoped("departments")),
+    **_names("domain/conditions", "_bucket_descriptor _bucket_tree _choice_scope _choice_tokens _own_bucket", scoped("departments")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
     "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),

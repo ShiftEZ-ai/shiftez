@@ -100,6 +100,16 @@ def fast_json_response(value, *, headers=None):
     return Response(content=body, media_type="application/json", headers=headers)
 
 
+def response_model_value(model, value):
+    """The validated answer of a route that declares several response models, so it is not read against each of them.
+
+    A value this model refuses goes back as it is: the route's own declaration then decides, as before."""
+    try:
+        return model.model_validate(value)
+    except ValidationError:
+        return value
+
+
 def generation_options_record(options):
     if not isinstance(options, Mapping):
         return None

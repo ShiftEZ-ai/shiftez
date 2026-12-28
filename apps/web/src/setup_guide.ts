@@ -1,10 +1,11 @@
 import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,helpButton} from './dom.js';import {openOnce} from './table_view.js';
-import {closeDock,dockPanel} from './side_panel.js';
+import {askFirst,closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
 import type {OperatingCalendarDefinition} from './generated.js';
 import type {Context} from './forms.js';
+import {repeatedNote,repeatedWords,sayRepeated,type RepeatedTime} from './repeated_times.js';
 import {seriesGroups} from './series_groups.js';
 import {background,outcomeData,type ReadOutcome} from './api.js';
 
@@ -116,10 +117,7 @@ function setupDestination(ctx:Context,kind:string,always=false):SetupDestination
 }
 function closeAndGo(node:HTMLElement,go:()=>void){
   const d=node.closest<HTMLDialogElement>('dialog'),inDock=!!node.closest('.dock-panel');
-  closePicker();
-  if(d)closeDialog(d);
-  if(inDock)closeDock();
-  go();
+  askFirst(()=>{closePicker();if(d)closeDialog(d);if(inDock)closeDock();go();});
 }
 
 /** A form choice with nothing to choose from yet (no location types, duty types, locations, services…): said under the
@@ -133,22 +131,24 @@ export function missingSetup(ctx:Context,kind:string,prefix=''):HTMLElement|null
   return node;
 }
 
-/** A recurring session the server left out of a rota: its own set-up doesn't fit its duty type (planning.py series_left_out). */
-export type LeftOut={series_id:string;name:string;code:string;message:string};
+/** What the server left out of a rota: a recurring session whose own set-up doesn't fit its duty type (planning.py
+ *  series_left_out), or a session that can't be copied to the new day (copy_left_out). */
+export type LeftOut={series_id?:string;shift_id?:string;name:string;code:string;message:string};
 /** Each one by name with the reason, and the way to repair it: its record for who may change it, else who can. */
 export function leftOutList(ctx:Context,rows:readonly LeftOut[]):HTMLElement{
-  const mayOpen=!!ctx.setup?.can?.('recurring_series');
-  const node:HTMLElement=el('div',{class:'left-out'},el('strong',{},`${plural(rows.length,'recurring session')} can’t be added`),
+  const series=rows.filter(r=>r.series_id).length,mayOpen=!!ctx.setup?.can?.('recurring_series');
+  const node:HTMLElement=el('div',{class:'left-out'},el('strong',{},series?`${plural(series,'recurring session')} can’t be added`:`${plural(rows.length,'session')} can’t be copied`),
     el('ul',{},...rows.map(r=>el('li',{},`${r.name} · ${r.message}. `,
-      mayOpen?button('Open',()=>closeAndGo(node,()=>ctx.navigate('configuration/recurring_series?open='+encodeURIComponent(r.series_id))),'link-button',{'aria-label':`Open ${r.name}`}):null))),
-    mayOpen?null:el('p',{class:'hint'},'An admin can correct this in Configuration › Recurring sessions.'));
+      mayOpen&&r.series_id?button('Open',()=>closeAndGo(node,()=>ctx.navigate('configuration/recurring_series?open='+encodeURIComponent(r.series_id!))),'link-button',{'aria-label':`Open ${r.name}`}):null))),
+    mayOpen||!series?null:el('p',{class:'hint'},'An admin can correct this in Configuration › Recurring sessions.'));
   return node;
 }
 /** Says what a save added. Anything left out keeps the message on screen, with the reasons one press away; its Undo stays. */
-export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[]):void{
-  if(!left.length){notify(message);return;}
-  notify(`${message} Not added: ${namesWords(left.map(r=>r.name))}.`,'warning',undefined,undefined,
-    {label:'See why',run:()=>dockPanel({key:'left-out',title:'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left));}})},{undoOnWarning:true,stay:true});
+export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[],repeated:readonly RepeatedTime[]=[]):void{
+  if(!left.length){sayRepeated(message,repeated);return;}
+  const copied=!left.some(r=>r.series_id);
+  notify(`${message} Not ${copied?'copied':'added'}: ${namesWords(left.map(r=>r.name))}.${repeated.length?' '+repeatedWords(repeated):''}`,'warning',undefined,undefined,
+    {label:'See why',run:()=>dockPanel({key:'left-out',title:copied?'Not copied':'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left),...repeatedNote(repeated));}})},{undoOnWarning:true,stay:true});
 }
 
 /** Next step shown inside an open picker when empty (replacing "Nothing to choose yet"), permission-gated and closing

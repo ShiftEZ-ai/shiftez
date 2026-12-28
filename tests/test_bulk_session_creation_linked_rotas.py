@@ -2,11 +2,12 @@
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import bulk, planning
-from . import once_a_minute
+
 from .test_bulk import REASON, preview
 
 
@@ -125,12 +126,12 @@ def test_one_rota_is_still_written_and_checked_once(h, monkeypatch):
         if sql.startswith(('INSERT INTO shifts ', 'INSERT INTO assignments ')):
             inserts.append(sql.split()[2])
 
-    once_a_minute.listen(h.app.state.engine, statement)
+    event.listen(h.app.state.engine, 'before_cursor_execute', statement)
     try:
         h.command('coordinator', 'bulk.apply', {'reason': REASON, 'items': [
             creation(h, draft, duty, f'2026-10-{day}', '08:00', '12:00', h.seed['people'][0]) for day in (13, 14, 15)]})
     finally:
-        once_a_minute.remove(h.app.state.engine, statement)
+        event.remove(h.app.state.engine, 'before_cursor_execute', statement)
     assert checked == [draft['id']]
     assert sorted(inserts) == ['assignments', 'shifts']
     assert len(h.detail(draft)['shifts']) == 3

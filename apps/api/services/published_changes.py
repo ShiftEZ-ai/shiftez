@@ -25,7 +25,7 @@ from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
-from .common import bump_inputs, expected, history, outbox, scoped
+from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
@@ -630,13 +630,24 @@ def overtime_left(change):
     return any(overtime for person, overtime in before.items() if person not in after) and not after.get(change['person_id'])
 
 
+def named_role(change, session, person):
+    """The role of somebody who came by this change, as rank and skill gave it when the change was made."""
+    return (change.get('roles') or {}).get(session['id'], {}).get(person['person_id'], person['participation'])
+
+
+def came_as(rows):
+    """{session id: {person id: role}} of whoever came to these sessions by the change that made `rows`."""
+    return {sh['id']: found for sh in rows
+            if (found := {p['person_id']: p['role_on_duty'] for p in sh['participants'] if p.get('role_on_duty')})}
+
+
 def joined(change):
     """Who comes to each session by a swap or a move, with their role there and who supervises them. `supervisor_open`: several
     may since another publication, and the planner has not chosen one yet."""
     if change['kind'] not in {'swap', 'move'}:
         return []
     was = {sh['id']: {p['person_id'] for p in sh['participants']} for sh in change['before']}
-    return [{'person_id': p['person_id'], 'role': p['participation'], 'supervisor_person_id': p.get('supervisor_person_id'),
+    return [{'person_id': p['person_id'], 'role': named_role(change, sh, p), 'supervisor_person_id': p.get('supervisor_person_id'),
              **({'supervisor_open': True} if p['person_id'] in change.get('supervisors_open', ()) else {})}
             for sh in change['after'] for p in sh['participants'] if p['person_id'] not in was.get(sh['id'], ())]
 
@@ -700,11 +711,11 @@ def public_changes(row, validation=None, *, db=None, actor=None):
                 'level': 'must' if f['severity'] == 'error' else 'could', 'rule_name': source.get('name') or f.get('message')})
         status = change.get('status', 'draft')
         editable = status == 'draft' or status in {'submitted', 'approved'} and bool(returned)
-        rows.append({key: val for key, val in change.items() if key not in {'before', 'after', 'availability_ids', 'absences', 'submitted_session_ids', 'return_note', 'supervisors_open'}} |
+        rows.append({key: val for key, val in change.items() if key not in {'before', 'after', 'availability_ids', 'absences', 'submitted_session_ids', 'return_note', 'supervisors_open', 'roles'}} |
                     {'status': 'submitted' if returned and status == 'draft' else status,
                      'returned': returned,
                      # The new person's role on this duty: decided here, so the coordinator reads it before sending.
-                     'role': next((p['participation'] for sh in change['after'] for p in sh['participants']
+                     'role': next((named_role(change, sh, p) for sh in change['after'] for p in sh['participants']
                                    if p['person_id'] == change.get('person_id')), None),
                      # Said before sending: the first person's overtime did not go along, so these hours count.
                      'overtime_left': overtime_left(change),
@@ -823,12 +834,15 @@ def changed_sessions(db, change, kept, seats, data, origin):
         from packages.domain.validation import joined_participants
         for sh in changed:
             sh['participants'] = joined_participants(data, sh, replacements)
+    from packages.domain.validation import stored_role
     # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
     stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
     for sh in changed:
         for p in sh['participants']:
             if stays.get(p['id']) != p['person_id']:
-                p.update(origin)
+                # Nobody chose their role, so none is saved as chosen; the change itself still names it.
+                p.update(origin, role_on_duty=p['participation'], participation=stored_role(
+                    p['participation'], origin['source'], {'participation': p['participation'], 'source': 'swap'}))
         # A recurring session that a change touched is its own from then on.
         sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
         if change.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
@@ -1014,7 +1028,7 @@ def command(db, actor, command, settings):
                          'private_reason': value.absence_reason or value.reason})
     change = {'id': command_id(db), **value.model_dump(mode='json'), 'status': 'draft', 'workspace_id': workspace.id,
               'created_at': m.now().isoformat(), 'actor_id': actor.identity_id, 'before': kept, 'after': workspace_shifts(db, workspace.id),
-              'availability_ids': [], 'absences': absences}
+              'availability_ids': [], 'absences': absences, 'roles': came_as(changed)}
     change['after'] = [r for r in change['after'] if r['id'] in ids]
     row.changes = [*row.changes, change]
     states = {sh['id']: sh for sh in project_series_shifts(db, workspace, workspace_shifts(db, workspace.id))}
@@ -1173,7 +1187,7 @@ def require_own_roles(db, workspace, data):
     changes = [c for c in row.changes if c['workspace_id'] == workspace.id and active_change(c)] if row else []
     if not changes:
         return
-    from packages.domain.validation import joining_fields, trainee_intervals
+    from packages.domain.validation import chosen_role, joining_fields, trainee_intervals
     now = {(slot(sh), p['person_id']): (sh, p) for sh in data['shifts'] if sh['workspace_id'] == workspace.id for p in sh['participants']}
     for change in changes:
         before = {sh['id']: sh for sh in change['before']}
@@ -1185,7 +1199,8 @@ def require_own_roles(db, workspace, data):
                     continue
                 duty, seat = now[slot(sh), p['person_id']]
                 own = joining_fields(data, was, p['person_id'], places.get(p['id']))
-                kept = {key: seat[key] for key in own if seat[key] == p[key]}
+                kept = {key: seat[key] for key in own if seat[key] == p[key]
+                        and (key != 'participation' or chosen_role(seat) is not None)}
                 if (kept.items() <= own.items() and (not seat.get('supervisor_person_id')
                         or trainee_intervals(data, duty, {**seat, 'participation': own['participation']}))):
                     continue
@@ -1196,7 +1211,7 @@ def require_own_roles(db, workspace, data):
                         409, {'change_ids': [change['id']]})
 
 
-def on_reviewed(db, actor, workspace, reason):
+def on_reviewed(db, actor, workspace, reason, *, fresh=False):
     if workspace.status == 'draft':
         drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
@@ -1218,6 +1233,41 @@ def on_reviewed(db, actor, workspace, reason):
                     outbox(db, actor, key, 'absence_approved',
                            {'person_id': person, 'workspace_id': workspace.id,
                             'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
+
+    if workspace.status in {'draft', 'approved'}:
+        # A return, final approval, withdrawal, or archive settles every pending seat notice.
+        supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
+                         states=("queued", "retry", "available_in_app"))
+    if workspace.status == 'submitted':
+        # Submission has just stored the immutable route snapshot and a current
+        # check. Fresh submission has no decisions at its current content
+        # revision because every reopen, return and rejection advances that
+        # revision first. Approval and restore retain the full decision path.
+        decisions = () if fresh else reviews.decisions(db, workspace)
+        pending = next((step for step in (workspace.review_snapshot or {}).get('steps', ())
+                        if sum(decision.step_key == step['key'] for decision in decisions) < step['approvals_required']), None)
+        if pending is not None:
+            action = 'submitted' if not decisions else 'step'
+            if not fresh:
+                active = db.scalar(select(m.Outbox).where(
+                    m.Outbox.department_id == workspace.department_id,
+                    m.Outbox.event_key.startswith(f'review:{workspace.id}:'),
+                    m.Outbox.state.in_(("queued", "retry", "available_in_app")),
+                    m.Outbox.payload["step_key"].as_string() == pending['key'],
+                    m.Outbox.payload["content_revision"].as_integer() == workspace.content_revision,
+                    or_(m.Outbox.payload["decision_count"].as_integer().is_(None),
+                        m.Outbox.payload["decision_count"].as_integer() == len(decisions))))
+                if active is not None:
+                    return
+            # A different step, or a newly restored/resubmitted review, replaces
+            # the old queued notice before opening the current seat.
+            supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',),
+                             states=("queued", "retry", "available_in_app"))
+            key = f'review:{workspace.id}:{workspace.revision}:{pending["key"]}:{len(decisions)}'
+            outbox(db, actor, key, 'review',
+                   {'workspace_id': workspace.id, 'action': action, 'step_key': pending['key'],
+                    'content_revision': workspace.content_revision, 'decision_count': len(decisions)})
+
 
 
 def absences_by_person(row, workspace, status=None):
@@ -1358,10 +1408,18 @@ def worked_before(db, publication):
     return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
 
 
-def on_published(db, actor, workspace, publication, row, reason):
+def on_published(db, actor, workspace, publication, row, reason, *, previous_effective_until=None):
     amended = workspace.base_publication_id
     # In place of an archived rota its people are found when the notice is sent (last_word).
-    person_changes = personal_changes(db, db.get(m.Publication, amended), publication) if amended else {}
+    previous = db.get(m.Publication, amended) if amended else None
+    if previous is not None:
+        person_changes = personal_changes(db, previous, publication)
+    elif workspace.replaces_publication_id:
+        previous = db.get(m.Publication, workspace.replaces_publication_id)
+        person_changes = replacement_changes(db, previous, publication, workspace.starts_on,
+                                             effective_until=previous_effective_until)
+    else:
+        person_changes = {}
     if row:
         from .carried_changes import continue_waiting, leave_taken_back
         leave_taken_back(db, actor, row, workspace)
@@ -1391,6 +1449,24 @@ def personal_changes(db, previous, publication):
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
 
 
+def replacement_changes(db, previous, publication, starts_on, *, effective_until=None):
+    """Compare only predecessor duties that remain in force from the takeover onward."""
+    if previous is None:
+        return {}
+    before_snapshot = previous.snapshot
+    zone = before_snapshot.get('timezone') or schedule.zone_of(db, publication.department_id)
+    start = local_midnight(starts_on, zone)
+    cutoff = local_midnight(effective_until, zone) if effective_until else None
+    before = [shift for shift in before_snapshot.get('shifts', [])
+              if aware(shift['start']) >= start and (cutoff is None or aware(shift['start']) < cutoff)]
+    changes = personal_shift_changes(before, publication.snapshot.get('shifts', []),
+                                    before_snapshot, publication.snapshot)
+    # A person joining the replacement is part of the audience, while their first
+    # duty is a publication for them rather than a changed-duty alert.
+    return {person_id: ({} if not change['removed'] else change)
+            for person_id, change in changes.items()}
+
+
 DUTY_ROLES = ('team_lead', 'supervisor_person_id', 'trainee_person_ids')
 
 
@@ -1404,11 +1480,14 @@ def roles_of(shift, person):
 
 
 def only_changed(change):
-    """Without the duties that are the same on both sides: only somebody else on their session changed."""
+    """Without the duties that are the same on both sides: only somebody else on their session changed. The role a duty is
+    shown with is no change by itself."""
+    def same(row):
+        return {key: value for key, value in row.items() if key != 'role_on_duty'}
     removed, added = [], list(change['added'])
     for duty in change['removed']:
-        if duty in added:
-            added.remove(duty)
+        if other := next((row for row in added if same(row) == same(duty)), None):
+            added.remove(other)
         else:
             removed.append(duty)
     return {'removed': removed, 'added': added}
@@ -1417,12 +1496,15 @@ def only_changed(change):
 def duty_entries(shifts, snapshot, now):
     """(person, session, the duty as a notice names it) for everybody in the sessions that take place. Who leads or
     supervises a duty that is over (`now`: one moment for all that is compared) is no news, so it is not in it."""
+    from packages.domain.supervision_teams import shown_role
+    from packages.domain.validation import said_role
     for shift in shifts:
         if shift.get('cancelled') or shift.get('closed'):
             continue
         service_ids = sorted(shift['service_ids'])
         for person in shift['participants']:
-            entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
+            entry = {'start': person['start'], 'end': person['end'], 'participation': said_role(person),
+                     'role_on_duty': shown_role(person), 'overtime': person['overtime']}
             if aware(person['end']) > now:
                 entry.update(roles_of(shift, person))
             entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],

@@ -935,6 +935,8 @@ def bulk_catalogue(db, actor, command):
         series_context = prepare_writes(db, actor, [write_item(db, actor, part) for part in commands],
                                         payload.overlap_acknowledgement)
     saved, previous, proposals, inverse, affected = [], [], [], [], 0
+    if payload.catalogue == 'people':
+        from .contacts import LEGACY_FIELDS
     for single in commands:
         written = write_catalogue(db, actor, single, update=True, series_context=series_context)
         affected += written.get('affected_count', 1)
@@ -947,8 +949,11 @@ def bulk_catalogue(db, actor, command):
         row, before = written['record'], written['previous_value']
         saved.append(row)
         previous.append(before)
+        # Keep untouched legacy contact fields out of the Undo payload so contact redaction does not alter Undo.
+        undo_value = ({k: v for k, v in before.items() if k not in LEGACY_FIELDS or k in payload.set}
+                      if payload.catalogue == 'people' else before)
         inverse.append({'target_id': row['id'], 'expected_revision': row['revision'],
-            'payload': {'catalogue': payload.catalogue, 'value': before, 'reason': payload.reason}})
+            'payload': {'catalogue': payload.catalogue, 'value': undo_value, 'reason': payload.reason}})
     undo = {'item_kind': 'catalogue.update', 'reason': payload.reason, 'items': inverse,
         **({'undo_of': db.info['receipt_id']} if db.info.get('receipt_id') else {})}
     if payload.catalogue == 'recurring_series':

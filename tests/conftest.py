@@ -17,6 +17,10 @@ from pathlib import Path
 from textwrap import indent
 import pytest
 os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe); tests opt out explicitly
+# Every script a test hands to Node prints all it has before it exits (tests/node_whole_output.mjs).
+_WHOLE_OUTPUT = "--import=" + (Path(__file__).parent / "node_whole_output.mjs").resolve().as_uri()
+if _WHOLE_OUTPUT not in os.environ.get("NODE_OPTIONS", ""):
+    os.environ["NODE_OPTIONS"] = f"{os.environ.get('NODE_OPTIONS', '')} {_WHOLE_OUTPUT}".strip()
 # One test calendar: fixtures use fixed dates (most in 2026-10-04 .. 2026-10-11), so "now" is pinned just before them
 # for the app (packages/domain/time.now), the tests and every browser page (test_browser.py), and time flows from
 # there. The suite therefore passes on any real date. ROTA_TEST_NOW moves it (e.g. to see what a later date would do).
@@ -895,7 +899,7 @@ def _postgres_test_requests_clone(node):
 
 
 def _postgres_schema_fingerprint(engine):
-    """Capture schema and policy objects whose mutation makes TRUNCATE reuse unsafe."""
+    """Capture schema and policy objects, and the recorded migration, whose mutation makes TRUNCATE reuse unsafe."""
     from sqlalchemy import text
     with engine.connect() as db:
         queries = (
@@ -922,6 +926,9 @@ def _postgres_schema_fingerprint(engine):
             "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
             "WHERE n.nspname=current_schema() ORDER BY p.proname,p.oid",
             "SELECT schemaname, sequencename FROM pg_sequences WHERE schemaname=current_schema() ORDER BY sequencename",
+            # TRUNCATE leaves these alone, and a migration can change nothing else.
+            "SELECT version_num FROM alembic_version ORDER BY version_num",
+            "SELECT obj_description(to_regclass('alembic_version'), 'pg_class')",
         )
         return tuple(tuple(tuple(row) for row in db.execute(text(query)).all()) for query in queries)
 

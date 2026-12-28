@@ -318,6 +318,39 @@ def _publication_people(db, ids, *, department_id=None):
     return people
 
 
+def publication_manifest_stamps(db, publication_ids, *, department_id=None):
+    """Read workspace content revisions and validation.input_manifest stamps without loading full validation blobs."""
+    P, W, ids = m.Publication, m.Workspace, sorted(set(publication_ids))
+    if not ids:
+        return {}, {}
+    pg = db.get_bind().dialect.name == 'postgresql'
+    escaped = holds_escaped_nul(db, P.validation)
+    manifest = P.validation['input_manifest']
+    dirty_col = case((~escaped, manifest['dirty_hint']), else_=cast(null(), JSON)) if pg else manifest['dirty_hint']
+    toolchain_col = (case((~escaped, manifest['components']['toolchain']), else_=cast(null(), JSON))
+                     if pg else manifest['components']['toolchain'])
+    revisions, stamps, fallback = {}, {}, []
+    for pub_id, workspace_id, content_revision, has_nul, dirty, recorded_toolchain in db.execute(
+        select(P.id, P.workspace_id, W.content_revision, escaped, dirty_col, toolchain_col)
+        .outerjoin(W, W.id == P.workspace_id)
+        .where(*_publication_scope(ids, department_id))
+    ):
+        revisions[workspace_id] = content_revision
+        if has_nul:
+            fallback.append(pub_id)
+        else:
+            stamps[pub_id] = (dirty, recorded_toolchain)
+    if fallback:
+        for pub_id, validation in db.execute(
+            select(P.id, P.validation).where(*_publication_scope(fallback, department_id))
+        ):
+            rec = validation.get('input_manifest') if isinstance(validation, dict) else None
+            rec = rec if isinstance(rec, dict) else {}
+            components = rec.get('components') if isinstance(rec.get('components'), dict) else {}
+            stamps[pub_id] = (rec.get('dirty_hint'), components.get('toolchain'))
+    return revisions, stamps
+
+
 def _json_has_key(pg, document, key, escaped):
     if pg:
         return case((~escaped, func.json_typeof(document[key]).is_not(None)), else_=false())

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import JSON, Text, cast, event, literal
+from sqlalchemy import JSON, Text, cast, event, literal, text
 from sqlalchemy.dialects import postgresql
 
 from apps.api import models as m
@@ -18,6 +18,7 @@ from apps.api.settings import quota_policy_limit
 from packages.contracts.schemas import CATALOGUE_SCHEMAS
 from packages.domain.input_manifest import digest, toolchain
 from packages.domain.validation import check_contracts
+from .clock_support import freeze_clock
 from .test_organisation_isolation import OTHER, second_organisation
 from .test_organisation_row_security import owned  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
@@ -75,7 +76,7 @@ def _fresh_manifest(db, organisation_id, content_revision=1):
 
 
 def _issue_pub(h, week, *, validation, at=None, shifts_spec=None, people_snapshot=None,
-               person_ids=(), raw_validation=None, sequence=None):
+               person_ids=(), raw_validation=None, sequence=None, disable_pg_triggers=False):
     """Insert a published week directly with controlled validation payload."""
     at = at or _place(h)
     starts = FIRST + timedelta(weeks=week)
@@ -130,8 +131,15 @@ def _issue_pub(h, week, *, validation, at=None, shifts_spec=None, people_snapsho
             published_by=at.identity, fingerprint='0' * 64,
             snapshot=snapshot, validation=val_col,
         )
-        db.add(pub)
-        db.flush()
+        disable_triggers = disable_pg_triggers and db.get_bind().dialect.name == 'postgresql'
+        if disable_triggers:
+            db.execute(text('ALTER TABLE publications DISABLE TRIGGER USER'))
+        try:
+            db.add(pub)
+            db.flush()
+        finally:
+            if disable_triggers:
+                db.execute(text('ALTER TABLE publications ENABLE TRIGGER USER'))
         for pid in sorted(linked_people):
             db.add(m.PublicationPerson(publication_id=pub.id, person_id=pid))
         db.flush()
@@ -385,6 +393,47 @@ def test_timeline_skips_findings_when_checks_are_stale_and_matches_full_read(bac
     assert not sql.full
 
 
+def test_timeline_stored_findings_relabels_removed_staff(backend):
+    h = backend
+    gone_pid = h.seed['people'][0]
+    gone_name = 'Synthetic Zora'
+    actor = _actor(h)
+    zone = _zone(h)
+    target_rev = 9002
+    _issue_pub(
+        h, 0,
+        validation=lambda db, ws, sids: {
+            'input_manifest': {
+                'dirty_hint': {
+                    'input_revision': target_rev,
+                    'availability_revision': db.get(m.Organisation, h.seed['organisation_id']).availability_revision,
+                    'content_revision': ws.content_revision,
+                },
+                'components': {'toolchain': digest(toolchain(quota_policy_limit()))},
+            },
+            'findings': [{
+                'code': 'BALANCE_GOAL', 'severity': 'warning', 'person_id': gone_pid, 'shift_id': sids[0],
+                'message': f'{gone_name} assigned at {gone_name} Clinic',
+            }],
+            'fix_list_context': {
+                'people': {gone_pid: gone_name},
+                'sessions': {sids[0]: {'services': [{'name': f'{gone_name} Clinic'}]}},
+            },
+        },
+        people_snapshot={gone_pid: {'display_name': gone_name}},
+        person_ids=[gone_pid],
+    )
+    label = _leave_person(h, gone_pid, gone_name)
+    assert label == former_staff_label(gone_pid)
+    # Keep the publication fresh so _stored_findings reads its findings after anonymisation.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision = target_rev
+    with transaction(h.app.state.engine) as db:
+        findings = timeline._stored_findings(db, actor, FIRST, FIRST + timedelta(weeks=2), {gone_pid}, zone)
+    assert len(findings) == 1
+    assert findings[0]['message'] == f'{label} assigned at {gone_name} Clinic'
+
+
 def test_whereabouts_closed_sessions_filtered_in_sql(backend):
     h = backend
     p1 = h.seed['people'][0]
@@ -457,11 +506,11 @@ def test_schedule_view_sessions_narrows_coverage_and_findings_for_planner_and_st
     fixed_now = datetime(2026, 11, 1, 9, 0, tzinfo=timezone.utc)
     for viewer in (planner, staff):
         with transaction(h.app.state.engine) as db, monkeypatch.context() as patch, _recorded(h) as sql:
-            patch.setattr(m, 'now', lambda: fixed_now)
+            freeze_clock(patch, fixed_now)
             _, actual = schedule_view.sessions(db, viewer, win_start, win_end)
         assert not sql.full
         with transaction(h.app.state.engine) as db, monkeypatch.context() as patch:
-            patch.setattr(m, 'now', lambda: fixed_now)
+            freeze_clock(patch, fixed_now)
             patch.setattr(former_staff, 'publication_checks', full_only)
             _, expected = schedule_view.sessions(db, viewer, win_start, win_end)
         assert _canon(actual) == _canon(expected)
@@ -479,19 +528,27 @@ def test_escaped_nul_falls_back_only_on_postgresql(backend):
     h = backend
     p1 = h.seed['people'][0]
     s_closed = str(uuid.uuid4())
+    # PostgreSQL BEFORE INSERT contract triggers evaluate NEW.validation->'contracts'->>..., which rejects \u0000.
+    # Disable user triggers only for this legacy-row seed so the PG read fallback path is exercised end-to-end.
     pub_nul = _issue_pub(h, 0, shifts_spec=[{'id': s_closed, 'day_offset': 1, 'hour': 8, 'people': [p1]}],
                          validation=lambda db, ws, sids: {
                              'note': 'Synthetic\x00 note',
                              'input_manifest': _fresh_manifest(db, h.seed['organisation_id'], ws.content_revision),
                              'coverage': [{'shift_id': s_closed, 'status': 'closed', 'required': 0}],
                              'findings': [{'code': 'BALANCE_GOAL', 'severity': 'warning', 'person_id': p1, 'shift_id': s_closed}],
-                         }, person_ids=[p1])
+                         }, person_ids=[p1], disable_pg_triggers=True)
     dep = h.seed['department_id']
     is_pg = h.app.state.engine.dialect.name == 'postgresql'
 
     with transaction(h.app.state.engine) as db, _recorded(h) as sql:
         closed = whereabouts._closed_shift_ids(db, dep, [pub_nul.id])
     assert closed == {s_closed}
+    assert len(sql.full) == (1 if is_pg else 0)
+
+    with transaction(h.app.state.engine) as db, _recorded(h) as sql:
+        _, stamps = former_staff.publication_manifest_stamps(db, [pub_nul.id], department_id=dep)
+    dirty, tc = stamps[pub_nul.id]
+    assert isinstance(dirty, dict) and tc == digest(toolchain(quota_policy_limit()))
     assert len(sql.full) == (1 if is_pg else 0)
 
     with transaction(h.app.state.engine) as db, _recorded(h) as sql:

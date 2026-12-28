@@ -5,14 +5,14 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from pydantic import TypeAdapter
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.snapshots import currency_match, domain_snapshot, holds_escaped_nul
+from apps.api.snapshots import currency_match, domain_snapshot
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.recurrence import inactive
@@ -233,32 +233,8 @@ def _stored_findings(db, actor, start, end, ids, zone):
     publications = current_publications(db, [actor.department_id], start, end, light=True)
     if not publications:
         return []
-    P, W = m.Publication, m.Workspace
-    pub_ids = [p.id for p in publications]
-    pg = db.get_bind().dialect.name == "postgresql"
-    escaped = holds_escaped_nul(db, P.validation)
-    manifest = P.validation["input_manifest"]
-    dirty_col = case((~escaped, manifest["dirty_hint"])) if pg else manifest["dirty_hint"]
-    toolchain_col = case((~escaped, manifest["components"]["toolchain"])) if pg else manifest["components"]["toolchain"]
-    revisions, stamps, fallback = {}, {}, []
-    for pub_id, workspace_id, content_revision, has_nul, dirty, recorded_toolchain in db.execute(
-        select(P.id, P.workspace_id, W.content_revision, escaped, dirty_col, toolchain_col)
-        .outerjoin(W, W.id == P.workspace_id)
-        .where(P.id.in_(pub_ids), P.department_id == actor.department_id)
-    ):
-        revisions[workspace_id] = content_revision
-        if has_nul:
-            fallback.append(pub_id)
-        else:
-            stamps[pub_id] = (dirty, recorded_toolchain)
-    if fallback:
-        for pub_id, validation in db.execute(
-            select(P.id, P.validation).where(P.id.in_(fallback), P.department_id == actor.department_id)
-        ):
-            rec = validation.get("input_manifest") if isinstance(validation, dict) else None
-            rec = rec if isinstance(rec, dict) else {}
-            components = rec.get("components") if isinstance(rec.get("components"), dict) else {}
-            stamps[pub_id] = (rec.get("dirty_hint"), components.get("toolchain"))
+    revisions, stamps = former_staff.publication_manifest_stamps(
+        db, [p.id for p in publications], department_id=actor.department_id)
     fresh = []
     for publication in publications:
         dirty, recorded_toolchain = stamps.get(publication.id, (None, None))

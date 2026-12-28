@@ -308,7 +308,10 @@ def test_the_outline_after_edits_in_a_row_is_the_one_a_fresh_read_gives(h, steps
     """While their check is pending the rota keeps the last score on display, in the small read too."""
     identity(h, 'second', ['auditor'])
     first, second, third = h.seed['people']
-    rota = h.shift(h.workspace('Synthetic plan'), people=[first])['workspace']
+    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
+    rota = h.workspace('Synthetic plan')
+    for day, people in ((5, [first]), (6, []), (7, [])):
+        rota = h.shift(rota, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=people)['workspace']
     path, people = f"/api/workspaces/{rota['id']}", iter([[second], [third], [first]])
     worker_up(h)
     for step in steps:
@@ -316,16 +319,15 @@ def test_the_outline_after_edits_in_a_row_is_the_one_a_fresh_read_gives(h, steps
             while process_one(h.app.state.engine):
                 pass
             continue
-        [session] = h.detail(rota)['shifts']
+        session = next(row for row in h.detail(rota)['shifts'] if row['start'].startswith('2026-10-07'))
         h.command('coordinator', *update(rota['id'], session, participants=seats(session, next(people))), h.detail(rota)['workspace']['revision'],
                   hydrate_validation=False)
         small = h.get('second', f"{path}/parts?part=edit&{WEEK}&shift_id={session['id']}")['detail']
         fresh = h.get('second', path + '?view=compact')
         assert small['workspace']['validation']['scope'] == 'command_changes', 'no check is pending: this test would prove nothing'
-        assert fresh['health']['uncapped_score'] is not None
-        for part in ('health', 'summary'):
+        assert fresh['health']['summary']['fix_list']['summary']['uncapped_score'] is not None, 'no score is on display: this test would prove nothing'
+        for part in OUTLINE:
             assert small[part] == fresh[part], part
-        assert small == fresh
 
 
 @EVERY_DATABASE

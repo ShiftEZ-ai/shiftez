@@ -2488,12 +2488,13 @@ SCHEMA_REFUSALS = frozenset({'DATABASE_NOT_READY', 'MIGRATION_REQUIRED'})
 OWN_LOSSES = 3
 
 
-def database_answers(engine):
+def database_answers(engine, *, deadline=None):
     """Asked after a failure, as after a failed recovery (recover_lost_jobs): without an answer it was no job's own fault.
 
-    One small statement on a connection the pool has just tested; a lost one is replaced by a new one."""
+    One small statement on a connection the pool has just tested; a lost one is replaced by a new one. The caller's
+    deadline bounds both checkout and the statement."""
     try:
-        with transaction(engine) as db:
+        with transaction(engine, deadline=deadline) as db:
             db.scalar(select(1))
         return True
     except (SQLAlchemyError, DatabaseWriteTimeout):
@@ -3253,10 +3254,10 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
         return True
 
 
-def sent_or_later(message, send, *, failed=None, **fields):
+def sent_or_later(message, send, **fields):
     """Run one step of sending messages. If it fails, that is logged and the next pass tries again: it stops nothing else.
 
-    A busy or absent database still ends the pass, as everywhere (main). `failed` collects what went wrong."""
+    A busy or absent database still ends the pass, as everywhere (main)."""
     try:
         return send()
     except (DatabaseWriteDeferred, DatabaseWriteTimeout):
@@ -3265,10 +3266,6 @@ def sent_or_later(message, send, *, failed=None, **fields):
         if is_transient_database_error(exc) or getattr(getattr(exc, 'orig', None), 'sqlstate', None) == '57014':
             raise
         log.warning(message, extra={**fields, 'error_code': failure_code(exc), **job_exception_fields(exc)})
-        if failed is not None:
-            failed.append(message)
-        if message == 'outbox_pass_failed':
-            raise
         return set()
 
 
@@ -3278,6 +3275,7 @@ def departments_with_email(engine):
     One whose settings cannot be read is left out: its emails wait until they can be."""
     with transaction(engine) as db:
         rows = list(db.execute(select(m.Department.id, m.Department.email_settings).where(
+            not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
                 m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
     return [(department_id, values) for department_id, values in rows if sent_or_later(
@@ -3652,7 +3650,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             If the database does not answer now either, it is away: that is nobody's fault, and the count begins again.
             If it does, only this result loses it, and waiting longer would keep every other job waiting for nothing."""
             nonlocal own_losses
-            own_losses = own_losses + 1 if database_answers(engine) else 0
+            own_losses = own_losses + 1 if database_answers(engine, deadline=lease_deadline) else 0
             if own_losses < OWN_LOSSES:
                 return False
             own_losses = 0  # the short record of the failure has tries of its own
@@ -4183,8 +4181,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
 
         def store_result(db):
             if staged_result and error:  # the proof stored ahead goes with the job that could not use it
-                db.execute(delete(m.JobFeasibilityResult).where(m.JobFeasibilityResult.job_id == claim['id'],
-                                                                m.JobFeasibilityResult.attempt == claim['attempt']))
+                current = db.get(m.Job, claim['id'], with_for_update=True, populate_existing=True)
+                if owns_running_attempt(current, claim):
+                    db.execute(delete(m.JobFeasibilityResult).where(m.JobFeasibilityResult.job_id == claim['id'],
+                                                                    m.JobFeasibilityResult.attempt == claim['attempt']))
             if barely:
                 return end_unstored_job(db, claim, error)
             if read_only_lane:
@@ -4287,7 +4287,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     # database for a moment is stored on a later try (lost_by_this_result says when it is its own fault).
                     lost = database_was_away(exc)
                     if (not lost_by_this_result() if lost
-                            else (other_schema or not refused) and not database_answers(engine)):
+                            else (other_schema or not refused) and not database_answers(engine, deadline=lease_deadline)):
                         # The result is kept and stored once the database is back, while the lease lasts.
                         _touch_alive_file()
                         time.sleep(max(0, min(delay, lease_deadline - time.monotonic())))

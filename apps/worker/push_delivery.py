@@ -386,4 +386,14 @@ def dispatch_pending(engine, settings):
     if not claims:
         return set()
     with ThreadPoolExecutor(max_workers=len(claims)) as pool:
-        return set(pool.map(lambda claim: _send(engine, settings, claim), claims))
+        futures = {pool.submit(_send, engine, settings, claim): claim for claim in claims}
+        departments = set()
+        for future, claim in futures.items():
+            try:
+                departments.add(future.result())
+            except Exception as exc:
+                organisation_id = claim['organisation_id']
+                if organisation_faults.failed(engine, 'pushes', organisation_id, exc, 'push_send_failed'):
+                    if organisation_faults.everyones(exc):
+                        raise
+        return departments

@@ -454,6 +454,22 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
         throw new ApiError(error.code,'Your sign-in was renewed. Try saving again.',response.status,error.details);
       }
     }
+    // A pulse can be refused when an operational role was withdrawn while the account still has another role. Check
+    // the account against the current cookies before treating that refusal as an ended session.  The marker is consumed
+    // by app.ts, which applies the returned roles and redraws the remaining pages.  A network or server failure while
+    // checking leaves the current session alone and lets the normal retry path report the connection problem.
+    if(path==='/api/pulse'&&response.status===403&&!replayed&&!onSession&&!signingOut){
+      try {
+        const checked=await probeSession<Me>(options.signal ?? undefined);
+        if(checked.id){sessionBinding={id:checked.id,csrf:csrf()};}
+        signedInAs=accountOf(checked.account);
+        return {__account_refresh:checked.account,...checked.account} as T;
+      } catch (probeError) {
+        // A refused account read has already emitted session-expired. Network and server failures must reach the
+        // caller's ordinary offline/retry path, and must never fall through as a pulse-driven sign-out.
+        throw probeError;
+      }
+    }
     recordError(`${options.method||'GET'} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');
     // A model-level check (e.g. dates in the wrong order) has no field path: its own words still say what to correct.
     // Our own checks (value_error, assertion_error) are plain sentences: said alone, without the field path or the library's
@@ -1383,7 +1399,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'request.decide_many':(_,x)=>({said:'Decisions saved',undo:x?.batch_id?[{kind:'request.undo',payload:{batch_id:x.batch_id,reason:'Undo'}}]:[]}),
   'availability_pattern.decide':(_,x)=>({said:'Decision saved',undo:back('availability_pattern.undo',{reason:'Undo'},x?.pattern)}),
   // Once a confirmed swap is prepared into a rota change (automatically), it is withdrawn or declined instead.
-  ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
+  ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',
+    ...(x?.ended_offers?{done:'Undone. Other offers for this duty stay ended; you can offer it again now.'}:{}),undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
 };
 const staffingProposalUndo=(reply:unknown):Undo=>({said:'Staffing change sent for approval',done:'Staffing proposal withdrawn.',undo:served(reply)});
 export function staffingApprovalWaiting(reply:any):boolean{
@@ -1972,6 +1989,17 @@ export const sessionInDoubt=()=>doubt?.generation===sessionGeneration;
 export async function sessionHolds(id=sessionBinding?.id):Promise<boolean|null>{
   if(!id)return false;
   try{return await sessionDeadline('/auth/session',signal=>sessionLock(()=>proves(id,csrf(),signal),signal));}catch{return null;}
+}
+let returnCheck=false;
+/** The connection is back: asks once, beside whatever the page still reads, whether its session holds. Only the answer that
+ *  it ended does anything; without one the page stays as it is, and so does a doubt with its clock. */
+export async function checkSessionOnReturn(){
+  if(returnCheck||!sessionBinding||signingOut)return;
+  const generation=sessionGeneration;returnCheck=true;
+  const holds=await sessionHolds();returnCheck=false;
+  if(holds!==false||generation!==sessionGeneration||signingOut)return;
+  if(sessionInDoubt())doubt?.end();
+  window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:'SESSION_EXPIRED'}}));
 }
 /** A different cookie may be a different login. Only the server can confirm it still authorizes this session. null: it
  *  could not be asked. */

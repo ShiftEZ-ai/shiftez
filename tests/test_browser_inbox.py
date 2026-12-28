@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .outbox_support import process_one_after_undo
 from .test_browser import browser, live_server, sign_in, navigate, filter_by, holding, route_fetch, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -409,5 +410,27 @@ def test_a_long_message_can_be_read_whole_before_it_is_acknowledged(browser, liv
         page.locator('.topbar').get_by_role('button', name=re.compile('^Inbox')).click()  # the bell lists read ones too
         read = page.locator('.note-pop .note-item').filter(has_text='Read before')
         expect(read.get_by_role('img', name='Read', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_request_notice_says_which_days_and_offers_the_next_step_only_to_who_decides(browser, live_server, h):
+    asked = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'leave', 'private_reason': 'Synthetic private reason',
+                                                  'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00'})['record']
+    while process_one_after_undo(h.app.state.engine):
+        pass
+    context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'inbox')
+        card = page.locator('.note-item').filter(has_text='New leave request from')
+        expect(card.locator('.note-msg')).to_have_text('5 Oct 2026 – 6 Oct 2026 · all day')
+        review = card.get_by_role('button', name=re.compile('^Review: New leave request from'))
+        assert review.evaluate('b => b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().left >= b.parentElement.querySelector(".note-main").getBoundingClientRect().left')
+        review.click()
+        expect(page.locator('.request-panel')).to_be_visible()
+        h.command('staff', 'request.decide', {'decision': 'withdraw', 'reason': 'Synthetic decision'}, asked['id'], asked['revision'])
+        navigate(page, 'inbox')
+        expect(card.locator('.badge')).to_have_text('Withdrawn')
+        expect(card.get_by_role('button', name=re.compile('^Review'))).to_have_count(0)
     finally:
         context.close()

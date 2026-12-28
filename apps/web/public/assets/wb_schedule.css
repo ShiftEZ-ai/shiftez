@@ -5,7 +5,7 @@
 @layer screens {
 /* Lucide's own weight, for icons drawn before the shared sheet of the new pages is in. */
 .wb-schedule .wb-icon{stroke-width:2}
-.shell:not(:has(>.dock-panel)) .wb-schedule .wk-layout:not(:has(>.wk-panel)) .wk-grid:not(.mo){--wk-head:var(--sched-head,248px)}
+.shell:not(.has-dock-panel) .wb-schedule .wk-layout:not(.has-wk-panel) .wk-grid:not(.mo){--wk-head:var(--sched-head,248px)}
 .wb-schedule .wk-grid:not(.mo){grid-template-columns:var(--wk-head) var(--wg-days,repeat(var(--days),minmax(var(--wk-col),1fr)))}
 /* Headings: one line each, on the page's own surface. Colour is on the duties, not on whole rows. */
 .wb-schedule .wk-group>*{background:var(--surface)}
@@ -127,7 +127,7 @@
 .wb-schedule .wk-cell .pchip.gap{container-type:normal}
 .wb-schedule .wk-cell>.wk-open-row{flex:0 1 auto}
 /* The mark beside the names says it, and reads it out. */
-.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark,.pchip.gap)>.wk-coverage-state>[aria-hidden]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wb-schedule .wk-grid:not(.mo) .wk-cell.has-issue-or-gap>.wk-coverage-state>.wk-coverage-words{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .wb-schedule .pchip.gap{background:transparent;border-color:var(--err);color:var(--err-text)}
 .wb-schedule .pchip.gap:hover{background:var(--err-soft)}
 .wb-schedule .pchip:has(>.iss-mark:not(.warning)){background:var(--err-soft);color:var(--err-text)}

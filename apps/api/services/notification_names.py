@@ -22,6 +22,7 @@ SWAP_STEP = {"exchange": {"offered": ("Swap offered", "{a} offered a duty to {b}
              "published": ("Swap published", "The swap between {a} and {b} is now in the published rota."),
              "withdraw": ("Swap withdrawn", "The swap between {a} and {b} was withdrawn."),
              "reject": ("Swap declined", "The swap between {a} and {b} was closed without changes."),
+             "superseded": ("Swap ended", "The swap between {a} and {b} ended because one of its duties is now part of another agreed swap. The published duties have not changed."),
              "reopened": ("Swap step undone", "A step on the swap between {a} and {b} was undone; the swap is open again where it was before.")},
              "give": {"offered": ("Give-away offered", "{a} offered a duty to {b}. {b} can accept without offering a duty in return."),
              "accept": ("Give-away accepted by recipient", "{b} accepted the duty from {a}. Confirmation from {a} is still needed."),
@@ -34,6 +35,7 @@ SWAP_STEP = {"exchange": {"offered": ("Swap offered", "{a} offered a duty to {b}
              "published": ("Give-away published", "The duty transfer from {a} to {b} is now in the published rota."),
              "withdraw": ("Give-away withdrawn", "The give-away from {a} to {b} was withdrawn."),
              "reject": ("Give-away declined", "The give-away from {a} to {b} was closed without changes."),
+             "superseded": ("Give-away ended", "The give-away from {a} to {b} ended because the duty is now part of another agreed swap. The published duties have not changed."),
              "reopened": ("Give-away step undone", "A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.")}}
 
 # How an earlier release wrote a step. A stored message keeps those words, so a sentence changed above moves here.
@@ -53,13 +55,16 @@ def swap_text(text, a, b):
     return _earlier_swap_text(text, a, b).replace("Confirmation from you is still needed.", "You need to confirm.")
 
 
+# The answer to an open offer, for whoever made it (worker.describe). The one name stands first.
+OPEN_ANSWER = "{} answered your open offer. "
 # The one name in the other sentences of worker.describe: (field, what stands before it, the name, what follows).
 NAMED = tuple((field, re.compile(pattern, re.DOTALL)) for field, pattern in (
     ("title", r"(Absence approved for |Leave or absence (?:removed|recorded) for |Weekly unavailability to approve for "
               r"|New [^\n]+? request from )(.+)()"),
     ("title", r"()(.+)( can't make this duty| decided their own work"
               r"|'s (?:weekly unavailability was (?:approved|declined)|[^']+ request was [^']+))"),
-    ("message", r"()(.+?)( sent it back to draft(?:\. |: “).*)")))
+    ("message", r"()(.+?)( sent it back to draft(?:\. |: “).*)"),
+    ("message", r"()(.+?)(" + re.escape(OPEN_ANSWER.format("")) + r"Your duty: .*)")))
 
 
 def _swap(message, kind, step, pair, names, gone, reader):
@@ -120,5 +125,8 @@ def current_labels(db, rows, reader):
     meant = {ident: row for ident, row in meant.items() if row[0] & gone.keys()}
     others = set().union(*(row[0] for row in meant.values())) - gone.keys()
     names = {**gone, **(dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(others))).all()) if others else {})}
-    return {ident: _swap(note.message, swap_kind, step, pair, names, gone, reader) if pair else _one_name(note, kind, payload, gone[one])
+    def of_pair(note, kind, payload, pair, swap_kind, step):
+        shown = _swap(note.message, swap_kind, step, pair, names, gone, reader)
+        return shown or (_one_name(note, kind, payload, gone[pair[1]]) if pair[1] in gone else {})
+    return {ident: of_pair(note, kind, payload, pair, swap_kind, step) if pair else _one_name(note, kind, payload, gone[one])
             for ident, (_, note, kind, payload, pair, swap_kind, step, one) in meant.items()}

@@ -72,7 +72,7 @@ def session_context(data, shift):
         'locked': shift.get('locked', False)}
 
 
-def coverage_signature(rows, source_for, coverage_codes):
+def coverage_signature(rows, source_for, coverage_codes, who_key):
     """Different audiences or measured headcounts cannot share one inline repair."""
     facts = set()
     for row in rows:
@@ -83,7 +83,7 @@ def coverage_signature(rows, source_for, coverage_codes):
         actual = detail.get('available')
         # Historical/aggregate supervision evidence is not a headcount of the missing audience.
         if required is not None and actual is not None:
-            facts.add((json.dumps(source.get('who'), sort_keys=True), required, actual))
+            facts.add((who_key(source), required, actual))
     return tuple(sorted(facts))
 
 

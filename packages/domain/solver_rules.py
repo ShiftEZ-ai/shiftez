@@ -67,7 +67,8 @@ from .rule_serialization import stored_definition
 # 99: the same schedules; a mandatory rolling limit over rota work only drops its switches and end-anchored windows (#4812).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
-COMPILER_VERSION = 'cp-sat-101'
+# 103: counted supervision uses the duty role for hand-placed participants, keeping fixed/protected seats exact (#5576).
+COMPILER_VERSION = 'cp-sat-103'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

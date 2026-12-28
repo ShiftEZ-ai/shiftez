@@ -12,8 +12,10 @@ from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import workspace_access
 from apps.api.services.planning import check_name
+from apps.worker.main import process_one
 from packages.contracts import schemas as s
 from . import governance_support
+from .test_be18_command_latency import worker_up
 from .test_browser import live_server  # noqa: F401
 from .test_event_stream_continues import on_streams, told
 from .test_event_stream_keep_cursor import _job
@@ -287,8 +289,7 @@ def test_a_week_with_only_the_named_sessions_read_again_is_a_fresh_week(h, monke
     for day, people in ((5, [first]), (6, []), (7, [first]), (8, [])):
         rota = h.shift(rota, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=people)['workspace']
     if worker:
-        with transaction(h.app.state.engine, write=True) as db:
-            db.add(m.WorkerHeartbeat(worker_id='synthetic-worker', started_at=m.now(), last_seen_at=m.now()))
+        worker_up(h)
     week, edits = editing(h, monkeypatch, rota)
     by_day = lambda day: next(row for row in week.held['sessions'].values() if row['start'].startswith(f'2026-10-0{day}'))
     page = edits('added', *update(rota['id'], by_day(6), participants=seats(by_day(6), [first])))
@@ -299,6 +300,32 @@ def test_a_week_with_only_the_named_sessions_read_again_is_a_fresh_week(h, monke
     edits('undone', 'workspace.undo', {'reason': 'Synthetic'}, rota['id'])
     edits('taken away', *update(rota['id'], by_day(7), participants=[]))
     edits('cancelled', 'shift.action', {'workspace_id': rota['id'], 'shift_ids': [by_day(8)['id']], 'action': 'cancel', 'reason': 'Synthetic'})
+
+
+@EVERY_DATABASE
+@pytest.mark.parametrize('steps', [('edit', 'edit'), ('edit', 'edit', 'edit'), ('edit', 'check', 'edit'), ('edit', 'check', 'edit', 'edit')], ids='-'.join)
+def test_the_outline_after_edits_in_a_row_is_the_one_a_fresh_read_gives(h, steps):
+    """While their check is pending the rota keeps the last score on display, in the small read too."""
+    identity(h, 'second', ['auditor'])
+    first, second, third = h.seed['people']
+    rota = h.shift(h.workspace('Synthetic plan'), people=[first])['workspace']
+    path, people = f"/api/workspaces/{rota['id']}", iter([[second], [third], [first]])
+    worker_up(h)
+    for step in steps:
+        if step == 'check':
+            while process_one(h.app.state.engine):
+                pass
+            continue
+        [session] = h.detail(rota)['shifts']
+        h.command('coordinator', *update(rota['id'], session, participants=seats(session, next(people))), h.detail(rota)['workspace']['revision'],
+                  hydrate_validation=False)
+        small = h.get('second', f"{path}/parts?part=edit&{WEEK}&shift_id={session['id']}")['detail']
+        fresh = h.get('second', path + '?view=compact')
+        assert small['workspace']['validation']['scope'] == 'command_changes', 'no check is pending: this test would prove nothing'
+        assert fresh['health']['uncapped_score'] is not None
+        for part in ('health', 'summary'):
+            assert small[part] == fresh[part], part
+        assert small == fresh
 
 
 @EVERY_DATABASE

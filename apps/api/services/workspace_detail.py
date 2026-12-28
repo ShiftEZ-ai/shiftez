@@ -247,6 +247,8 @@ def edited(db, actor, workspace, query, settings, shift_ids):
     """What `part` and `compact` say of these days now, without the sessions, cover and findings that `shift_ids` leave
     as they were: a page that holds the days replaces exactly what this names, and shows what a fresh read shows."""
     require(bool(shift_ids), 'WORKSPACE_READ_SESSIONS', 'Name the sessions to read', 422)
+    # First: once the rota's check is loaded, `stored_checks` no longer takes the display kept while a check is pending.
+    detail = compact(db, actor, workspace)
     shifts, lo, hi, timezone = _window(db, actor, workspace, query, settings)
     rows, named = _sessions(db, workspace, shifts, lo, hi), set(shift_ids)
     # A session these now overlap with shows it too, though nothing in it was edited.
@@ -260,4 +262,4 @@ def edited(db, actor, workspace, query, settings, shift_ids):
         'start': query.start, 'end': query.end, 'items': items, 'total': len(items), 'offset': 0, 'limit': len(items),
         'has_more': False, 'coverage': coverage, 'coverage_total': len(coverage), 'coverage_has_more': False,
         'wishes': wishes, 'shift_ids': sorted(named), 'findings': _disclosed(db, actor, findings, own),
-        'detail': compact(db, actor, workspace)}
+        'detail': detail}

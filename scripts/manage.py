@@ -540,6 +540,24 @@ def reactivate_organisation(database_url, organisation, reason):
         engine.dispose()
 
 
+def rebuild_fairness(engine, department=None):
+    """Each department in a transaction that names its organisation: without the name the database shows no rota."""
+    from apps.api.db import organisation_engine
+    from apps.api.services.fairness import backfill
+
+    query = select(m.Department.id, m.Department.organisation_id).order_by(m.Department.id)
+    if department:
+        query = query.where(m.Department.id == department)
+    with transaction(engine) as db:
+        departments = db.execute(query).all()
+    total = {"publications": 0, "rows": 0}
+    for department_id, organisation_id in departments:
+        with transaction(organisation_engine(engine, organisation_id), write=True) as db:
+            for name, number in backfill(db, department_id).items():
+                total[name] += number
+    return total
+
+
 def reissue_first_admin(settings, reason, output):
     from apps.api.auth import Actor
     from apps.api.schema import require_current_schema
@@ -739,9 +757,7 @@ def main():
     try:
         if args.action == "rebuild-fairness":
             # Backfill (or repair) the fairness ledger from every current publication; safe to repeat.
-            from apps.api.services.fairness import backfill
-            with transaction(engine, write=True) as db:
-                print(json.dumps(backfill(db, args.department)))
+            print(json.dumps(rebuild_fairness(engine, args.department)))
             return
         if args.action == "init-demo":
             if os.getenv("ROTA_ENV") == "production":

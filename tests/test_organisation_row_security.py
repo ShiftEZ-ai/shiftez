@@ -5,29 +5,32 @@ The PostgreSQL checks run under the production-shaped application and worker rol
 from contextlib import closing, contextmanager
 import json
 from datetime import date, datetime, timedelta
-import importlib
 import re
 import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
 from apps.api.db import OrganisationContextError, bind_organisation, make_engine, retry_write, transaction
+from apps.api.errors import Problem
 from apps.api.settings import Settings
+from packages.contracts.schemas import CATALOGUE_SCHEMAS
+from scripts import restore_drill
 from scripts.group_rules import actor_for, baseline_refusals
+from scripts.manage import rebuild_fairness
+from scripts.system_command import apply, maintenance_identity
 from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .test_agent_transport import call, install_grant
 from .test_organisation_isolation import OTHER, second_organisation
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
-SLICE = importlib.import_module("migrations.versions.0170_published_rota_ownership")
 KEYS = {"workspaces": "id", "publications": "id", "shifts": "id", "assignments": "id",
-        "publication_people": "publication_id"}
+        "publication_people": "publication_id", "shift_services": "shift_id"}
 START, END = "2026-10-05T08:00:00+00:00", "2026-10-05T12:00:00+00:00"
 
 
@@ -70,7 +73,8 @@ def _rows(db, organisation):
     shifts = list(db.scalars(text("SELECT id FROM shifts WHERE workspace_id = ANY(:ids)"), {"ids": workspaces}))
     return {"workspaces": workspaces, "publications": [organisation["publication"]], "shifts": shifts,
             "assignments": list(db.scalars(text("SELECT id FROM assignments WHERE shift_id = ANY(:ids)"), {"ids": shifts})),
-            "publication_people": [organisation["publication"]],
+            "publication_people": [organisation["publication"]], "shift_services": shifts,
+            "published_shift": db.scalar(text("SELECT id FROM shifts WHERE workspace_id = :id"), {"id": organisation["published"]}),
             "draft_shift": db.scalar(text("SELECT id FROM shifts WHERE workspace_id = :id"), {"id": organisation["draft"]})}
 
 
@@ -181,6 +185,21 @@ def denies_no_and_wrong_organisation_and_allows_the_right_one(engine, first, sec
         bind_organisation(db, second["id"])
         assert visible(db, first) == nothing
         assert visible(db, second)["publications"] == 1
+
+
+def services_of_a_published_duty_stay_as_they_are(engine, first, second):
+    """The guard finds the rota through the shift, so a transaction that cannot see the shift must not reach its services."""
+    for statement in ("DELETE FROM shift_services WHERE shift_id = :id",
+                      "UPDATE shift_services SET service_id = service_id WHERE shift_id = :id"):
+        for context in (None, second["id"]):
+            with transaction(engine) as db:
+                if context:
+                    bind_organisation(db, context)
+                assert changed(db, statement, {"id": first["published_shift"]}) == 0
+        with transaction(engine) as db:
+            bind_organisation(db, first["id"])
+            with pytest.raises(DBAPIError, match="published duties are immutable"), db.begin_nested():
+                db.execute(text(statement), {"id": first["published_shift"]})
 
 
 def child_rows_cannot_point_at_another_organisations_parent(h, first, second):
@@ -315,7 +334,7 @@ def rota_reads_without_an_organisation(engine):
         current = connection.get_transaction()
         if statement.startswith("SELECT set_config("):
             named.append(current)
-        elif re.search(rf"\b({'|'.join(SLICE.TABLES)})\b", statement) and not any(current is one for one in named):
+        elif re.search(rf"\b({'|'.join(KEYS)})\b", statement) and not any(current is one for one in named):
             found.append(statement)
     once_a_minute.listen(engine, before)
     try:
@@ -372,7 +391,7 @@ def test_every_table_of_a_published_rota_is_guarded_even_from_its_owner(pg):
     with transaction(pg.app.state.engine) as db:
         assert dict(db.execute(text("SELECT relname, relrowsecurity AND relforcerowsecurity FROM pg_class "
                                     "WHERE relnamespace = current_schema()::regnamespace AND relname = ANY(:tables)"),
-                               {"tables": list(SLICE.TABLES)}).all()) == dict.fromkeys(SLICE.TABLES, True)
+                               {"tables": list(KEYS)}).all()) == dict.fromkeys(KEYS, True)
 
 
 def test_host_commands_name_the_organisation_before_they_look_for_rotas(runtime):  # noqa: F811
@@ -387,11 +406,49 @@ def test_host_commands_name_the_organisation_before_they_look_for_rotas(runtime)
         assert baseline_refusals(db)["rotas"] == 1
 
 
+def test_maintenance_commands_and_the_fairness_rebuild_find_the_rotas_of_each_organisation(owned):
+    h, first, second = owned
+    engine = h.app.state.engine
+    # A location cannot end before a published duty there: the check has to find that duty.
+    location = next(row for row in h.get("admin", "/api/catalogues")["locations"] if row["id"] == h.seed["locations"][0])
+    value = {key: location[key] for key in CATALOGUE_SCHEMAS["locations"].model_fields if key in location}
+    update = {"kind": "catalogue.update", "target_id": location["id"], "expected_revision": location["revision"],
+              "payload": {"catalogue": "locations", "value": {**value, "ends_on": "2026-10-01"},
+                          "reason": "Synthetic end of use"}}
+    with pytest.raises(Problem) as refused, transaction(engine, write=True) as db:
+        apply(db, maintenance_identity(db, m, select), db.get(m.Department, h.seed["department_id"]), [update],
+              "synthetic-maintenance", h.settings)
+    assert refused.value.code == "CATALOGUE_DATES_EXCLUDE_USE"
+
+    def ledger(db):
+        return dict(db.execute(text("SELECT publication_id, count(*) FROM fairness_ledger GROUP BY publication_id")).all())
+    with h.owner.begin() as db:
+        written = ledger(db)
+        assert set(written) == {first["publication"], second["publication"]}
+        db.execute(text("DELETE FROM fairness_ledger"))
+    one = rebuild_fairness(engine, h.seed["department_id"])
+    assert one == {"publications": 1, "rows": written[first["publication"]]}
+    assert rebuild_fairness(engine) == {"publications": 2, "rows": sum(written.values())}
+    with h.owner.begin() as db:
+        assert ledger(db) == written
+
+
+def test_a_restore_drill_that_cannot_count_the_rotas_does_not_pass(pg, runtime, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setattr(restore_drill, "restore", lambda *_args, **_kwargs: {"sessions_revoked": True, "archive_sha256": "a" * 64})
+    for harness, counted in ((pg, True), (runtime, False)):
+        result = restore_drill.drill(tmp_path / "synthetic.dump", harness.settings.database_url)
+        assert result["head_ok"] and result["tables_ok"]
+        assert result["ok"] is result["counts_ok"] is counted
+        assert (result["counts"]["publications"] is not None) is counted
+        assert ("BYPASSRLS" in result.get("counts_note", "")) is not counted
+
+
 def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     # One two-organisation setup serves every check; each check names what it proves.
     h, first, second = owned
     for engine in (h.app.state.engine, h.worker_engine):
         denies_no_and_wrong_organisation_and_allows_the_right_one(engine, first, second)
+    services_of_a_published_duty_stay_as_they_are(h.app.state.engine, first, second)
     child_rows_cannot_point_at_another_organisations_parent(h, first, second)
     pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second)
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)

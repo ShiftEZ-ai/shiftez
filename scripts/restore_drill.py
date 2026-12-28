@@ -4,7 +4,8 @@ database, check the migration head and sanity counts, print JSON pass/fail.
 
 Scratch target: ROTA_DRILL_DATABASE_URL or ROTA_DRILL_DATABASE_URL_FILE. Archives:
 ROTA_BACKUP_DIR by default, or name a trusted encrypted archive and set
-ROTA_DRILL_GPG_HOME. Recreate the empty scratch database before each drill.
+ROTA_DRILL_GPG_HOME. The role needs BYPASSRLS to count the rotas.
+Recreate the empty scratch database before each drill.
 """
 import argparse
 from datetime import datetime, timezone
@@ -24,6 +25,8 @@ from sqlalchemy.engine import make_url
 
 COUNTED=('identities','workspaces','publications','departments','categories','programmes','operating_calendars',
          'locations','services','assignment_types','policies','audit_events','feedback_reports')
+
+UNCOUNTED='Row security hides rows from this database role. Run the drill as a role with BYPASSRLS.'
 
 def target_key(url):
     parsed=make_url(url);return (parsed.host,parsed.port or 5432,parsed.database)
@@ -47,7 +50,8 @@ def inspect(url):
     expected=supported_revision()
     missing=sorted(required-tables)
     return {'migration_head':heads,'expected_head':expected,'head_ok':heads==[expected],
-            'tables_ok':not missing,'missing_tables':missing,'counts':counts}
+            'tables_ok':not missing,'missing_tables':missing,'counts':counts,
+            'counts_ok':not hidden,**({'counts_note':UNCOUNTED} if hidden else {})}
 
 def restore_encrypted(archive: Path, url: str, home: Path | None, expected: str | None):
     if home is None or not home.is_dir():
@@ -82,7 +86,7 @@ def drill(archive: Path, url: str, source_url: str = '', *, gpg_home: Path | Non
             raise ArchiveError('Name the encrypted archive for the supplied ciphertext checksum')
         restored = restore(archive, url, trusted_source=True)
     checks=inspect(url)
-    return {'ok':checks['head_ok'] and checks['tables_ok'],'archive':archive.name,'restore_seconds':round(time.monotonic()-started,1),
+    return {'ok':checks['head_ok'] and checks['tables_ok'] and checks['counts_ok'],'archive':archive.name,'restore_seconds':round(time.monotonic()-started,1),
             'drill_at':datetime.now(timezone.utc).isoformat(),'archive_sha256':restored['archive_sha256'],
             'sessions_revoked':restored['sessions_revoked'],**checks}
 

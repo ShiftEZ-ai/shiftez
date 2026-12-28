@@ -1780,7 +1780,7 @@ def discard_finished_snapshot_input_state(session, transaction):
 
 
 # Row security reads this transaction-local setting (migrations 0170_published_rota_ownership and
-# 0186_published_rota_row_security); only _set_organisation writes it, always transaction-locally.
+# 0187_published_rota_row_security); only _set_organisation writes it, always transaction-locally.
 ORGANISATION_SETTING = "rota.organisation_id"
 
 

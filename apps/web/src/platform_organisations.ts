@@ -2,7 +2,7 @@
  *  organisations on this deployment, and records what they paid. The server sends each one's settings and counts, never its rotas or people beyond
  *  the administrator invited here (apps/api/services/platform_organisations.py). */
 import {
-  alive,badge,button,confirmAction,el,emptyLine,field,formatDate,formatTime,formButton,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
+  alive,badge,button,check,confirmAction,el,emptyLine,field,formatDate,formatTime,formButton,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
   roleForCapability,timeZoneChoices,unavailableNote,weekdayOptions,WEEKDAYS,type Child,
 } from './dom.js';
 import {command,get,request,sessionChanged} from './api.js';
@@ -82,16 +82,17 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
       catch(e){if(!sessionChanged(e)&&alive(d.body))bills.replaceChildren(unavailableNote('its invoices',e,{what:'the invoices',retry:()=>void loadBills()}));}};
     const draw=(detail:PlatformOrganisationDetail,support:HTMLElement|null)=>{
       const x=detail.organisation,admin=x.first_admin,path='/'+encodeURIComponent(x.id);
-      const change=async(step:string,reason:string)=>{const changed=await post(path+step,{reason});await o.refresh();await load();return changed;};
+      const change=async(step:string,reason:string,more={})=>{const changed=await post(path+step,{reason,...more});await o.refresh();await load();return changed;};
       const actions=[
         x.paused_at?formButton('Reactivate',()=>confirmAction(`Reactivate ${x.name}?`,'Everyone who had access has it again, and waiting work continues.',async reason=>{
             await change('/reactivate',reason);notify(`${x.name} is active again.`);},'Reactivate'),'primary')
-          :x.own?null:formButton('Pause',()=>confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
-            await change('/pause',reason);notify(`${x.name} is paused.`);},'Pause'),'secondary'),
+          :x.own?null:formButton('Pause',()=>{const billed=check('Bill it for the days it is paused',detail.pause_billed,'If not, reactivating it takes the full days in between off its invoices. The day you pause it and the day you reactivate it count as used.');
+            confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
+              await change('/pause',reason,{billed:(billed.input as HTMLInputElement).checked});notify(`${x.name} is paused.`);},'Pause',billed.wrap);},'secondary'),
         admin&&!admin.accepted_at?formButton('New invitation link',()=>confirmAction('Make a new invitation link?',`The earlier link for ${admin.display_name} stops working.`,async reason=>
             showLink(await change('/invitation',reason)),'Make link'),'secondary'):null,
         detail.department_admins?formButton('New department',()=>newDepartment(detail.department_admins!,o,load),'secondary'):null].filter(Boolean) as HTMLElement[];
-      const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||'']] as [string,Child][]:[]),
+      const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||''],['Paused days',detail.pause_billed?'Billed':'Not billed']] as [string,Child][]:[]),
         ['Departments',String(x.departments)],['People who can sign in',String(x.sign_ins)],['Last sign-in',day(x.last_sign_in_at,o.zone)],
         ['Time zone',x.timezone.replaceAll('_',' ')],['Week starts on',WEEKDAYS[x.week_start]],['Created',day(x.created_at,o.zone)],
         ...(admin?[['First administrator',`${admin.display_name} · ${admin.username}`],['Invitation',admin.accepted_at?['Accepted ',day(admin.accepted_at,o.zone)]

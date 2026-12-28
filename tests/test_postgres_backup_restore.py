@@ -20,6 +20,7 @@ import stat
 import subprocess
 import sys
 import uuid
+import zlib
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -54,6 +55,7 @@ PG_TOOLS = ("pg_dump", "pg_restore", "psql")
 DOCKER_PG_IMAGE = "postgres:17"
 RLS_SLICE = importlib.import_module("migrations.versions.0170_published_rota_ownership")
 RLS_TABLES = ("workspaces", "publications", "shifts", "assignments", "publication_people")
+FEEDBACK_MESSAGE = "Synthetic backup restore screenshot report"
 ROTA_START = "2026-10-05T08:00:00+00:00"
 ROTA_END = "2026-10-05T12:00:00+00:00"
 
@@ -475,7 +477,7 @@ def _seed_two_organisations(source_url: str) -> dict:
                     reporter_identity_id=seed["identities"]["staff"],
                     reporter_person_id=seed["people"][0],
                     kind="problem",
-                    message="Synthetic backup restore screenshot report",
+                    message=FEEDBACK_MESSAGE,
                     route="#/home",
                     environment="dev",
                     viewport={"w": 1280, "h": 800},
@@ -738,6 +740,24 @@ def _write_archive_copy(directory: Path, name: str, data: bytes, manifest_overri
     return archive
 
 
+def _damage_table_data(archive: bytes, marker: bytes) -> bytes:
+    """Break the stored checksum of the one compressed table stream whose rows contain marker.
+
+    An offset such as the middle of the file is no use here: most of a small archive is its table of
+    contents, which has no checksum and holds text that pg_restore never runs (every DROP statement).
+    """
+    for found in re.finditer(re.escape(b"\x78\x9c"), archive):  # zlib header of pg_dump's default level
+        stream = zlib.decompressobj()
+        try:
+            rows = stream.decompress(archive[found.start():])
+        except zlib.error:
+            continue
+        if stream.eof and marker in rows:
+            end = len(archive) - len(stream.unused_data)
+            return archive[: end - 4] + bytes(byte ^ 0xFF for byte in archive[end - 4 : end]) + archive[end:]
+    raise AssertionError("No compressed table data with the marker in this archive")
+
+
 def test_missing_pg17_tools_fails_in_ci_and_skips_locally(tmp_path, monkeypatch):
     """Missing PostgreSQL 17 client tools must fail clearly in CI and skip with a reason locally."""
     monkeypatch.setattr(shutil, "which", lambda _name: None)
@@ -817,7 +837,7 @@ def test_real_postgres_backup_restore_roundtrip_and_refusals(tmp_path, monkeypat
             restored_catalog = _catalog_snapshot(restored_engine)
 
             assert source_catalog["rls_flags"]["person_test_classifications"] == (True, True)
-            for table in RLS_SLICE.TABLES:
+            for table in (*RLS_SLICE.TABLES, "shift_services"):
                 assert source_catalog["rls_flags"][table] == (True, True)
             assert restored_catalog["rls_flags"] == source_catalog["rls_flags"]
 
@@ -874,13 +894,8 @@ def test_real_postgres_backup_restore_roundtrip_and_refusals(tmp_path, monkeypat
                 backup.restore(trunc_matching_sha, refusal_empty_url, trusted_source=True)
             assert _table_inventory(empty_engine) == []
 
-            # Tampered archive: flipped bytes in payload, both with original manifest and recomputed manifest.
-            tampered_bytes = bytearray(raw_archive)
-            midpoint = len(tampered_bytes) // 2
-            for offset in range(midpoint, min(midpoint + 64, len(tampered_bytes))):
-                tampered_bytes[offset] ^= 0xFF
-            tampered_data = bytes(tampered_bytes)
-
+            # Tampered table data: refused by the manifest, and by pg_restore itself on a matching manifest.
+            tampered_data = _damage_table_data(raw_archive, FEEDBACK_MESSAGE.encode())
             tampered_bad_sha = _write_archive_copy(
                 refusal_dir, "tampered-sha.dump", tampered_data, {"sha256": manifest["sha256"]}
             )
@@ -889,8 +904,20 @@ def test_real_postgres_backup_restore_roundtrip_and_refusals(tmp_path, monkeypat
             assert _table_inventory(empty_engine) == []
 
             tampered_matching_sha = _write_archive_copy(refusal_dir, "tampered-pg.dump", tampered_data)
-            with pytest.raises(subprocess.CalledProcessError):
+            with pytest.raises(subprocess.CalledProcessError) as damaged:
                 backup.restore(tampered_matching_sha, refusal_empty_url, trusted_source=True)
+            assert b"could not uncompress data" in damaged.value.stderr
+            assert _table_inventory(empty_engine) == []
+
+            # pg_restore never reads this text, so only the manifest checksum can notice the damage.
+            unread = b"DROP TABLE public.feedback_reports;"
+            assert unread in raw_archive
+            unread_bad_sha = _write_archive_copy(
+                refusal_dir, "tampered-unread.dump", raw_archive.replace(unread, unread.lower()),
+                {"sha256": manifest["sha256"]},
+            )
+            with pytest.raises(ValueError, match="checksum mismatch"):
+                backup.restore(unread_bad_sha, refusal_empty_url, trusted_source=True)
             assert _table_inventory(empty_engine) == []
 
             # Wrong-version archive: bad manifest_version, wrong kind, and future PGDMP header format version.

@@ -473,8 +473,8 @@ def attach_viewer_turnarounds(db, actor, items, *, zone=None):
     if not targets:
         return
     from .person_workload import (
-        TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, own_published_duties,
-        tight_turnaround_threshold, turnaround_for_candidate,
+        TURNAROUND_CONTEXT_DAYS, department_tight_turnaround, own_published_duties,
+        turnaround_for_candidate,
     )
     zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
     tz = ZoneInfo(zone)
@@ -484,7 +484,7 @@ def attach_viewer_turnarounds(db, actor, items, *, zone=None):
     lo = min(starts) - pad if min(starts) > date.min + pad else date.min
     hi = max(ends) + pad + timedelta(days=1) if max(ends) < date.max - pad - timedelta(days=1) else date.max
     own_duties = own_published_duties(db, actor.department_id, actor.person_id, lo, hi, zone)
-    threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+    threshold = department_tight_turnaround(db, actor.department_id)
     for item, received, excluded_id in targets:
         exclude = (excluded_id,) if excluded_id else ()
         item["viewer_turnaround"] = turnaround_for_candidate(
@@ -1646,8 +1646,8 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
         offered_duty = summary(publication, row.first_assignment_id)
         if offered_duty and offered_duty.get("start") and offered_duty.get("end"):
             from .person_workload import (
-                TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, own_published_duties,
-                tight_turnaround_threshold, turnaround_for_candidate,
+                TURNAROUND_CONTEXT_DAYS, department_tight_turnaround, own_published_duties,
+                turnaround_for_candidate,
             )
             zone = db.get(m.Organisation, actor.organisation_id).timezone
             tz = ZoneInfo(zone)
@@ -1657,7 +1657,7 @@ def options(db, actor, assignment_id=None, swap_id=None, recipient_id=None, kind
             lo = offered_start - pad if offered_start > date.min + pad else date.min
             hi = offered_end + pad + timedelta(days=1) if offered_end < date.max - pad - timedelta(days=1) else date.max
             own_duties = own_published_duties(db, actor.department_id, person_id, lo, hi, zone)
-            threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+            threshold = department_tight_turnaround(db, actor.department_id)
             for item in assignments:
                 item["viewer_turnaround"] = turnaround_for_candidate(
                     own_duties, zone, offered_duty["start"], offered_duty["end"],

@@ -232,6 +232,72 @@ def test_inherited_rejects_empty_target_and_sources():
     assert R.inherited(policy) == {}
 
 
+@pytest.mark.parametrize('empty_index', [0, 1])
+@pytest.mark.parametrize('empty_dates', [
+    ('2026-04-01', '2026-03-01'),
+    ('2026-04-01', '2026-04-01'),
+])
+def test_inherited_rejects_nested_empty_or_inverted_source_and_target(empty_index, empty_dates):
+    """An empty span nested in a real span cannot provide or receive an inherited number."""
+    broad = {'id': L(0), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}},
+             'settings': {'block_quota': {'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}},
+             'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}
+    narrow = {'id': L(1), 'who': who('person_ids', L(1000)),
+              'numbers': {'min': {'value': 1, 'level': 'mandatory'}},
+              'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}
+    empty = {**(broad if empty_index == 0 else narrow), 'starts_on': empty_dates[0], 'ends_on': empty_dates[1]}
+    policy = made('duties_per_week', [empty, narrow] if empty_index == 0 else [broad, empty])
+    assert R.inherited(policy) == {}
+
+
+def _bounded_lines(*, ended=None, block=None):
+    broad = {'id': L(0), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}},
+             'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}
+    narrow = {'id': L(1), 'numbers': {'max': {'value': 3, 'level': 'mandatory'}},
+              'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}
+    narrow['who'] = who('person_ids', L(1000))
+    if ended:
+        narrow['ends_on'] = ended
+    if block:
+        broad['settings'] = {'block_quota': block}
+    return broad, narrow
+
+
+def test_empty_spans_are_rejected_by_all_high_level_rule_readers():
+    broad, ended = _bounded_lines(ended='2026-01-01')
+    policy = made('duties_per_week', [broad, ended])
+    rule = policy['definition']['rule']
+    assert R.duplicates(rule) == []
+    assert R.outranking_by_number(policy) == {}
+    assert R.line_relations(policy) == {}
+
+    first, second = _bounded_lines(ended='2026-01-01')
+    equal = made('duties_per_week', [{**first, 'who': who('person_ids', L(1000))},
+                                     {**second, 'who': {'conditions': [{'field': 'person_ids', 'values': [L(1000), L(1001)]}]}}])
+    assert R.both_apply(equal) == []
+    issues = R.attention([equal], {L(0): {L(1000)}, L(1): {L(1000)}}, '2026-01-02')
+    assert not any(issue['kind'] in {'both', 'inherits', 'duplicate'} for issue in issues)
+
+
+@pytest.mark.parametrize('ended', ['2026-03-01', '2026-04-01'])
+def test_block_quota_clamped_empty_or_inverted_line_is_not_a_duplicate(ended):
+    block = {'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}
+    empty = {'id': L(0), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}},
+             'settings': {'block_quota': block}, 'starts_on': '2026-04-01', 'ends_on': ended}
+    active = {'id': L(1), 'numbers': {'max': {'value': 5, 'level': 'mandatory'}},
+              'settings': {'block_quota': block}, 'starts_on': '2026-01-01', 'ends_on': '2026-12-31'}
+    assert R.duplicates(made('duties_per_week', [empty, active])['definition']['rule']) == []
+
+
+def test_block_quota_clamped_empty_span_cannot_inherit_or_contradict():
+    broad, narrow = _bounded_lines(block={'starts_on': '2026-04-01', 'ends_on': '2026-03-01'})
+    broad['numbers'] = {'max': {'value': 0, 'level': 'mandatory'}}
+    narrow['numbers'] = {'min': {'value': 1, 'level': 'mandatory'}}
+    policy = made('duties_per_week', [broad, narrow])
+    assert R.inherited(policy) == {}
+    assert R.contradictions(policy) == []
+
+
 def test_dated_lines_accepts_an_iterator():
     lines = ({'id': L(n), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}, 'weekdays': [n % 7]}
              for n in range(3))

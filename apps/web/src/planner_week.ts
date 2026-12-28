@@ -11,7 +11,8 @@ import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,L
 import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,coverageIndex,coverageRowsOf,outOfDate,checkOver,checkWords,waitSays,waitingWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
+export {coverageIndex};
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {dayTitle} from './rota_rule_words.js';
@@ -333,7 +334,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
     box.append(note('Closed · '+[shift.cancellation_reason||'Reason not recorded on this older session.',prov].filter(Boolean).join(' · ')));
   }else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const absence=usualAbsenceWords(shift);if(absence)box.append(note(absence,'info'));
-  const held={id:o.rota,validation:o.validation},covRows=o.checks!==false&&o.validation?coverageNow(held).filter(r=>r.shift_id===shift.id):[],sessionFindings=o.checks!==false&&o.validation?findingsNow(held).filter(f=>findingAppliesTo(f,shift.id)):[];
+  const held={id:o.rota,validation:o.validation},covRows=o.checks!==false&&o.validation?coverageRowsOf(held,shift.id):[],sessionFindings=o.checks!==false&&o.validation?findingsNow(held).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
     // A cover state nobody knows is said in words; after a change to the rota, Checks below says it is out of date.
     const cover=coverageProjection(covRows,sessionFindings,o.fresh!==false&&!outOfDate(held).has(String(shift.id)));
@@ -1023,12 +1024,6 @@ function findingIndex(findings:readonly Row[]):Map<string,Row[]>{
   }
   return byKey;
 }
-/** Coverage rows by session, indexed once per draw. */
-function coverageIndex(rows:readonly Row[]):Map<string,Row[]>{
-  const byShift=new Map<string,Row[]>();
-  for(const r of rows)if(r.shift_id){const l=byShift.get(r.shift_id);if(l)l.push(r);else byShift.set(r.shift_id,[r]);}
-  return byShift;
-}
 /** The held draft's indexes, made once per draft copy (an edit's delta makes a new one). */
 const heldIndexes=new WeakMap<WorkspaceData,{cover:Map<string,Cover>;byKey:Map<string,Row[]>;coverageByShift:Map<string,Row[]>}>();
 /** Colour by (PlannerViewSettings.colour_by), one rule for every Schedule grid (Week/Month cards, People × Days and the
@@ -1664,7 +1659,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const absent=absentFrom(s,cur.workspace.status,byKey.get(s.id)||[]);
     const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
     const usual=usualAbsenceWords(s),coverageState=checks&&cur.workspace.validation?coverageProjection(
-      coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],hooks.fresh!==false):null;
+      s.id!=null?coverageByShift.get(String(s.id))||[]:[],byKey.get('a|'+s.id)||[],hooks.fresh!==false):null;
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;
       box.checked=hooks.selected.has(s.id);

@@ -643,7 +643,8 @@ def full_run(monkeypatch):
 
 @pytest.mark.parametrize("total,busy,buffer,expected", [
     ("180", 0, None, 164), ("180", 2, "", 162), ("180", 60, "16", 104), ("180", 0, "0", 180),
-    ("180", 170, None, 60), ("180", 900, None, 60), ("500", 0, None, 256), ("500", 300, None, 184), ("40", 0, None, 40),
+    ("180", 125, None, 90), ("180", 170, None, 90), ("180", 900, None, 90),
+    ("500", 0, None, 256), ("500", 300, None, 184), ("40", 0, None, 40),
 ])
 def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expected):
     full_run.setenv("CI_ORG_CONCURRENCY", total)
@@ -655,15 +656,32 @@ def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expect
         assert worker_limit() == expected
 
 
+def test_full_run_floor_keeps_slow_runner_shards_under_24m_limit(full_run, repository, seed):
+    from scripts.ci_shard_tests import SHARD_LIMIT_SECONDS, STARTUP_SECONDS
+
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 125)
+    workers = worker_limit()
+    assert workers == ci_select_tests.MIN_FULL_WORKERS == 90
+    plan = plan_shards(dict.fromkeys(repository.tests, "full"), seed, repository.needs(seed),
+                       max_workers=workers, target=ci_select_tests.FULL_TARGET_SECONDS - STARTUP_SECONDS, cores=4,
+                       read=repository.text.__getitem__)
+    assert len(plan["tests"]) + len(plan["browser"]) == 90
+    for bucket in ("tests", "browser"):
+        longest = max(shard["full_seconds"] + shard["unit_seconds"] for shard in plan[bucket])
+        # Longest planned shard stays well under the unchanged 24-minute shard limit even on a 1.44x slow runner.
+        assert longest / 4 * 1.44 + 67 < SHARD_LIMIT_SECONDS
+    assert SHARD_LIMIT_SECONDS == 24 * 60
+
+
 @pytest.mark.parametrize("event,ref,expected", [
-    ("push", "refs/heads/release/v0.1", 120), ("push", "refs/heads/main", 70), ("push", "refs/heads/releases", 70),
-    ("push", "refs/tags/release/v0.1", 70), ("workflow_dispatch", "refs/heads/release/v0.1", 70)])
+    ("push", "refs/heads/release/v0.1", 150), ("push", "refs/heads/main", 100), ("push", "refs/heads/releases", 100),
+    ("push", "refs/tags/release/v0.1", 100), ("workflow_dispatch", "refs/heads/release/v0.1", 100)])
 def test_only_a_hotfix_push_takes_the_runners_kept_for_pull_requests(full_run, capsys, event, ref, expected):
     for name, value in {"EVENT_NAME": event, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_PR_BUFFER": "50"}.items():
         full_run.setenv(name, value)
-    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 60)
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 30)
     assert worker_limit() == expected
-    assert f"{0 if expected == 120 else 50} kept for pull requests" in capsys.readouterr().out
+    assert f"{0 if expected == 150 else 50} kept for pull requests" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name,value", [
@@ -1066,7 +1084,7 @@ def test_an_escalated_plan_fills_its_static_worker_limit(planned, tmp_path, caps
 
 @pytest.mark.parametrize("total,busy,most,expected", [
     ("180", 0, 60, 60), ("180", 900, 60, 60), ("40", 900, 60, 40), ("180", 900, 20, 20),
-    ("180", 100, 120, 80), ("180", 900, 120, 60), ("180", 0, 120, 120), ("1", 0, 60, 16),
+    ("180", 80, 120, 100), ("180", 100, 120, 90), ("180", 900, 120, 90), ("180", 0, 120, 120), ("1", 0, 60, 16),
 ])
 def test_with_a_token_an_escalated_plan_shrinks_to_the_free_runners_but_not_below_a_full_run(
         monkeypatch, total, busy, most, expected):
@@ -1128,8 +1146,8 @@ def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_pa
 
 
 @pytest.mark.parametrize("total,buffer,most,expected", [
-    ("180", "", "120", 120), ("180", "80", "120", 100), ("100", "", "120", 84), ("100", "0", "120", 100),
-    ("70", "", "120", 60), ("180", "170", "120", 60), ("40", "", "120", 40),  # Never below a full run's floor.
+    ("180", "", "120", 120), ("180", "80", "120", 100), ("110", "", "120", 94), ("100", "", "120", 90),
+    ("100", "0", "120", 100), ("70", "", "120", 70), ("180", "170", "120", 90), ("40", "", "120", 40),
     ("180", "", "50", 50), ("500", "", "900", 256), ("", "", "120", 120),
 ])
 def test_a_labelled_pull_request_is_sized_without_asking_github(monkeypatch, capsys, api_calls, total, buffer, most, expected):
@@ -1492,8 +1510,9 @@ def test_backend_only_critical_pr_saves_browser_shards_and_work_on_real_duration
 @pytest.mark.parametrize("variables,workers,target", [
     ({}, 120, 90), ({"CI_MAIN_MAX_WORKERS": "", "CI_MAIN_TARGET_SHARD_SECONDS": ""}, 120, 90),
     ({"CI_MAIN_MAX_WORKERS": "99", "CI_MAIN_TARGET_SHARD_SECONDS": "70"}, 99, 70),
-    ({"CI_ORG_CONCURRENCY": "100"}, 84, 90), ({"CI_ORG_CONCURRENCY": "100", "CI_PR_BUFFER": "30"}, 70, 90),
-    ({"CI_ORG_CONCURRENCY": "70"}, 60, 90), ({"CI_ORG_CONCURRENCY": ""}, 120, 90),
+    ({"CI_ORG_CONCURRENCY": "120"}, 104, 90), ({"CI_ORG_CONCURRENCY": "100"}, 90, 90),
+    ({"CI_ORG_CONCURRENCY": "100", "CI_PR_BUFFER": "30"}, 90, 90),
+    ({"CI_ORG_CONCURRENCY": "70"}, 70, 90), ({"CI_ORG_CONCURRENCY": ""}, 120, 90),
 ])
 def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
         planned, recorded, tmp_path, monkeypatch, capsys, api_calls, variables, workers, target):

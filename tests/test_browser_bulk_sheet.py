@@ -1151,6 +1151,7 @@ def test_staged_cells_ask_before_a_reload_loses_them(browser, live_server, h):
         page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='Show their…').click()
         page.get_by_role('menu', name='Show their…').get_by_role('menuitem', name=re.compile('^Clinic permissions')).click()
         main = page.locator('#main')
+        expect(main.get_by_role('heading', name='Clinic permissions', exact=True, level=1)).to_be_visible()  # the list before has the same tools
         toolbar(main, 'View settings').get_by_role('radio', name='Sheet', exact=True).click()
         page.keyboard.press('Escape')
         edit_until(page, main, main.get_by_role('grid', name='Clinic permissions sheet'), 'Staff 02(test)', '31/12/2026')

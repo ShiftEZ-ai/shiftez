@@ -33,7 +33,19 @@ if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
   const schedule = /^#schedule\b/.test(location.hash) && !matchMedia('(max-width: 720px)').matches;
   if (signedIn && base) for (const name of [...files('rota-app'), ...schedule ? files('rota-schedule') : []])
     document.head.append(Object.assign(document.createElement('link'), {rel: 'modulepreload', fetchPriority: 'low', href: new URL(name, base).href}));
-  const account = ask('/api/me').then(r => r.ok ? r.clone().json() : null).catch(() => null), baseline = ask(signedIn ? '/api/pulse' : '/auth/config');
+  const account = ask('/api/me').then(r => r.ok ? r.clone().json() : null).catch(() => null);
+  // A successful start records the account and its first reads here.  A browser that already knows this is a
+  // billing-only account has no live baseline to read.  A new browser still asks both endpoints together.  The
+  // pulse is deliberately left independent of /api/me so its refusal cannot add a round trip to startup.
+  let knownBillingOnly = false;
+  if (signedIn) {
+    try {
+      const known = JSON.parse(localStorage.getItem('rota.first-reads') || 'null');
+      const accountTuple = typeof known?.account === 'string' ? JSON.parse(known.account) : known?.account;
+      knownBillingOnly = Array.isArray(accountTuple?.[2]) && accountTuple[2].length === 1 && accountTuple[2][0] === 'billing';
+    } catch { /* storage is optional */ }
+  }
+  const baseline = signedIn ? knownBillingOnly ? Promise.resolve(null) : ask('/api/pulse') : ask('/auth/config');
   // Then what this address asked for before its first page the last time this account opened it here (api.ts
   // endFirstReads), unless the app is here and asks itself. After the baseline, which must be older than what is shown.
   if (signedIn) void Promise.all([account, baseline]).then(([me]) => {

@@ -30,6 +30,9 @@ from scripts import manage
 from .conftest import Harness
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
+# These tests leave another migration recorded, so each PostgreSQL case gets a database of its own.
+pytestmark = pytest.mark.postgres_fresh
+
 ROOT = Path(__file__).resolve().parents[1]
 NEXT, AFTER_NEXT = '9001_synthetic_addition', '9002_synthetic_addition'
 ADD_COLUMNS = '\n    '.join(

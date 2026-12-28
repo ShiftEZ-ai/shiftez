@@ -401,10 +401,13 @@ def test_every_not_free_code_reads_the_same_to_staff(h, monkeypatch, code):
     proposer, colleague, _ = h.seed['people']
     evaluate = swaps.evaluate
 
-    def away(*args, **kwargs):
-        result = evaluate(*args, **kwargs)
+    def away(data, *args, **kwargs):
+        """Whoever takes the offered duty is away then; the published rota, checked beside it, has nobody away."""
+        result = evaluate(data, *args, **kwargs)
         return {**result, 'session_findings': result['session_findings'] + [
-            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'person_id': colleague}]}
+            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'shift_id': shift['id'], 'person_id': p['person_id'],
+             'start': p['start'], 'end': p['end'], 'rule_id': None, 'detail': None}
+            for shift in data['shifts'] for p in shift['participants'] if p['id'] == first and p['person_id'] != proposer]}
     monkeypatch.setattr(swaps, 'evaluate', away)
 
     path = f'/api/swaps/options?assignment_id={first}&kind=give'
@@ -423,6 +426,26 @@ def test_every_not_free_code_reads_the_same_to_staff(h, monkeypatch, code):
     # Only a coordinator or approver reads the specific finding; other team readers who are staff read what staff read.
     identity(h, 'lead_staff', ['staff', 'programme_lead', 'auditor'], proposer)
     assert h.get('lead_staff', path)['recipients'] == options['recipients']
+
+
+@pytest.mark.parametrize('code', sorted(swaps.NOT_FREE_CODES - {swaps.COLLEAGUE_NOT_FREE}))
+def test_a_hindrance_of_somebody_else_is_one_neutral_answer_whatever_the_code(h, monkeypatch, code):
+    """One colleague is away; the third person, who is free, is asked too: what is about the colleague is no reason about them."""
+    _, first, _, _ = source_pair(h, third=True)
+    _, colleague, third = h.seed['people']
+    evaluate = swaps.evaluate
+
+    def away(*args, **kwargs):
+        result = evaluate(*args, **kwargs)
+        return {**result, 'session_findings': result['session_findings'] + [
+            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'person_id': colleague}]}
+    monkeypatch.setattr(swaps, 'evaluate', away)
+    options = h.get('staff', f'/api/swaps/options?assignment_id={first}&kind=give')
+    assert code not in json.dumps(options) and 'Private validator detail' not in json.dumps(options)
+    for person, said in ((third, {'code': 'SWAP_WAITS', 'message': 'Swaps wait until the rota has been corrected.'}),
+                         (colleague, {'code': 'COLLEAGUE_NOT_FREE', 'message': 'This colleague is not free at that time.'})):
+        row = recipient(options, person)
+        assert (row['eligible'], row['message'], row['findings']) == (False, said['message'], [said])
 
 
 def test_audience_words_cover_codes_from_the_swap_validator():

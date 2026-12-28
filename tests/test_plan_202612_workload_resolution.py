@@ -1032,7 +1032,11 @@ def test_scenario_7_rule_resolution_disambiguation_allowances_and_isolation(h, c
     # Create second shift so max=1 triggers a real blocker for pid.
     ws2 = h.shift(ws, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00")["workspace"]
     fl2 = h.get("coordinator", f"/api/workspaces/{ws2['id']}/fix-list")
-    pol_cause = next(c for c in fl2["causes"] if any(r["rule_id"] == cat_pol["id"] for r in c["rule_lines"]))
+    pol_cause = next(
+        c for c in fl2["causes"]
+        if any(e["rule_id"] == cat_pol["id"] for e in c["evidence"])
+        and any(r["rule_id"] == cat_pol["id"] for r in c["rule_lines"])
+    )
     assert pol_cause["action"]["kind"] == "adjust_rota"
     pol_rl = next(r for r in pol_cause["rule_lines"] if r["rule_id"] == cat_pol["id"])
     assert pol_rl["source_kind"] == "policy" and pol_rl["policy_revision"] == cat_pol["revision"] and pol_rl["adjustable"] is True

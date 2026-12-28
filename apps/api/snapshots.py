@@ -2518,6 +2518,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         require(all(row['id'] in context_shifts for row in external if row['workspace_id'] == context['id']),
                 'STALE_INPUTS', 'The proposal does not cover the current context inputs', 409)
         external = [context_shifts[row['id']] if row['workspace_id'] == context['id'] else row for row in external]
+        result['context_draft'] = {**context, 'proposed': True}
     if own_publication is not None:
         own = frozen_series_states(own, own_publication)
     published = {p.workspace_id: p for p in publications}

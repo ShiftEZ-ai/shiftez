@@ -19,6 +19,7 @@ EXPLICIT = ['proration_' + name for name in (
     'status workload_mode bounds basis weekdays calendar_id configured_amount working_days full_working_days '
     'kept_days counted_days numerator denominator unrounded_amount rounding amount effective_minimum effective_maximum commitments '
     'remaining eligible_dates excluded_dates starts_on ends_on').split()]
+SPLIT = ['proration_' + name for name in 'tentative_commitments earlier_days earlier_amount unmatched_days'.split()]
 
 
 def export(report):
@@ -65,19 +66,43 @@ def test_mixed_export_preserves_each_available_nominal_boundary_and_effective_da
 
 
 def test_only_a_line_whose_days_another_took_over_names_the_days_it_kept():
+    from tests.test_freed_days import EVERY
+
     def alone(name, **settings):
         policy = minimum(3, (SATURDAY, None), only=(7, 14), **settings)
         policy['id'], policy['definition']['rule']['lines'] = uid(name), policy['definition']['rule']['lines'][:1]
         return policy
 
     shared = minimum(10, (SATURDAY, None), only=(7, 14), proration_bounds='minimum')
-    leave, plain = alone('leave-only', proration_bounds='minimum'), alone('no-calculation')
-    # Away on Monday: a working day, but none of the three days these lines count.
+    leave, plain = alone('leave-only', weekdays=EVERY, proration_bounds='minimum'), alone('no-calculation')
+    # Away on Monday: a working day for the whole-week line, but none of the three days the weekend lines count.
     checked = evaluate({**away(world([SATURDAY]), [7]), 'policies': [shared, leave, plain]})
     header, rows = export(checked['quota_report'])
     assert header[-len(EXPLICIT):] == EXPLICIT
     kept = {(row['policy_id'], row['proration_status'], row['proration_kept_days'], row['proration_counted_days']) for row in rows}
     assert kept == {(shared['id'], 'prorated', '2', '3'), (leave['id'], 'prorated', '', ''), (plain['id'], '', '', '')}
+
+
+@pytest.mark.parametrize('noted', [False, True])
+def test_split_period_facts_are_exported_for_legacy_and_explicit_rows(noted):
+    nominal = {'starts_on': '2026-09-28', 'ends_on': '2026-10-26'}
+    target = {'policy_id': 'target', 'proration': {**nominal, 'earlier_days': 1, 'earlier_amount': 2}}
+    chosen = {'policy_id': 'chosen', 'proration': {**nominal, 'unmatched_days': 4}}
+    explicit = {'policy_id': 'explicit', 'proration': {**nominal, 'status': 'full', 'commitments': 3,
+                                                       'tentative_commitments': 2}}
+    note = {'rules_note': 'Synthetic note'} if noted else {}
+    tail = ['rules_note'] if noted else []
+
+    header, saved = export({**report(target, chosen, {'policy_id': 'plain'}), **note})
+    assert header == BASE + CALCULATION + SPLIT + tail
+    assert [[row[key] for key in SPLIT] for row in saved] == [['', '1', '2', ''], ['', '', '', '4'], [''] * 4]
+
+    header, saved = export({**report(explicit, target), **note})
+    assert header == BASE + CALCULATION + EXPLICIT + SPLIT + tail
+    assert [[row[key] for key in SPLIT] for row in saved] == [['2', '', '', ''], ['', '1', '2', '']]
+    # Issued and unpublished work stay apart: two of the three commitments can still change.
+    assert (saved[0]['proration_commitments'], saved[0]['proration_tentative_commitments']) == ('3', '2')
+    assert not noted or {row['rules_note'] for row in saved} == {'Synthetic note'}
 
 
 def test_project_before_selecting_columns_or_exporting_any_personal_dates():

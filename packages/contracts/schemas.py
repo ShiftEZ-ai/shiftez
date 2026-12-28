@@ -5659,6 +5659,13 @@ class QuotaProration(Schema):
     # draft still needs or may add after counting all scheduled work, including this draft.
     commitments: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     remaining: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # The part of `commitments` in the unpublished context draft: it can still change, issued work cannot.
+    tentative_commitments: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # A target split across rotas: the days of this period in earlier planned rotas, and the amount they carry.
+    earlier_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    earlier_amount: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # Chosen proration weekdays on which the rule counts no duty: a part of the period can ask for work it cannot hold.
+    unmatched_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class FindingCause(Schema):

@@ -110,13 +110,20 @@ def replaced_bookings(shift, removed):
 
 
 def overlay(data, result, additions, removals, *, transient=False):
+    """The proposal on its baseline: superseded assignments leave first, then each person holds one place per session.
+
+    The session and person identify a proposed place, so several proposals can share one snapshot, in any order, and
+    repeating one changes no assignment.
+    """
     value = copy.deepcopy(data)
     removed = {result['removals'][i]['assignment_id'] for i in removals}
-    changes = defaultdict(list)
+    places = defaultdict(dict)
     for i in additions:
         addition = result['additions'][i]
-        changes[addition['shift_id']].append({**participant(addition['participant']),
-            'id': addition['participant'].get('id') or 'proposal-' + str(i), 'revision': 1})
+        sid, person = addition['shift_id'], addition['participant']['person_id']
+        places[sid][person] = {**participant(addition['participant']),
+            'id': addition['participant'].get('id') or f'proposal-{sid}-{person}', 'revision': 1}
+    changes = defaultdict(list, {sid: list(people.values()) for sid, people in places.items()})
     touched = set(changes) | {result['removals'][i]['shift_id'] for i in removals}
     for row in value['shifts']:
         if row['id'] not in touched:
@@ -128,7 +135,8 @@ def overlay(data, result, additions, removals, *, transient=False):
             p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
         proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
                     if p['id'] in removed and p['id'] in previous else p for p in changes[row['id']]]
-        row['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
+        row['participants'] = [p for p in row['participants'] if p['id'] not in removed
+                               and p['person_id'] not in places.get(row['id'], ())] + proposed
         if not transient:
             row['revision'] += 1
         if row.get('series_id'):

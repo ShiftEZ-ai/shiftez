@@ -321,18 +321,19 @@ def test_both_schedulers_use_the_number_of_the_check(schedule):
 def test_a_day_away_and_freed_is_taken_off_once():
     policy = minimum(10, (SATURDAY, None))  # Friday is freed: two of three are left
     assert amount(world([]), policy) == math.ceil(10 * Fraction(2, 3))
-    # Away on that Friday: it is no day of theirs to free, and a Friday is no working day.
-    assert amount(away(world([]), [FRIDAY]), policy) == 10
-    # Away on Sunday: four of five working days, then one of the two days left.
-    assert amount(away(world([]), [SUNDAY]), policy) == math.ceil(10 * Fraction(4, 5) * Fraction(1, 2))
+    # Away on Friday (also freed): taken off once, leaving Saturday and Sunday (2 of 3).
+    assert amount(away(world([]), [FRIDAY]), policy) == math.ceil(10 * Fraction(2, 3))
+    # Away on Sunday (Friday freed): two of three weekday days, then one of the two days left (1 of 3).
+    assert amount(away(world([]), [SUNDAY]), policy) == math.ceil(10 * Fraction(2, 3) * Fraction(1, 2))
     sunday = minimum(10, (None, SUNDAY))
-    assert amount(away(world([]), [SUNDAY]), sunday) == 8  # freed as well: leave alone lowers it
-    assert amount(away(world([]), [FRIDAY, SATURDAY, SUNDAY]), policy) == 8  # away on all of them: as leave is measured
+    assert amount(away(world([]), [SUNDAY]), sunday) == math.ceil(10 * Fraction(2, 3))  # freed as well: taken off once
+    assert amount(away(world([]), [FRIDAY, SATURDAY, SUNDAY]), policy) == 0  # away on all three days this rule counts
 
 
 def test_leave_alone_keeps_its_measure():
     policy = minimum(10, (FRIDAY, None))
-    for days, expected in (([7], 8), ([FRIDAY], 10), ([SUNDAY], 8), ([7, 8, SATURDAY], 6)):
+    # Weekday-filtered proration (#4635): leave on days outside Fri–Sun keeps the full amount; leave on Fri–Sun prorates over those 3 days.
+    for days, expected in (([7], 10), ([FRIDAY], 7), ([SUNDAY], 7), ([7, 8, SATURDAY], 7), ([FRIDAY, SATURDAY, SUNDAY], 0)):
         assert amount(away(world([]), days), policy) == expected
 
 
@@ -368,7 +369,7 @@ def test_lines_tied_to_a_day_set_lose_only_its_days():
 
 @pytest.mark.parametrize(('advice', 'days_away', 'words'), [
     ((SATURDAY, None), [], '10 × 2 / 3 days this rule counts, rounded up to 7.'),
-    ((SATURDAY, None), [SUNDAY], '10 × 4 / 5 working days × 1 / 2 days this rule counts, rounded up to 4.'),
+    ((SATURDAY, None), [SUNDAY], '10 × 2 / 3 working days on selected weekdays × 1 / 2 days this rule counts, rounded up to 4.'),
 ])
 def test_the_finding_tells_the_number_it_was_judged_by(advice, days_away, words):
     data, policy = away(world([SATURDAY]), days_away), minimum(10, advice, only=(7, 14))
@@ -382,9 +383,9 @@ def test_the_finding_tells_the_number_it_was_judged_by(advice, days_away, words)
 
 
 @pytest.mark.parametrize(('settings', 'words'), [
-    ({}, '1 of 7 (prorated: 5 of 5 days, 2 of 3 days this rule counts)'),
+    ({}, '1 of 7 (prorated: 3 of 3 days on selected weekdays, 2 of 3 days this rule counts)'),
     ({'proration_bounds': 'minimum', 'rounding': 'nearest'},
-     '1 of 7 (prorated: 5 of 5 days, 2 of 3 days this rule counts, 10 × 5 / 5 × 2 / 3 = 20/3, rounded to 7)'),
+     '1 of 7 (prorated: 3 of 3 days, 2 of 3 days this rule counts, 10 × 3 / 3 × 2 / 3 = 20/3, rounded to 7)'),
 ])
 def test_the_text_and_the_table_of_a_row_hold_the_same_days(settings, words):
     checked = evaluate({**world([SATURDAY]), 'policies': [minimum(10, (SATURDAY, None), only=(7, 14), **settings)]})
@@ -439,7 +440,10 @@ def test_drawn_minimums_agree_with_the_meaning():
             if len(weekdays) == 7:
                 share = Fraction(len(kept.intersection(working)), len(working))
             else:
-                share = Fraction(len(set(there).intersection(working)), len(working)) * (Fraction(len(kept.intersection(own)), len(own)) if own else 1)
+                # Weekday-filtered proration (#4635): both leave and freed days divide by the rule's own weekdays,
+                # and a day that is both away and freed is taken off once.
+                rule_days = [d for d in range(a, b) if d % 7 in weekdays]
+                share = Fraction(len(set(there).intersection(rule_days)), len(rule_days)) * (Fraction(len(kept.intersection(own)), len(own)) if own else 1)
                 lowered += 0 < share < 1
             row = found.get(on(a))
             assert row is None and not kept.intersection(own) or row is not None and row['amount'] == math.ceil(value * share), (

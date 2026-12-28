@@ -22,10 +22,10 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, beside_facts, bind_level_window, evaluate as matches_conditions,
+from .conditions import (LINES, NOTHING, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only, beside_facts, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, read_once, reported_rule_id, scope_tree, counting_key, counting_views, numbers_beside, flat_scope_values,
                          personal_count_bucket, personal_scope_visible, read_for,
-                         quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
+                         quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, unchanged_stretch, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, dated_span, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
@@ -1429,12 +1429,43 @@ def _parts(data, start, end):
 def _span_of(data, policy, pid, shift, start, end, parts, a, b, scope=None):
     """(from, to, the end of its last part in this period or None): the time of a duty that a number counts by itself, or None.
     From the first part on one of its days until its last date: a night that begins under a number without dates stays with it."""
-    own = [(lo, hi) for lo, hi in parts if _of_number(data, policy, pid, shift, start, end, lo, hi, scope)]
+    own = _own_parts(data, policy, pid, shift, start, end, parts, scope)
     here = [hi if len(parts) > 1 else lo for lo, hi in own if lo < b and a < hi and (len(parts) > 1 or a <= lo)]
     if not own or own[0][0] != start and not here:
         return None
     until = local_midnight(date.fromisoformat(policy['ends_on']), data['organisation']['timezone']) if policy.get('ends_on') and len(parts) > 1 else end
     return own[0][0], min(end, until), max(here, default=None)
+
+
+def _own_parts(data, policy, pid, shift, start, end, parts, scope):
+    """The parts of a duty that are work of this number (`_of_number`). Each number of a person asks this about all the others, for
+    every duty and period, so an answer is kept: one for all duties of the same hours if the number does not ask the kind of duty, and
+    one for all people of whom the same is recorded, as far as it asks (`PERSON_FACTS`). It holds as long as the dates on which people
+    change, beside which it is kept."""
+    cache, answer = data.get('_person_dates_cache'), None
+    if cache is not None:
+        entry = cache.get(('own_parts', id(policy), id(scope)))
+        if entry is None:
+            read = scope or policy['definition']['scope']
+            entry = cache['own_parts', id(policy), id(scope)] = (  # with both of them: no id is used again
+                policy, scope, asks_only(data, read), asked_of_people(data, {'definition': {'scope': read}}), {}, {}, {})
+        _, _, asks, asked, answers, facts, kinds = entry
+        who, duty = pid, id(shift)
+        if asks and not shift.get('_date_projection'):
+            of_person, of_duty = asks
+            duty = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')) if of_duty else None
+            stretch = unchanged_stretch(data, pid, start, end) if of_person and asked is not None else None
+            if stretch is not None and (pid, stretch) not in facts:
+                held = tuple(PERSON_FACTS[line['field']](data, pid, line, start, end) for line in asked)
+                facts[pid, stretch] = kinds.setdefault(held, (len(kinds),))
+            who = None if not of_person else pid if stretch is None else facts[pid, stretch]
+        key = who, duty, start, end, len(parts)
+        answer = answers.get(key)
+    if answer is None:
+        answer = shift, [(lo, hi) for lo, hi in parts if _of_number(data, policy, pid, shift, start, end, lo, hi, scope)]
+        if cache is not None:
+            answers[key] = answer
+    return answer[1]
 
 
 def _of_number(data, policy, pid, shift, start, end, lo, hi, scope=None):

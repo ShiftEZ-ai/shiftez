@@ -6,12 +6,14 @@ import random
 
 import pytest
 
-from packages.domain import conditions, cp_sat, validation
+from packages.domain import conditions, cp_sat, quotas, validation
 from packages.domain.conditions import active_rules
 from packages.domain.time import aware
 from tests.rota_strategies import policy, uid
 from tests.test_changes_inside_a_duty import ASKED, LIMITS, SUNDAY, drawn, world
-from tests.test_replaced_limits import DUTIES, all_of, one_of
+from tests.test_lines_inside_a_week import catalogue
+from tests.test_numbers_by_day import WEEKS_AS_QUOTA
+from tests.test_replaced_limits import CLINIC, DUTIES, all_of, one_of
 
 SKILL = one_of('capability_ids', uid('skill'))
 OTHERS = {**{who: line for who, line in ASKED.items() if line}, 'a person': one_of('person_ids', uid('p1')), 'a skill': SKILL,
@@ -75,10 +77,61 @@ def test_a_fact_left_out_of_the_key_is_noticed(field, monkeypatch):
 
 @pytest.mark.parametrize('part', [0, 1], ids=['the person', 'the kind of duty'])
 def test_what_a_limit_asks_left_out_is_noticed_too(part, monkeypatch):
-    real = conditions._asks_only
-    monkeypatch.setattr(conditions, '_asks_only', lambda data, scope: (asks := real(data, scope)) and tuple(
+    real = conditions.asks_only
+    monkeypatch.setattr(conditions, 'asks_only', lambda data, scope: (asks := real(data, scope)) and tuple(
         False if n == part else value for n, value in enumerate(asks)))
     assert any(kept != afresh for seed in range(8) for kept, afresh in asked(department(seed, 'rank')).values())
+
+
+def numbers(seed):
+    """`department` with one weekly quota instead: a number for all, and drawn ones for a rank, a person, a programme, a tag or a
+    clinic, some with dates, or all of them for the clinic. By duties, or by hours, where a night is two parts."""
+    rng = random.Random(f'numbers {seed}')
+    data = department(seed, 'rank')
+    who = rng.sample([ASKED['rank'], one_of('person_ids', uid('p1')), one_of('programme_ids', uid('programme')), one_of('tags', 'synthetic'), SKILL,
+                      {**ASKED['rank'], 'op': 'none'}], 3)
+    dates, clinic = [{}, {'starts_on': '2027-06-22'}, {'ends_on': '2027-06-23'}], {'where': DUTIES['a clinic']['conditions']}
+    limit = catalogue(WEEKS_AS_QUOTA[0] if seed % 2 else {**WEEKS_AS_QUOTA[0], 'metric': 'duties'}, 'amount', ('general', 40, None, clinic if seed % 4 == 3 else {}), *(
+        (f'line {n}', 8 * n + 8, all_of(line), {**rng.choice(dates), **(clinic if seed % 4 in (n, 3) else {})})
+        for n, line in enumerate(who)))
+    # Beside each duty one of the same hours: in the clinic if it is elsewhere, and the other way round.
+    twins = [{**shift, 'id': uid(shift['id'] + 'twin'), 'service_ids': [] if CLINIC in shift['service_ids'] else [CLINIC], 'participants': []} for shift in data['shifts'][:4]]
+    return {**data, 'policies': limit, 'shifts': [*data['shifts'][:4], *twins]}
+
+
+def parts_asked(data):
+    """{(number, own scope or not, person, duty, by hours): (the answer kept, the answer afresh)}."""
+    data = {**data, 'policies': active_rules(data['policies'], context=data), '_line_index_cache': {}, '_person_dates_cache': {}}
+    afresh, out = {**data, '_person_dates_cache': None}, {}
+    for n, limit in enumerate(data['policies']):
+        for m, number in enumerate((limit, *limit.get('_others', ()))):
+            for scope in (None, limit.get('_own_scope')) if '_others' in limit else ():
+                for shift in data['shifts']:
+                    start, end = aware(shift['start']), aware(shift['end'])
+                    for parts in (quotas._parts(data, start, end), [(start, end)]):
+                        for person in data['people']:
+                            asked = number, person, shift, start, end, parts, scope
+                            out[n, m, scope is None, person, shift['id'], len(parts)] = quotas._own_parts(data, *asked), quotas._own_parts(afresh, *asked)
+    return out
+
+
+def test_every_part_kept_is_the_one_worked_out_afresh():
+    answers = [pair for seed in range(24) for pair in parts_asked(numbers(seed)).values()]
+    assert len(answers) > 3000 and any(kept for kept, _ in answers) and not all(kept for kept, _ in answers)
+    assert any(len(parts) == 2 for parts, _ in answers)
+    assert all(kept == afresh for kept, afresh in answers)
+
+
+@pytest.mark.parametrize('part', ['the person', 'the kind of duty', 'category_ids', 'person_ids'])
+def test_what_a_number_asks_left_out_is_noticed(part, monkeypatch):
+    """The guard of the test above: with one of these missing, somebody or some duty gets another one's answer."""
+    if part in conditions.PERSON_FACTS:
+        monkeypatch.setitem(conditions.PERSON_FACTS, part, lambda data, person, line, a, b: None)
+    else:
+        real = quotas.asks_only
+        monkeypatch.setattr(quotas, 'asks_only', lambda data, scope: (asks := real(data, scope)) and tuple(
+            value and name != part for name, value in zip(('the person', 'the kind of duty'), asks)))
+    assert any(kept != afresh for seed in range(24) for kept, afresh in parts_asked(numbers(seed)).values())
 
 
 def test_the_solver_asks_once_for_people_of_whom_the_same_is_recorded(monkeypatch):

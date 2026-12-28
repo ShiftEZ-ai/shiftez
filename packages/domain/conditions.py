@@ -2653,7 +2653,7 @@ def _kept_answers(data, policy, scope, person_id, shift):
     known, policies = cache.setdefault('in_force', {}), data.get('policies', [])
     entry = known.get(id(policy))
     if entry is None or entry[0] is not policy or entry[1] is not policies or entry[2] is not scope:
-        asks = _asks_only(data, scope)
+        asks = asks_only(data, scope)
         if asks is not None:
             zone, rules = data['organisation']['timezone'], [policy, *selector_sources(policies, scope.get('conditions'), cache)]
             asks = *asks, sorted({local_midnight(str(rule[field]), zone) for rule in rules for field in ('starts_on', 'ends_on') if rule.get(field)}), {}, (
@@ -2662,7 +2662,7 @@ def _kept_answers(data, policy, scope, person_id, shift):
     return entry[3]
 
 
-def _asks_only(data, scope):
+def asks_only(data, scope):
     """(whether a scope reads who somebody is, whether it reads the kind of duty), also in the lines that go before it.
     None: it reads something else too, such as a skill, a clock or the strength of another line."""
     if scope.get('_current_safety_scope') or not _val().every_day_all_day({key: value for key, value in scope.items() if value is not None}):
@@ -2677,7 +2677,7 @@ def _asks_only(data, scope):
         elif line['field'] == OUTRANKED:
             values = absolute_values(line) or ()
             by_person, others = _winners(data, values)
-            before = [_asks_only(data, copy['definition']['scope']) for _, copy, _ in (*others, *(row for rows in by_person.values() for row in rows))]
+            before = [asks_only(data, copy['definition']['scope']) for _, copy, _ in (*others, *(row for rows in by_person.values() for row in rows))]
             if None in before or any('#' in value for value in values):
                 return None
             fields.update({'person_ids'} if by_person or any(who for who, _ in before) else (), {'service_ids'} if any(duty for _, duty in before) else ())

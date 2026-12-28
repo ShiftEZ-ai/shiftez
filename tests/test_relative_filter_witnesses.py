@@ -316,6 +316,148 @@ def test_calendar_branch_cannot_hide_an_unsupported_clinic_context(join, calenda
         assert findings == ['QUOTA_SCOPE_LIMIT']
 
 
+def clinic_people(source, person, **clinics):
+    """People who differ only in the clinic (or clinics) where they hold the skill."""
+    [template] = source['grants']
+    ids = {name: U('clinic-skill-' + name) for name in clinics}
+    source['people'].update({ids[name]: {**source['people'][person], 'id': ids[name]} for name in clinics})
+    source['memberships'] += [{**row, 'person_id': ids[name]} for name in clinics
+                              for row in source['memberships'] if row['person_id'] == person]
+    source['grants'] = [{**template, 'person_id': ids[name], 'service_id': clinic}
+                        for name, held in clinics.items() for clinic in held]
+    return ids
+
+
+def skill_scope(*lines):
+    return {'conditions': {'match': 'all', 'conditions': [{'field': 'capability_ids', 'values': [SKILL]}, *lines]}}
+
+
+def test_people_with_equal_clinic_facts_share_one_search_and_others_do_not():
+    source, person, a, b = snapshot()
+    other = U('witness-clinic-outside-the-rule')
+    source['services'][other] = {'department_id': 'd'}
+    who = clinic_people(source, person, first=CLINICS[:1], second=CLINICS[1:], outside=[other], late=CLINICS[:1])
+    next(g for g in source['grants'] if g['person_id'] == who['late'])['starts_on'] = '2026-10-11'
+    source['_quota_witness_cache'] = {}
+    scope, budget = skill_scope({'field': 'service_ids', 'values': CLINICS}), [100]
+
+    def ask(name):
+        before = budget[0]
+        return conditions.scope_has_duty_witness(source, scope, who[name], a, b, 'd', budget=budget), before - budget[0]
+
+    found, spent = ask('first')
+    assert found and spent > 0
+    assert ask('second') == (True, 0)  # another clinic of the same list
+    found, spent = ask('outside')
+    assert not found and spent > 0
+    assert ask('late') == (False, 0)  # the skill starts after the window: no clinic to search
+
+
+@pytest.mark.parametrize('order', [('named', 'unnamed'), ('unnamed', 'named')])
+def test_a_person_named_by_the_rule_never_shares_another_persons_answer(order):
+    source, person, a, b = snapshot()
+    who = clinic_people(source, person, named=CLINICS[1:], unnamed=CLINICS[1:])
+    source['_quota_witness_cache'] = {}
+    scope = skill_scope({'match': 'any', 'conditions': [
+        {'field': 'person_ids', 'values': [who['named']]}, {'field': 'service_ids', 'values': CLINICS[:1]}]})
+    assert {name: conditions.scope_has_duty_witness(source, scope, who[name], a, b, 'd') for name in order} == {
+        'named': True, 'unnamed': False}
+
+
+@pytest.mark.parametrize('op,held,expected', [
+    ('all', CLINICS, True), ('all', CLINICS[:1], False), ('any', CLINICS[:1], True)])
+def test_a_shared_duty_at_all_of_the_clinics_keeps_each_clinic(op, held, expected):
+    source, person, a, b = snapshot()
+    who = clinic_people(source, person, someone=held)
+    source['types']['T']['definition']['allow_shared_services'] = True
+    scope = skill_scope({'field': 'service_ids', 'op': op, 'values': CLINICS})
+    for cache in (None, {}):
+        asked = source if cache is None else {**source, '_quota_witness_cache': cache}
+        assert conditions.scope_has_duty_witness(asked, scope, who['someone'], a, b, 'd') is expected
+
+
+def test_two_skills_at_one_clinic_are_not_the_same_as_at_two():
+    source, person, a, b = snapshot()
+    second = U('witness-second-skill')
+    source['capabilities'][second] = {'active': True}
+    who = clinic_people(source, person, together=[CLINICS[0]] * 2, apart=CLINICS)
+    for name in who:
+        [_, other] = [g for g in source['grants'] if g['person_id'] == who[name]]
+        other['capability_id'] = second
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'capability_ids', 'op': 'all', 'values': [SKILL, second]}, {'field': 'service_ids', 'values': CLINICS}]}}
+    source['_quota_witness_cache'] = {}
+    assert {name: conditions.scope_has_duty_witness(source, scope, who[name], a, b, 'd') for name in ('together', 'apart')} == {
+        'together': True, 'apart': False}
+
+
+GLOBAL = {'service_id': None}
+FOREIGN, UNOWNED = {**GLOBAL, 'department_id': 'foreign'}, {**GLOBAL, 'department_id': None}
+# Every grant field that decides a skill at a duty: department, clinic, dates, active, revoked and the skill itself.
+GRANT_FACTS = {
+    'mixed': [GLOBAL, FOREIGN], 'foreign': [FOREIGN], 'unowned': [UNOWNED], 'mixed_unowned': [UNOWNED, GLOBAL],
+    'clinic': [{}], 'other_clinic': [{'service_id': CLINICS[1]}], 'clinic_foreign': [{'department_id': 'foreign'}],
+    'clinic_and_global': [{}, GLOBAL], 'unknown_clinic': [{'service_id': U('witness-clinic-unknown')}],
+    'blank_clinic': [{'service_id': ''}], 'revoked': [{**GLOBAL, 'revoked': True}, FOREIGN],
+    'inactive': [{**GLOBAL, 'active': False}, FOREIGN], 'ended': [{**GLOBAL, 'ends_on': '2026-10-04'}, FOREIGN],
+    'ends_inside': [{**GLOBAL, 'ends_on': '2026-10-07'}, FOREIGN], 'late': [{**GLOBAL, 'starts_on': '2026-10-08'}, FOREIGN],
+    'future': [{**GLOBAL, 'starts_on': '2026-10-11'}, FOREIGN],
+    'other_skill': [{**GLOBAL, 'capability_id': U('witness-other-skill')}, FOREIGN],
+}
+
+
+def grant_people(source, person):
+    [template] = source['grants']
+    who = clinic_people(source, person, **{name: () for name in GRANT_FACTS})
+    source['grants'] = [{**template, **change, 'person_id': who[name]}
+                        for name, changes in GRANT_FACTS.items() for change in changes]
+    source['capabilities'][U('witness-other-skill')] = {'active': True}
+    return who
+
+
+@pytest.mark.parametrize('order', [1, -1], ids=['forward', 'backward'])
+@pytest.mark.parametrize('held,other', [('mixed', 'foreign'), ('mixed', 'unowned'), ('mixed_unowned', 'unowned'),
+                                        ('mixed_unowned', 'foreign')])
+def test_another_departments_skill_never_shares_an_answer_with_a_skill_held_here(held, other, order):
+    source, person, a, b = snapshot()
+    who = grant_people(source, person)
+    source['_quota_witness_cache'] = {}
+    scope = skill_scope({'field': 'service_ids', 'values': CLINICS})
+    # A grant of another department, or of no department, gives no skill at a duty here.
+    assert {name: conditions.scope_has_duty_witness(source, scope, who[name], a, b, 'd')
+            for name in (held, other)[::order]} == {held: True, other: False}
+
+
+@pytest.mark.parametrize('order', [1, -1], ids=['forward', 'backward'])
+@pytest.mark.parametrize('skill', [
+    {'op': 'any', 'values': [SKILL]}, {'op': 'all', 'values': [SKILL, U('witness-other-skill')]},
+    {'op': 'none', 'values': [SKILL]}, {'op': 'empty'}, {'op': 'not_empty'}], ids=lambda line: line['op'])
+@pytest.mark.parametrize('clinics', [CLINICS, CLINICS[:1]], ids=['both-clinics', 'first-clinic'])
+@pytest.mark.parametrize('shared_duties', [False, True])
+def test_a_shared_search_answers_like_a_search_for_each_person(order, skill, clinics, shared_duties):
+    source, person, a, b = snapshot()
+    who = grant_people(source, person)
+    source['types']['T']['definition']['allow_shared_services'] = shared_duties
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'capability_ids', **skill}, {'field': 'service_ids', 'values': clinics}]}}
+    alone = {name: conditions.scope_has_duty_witness(source, scope, who[name], a, b, 'd') for name in who}
+    source['_quota_witness_cache'] = cache = {}
+    assert {name: conditions.scope_has_duty_witness(source, scope, who[name], a, b, 'd')
+            for name in list(who)[::order]} == alone
+    searches = sum(key[0] == 'witness' for key in cache)
+    assert 0 < searches < len(who)  # some answers were shared, so the comparison means something
+
+
+@pytest.mark.parametrize('scope', [
+    {'weekdays': [0]}, {'conditions': {'conditions': [{'field': 'service_ids', 'values': CLINICS}]}}], ids=['weekday', 'clinics'])
+def test_a_rule_without_a_skill_never_searches_the_clinics(scope):
+    source, person, a, b = snapshot()
+    source['services'].update({U(f'many-clinics-{n}'): {'department_id': 'd'} for n in range(400)})
+    budget = [5]
+    assert conditions.scope_has_duty_witness(source, scope, person, a, b, 'd', budget=budget)
+    assert budget == [5]
+
+
 @pytest.mark.parametrize('normalized', [False, True])
 def test_full_window_proration_reuses_the_subject_witness(monkeypatch, normalized):
     source, person, _, _ = snapshot()

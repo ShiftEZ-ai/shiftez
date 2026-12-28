@@ -1264,22 +1264,44 @@ def _gen():
     return _GEN_MOD
 
 
-def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False, original=None, can_lead=None):
-    v = _val()
-    _effective_type_definition_view, participation_for = v._effective_type_definition_view, v.participation_for
+def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False, original=None, can_lead=None, offers=None):
+    """`offers`: one evaluation's table of what a whole new duty earns, shared by the people with the same part in it."""
+    v, rule = _val(), policy['definition']['rule']
 
-    rule = policy['definition']['rule']
-    participant = {'id': 'opportunity', 'person_id': pid or subject, 'start': shift['start'], 'end': shift['end'],
-                   'participation': participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))
-                       if pid is not None else (rule['participation'] or ['staff'])[0],
-                   'overtime': rule['overtime'] == 'only' or (
-                       not nominal and _effective_type_definition_view(data, shift).get('extra_cover', False)),
-                   'team_lead': rule['metric'] == 'lead_turns'}
+    def participant(role):
+        return {'id': 'opportunity', 'person_id': pid or subject, 'start': shift['start'], 'end': shift['end'],
+                'participation': role,
+                'overtime': rule['overtime'] == 'only' or (
+                    not nominal and v._effective_type_definition_view(data, shift).get('extra_cover', False)),
+                'team_lead': rule['metric'] == 'lead_turns'}
+
+    # A booking with breaks is this person's own, and what one of several numbers counts depends on who they are.
+    if offers is not None and not (original and original.get('segments')) and '_counted_scope' not in policy:
+        key = id(policy), id(shift), a, b
+        if key not in offers:  # Holds the rule and the duty, so their ids cannot be reused meanwhile.
+            offers[key] = policy, shift, v.shared_participation(data, shift), {}
+        _, _, role, earned = offers[key]
+        role = role or v.participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))
+        if role not in earned:
+            new = participant(role)
+            counted = _counted_window(data, policy, shift, new, a, b)
+            earned[role] = new, counted, _quota_credit(data, policy, shift, new, *counted) if counted else None
+        new, counted, credit = earned[role]
+        if not credit or not _scope_counts(data, policy, pid, shift, *counted[2:]):
+            return None
+        return _permitted_offer(data, pid, shift, {**new, 'person_id': pid}, credit, can_lead) if new['overtime'] else credit
+    new = participant(v.participation_for(data, pid, shift, aware(shift['start']), aware(shift['end']))
+                      if pid is not None else (rule['participation'] or ['staff'])[0])
     if original and original.get('segments'):
-        participant.update({k: original[k] for k in ('start', 'end', 'segments')})
-    credit = quota_contribution(data, policy, pid, shift, participant, [], a, b)
+        new.update({k: original[k] for k in ('start', 'end', 'segments')})
+    credit = quota_contribution(data, policy, pid, shift, new, [], a, b)
     # Nominal calendar demand and session selectors are independent of a person's current offers.
-    if credit and participant['overtime'] and not nominal and pid is not None:
+    return credit if nominal or pid is None else _permitted_offer(data, pid, shift, new, credit, can_lead)
+
+
+def _permitted_offer(data, pid, shift, participant, credit, can_lead):
+    """The credit, unless it takes overtime this person may not have."""
+    if credit and participant['overtime']:
         allocation_overtime_allowed = _gen().allocation_overtime_allowed
         if not allocation_overtime_allowed(data, shift, pid, participant={**participant, 'team_lead': False}):
             if not (can_lead and can_lead(pid, shift) and allocation_overtime_allowed(
@@ -1298,9 +1320,18 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     Returns None when not counted. Invalid planned presence raises InvalidQuotaPresence so
     callers cannot accidentally treat malformed source data as zero contribution.
     """
+    counted = _counted_window(data, policy, shift, participant, a, b)
+    if counted is not None and '_counted_scope' in policy:
+        return _number_credit(data, policy, pid, shift, participant, (a, b), *counted)
+    if counted is None or not _scope_counts(data, policy, pid, shift, *counted[2:]):
+        return None
+    return _quota_credit(data, policy, shift, participant, *counted)
+
+
+def _counted_window(data, policy, shift, participant, a, b):
+    """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it."""
     ancestor_ids = _val().ancestor_ids
     rule, scope = policy['definition']['rule'], _val().counted_scope(policy)
-    period = a, b
     # An explicit per-bound policy counts every bound like a legacy minimum: this rota's days, plus published work and
     # the context draft across the window, so both bounds of an exact line measure the same period.
     explicit = explicit_proration(rule)
@@ -1336,8 +1367,11 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
         a, b = dated_span(policy, a, b, zone)
         if a >= b:
             return None
-    if not overlaps(a, b, start, end):
-        return None
+    return (a, b, start, end) if overlaps(a, b, start, end) else None
+
+
+def _scope_counts(data, policy, pid, shift, start, end):
+    """Whether the rule's scope has this person in this duty."""
     # A duty counts whole, on the day it starts. What makes a limit stricter is read when the duty starts; what makes it
     # milder counts only when it holds for the whole duty. So a maximum counts the duty for what the person is at its start,
     # and a minimum or a target gives credit for a rank, group or skill only if it lasts through the duty. Nobody stops
@@ -1346,9 +1380,51 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     # them, does not take that night from everyone.
     # This decides which duties count against a limit, never how large a limit given as a share is: a day of a share, for
     # every bound and every line, is one on which everything holds for the whole duty (`_throughout`).
-    at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
-    readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
+    for reading in _readings(policy):  # A loop, not any(): every person and duty comes here.
+        if scope_matches_throughout(data, policy['definition']['scope'], pid, shift, start, end, rotation_at=start, at_start=reading):
+            return True
+    return False
 
+
+def _readings(policy):
+    at_start = NOTHING if policy.get('_throughout') else PERSON if policy['definition']['rule'].get('comparison') == 'maximum' else LINES
+    return (PERSON, NOTHING) if at_start == PERSON else (at_start,)
+
+
+def _quota_credit(data, policy, shift, participant, a, b, start, end):
+    """What the counted duty earns."""
+    return _amounts(data, policy, shift, participant, a, b, start, end)(a, b)
+
+
+def _amounts(data, policy, shift, participant, first, last, start, end):
+    """(a, b) -> what the duty adds between these times, of what is counted by time; whether it is a duty of [first, last) in any case."""
+    rule = policy['definition']['rule']
+    try:
+        presence = presence_intervals(participant)
+    except ValidationError as error:
+        raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
+    definition = shift['type_snapshot']['definition']
+    duty = first <= start < last
+
+    def amounts(a, b):
+        windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
+        units = definition.get('session_units', 1) if duty else 0
+        if definition.get('session_unit_basis', 'fixed') == 'proportional':
+            units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
+                aware(shift['start']), aware(shift['end']))
+        intervals = windows if rule['metric'] != 'reserved_hours' else [(max(a, start), min(b, end))] if overlaps(a, b, start, end) else []
+        credits = (union_hours(windows) * definition.get(
+            rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
+                   if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
+        weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
+                    if rule['metric'] == 'weekends' else ())
+        return {'duty': duty, 'session_units': units, 'intervals': intervals, 'presence': windows, 'credits': credits, 'weekends': weekends}
+    return amounts
+
+
+def _number_credit(data, policy, pid, shift, participant, period, a, b, start, end):
+    """What a duty earns for a maximum that another one replaces or follows, and whether some of it is this one's own."""
+    rule, scope, readings = policy['definition']['rule'], _val().counted_scope(policy), _readings(policy)
     timed = rule['metric'] not in {'duties', 'lead_turns'} and (
         rule['metric'] != 'session_units' or shift['type_snapshot']['definition'].get('session_unit_basis', 'fixed') == 'proportional')
 
@@ -1378,34 +1454,14 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
         spans += [its_own] if its_own else []
         whole = min(lo for lo, _, _ in spans), max(hi for _, hi, _ in spans)
     # A night into the days of another rule is not left out: it counts for the number it starts under (`begins`).
-    elif not holds(policy['definition']['scope'] if turns else scope) and ('_counted_scope' not in policy or policy.get('_throughout') or not begins()):
+    elif not holds(policy['definition']['scope'] if turns else scope) and (policy.get('_throughout') or not begins()):
         return None
-    try:
-        presence = presence_intervals(p)
-    except ValidationError as error:
-        raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
-    definition = shift['type_snapshot']['definition']
-    duty = a <= start < b
-
-    def amounts(a, b):
-        """What the duty adds between these times, of what is counted by time."""
-        windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
-        units = definition.get('session_units', 1) if duty else 0
-        if definition.get('session_unit_basis', 'fixed') == 'proportional':
-            units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
-                aware(shift['start']), aware(shift['end']))
-        intervals = windows if rule['metric'] != 'reserved_hours' else [(max(a, start), min(b, end))] if overlaps(a, b, start, end) else []
-        credits = (union_hours(windows) * definition.get(
-            rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
-                   if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
-        weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
-                    if rule['metric'] == 'weekends' else ())
-        return {'duty': duty, 'session_units': units, 'intervals': intervals, 'presence': windows, 'credits': credits, 'weekends': weekends}
+    amounts = _amounts(data, policy, shift, participant, a, b, start, end)
     counted = amounts(*((max(a, whole[0]), min(b, whole[1])) if whole else (a, b)))
 
     def decides():
         """Where one maximum replaces another, both count all the work, and this one holds once some of it is its own."""
-        begun = {'duties': duty, 'lead_turns': duty, 'session_units': counted['session_units'], 'weekends': counted['weekends']}.get(rule['metric'], True)
+        begun = {'duties': counted['duty'], 'lead_turns': counted['duty'], 'session_units': counted['session_units'], 'weekends': counted['weekends']}.get(rule['metric'], True)
         if not begun or not _applies_flat(data, policy, shift) or not _val().within_dates(policy, *period, data['organisation']['timezone']):
             return False
         return begins()

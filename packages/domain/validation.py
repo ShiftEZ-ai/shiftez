@@ -705,6 +705,11 @@ def capabilities_during(data, person_id, shift, a, b):
                          for lo, hi in authority_intervals(data, a, b)))
 
 
+def shared_participation(data, shift):
+    """The part everybody has in a duty without supervision; None when it depends on the person."""
+    return None if _effective_type_definition_view(data, shift).get('supervision') else 'staff'
+
+
 def participation_for(data, person_id, shift, a, b):
     cache = data.get('_participation_cache')
     key = (person_id, shift['id'], a, b)

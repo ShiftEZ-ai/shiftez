@@ -5783,6 +5783,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.jsonl")
     def audit_jsonl(request: Request, cursor: str | None = Query(None, max_length=1000),
                     f: dict = Depends(audit_filters)):
+        """Stream bounded NDJSON audit records. Split records use shared ``part``/``parts`` markers for readers that
+        reassemble parts in order, while unsplit records retain the ordinary one-line representation."""
         limit_exports(request)
         import tempfile
         from .db import bind_organisation
@@ -5876,6 +5878,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           "actor_display_name": display_name, "actor_person_id": actor_pid}]
             audit_log.mask_balance_details(db, actor, projected)
             audit_log.mask_absence_category(db, actor, projected)
+            projected = audit_log.name_departments(db, actor, projected)
             projected = audit_log.subjects(db, actor.department_id, projected)
             return projected[0]
 

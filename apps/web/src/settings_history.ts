@@ -207,11 +207,17 @@ export async function copyAuditReference(e:Row){
   catch{notify('Copying is blocked here. The reference is '+ref,'info');}
 }
 
+let auditDetailRequest = 0;
 /** One audit entry in full, beside the log. `events`: the entry, or every repeat the log folded into one row, newest first. */
-export async function openAuditDetail(events:Row[],summary:string){
+export async function openAuditDetail(events:Row[],summary:string,group?:string){
+  const request = ++auditDetailRequest;
   let e=events[0];
-  try{e={...e,...await get<Row>(`/api/audit/${encodeURIComponent(String(e.id))}`,{fresh:true})};}
-  catch(error){if(sessionChanged(error))return;notify(`Could not load the audit entry. ${(error as Error).message||''}`,'error',undefined,error);}
+  if(e.detail?.input_changes_truncated===true){
+    const query=group==='organisation'?'?group=organisation':'';
+    try{e={...e,...await get<Row>(`/api/audit/${encodeURIComponent(String(e.id))}${query}`,{fresh:true})};}
+    catch(error){if(sessionChanged(error))return;notify(`Could not load the audit entry. ${(error as Error).message||''}`,'error',undefined,error);}
+  }
+  if(request!==auditDetailRequest)return;
   const zone=departmentTimeZone(),said=auditValues(e);
   const at=(x:Row)=>`${formatDay(toLocal(x.created_at,zone).slice(0,10),undefined,true)}, ${formatTime(x.created_at,zone)}`;
   const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];

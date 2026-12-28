@@ -848,7 +848,7 @@ def bound_input_changes(events, *, limit=AUDIT_INPUT_CHANGES_PAGE_LIMIT):
         if not isinstance(changes, list) or len(changes) <= limit:
             continue
         counts = Counter(
-            item.get('kind', 'unknown') if isinstance(item, dict) and isinstance(item.get('kind', 'unknown'), str)
+            (item.get('kind') or 'unknown') if isinstance(item, dict) and isinstance(item.get('kind') or 'unknown', str)
             else 'unknown'
             for item in changes
         )
@@ -1607,85 +1607,108 @@ def siem_lines(db, actor, batch):
             lines.append(encoded)
             continue
         changes = detail.get('input_changes') if isinstance(detail, dict) else None
-        require(isinstance(changes, list), 'AUDIT_EXPORT_ROW_TOO_LARGE',
-                'An audit event is too large to export safely', 413)
-        lines.extend(_siem_chunk_lines(payload, changes))
+        lines.extend(_siem_chunk_lines(payload, changes if isinstance(changes, list) else []))
     return lines
 
 
 def _siem_chunk_lines(payload, changes):
-    """Split a large input_changes array into bounded, explicitly numbered event parts.
-
-    The normal one-event representation remains byte-for-byte unchanged. Parts retain the same event id and all
-    metadata, with each part carrying a contiguous input_changes slice that can be concatenated in part order.
-    """
+    """Split input_changes with pre-serialized byte accounting in a single pass."""
     detail = payload['detail']
+    item_bytes = [json.dumps(item, separators=(',', ':'), ensure_ascii=False).encode('utf-8') for item in changes]
+    if not item_bytes:
+        return _siem_fragment_lines(payload, changes)
 
-    def build(chunks, parts):
-        result = []
-        for index, chunk in enumerate(chunks, 1):
-            part = {
-                **payload,
-                'part': index,
-                'parts': parts,
-                'detail': {**detail, 'input_changes': chunk},
-            }
-            encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
-            if len(encoded.encode('utf-8')) > AUDIT_SIEM_LINE_MAX_BYTES:
-                return None
-            result.append(encoded)
-        return result
-
-    # The part count contributes only a few bytes. Iterate once or twice so the final marker is exact while keeping
-    # the packing greedy and deterministic.
-    parts_hint = 1
-    chunks = []
-    for _ in range(4):
-        chunks = []
-        current = []
-        for item in changes:
-            candidate = [*current, item]
-            probe = build([candidate], parts_hint)
-            if probe is not None:
-                current = candidate
-            else:
-                if not current:
-                    # A single reference larger than the line ceiling needs a fragment representation. It is handled
-                    # below rather than silently dropping or shortening the reference.
-                    return _siem_fragment_lines(payload, changes)
+    def pack(marker_width):
+        marker = 10 ** marker_width - 1
+        probe = {**payload, 'part': marker, 'parts': marker,
+                 'detail': {**detail, 'input_changes': []}}
+        fixed = len(json.dumps(probe, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) - 1
+        capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed - 2
+        if capacity < len(item_bytes[0]):
+            return None
+        chunks, current, used = [], [], 0
+        for raw, item in zip(item_bytes, changes):
+            needed = len(raw) + (1 if current else 0)
+            if current and used + needed > capacity:
                 chunks.append(current)
-                current = [item]
+                current, used = [], 0
+            current.append(item)
+            used += len(raw) + (1 if len(current) > 1 else 0)
         if current:
             chunks.append(current)
-        if len(chunks) == parts_hint:
-            break
-        parts_hint = len(chunks)
-    result = build(chunks, len(chunks))
-    return result if result is not None else _siem_fragment_lines(payload, changes)
+        return chunks
 
+    marker_width = 1
+    for _ in range(3):
+        chunks = pack(marker_width)
+        if chunks is None:
+            return _siem_fragment_lines(payload, changes)
+        actual_width = max(1, len(str(len(chunks))))
+        if actual_width <= marker_width:
+            break
+        marker_width = actual_width
+    parts = len(chunks)
+    lines = []
+    for index, chunk in enumerate(chunks, 1):
+        part = {**payload, 'part': index, 'parts': parts,
+                'detail': {**detail, 'input_changes': chunk}}
+        encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
+        if len(encoded.encode('utf-8')) > AUDIT_SIEM_LINE_MAX_BYTES:
+            return _siem_fragment_lines(payload, changes)
+        lines.append(encoded)
+    return lines
 
 def _siem_fragment_lines(payload, changes):
-    """Fallback for one unusually large reference, preserving its exact JSON text across bounded lines."""
-    detail = payload['detail']
-    fragments = []
-    for item_index, item in enumerate(changes):
-        raw = json.dumps(item, separators=(',', ':'), ensure_ascii=False)
-        # Keep enough room for the event envelope and fragment markers. The envelope is normally small, and the
-        # conservative size leaves ample room for unicode escaping differences.
-        width = max(1, AUDIT_SIEM_LINE_MAX_BYTES // 2)
-        fragments.extend((item_index, raw[start:start + width]) for start in range(0, len(raw), width))
+    """Fallback that preserves exact serialized input_changes text in bounded NDJSON fragments."""
+    detail = payload.get('detail') or {}
+    receipt_id = str(payload.get('correlation_id') or payload.get('id'))
+    raw_items = [json.dumps(item, separators=(',', ':'), ensure_ascii=False) for item in changes]
+    if not raw_items:
+        raw_items = ['']
+
+    def char_cost(char):
+        # raw is already JSON text, then it is encoded again as a JSON string field
+        return max(4, len(char.encode('utf-8')) * 4)
+
+    def split(width):
+        marker = 10 ** width - 1
+        base = {**payload, 'receipt_id': receipt_id, 'part': marker, 'parts': marker,
+                'detail': {key: value for key, value in detail.items() if key != 'input_changes'},
+                'input_changes_item_index': 0, 'input_changes_item_fragment': '',
+                'input_changes_item_fragment_index': 0, 'input_changes_item_fragments': 1}
+        fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) - 1
+        capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed
+        out = []
+        for item_index, raw in enumerate(raw_items):
+            start, used = 0, 0
+            for offset, char in enumerate(raw):
+                cost = char_cost(char)
+                if used and used + cost > capacity:
+                    out.append((item_index, raw[start:offset]))
+                    start, used = offset, 0
+                used += cost
+            out.append((item_index, raw[start:]))
+        return out
+
+    width = 1
+    for _ in range(3):
+        fragments = split(width)
+        actual_width = max(1, len(str(len(fragments))))
+        if actual_width <= width:
+            break
+        width = actual_width
     parts = len(fragments)
+    counts = Counter(index for index, _ in fragments)
     lines = []
-    for index, (item_index, fragment) in enumerate(fragments, 1):
-        part = {
-            **payload,
-            'part': index,
-            'parts': parts,
-            'detail': {key: value for key, value in detail.items() if key != 'input_changes'},
-            'input_changes_item_index': item_index,
-            'input_changes_item_fragment': fragment,
-            'input_changes_item_fragments': sum(row[0] == item_index for row in fragments),
-        }
+    seen = Counter()
+    for part_index, (item_index, fragment) in enumerate(fragments, 1):
+        seen[item_index] += 1
+        part = {**payload, 'receipt_id': receipt_id, 'part': part_index, 'parts': parts,
+                'detail': {key: value for key, value in detail.items() if key != 'input_changes'},
+                'input_changes_item_index': item_index,
+                'input_changes_item_fragment_index': seen[item_index],
+                'input_changes_item_fragment': fragment,
+                'input_changes_item_fragments': counts[item_index]}
         encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
         require(len(encoded.encode('utf-8')) <= AUDIT_SIEM_LINE_MAX_BYTES, 'AUDIT_EXPORT_ROW_TOO_LARGE',
                 'An audit event is too large to export safely', 413)

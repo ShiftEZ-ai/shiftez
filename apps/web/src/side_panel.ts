@@ -22,9 +22,23 @@ export function setPanelWidth(aside:HTMLElement,width:string){
   aside.style.setProperty('--panel-w',width);
   dockShell(aside)?.style.setProperty('--panel-w',width);
 }
+function syncDockClasses(shell:HTMLElement|null,aside:HTMLElement|null){
+  if(!shell||!shell.classList.contains('shell'))return;
+  const docked=!!aside&&aside.parentElement===shell&&aside.classList.contains('dock-panel');
+  shell.classList.toggle('has-dock-panel',docked);
+  shell.classList.toggle('has-dock-decide',docked&&!!aside.querySelector('.rc-decide-foot'));
+}
+function syncPlannerSidePanel(from?:HTMLElement|null){
+  const body=from?.closest<HTMLElement>('.planner-body')||document.querySelector<HTMLElement>('.planner-body');
+  if(!body)return;
+  body.classList.toggle('has-side-panel',!!body.querySelector('.side-panel:not([hidden],.slot-covered)'));
+}
 function mountDock(shell:HTMLElement,aside:HTMLElement){
-  dockShell(aside)?.style.removeProperty('--panel-w');
+  const prev=dockShell(aside);
+  prev?.style.removeProperty('--panel-w');
+  if(prev&&prev!==shell)prev.classList.remove('has-dock-panel','has-dock-decide');
   shell.append(aside);
+  syncDockClasses(shell,aside);
   const width=dockWidths.get(aside);
   if(width)dockShell(aside)?.style.setProperty('--panel-w',width);
 }
@@ -216,12 +230,13 @@ const pageShown=()=>[...document.querySelectorAll<HTMLElement>('.side-panel:not(
 function uncover(focus=false){
   const n=document.querySelector<HTMLElement>('.slot-covered');covered=null;
   document.querySelectorAll('.slot-covered').forEach(x=>x.classList.remove('slot-covered'));
+  syncPlannerSidePanel(n);
   restackToasts();
   const h=n?.querySelector<HTMLElement>('h2');if(focus&&h){h.tabIndex=-1;h.focus();}
 }
 /** A page panel gives the slot to a docked one: hidden under it (`within`: Back returns to it), else dismissed. */
 function giveWay(page:HTMLElement,within:boolean){const dismiss=dismissOf.get(page);
-  if(within||!dismiss){page.classList.add('slot-covered');covered={key:page.dataset.slot||'',label:slotLabel(page),back:within,dismiss};}
+  if(within||!dismiss){page.classList.add('slot-covered');syncPlannerSidePanel(page);covered={key:page.dataset.slot||'',label:slotLabel(page),back:within,dismiss};}
   else dismiss();}
 function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
   focusReturn=null;
@@ -232,18 +247,18 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
   // Already visible before this redraw (off-screen swap, kept node, or same-turn direct replacement): not a fresh open.
   const replacesOpen=!!prev&&(prev===aside||shown(prev)||prev.parentElement===null);
   // The same panel drawn again (a live update) under a docked one stays under it.
-  if(covered?.key===key&&covered.label===slotLabel(aside)){aside.classList.add('slot-covered');return;}
+  if(covered?.key===key&&covered.label===slotLabel(aside)){aside.classList.add('slot-covered');syncPlannerSidePanel(aside);return;}
   // `from`: the generation of what shows it. Its draw mounting (from the draw's start) yields to a docked panel opened
   // since; shown by un-hiding (the person's own step now) it replaces any.
   const check=(from=Infinity)=>{const cur=live();if(!cur||!shown(aside))return;
     if(cur.at>from){giveWay(aside,false);return;}
     if(!cur.g.dirty()){stack=[];finish(false);uncover();return;}
-    aside.classList.add('slot-covered');covered={key,label:slotLabel(aside),back:false,dismiss};
+    aside.classList.add('slot-covered');syncPlannerSidePanel(aside);covered={key,label:slotLabel(aside),back:false,dismiss};
     pending=()=>{stack=[];finish(false);uncover();};cur.g.tryClose();};
   // Shown later by un-hiding it (the Auto-schedule button).
   let mounted=false,parentWatch:MutationObserver|null=null;
   const stopParent=()=>{parentWatch?.disconnect();parentWatch=null;};
-  const dropShown=()=>{if(shownPagePanels.get(key)===aside)shownPagePanels.delete(key);};
+  const dropShown=()=>{if(shownPagePanels.get(key)===aside)shownPagePanels.delete(key);syncPlannerSidePanel();};
   const trackShown=(suppress:boolean)=>{
     shownPagePanels.set(key,aside);
     stopParent();
@@ -252,11 +267,12 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
       parentWatch=new MutationObserver(()=>{if(!aside.isConnected){dropShown();stopParent();watch.disconnect();}});
       parentWatch.observe(parent,{childList:true});
     }
+    syncPlannerSidePanel(aside);
     if(suppress)suppressRestingHover();
   };
   const watch=new MutationObserver(()=>{
     if(mounted&&!aside.isConnected){dropShown();stopParent();watch.disconnect();return;}
-    if(shown(aside)){if(shownPagePanels.get(key)!==aside)trackShown(true);}
+    if(shown(aside)){if(shownPagePanels.get(key)!==aside)trackShown(true);else syncPlannerSidePanel(aside);}
     else{dropShown();stopParent();}
     check();
   });
@@ -266,8 +282,9 @@ function pagePanel(aside:HTMLElement,key:string,dismiss?:()=>void){
     mounted=true;
     if(shown(aside))trackShown(!replacesOpen);
     else if(!replacesOpen)dropShown();
+    else syncPlannerSidePanel(aside);
     check(drawn);
-  },()=>{watch.disconnect();stopParent();});
+  },()=>{watch.disconnect();stopParent();syncPlannerSidePanel();});
 }
 /** The list row (dataTable `data-row`) a docked panel has open, as its `mark`. */
 export const rowMark=(id:string)=>`[data-row="${CSS.escape(id)}"]`;
@@ -328,6 +345,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   }
   const id='dock-title-'+(++sequence),subId=o.labelWithSub?`${id}-sub`:undefined;
   aside.className=`side-panel dock-panel ${o.className||''}`.trim();aside.setAttribute('aria-labelledby',subId&&o.sub?`${id} ${subId}`:id);
+  syncDockClasses(dockShell(aside),aside);
   // × and Esc close every panel in the slot; Close after a save goes back to a covered page panel.
   const all=()=>{stack=[];const c=covered;covered=null;finish(true);if(c?.dismiss)c.dismiss();else if(c)uncover();};
   // A late close (a save's, after its refresh) closes only this panel: once it has gone, another one stays open.
@@ -350,6 +368,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
   o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch()});
+  syncDockClasses(dockShell(aside),aside);
   sections?.(body);  // before the scroll: an open section is part of the height
   if(scrollTop)body.scrollTop=scrollTop;
   markOpen(document,!o.refresh);
@@ -366,7 +385,7 @@ function finish(back:boolean,leaving=false){
   const cur=open;if(!cur)return;open=null;pending=null;
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
   // Out before the frame lets go of its width: what holds the focus styles the page as it leaves.
-  const shell=dockShell(cur.aside);cur.aside.remove();shell?.style.removeProperty('--panel-w');cur.g.dispose();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
+  const shell=dockShell(cur.aside);cur.aside.remove();shell?.style.removeProperty('--panel-w');shell?.classList.remove('has-dock-panel','has-dock-decide');cur.g.dispose();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;
   // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
   const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');

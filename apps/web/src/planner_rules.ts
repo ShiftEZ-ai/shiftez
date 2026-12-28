@@ -600,6 +600,10 @@ function placePanelFocus(aside:HTMLElement,focus:boolean,had:FocusHint|null,from
   into();
   if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
 }
+function syncHostPanel(el:HTMLElement|null|undefined=host){
+  if(!el)return;
+  el.classList.toggle('has-rk-panel',!!el.querySelector(':scope>.rk-panel'));
+}
 function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   // Live refreshes redraw the panel: whoever was typing in its search, or on a rule, stays there.
   // When mountRules draws a replacement off screen (`fromPanel`), read focus and scroll from the live panel without
@@ -616,7 +620,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   if(!keep)current?.remove();
   endStalePreview();
   document.querySelector('.rules-pill')?.setAttribute('aria-expanded',String(!!pinned&&pinned.target.kind==='rota'));
-  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();return;}
+  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();syncHostPanel();return;}
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
   const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
@@ -636,6 +640,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());
   if(!keep){aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!(e.target as Element).closest('.rk-num-input')){e.stopPropagation();panelGuard!.tryClose();}});host.append(aside);}
+  syncHostPanel();
   panelOf.set(aside,state);
   if(!ready()){
     const err=mapFailure();
@@ -1216,7 +1221,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // drops its focus: it comes back on mount (an Esc before the next frame closes the panel, not the selection behind it)
   // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
   // Re-inserting an element restarts its CSS animation: the moved panel stays where it is instead of rising again.
-  if(keep){keep.classList.add('rk-steady');host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
+  if(keep){const prevHost=keep.parentElement;keep.classList.add('rk-steady');host.append(keep);syncHostPanel(prevHost);syncHostPanel();endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
   else drawPanel(false,same?old:null);
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.

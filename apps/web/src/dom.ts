@@ -982,8 +982,57 @@ export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
 export const emptyLine=(text:string,action?:Node|null,cls='')=>el('p',{class:'muted empty-line'+(cls?' '+cls:'')},text,...(action?[' ',action]:[]));
+/** Sync compact button-count classes on a `.section-head .actions` row so CSS needs no `:has(>.button~.button)`. */
+export function syncSectionHeadActions(actions:HTMLElement){
+  let buttons=0;
+  for(const child of actions.children)if(child.classList.contains('button'))buttons++;
+  actions.classList.toggle('has-2-buttons',buttons>=2);
+  actions.classList.toggle('has-3-buttons',buttons>=3);
+}
 /** `title` is the section's name, or its `helpHeading` when an explanation waits behind "?". */
-export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a)));
+export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => {
+  const row=el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a));
+  syncSectionHeadActions(row);
+  return el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),row);
+};
+/** Sync explicit layout classes on `#main.page-contained` and its wrapper divs so Rules scrolls inside `#main` without broad `:has()` descendants. */
+export function syncContainedLayout(main:HTMLElement|null){
+  if(!main)return;
+  if(!main.classList.contains('page-contained')){
+    main.classList.remove('has-rt','has-lines','has-lines-scroll','has-contained-extra');
+    for(const n of main.querySelectorAll('.wraps-rt,.wraps-lines,.wraps-lines-any,.has-table-scroll'))n.classList.remove('wraps-rt','wraps-lines','wraps-lines-any','has-table-scroll');
+    return;
+  }
+  for(const n of main.querySelectorAll('.wraps-rt,.wraps-lines,.wraps-lines-any'))n.classList.remove('wraps-rt','wraps-lines','wraps-lines-any');
+  const rt=main.querySelector<HTMLElement>('.rt');
+  const lineTable=main.querySelector<HTMLElement>(':scope>div>div>[data-table=rule-line-db]');
+  const lineBody=lineTable?.querySelector<HTMLElement>(':scope>.dt-body')||null;
+  const hasLineScroll=!!lineBody?.querySelector(':scope>.table-scroll');
+  const hasExtra=!!main.querySelector(':scope>div>div>:is(.rc-waiting,.rl-sec,.notice)');
+  main.classList.toggle('has-rt',!!rt);
+  main.classList.toggle('has-lines',!!lineTable);
+  main.classList.toggle('has-lines-scroll',hasLineScroll);
+  main.classList.toggle('has-contained-extra',hasExtra);
+  if(rt){
+    // Matches .page-contained :is(div:has(>.rt),div:has(>div>.rt)) and .page-contained>div:has(>div>div>.rt) (up to 3 wrappers during background redraw).
+    let p=rt.parentElement,depth=0;
+    while(p&&p!==main&&depth<3){if(p.tagName==='DIV')p.classList.add('wraps-rt');p=p.parentElement;depth++;}
+  }
+  if(lineTable){
+    lineTable.classList.toggle('has-table-scroll',hasLineScroll);
+    if(lineBody)lineBody.classList.toggle('has-table-scroll',hasLineScroll);
+    if(hasLineScroll){
+      let p=lineTable.parentElement,depth=0;
+      while(p&&p!==main&&depth<2){
+        if(p.tagName==='DIV'){
+          p.classList.add('wraps-lines-any');
+          if(!hasExtra)p.classList.add('wraps-lines');
+        }
+        p=p.parentElement;depth++;
+      }
+    }
+  }
+}
 /** The icon for an action, from its first word: every header and toolbar button gets one from this single list. */
 const ACTION_ICONS:[RegExp,IconName][]=[
   [/^(add|new|create|record|give|grant|authorise|invite|propose|request)\b/i,'plus'],[/^(submit|send|post|publish)\b/i,'send'],
@@ -4261,6 +4310,7 @@ export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div'
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
   const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
+  if(items.length>=9)list.classList.add('is-crowded');
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});

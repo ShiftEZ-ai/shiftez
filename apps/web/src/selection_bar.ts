@@ -28,6 +28,23 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
     const host=b.root.parentElement;if(!b.root.hidden&&(t===document.body||host?.contains(t))){e.preventDefault();b.clear();return;}}
 });
 
+/** Sync `.has-selection-bar` on `<html>` and `.page-planner` so CSS needs no `html:has(.selection-bar:not([hidden]))`. */
+export function syncSelectionBars(){
+  if(typeof document==='undefined')return;
+  let any=false;
+  for(const b of live){
+    if(!b.root.isConnected){live.delete(b);continue;}
+    if(!b.root.hidden)any=true;
+  }
+  if(!any&&typeof document.querySelector==='function')any=!!document.querySelector('.selection-bar:not([hidden])');
+  document.documentElement?.classList.toggle('has-selection-bar',any);
+  if(typeof document.querySelectorAll==='function'){
+    for(const p of document.querySelectorAll<HTMLElement>('.page-planner')){
+      p.classList.toggle('has-selection-bar',!!p.querySelector('.selection-bar:not([hidden])'));
+    }
+  }
+}
+
 /**
  * The one selection bar for every collection: a dark bar floating over the bottom of its list (centred on it, never
  * wider than it), one row: a count badge, "selected" over a breakdown, the actions (icon + label), ⋯ More, the
@@ -58,11 +75,12 @@ export function selectionBar(o:{label?:string;id?:string}={}){
   let unwatch=()=>{},watched:Element|null=null;
   function show(s:SelectionState|null){
     root.hidden=!s||!s.count;state=s&&s.count?s:null;folded=-1;
-    if(!s||!s.count){extra=[];drawnKey=undefined;disarmKey(armPrefix);root.replaceChildren();return;}
+    if(!s||!s.count){extra=[];drawnKey=undefined;disarmKey(armPrefix);root.replaceChildren();syncSelectionBars();return;}
     entry.clear=s.clear;if(root.isConnected)live.add(entry);
     draw(s,0);
     const host=root.parentElement;if(host&&host!==watched){unwatch();unwatch=observeSize(host,()=>place());watched=host;}
     place();
+    syncSelectionBars();
   }
   function draw(s:SelectionState,fold:number){
     folded=fold;

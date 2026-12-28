@@ -248,7 +248,7 @@ def test_possible_duties_grow_with_the_clinics_and_not_with_their_square(monkeyp
 
 @pytest.mark.parametrize(('people', 'clinics'), [(4, 40), (2, 100)])
 def test_a_skill_of_one_clinic_sets_the_strength_of_that_clinic_only(monkeypatch, people, clinics):
-    found, ids, staff, built, judged = worked_out(monkeypatch, people, clinics)
+    found, ids, staff, created, judged = worked_out(monkeypatch, people, clinics)
     report = found['quota_report']
     assert report['complete']
     # The person with a line of their own holds the skill at the first clinic: the advice stands above their line there only.
@@ -259,4 +259,4 @@ def test_a_skill_of_one_clinic_sets_the_strength_of_that_clinic_only(monkeypatch
     assert advised >= {(staff[n], ids[n]) for n in range(1, people)}
     assert {(row['person_id'], row['count_bucket'][-1][1]) for row in report['rows'] if row['line'] == 0} >= {
         (staff[n], clinic) for n in range(1, people) for clinic in ids if clinic != ids[n]}
-    assert built <= 4 * clinics and judged <= 40 * clinics
+    assert created <= 4 * clinics and judged <= 40 * clinics

@@ -113,7 +113,7 @@ const resultsItems = [
   {index: 4, target_id: 'p5', result: 'waiting', before: {title: 'A'}, after: {title: 'B'}, record: {id: 'p5', display_name: 'Staff 05'}},
 ];
 
-let previewMode = 'initial';
+let previewMode = 'initial', repeated;
 globalThis.fetch = async (path, init) => {
   const reply = data => new Response(JSON.stringify(data), {headers: {'Content-Type': 'application/json'}});
   const url = String(path);
@@ -148,6 +148,7 @@ globalThis.fetch = async (path, init) => {
       counts: {changed: 1, unchanged: 1, staged: 1, refused: 1, waiting: 1},
       staged: {id: 'staged-1', expires_at: '2026-12-30T10:00:00Z'},
       staged_count: 1,
+      ...(repeated ? {repeated_times: repeated} : {}),
     });
   }
   return reply({});
@@ -310,6 +311,21 @@ const applyBtn2 = [...panel().querySelectorAll('.bulk-foot button')].find(b => b
 applyBtn2.click();
 await flush();
 out.secondRunResults = snapshot('bulk-results');
+
+// 11. After Apply the page reads its list again, once, whether or not the reply names a time that comes twice.
+out.applied = [];
+for (const rows of [undefined, [{shift_id: 's1', workspace_id: 'w1', starts_on: '2027-11-06', name: 'Night', date: '2027-11-07', time: '01:30'}]]) {
+  repeated = rows;
+  let told = 0;
+  await changeMod.runBulk({
+    collection: 'people', noun: ['person', 'people'], ids: ['p1', 'p2', 'p3', 'p4', 'p5'], labelOf: id => names[id],
+    body: {item_kind: 'catalogue.update', items: [], reason: 'Third bulk run'}, review: true, onDone: () => { told++; },
+  });
+  await flush();
+  [...panel().querySelectorAll('.bulk-foot button')].find(b => b.textContent.includes('Apply ready rows')).click();
+  await flush();
+  out.applied.push([told, panel().textContent.includes('01:30 comes twice on Sun 7 Nov')]);
+}
 """,
     )
 
@@ -423,6 +439,7 @@ out.secondRunResults = snapshot('bulk-results');
 
     # Zero stale carryover into a brand-new bulk run (Preview and Results both start clean).
     assert out['resultsBeforeSecondRun']['sharedFilters'] == {'status': ['Refused']}
+    assert out['applied'] == [[1, False], [1, True]]
     assert sorted(out['secondRunPreview']['rows']) == ['0', '1', '2', '3', '4']
     assert out['secondRunPreview']['sharedFilters'] == {}
     assert out['secondRunPreview']['stripHidden'] is True

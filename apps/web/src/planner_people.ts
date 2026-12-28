@@ -12,7 +12,7 @@ import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {AvailabilityList,AvailabilityListItem,TimelineItem,TimelineResponse} from './generated.js';
 import {scheduleLeave} from './schedule_data.js';
-import {TERMS} from './terms.js';
+import {TERMS,dutyRole} from './terms.js';
 import {tag,ruleSummary,addsToSelection,selectSession} from './planner_rules.js';
 import {dayTitle} from './rota_rule_words.js';
 import {leaveTypeName,causeText} from './findings.js';
@@ -26,6 +26,11 @@ export {PEOPLE_SORTS,PEOPLE_GROUPS,peopleView} from './people_state.js';
 /** Whether the People search finds a person (`q` trimmed, lower case): their name, code or one of their tags. Print or
  *  export reads the same when it lists a People view's sessions as data. */
 export const findsPerson=(p:Row,q:string,code:(p:Row)=>string)=>fullNameOf(p).toLowerCase().includes(q)||code(p).toLowerCase().includes(q)||((p.tags||[]) as string[]).some(t=>t.toLowerCase().includes(q));
+/** Whom a view shows of the people on a session, for a file made from it: those its search finds (`find`; '' where it searches
+ *  sessions), less those `hides` tells of; null: everybody. */
+export function whomShown(find:string,people:readonly Row[],code:(p:Row)=>string,hides:((s:Row,p:Row)=>boolean)|null):((s:Row,p:Row)=>boolean)|null{
+  const q=find.trim().toLowerCase(),found=q?new Set(people.filter(p=>findsPerson(p,q,code)).map(p=>String(p.id))):null;
+  return found||hides?(s,p)=>(!found||found.has(String(p.person_id)))&&!hides?.(s,p):null;}
 /** A person's first two tags. A tag chip's words are its whole meaning (its hue only repeats the tag): no key entry of its own. */
 export const tagChips=(p:Row)=>((p.tags||[]) as string[]).slice(0,2).map(t=>{const c=tagChip(t);c.dataset.lgSelf='';return c;});
 /** Each person's must-fix findings on a session, by "person:session". */
@@ -44,7 +49,7 @@ export function dutyProblems(found:ReadonlyMap<string,Row[]>|null,s:Row,person:s
   const mine=found?.get(person+':'+s.id)||[],clash=mine.some(f=>f.code==='TIME_OVERLAP')?undefined:clashesOf(s,person)[0];
   return [...mine.map(f=>findingIssue(f)),...awayProblems(found,s,person),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),shift:String(s.id)}]:[])];}
 /** A trainee's recorded supervisor on the same session (never rank or team lead): their id, or ''. */
-export const supervisorOn=(s:Row,p:Row):string=>p.participation==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
+export const supervisorOn=(s:Row,p:Row):string=>dutyRole(p)==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
 let redrawPeople:(()=>void)|null=null;
 /** Redraw the open People view after its find, group or sort changed (no reload). */
 export function refreshPeople(){redrawPeople?.();}
@@ -347,7 +352,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             const problem=dutyProblems(issues,shift,person.id);
             // A trainee on the same session as their named supervisor is paired: with Supervision teams on, ↳ and the
             // supervisor's code (paper: their name, on a line of its own); its accessible name and card always say who.
-            const trainee=p.participation==='trainee',lead=leadOf(shift,p);
+            const trainee=dutyRole(p)==='trainee',lead=leadOf(shift,p);
             const parts=itemParts(ctx,shift,person.id,zone,props,{only:ITEM_DRAWS.chip}),words=itemWords(parts);
             if(itemSaysWords(parts))grid.classList.add('it-words');  // what is drawn decides, never the property alone
             const chip=el('button',{type:'button','data-session':shift.id,'data-person':person.id,class:`pg-chip${shift.cancelled?' cancelled':''}${shift.context?' sd-greychip':''}${trainee&&!lead?' alone':''}`,

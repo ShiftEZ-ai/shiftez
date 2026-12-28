@@ -278,8 +278,10 @@ def test_many_findings_open_in_one_draw_and_a_finding_out_of_view_waits_for_its_
         place = """() => {const main=document.querySelector('.wr-main'),y=main.getBoundingClientRect().top+60,rows=[...main.querySelectorAll('.rt-issue')];
             const row=rows.find(x=>x.getBoundingClientRect().bottom>y);return [row.dataset.issue,Math.round(row.getBoundingClientRect().top)];}"""
         page.locator('.wr-main').hover()
-        for _ in range(25):
+        for step in range(1, 26):
             page.mouse.wheel(0, 500)
+            # Wait for the compositor's wheel scroll to land before letting the browser lay out the rows in view.
+            page.wait_for_function("want => document.querySelector('.wr-main').scrollTop >= want", arg=step * 500)
             page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
         read = page.evaluate(place)
         assert read[0] != rows.first.get_attribute('data-issue')

@@ -20,7 +20,7 @@ from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
-from .time import aware, duration_hours, local_midnight, union_hours, overlaps
+from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
@@ -58,7 +58,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 77: in Allocation order an advice never replaces a mandatory place (#4760).
 # 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
-ALGORITHM_VERSION = "bounded-greedy-79"
+# 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
+ALGORITHM_VERSION = "bounded-greedy-80"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -262,8 +263,7 @@ def _allocation_policy_matches(data, policy, shift, pid):
             data, policy['definition']['scope'], pid, shift, a, b):
         return False
     zone = data['organisation']['timezone']
-    lo = max(a, local_midnight(date.fromisoformat(str(policy['starts_on'])), zone)) if policy.get('starts_on') else a
-    hi = min(b, local_midnight(date.fromisoformat(str(policy['ends_on'])), zone)) if policy.get('ends_on') else b
+    lo, hi = dated_span(policy, a, b, zone)
     windows = scope_intervals(data, policy['definition']['scope'], pid, lo, hi) if hi > lo else []
     return union_hours(windows) >= duration_hours(a, b) - 1e-9
 
@@ -913,10 +913,7 @@ def overtime_requirement_windows(data, limits, policy, pid, start, end):
     def windows(row, a, b):
         rule = row['definition']['rule']
         for dated in (row, rule) if rule['kind'] == 'block_quota' else (row,):
-            if dated.get('starts_on'):
-                a = max(a, local_midnight(date.fromisoformat(str(dated['starts_on'])), zone))
-            if dated.get('ends_on'):
-                b = min(b, local_midnight(date.fromisoformat(str(dated['ends_on'])), zone))
+            a, b = dated_span(dated, a, b, zone)
         if a >= b:
             return
         scope = row['definition']['scope']

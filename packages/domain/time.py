@@ -74,6 +74,13 @@ def local_midnight(day: date | str, zone: str) -> datetime:
     return datetime.combine(day, time(), zone_info(zone)).astimezone(UTC)
 
 
+def dated_span(record, start: datetime, end: datetime, zone: str) -> tuple[datetime, datetime]:
+    """[start, end) clipped to a record's own whole-day dates (`ends_on` exclusive; a missing date does not clip)."""
+    first, last = record.get('starts_on'), record.get('ends_on')
+    return (max(start, local_midnight(str(first), zone)) if first else start,
+            min(end, local_midnight(str(last), zone)) if last else end)
+
+
 def _local_candidates(local: datetime, zone: ZoneInfo) -> list[datetime]:
     first = local.replace(tzinfo=zone)
     second = first.replace(fold=1)
@@ -188,6 +195,35 @@ def local_clock(day: date, clock: str, zone: str, *, end: bool = False) -> datet
         if not unresolved.candidates:
             return unresolved.replacement
         return unresolved.candidates[-1 if end and clock not in ('00:00', '24:00') else 0]
+
+
+def is_midnight(stamp: datetime | str, zone: str) -> bool:
+    """Whether this is the first moment of its local day, also where a clock change skips or repeats midnight."""
+    instant = aware(stamp)
+    return instant == local_midnight(instant.astimezone(zone_info(zone)).date(), zone)
+
+
+def same_clock(stamp: datetime | str, days: int, zone: str) -> datetime:
+    """The moment with the same time of day, `days` local days later (or earlier), for a session that moves or is copied.
+
+    It depends on the moment alone: where one session ends and the next begins stays one moment. Of a time that comes
+    twice it is therefore always the first (a rule's hours end at the second, local_clock), and the first moment of a day
+    stays the first moment of its day, also where midnight is skipped."""
+    if not days:
+        return aware(stamp)
+    local = aware(stamp).astimezone(zone_info(zone))
+    day = local.date() + timedelta(days=days)
+    if is_midnight(stamp, zone):
+        return local_midnight(day, zone)
+    return local_clock(day, local.time().isoformat().removesuffix(':00'), zone)
+
+
+def repeated_ends(zone: str, *stamps: datetime | str) -> list[dict]:
+    """Which of these moments are the first of a time that comes twice. `same_clock` takes the first without asking, so
+    whoever copied or moved is told."""
+    local = (aware(stamp).astimezone(zone_info(zone)) for stamp in stamps)
+    return [{'date': at.date().isoformat(), 'time': f'{at:%H:%M}'} for at in local
+            if not at.fold and at.utcoffset() != at.replace(fold=1).utcoffset()]
 
 
 def effective(record, start: datetime, end: datetime, zone: str) -> bool:

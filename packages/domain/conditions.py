@@ -1814,7 +1814,10 @@ def _lines_count_together(copies, changes, ranked=False):
         clock = {key: d['scope'].get(key) for key in _CLOCK_KEYS}
         # An advice never replaces a must, so each strength counts by itself. `_on_both_lists` reads a rule twice under its id.
         reading = _reading(copy)
-        grouping_reading = reading[:2] if d['rule']['kind'] == 'max_hours' else reading
+        # Lines of one rule share the work they measure even when their strengths
+        # differ. Their own severity remains in ``reading`` and therefore still
+        # controls each row and finding independently.
+        grouping_reading = reading[:2] if d['rule']['kind'] in {'max_hours', 'block_quota'} else reading
         key = freeze_key([*grouping_reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
         line = copy, people, (copy.get('starts_on'), copy.get('ends_on'))
         groups.setdefault(key, []).append(line)

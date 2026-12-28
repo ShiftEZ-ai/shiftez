@@ -700,13 +700,15 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 lines.setdefault(line['id'], line)
         display_lines[catalogue_id] = list(lines.values())
     copies = [c for c in active_rules(raw, context=data, counting=False) if within_dates(c, A, B, zone)]
-    live = {c['id'] for c in copies}
-    policies = [p for p in raw if p['id'] in live and not (
+    live = {c['id'] for c in copies} | {ref['rule_id'] for ref in unresolved}
+    own_rows = [p for p in raw if p['id'] in live and not (
         p['id'] in mapped_source_ids and p['definition']['rule']['kind'] != 'catalogue')]
+    # The panel lists the lines of every entry together. Each line is read with
+    # its own source row, whose settings and dates determine readability.
     policies = [{**p, 'definition': {**p['definition'], 'rule': {**p['definition']['rule'],
         'lines': display_lines[p['definition']['rule']['id']]}}}
                 if p['definition']['rule'].get('kind') == 'catalogue' and p['definition']['rule'].get('id') in display_lines
-                else p for p in policies]
+                else p for p in own_rows]
     data = {**data, 'policies': copies, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
             '_line_index_cache': {}, '_staffing_selection_cache': {}}
     from .date_sets import prepare_date_sets

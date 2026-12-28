@@ -1417,7 +1417,7 @@ def week_parts(data, policy, entries):
             known = kept.get((shift['id'], a, b, first))
             if known is None or known[0] is not shift:
                 known = kept[shift['id'], a, b, first] = shift, {
-                    **shift, COUNTED: (first.astimezone(zone_info(zone)).date(), a, b)}
+                    **shift, COUNTED: (lo.astimezone(zone_info(zone)).date(), a, b)}
             rows.append((known[1], participant, lo, hi, *rest))
     return sorted(rows, key=lambda row: (row[2], row[3])) if split else entries
 

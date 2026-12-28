@@ -12,6 +12,21 @@ from .test_rule_catalogue_conflicts import tag_people
 pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
+def _measured(locator, js, arg=None):
+    """`js` read from the element while it is in the page. A late answer (the rule check, whom the open line reaches) builds the
+    table again in one step, and the one Playwright had just found then measures 0 everywhere: found again and read again.
+    An element that is in the page but hidden still measures 0."""
+    for _ in range(20):
+        got = locator.evaluate(f'(n, arg) => n.isConnected ? {{value: ({js})(n, arg)}} : null', arg)
+        if got:
+            return got['value']
+    raise AssertionError(f'{locator} was drawn again at every one of 20 reads')
+
+
+def _box(locator):
+    return _measured(locator, 'n => { const {x, y, width, height} = n.getBoundingClientRect(); return {x, y, width, height}; }')
+
+
 def _who(field, values):
     return {'match': 'all', 'conditions': [{'field': field, 'values': list(values)}]}
 
@@ -105,10 +120,10 @@ def test_rules_page_flags_fit_and_mixed_safety_lines_stay_apart(browser, live_se
         item = _open(page)
         if width == 1440:
             scroll = item.locator('.rt-lines')
-            size = scroll.evaluate('e=>({width:e.clientWidth,scroll:e.scrollWidth})')
+            size = _measured(scroll, 'e=>({width:e.clientWidth,scroll:e.scrollWidth})')
             assert size['scroll'] <= size['width'] + 1, size
             for flags in item.locator('.rt-ln-flags').all():
-                assert flags.bounding_box()['x'] + flags.bounding_box()['width'] <= scroll.bounding_box()['x'] + scroll.bounding_box()['width'] + 1
+                assert _box(flags)['x'] + _box(flags)['width'] <= _box(scroll)['x'] + _box(scroll)['width'] + 1
         expect(item).to_contain_text('⚠ Ends in 4 days')
         expect(item).to_contain_text('⚠ No one')
         apply_row = item.locator(f'li[data-line="{apply_line["id"]}"]')
@@ -127,8 +142,8 @@ def test_rules_page_flags_fit_and_mixed_safety_lines_stay_apart(browser, live_se
             several = [flags for flags in item.locator('.rt-ln-flags').all() if flags.locator('.badge').count() > 1]
             assert several, 'the fixture has a line with two flags'
             for flags in several:
-                assert flags.evaluate('e => getComputedStyle(e).flexWrap') == 'wrap'
-                box, line_box = flags.bounding_box(), flags.locator('xpath=ancestor::li[contains(@class,"rt-ln")][1]').bounding_box()
+                assert _measured(flags, 'e => getComputedStyle(e).flexWrap') == 'wrap'
+                box, line_box = _box(flags), _box(flags.locator('xpath=ancestor::li[contains(@class,"rt-ln")][1]'))
                 assert box['x'] + box['width'] <= line_box['x'] + line_box['width'] + 1, (box, line_box)
         navigate(page, 'rules/workload_limit')
         # The row itself carries data-line: a table row at 1440, a card (its facts in dd) on a phone.
@@ -152,7 +167,7 @@ def test_rules_page_strength_is_after_measure_and_inherited_is_silent(browser, l
         item = _open(page)
         mixed_row = item.locator(f'li[data-line="{mixed["id"]}"]')
         expect(mixed_row.locator('.rt-ln-after .rc-level')).to_have_count(1)
-        assert mixed_row.locator('.rt-ln-after').bounding_box()['x'] >= mixed_row.locator('.rt-ln-num .rule-num').bounding_box()['x']
+        assert _box(mixed_row.locator('.rt-ln-after'))['x'] >= _box(mixed_row.locator('.rt-ln-num .rule-num'))['x']
         expect(item.locator(f'li[data-line="{month["id"]}"] .rt-ln-num .rule-num')).to_have_text(re.compile(r'^\S.* duties per calendar month$'))
         inherited_row = item.locator(f'li[data-line="{inherited["id"]}"]')
         expect(inherited_row.locator('.rt-ln-after .rc-level')).to_have_count(0)
@@ -161,7 +176,7 @@ def test_rules_page_strength_is_after_measure_and_inherited_is_silent(browser, l
         expect(safety_item.locator('.rt-ln-num .rc-level')).to_have_count(0)
         expect(safety_item.locator('.rt-levels .rc-level')).to_have_count(1)
         expect(page.locator('body')).not_to_contain_text('Inherited strength')
-        white_space = month and item.locator(f'li[data-line="{month["id"]}"] .rt-ln-num > .rule-num').evaluate('e=>getComputedStyle(e).whiteSpace')
+        white_space = month and _measured(item.locator(f'li[data-line="{month["id"]}"] .rt-ln-num > .rule-num'), 'e=>getComputedStyle(e).whiteSpace')
         assert white_space == 'nowrap'
         navigate(page, f'rules/workload_limit/{inherited["id"]}')
         expect(page.locator('body')).not_to_contain_text('Inherited strength')
@@ -215,17 +230,17 @@ def test_rules_page_rule_page_fits_at_1440_with_checks_and_exception_text(browse
                     else:
                         page.keyboard.press('Escape')
                     expect(table_scroll.locator(f'td[data-col="{label.lower()}"].dt-wrap').first).to_be_attached()
-            size = table_scroll.evaluate('e=>({width:e.clientWidth,scroll:e.scrollWidth})')
+            size = _measured(table_scroll, 'e=>({width:e.clientWidth,scroll:e.scrollWidth})')
             assert size['scroll'] <= size['width'] + 1, (nav, size)
             for badge in table_scroll.locator('td[data-col=check] .badge').all():
-                rect, outer = badge.bounding_box(), table_scroll.bounding_box()
+                rect, outer = _box(badge), _box(table_scroll)
                 assert rect['x'] + rect['width'] <= outer['x'] + outer['width'] + 1
             for col in ('who', 'where', 'measure', 'days', 'valid', 'note', 'check'):
                 cells = table_scroll.locator(f'td[data-col="{col}"]')
                 if cells.count():
-                    assert cells.first.evaluate('e=>getComputedStyle(e).whiteSpace') == 'normal'
+                    assert _measured(cells.first, 'e=>getComputedStyle(e).whiteSpace') == 'normal'
             assert table_scroll.locator('td[data-col^="n_"] .rule-num').count() > 0
-            assert table_scroll.locator('td[data-col^="n_"] .rule-num').first.evaluate('e=>getComputedStyle(e).whiteSpace') == 'nowrap'
+            assert _measured(table_scroll.locator('td[data-col^="n_"] .rule-num').first, 'e=>getComputedStyle(e).whiteSpace') == 'nowrap'
             expect(table_scroll.locator('tbody')).to_contain_text('Duties per calendar week')  # one Measure column, its cells one phrase
             expect(table_scroll.locator('thead')).not_to_contain_text('Period')
             pair_row = table_scroll.locator(f'tr[data-row][data-line="{pair[1]["id"]}"]')
@@ -315,7 +330,7 @@ def test_rules_page_opened_lines_use_the_applied_seven_track_grid(browser, live_
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
         item = _open(page)
         grid = item.locator('.rt-lines')
-        info = grid.evaluate('''e => {
+        info = _measured(grid, '''e => {
             const columns=getComputedStyle(e).gridTemplateColumns;
             let depth=0,tracks=columns==='none'?0:1;
             for(const char of columns){if(char==='(')depth++;else if(char===')')depth--;else if(char===' '&&depth===0)tracks++;}
@@ -384,12 +399,12 @@ def test_rules_page_rules_list_scroll_reaches_last_workload_line(browser, live_s
         navigate(page, 'rules')
         item = _open(page)
         scroll = page.locator('#main .rt-scroll')
-        size = scroll.evaluate('e=>({height:e.clientHeight,total:e.scrollHeight})')
+        size = _measured(scroll, 'e=>({height:e.clientHeight,total:e.scrollHeight})')
         assert size['total'] > size['height'], size
         last = item.locator('.rt-ln').last
         scroll.evaluate('e=>e.scrollTop=e.scrollHeight')
         expect(last).to_be_in_viewport()
-        assert last.evaluate('e=>{const r=e.getBoundingClientRect(),s=e.closest(".rt-scroll").getBoundingClientRect();return r.bottom<=s.bottom+1}')
+        assert _measured(last, 'e=>{const r=e.getBoundingClientRect(),s=e.closest(".rt-scroll").getBoundingClientRect();return r.bottom<=s.bottom+1}')
     finally:
         context.close()
 
@@ -408,7 +423,7 @@ def test_rule_line_numbers_carry_contract_unit_and_days_stay_one_line(browser, l
             expect(head).to_contain_text(f'Min ({unit})')
             days = page.locator('[data-table=rule-line-db] tbody td[data-col="days"] .rc-days-nowrap').first
             expect(days).to_have_text('Sun–Sat')
-            assert days.evaluate("""e => {
+            assert _measured(days, """e => {
               const cs = getComputedStyle(e), r = e.getBoundingClientRect(), lh = parseFloat(cs.lineHeight) || 20;
               return cs.whiteSpace === 'nowrap' && r.height <= lh * 1.5;
             }""")
@@ -498,10 +513,10 @@ def test_rule_page_lines_table_fits_long_values_and_check_column_without_manual_
                 if shell.get_attribute('data-nav') != nav:
                     page.locator('.pin-button').evaluate('b => b.click()')
                 expect(shell).to_have_attribute('data-nav', nav)
-                size = table_scroll.evaluate('e => ({width: e.clientWidth, scroll: e.scrollWidth})')
+                size = _measured(table_scroll, 'e => ({width: e.clientWidth, scroll: e.scrollWidth})')
                 assert size['scroll'] <= size['width'] + 1, (width, nav, size)
                 # Both controls must remain usable even in numeric columns with right-aligned text.
-                targets = table_scroll.locator('thead th:has(>.dt-resize)>.dt-sort').evaluate_all("""buttons => buttons.map(b => {
+                targets = _measured(table_scroll, """t => [...t.querySelectorAll('thead th:has(>.dt-resize)>.dt-sort')].map(b => {
                     const sort = b.getBoundingClientRect(), grip = b.parentElement.querySelector('.dt-resize').getBoundingClientRect();
                     return {column: b.parentElement.dataset.col, gap: grip.left - sort.right,
                             size: Math.min(sort.width, sort.height, grip.width, grip.height), overflow: b.scrollWidth - b.clientWidth};
@@ -511,24 +526,24 @@ def test_rule_page_lines_table_fits_long_values_and_check_column_without_manual_
                     assert target['gap'] >= 0 and target['size'] >= 24 and target['overflow'] <= 1, (width, nav, target)
                 root_overflow = page.evaluate('document.documentElement.scrollWidth - window.innerWidth')
                 assert root_overflow <= 1, (width, nav, root_overflow)
-                outer = table_scroll.bounding_box()
+                outer = _box(table_scroll)
                 check_head = table_scroll.locator('thead th[data-col=check]')
                 expect(check_head).to_be_visible()
-                head_box = check_head.bounding_box()
+                head_box = _box(check_head)
                 assert head_box['x'] >= outer['x'] - 1 and head_box['x'] + head_box['width'] <= outer['x'] + outer['width'] + 1, (width, nav, head_box, outer)
                 overlaps = table_scroll.locator('td[data-col=check] button.rc-overlap')
                 assert overlaps.count() >= 2, (width, nav, overlaps.count())
                 for button in overlaps.all():
                     expect(button).to_be_visible()
-                    box = button.bounding_box()
+                    box = _box(button)
                     assert box['x'] >= outer['x'] - 1 and box['x'] + box['width'] <= outer['x'] + outer['width'] + 1, (width, nav, box, outer)
-                    clipped = button.evaluate('e => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1')
+                    clipped = _measured(button, 'e => e.scrollWidth > e.clientWidth + 1 || e.scrollHeight > e.clientHeight + 1')
                     assert not clipped, (width, nav, button.inner_text())
-                assert table_scroll.locator('td[data-col=days]').first.evaluate('e => getComputedStyle(e).whiteSpace') == 'normal'
-                assert table_scroll.locator('td[data-col=days] .rc-days-nowrap').first.evaluate('e => getComputedStyle(e).whiteSpace') == 'nowrap'
+                assert _measured(table_scroll.locator('td[data-col=days]').first, 'e => getComputedStyle(e).whiteSpace') == 'normal'
+                assert _measured(table_scroll.locator('td[data-col=days] .rc-days-nowrap').first, 'e => getComputedStyle(e).whiteSpace') == 'nowrap'
                 for selector in ('td[data-col=who] .tag-chip .chip-text', 'td[data-col=where] .rp', 'td[data-col=note] .dt-clip'):
                     loc = table_scroll.locator(selector).first
-                    cell_fit = loc.evaluate('e => { const r = e.getBoundingClientRect(), td = e.closest("td").getBoundingClientRect(); return r.right <= td.right + 1; }')
+                    cell_fit = _measured(loc, 'e => { const r = e.getBoundingClientRect(), td = e.closest("td").getBoundingClientRect(); return r.right <= td.right + 1; }')
                     assert cell_fit, (width, nav, selector)
         table_scroll.locator('td[data-col=check] button.rc-overlap').first.click()
         expect(page.get_by_role('dialog', name='Both apply')).to_be_visible()
@@ -548,11 +563,11 @@ def test_beside_an_open_line_columns_that_say_nothing_give_their_room_to_the_nam
     try:
         navigate(page, 'rules/workload_limit')
         table = page.locator('[data-table=rule-line-db]')
-        shown = lambda: table.locator('thead th').evaluate_all('all => all.filter(n => n.offsetWidth).map(n => n.dataset.col)')
+        shown = lambda: _measured(table.locator('.table-scroll'), "t => [...t.querySelectorAll('thead th')].filter(n => n.offsetWidth).map(n => n.dataset.col)")
         row = table.locator('tr[data-row]').filter(has_text='Return from leave')
         expect(row).to_be_visible()
         wide = shown()
-        said = {key: table.locator(f'tbody td[data-col="{key}"]').all_inner_texts() for key in wide}
+        said = _measured(table.locator('.table-scroll'), '(t, keys) => Object.fromEntries(keys.map(k => [k, [...t.querySelectorAll(`tbody td[data-col="${k}"]`)].map(n => n.innerText)]))', wide)
         assert all(len(texts) == 2 for texts in said.values()), said
         nothing = [key for key in wide if (set(said[key]) == {'—'} if key.startswith('n_') else
                                            key in ('where', 'mode', 'measure', 'days', 'valid') and len(set(said[key])) == 1)]
@@ -563,7 +578,7 @@ def test_beside_an_open_line_columns_that_say_nothing_give_their_room_to_the_nam
         assert [key for key in wide if key not in narrow] == nothing, said
         name = row.locator('td[data-col=who] .rp.person')
         whole = 'Alexandra Fictional Department A Training Registrar Morgan'
-        got = name.evaluate("""(n, whole) => { const text = n.querySelector('bdi'); n.title = text.textContent = whole;
+        got = _measured(name, """(n, whole) => { const text = n.querySelector('bdi'); n.title = text.textContent = whole;
             const range = document.createRange(), of = [...whole.matchAll(/\\S+/g)].map(m => { range.setStart(text.firstChild, m.index); range.setEnd(text.firstChild, m.index + m[0].length); return range.getClientRects().length; });
             const box = n.closest('.table-scroll'); return {words: of, height: n.offsetHeight, line: parseFloat(getComputedStyle(n).lineHeight), over: box.scrollWidth - box.clientWidth}; }""", whole)
         assert set(got['words']) == {1}, got  # no name breaks inside a word

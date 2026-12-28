@@ -5520,6 +5520,8 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .pill-over{display:none}
 .pill-more,.lg-more-mark{flex:none;height:24px;padding:0 calc(var(--space-2) - var(--space-px));border:1px dashed var(--control-line);border-radius:var(--r-full);background:transparent;color:var(--ink-2);font:inherit;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;cursor:pointer}
 .pill-more:hover,.pill-more.is-open{background:var(--hover)}
+.clinic-share{display:inline-flex;align-items:center;gap:var(--space-2);border-style:solid;border-color:var(--line);font-variant-numeric:tabular-nums}
+.clinic-bar{flex:none;width:56px;height:6px;border-radius:var(--r-full);background:var(--line);overflow:hidden}.clinic-bar>span{display:block;height:100%;background:var(--accent)}
 .pill-pop ol{margin:0;padding:var(--space-1) var(--space-1) var(--space-1) var(--space-7);display:flex;flex-direction:column;gap:var(--space-1-5);max-height:320px;overflow:auto}
 .pill-pop li::marker{color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-variant-numeric:tabular-nums}
 .dt-wrap .pill-list,.dt-card-props .pill-list{flex-wrap:wrap}

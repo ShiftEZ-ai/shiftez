@@ -9457,10 +9457,19 @@ async function peoplePage(target:HTMLElement){
   const membershipLabel=(p:Row)=>of(p).member?'Current member':'No current membership';
   // Rows stay one line (pillList): the first chips, then "+N" with the whole list; Wrap this column shows them all.
   // Chips keep the list's own order (Configuration), the same on every row.
-  const chipsOf=(kind:string,ids:string[],label:MoreNoun,cls='role-chip')=>{const at=new Map(rows(kind).map((r,i)=>[r.id,i]));
+  const chipsOf=(kind:string,ids:string[],label:MoreNoun,cls='role-chip',shown?:number)=>{const at=new Map(rows(kind).map((r,i)=>[r.id,i]));
     const unique=[...new Set(ids)].sort((a,b)=>(at.get(a)??1e9)-(at.get(b)??1e9));
     // A rank in its own tint (C21; the chip names it); skills carry no colour, so they stay neutral; clinics keep their hue.
-    return pillList(unique.map(id=>el('span',{class:`${cls} duty-${kind==='categories'?rankColour(id):kind==='capabilities'?'slate':colourOf(find(kind,id),id)}`,'data-ctip':name(kind,id),...(kind==='categories'?{'data-lg-self':''}:{})},el('span',{class:'chip-text'},bidi(name(kind,id))))),{label});};
+    return pillList(unique.map(id=>el('span',{class:`${cls} duty-${kind==='categories'?rankColour(id):kind==='capabilities'?'slate':colourOf(find(kind,id),id)}`,'data-ctip':name(kind,id),...(kind==='categories'?{'data-lg-self':''}:{})},el('span',{class:'chip-text'},bidi(name(kind,id))))),{label,shown});};
+  /** Who works in most clinics reads as a bar and "7/9", and the missing ones are named in its tip; its press lists the
+   *  clinics, and Wrap this column shows them, as "+N" does. Who works in a few reads their names. */
+  const clinicsOf=(ids:string[])=>{
+    const has=new Set(ids),open=rows('services').filter(s=>activeOn(s,activeDay())),missing=open.filter(s=>!has.has(s.id)),held=open.length-missing.length;
+    if(held<4||held<missing.length)return chipsOf('services',ids,['clinic','clinics']);
+    const cell=chipsOf('services',ids,['clinic','clinics'],undefined,0),more=cell.querySelector<HTMLElement>('.pill-more')!,count=`${held}/${open.length}`;
+    const words=`${count} clinics`+(missing.length?`. Missing: ${missing.map(s=>name('services',s.id)).join(', ')}`:''),bar=el('span',{class:'clinic-bar','aria-hidden':'true'},el('span',{}));
+    (bar.firstElementChild as HTMLElement).style.setProperty('width',held/open.length*100+'%');
+    more.classList.add('clinic-share');more.replaceChildren(bar,count);more.setAttribute('aria-label',words);more.dataset.tip=words;return cell;};
   const none=()=>el('span',{class:'muted'},'—');
   // A person carries a tag by membership or (older records) by its name: either finds a picked tag.
   const tagIds=new Map(rows('tags').map(t=>[String(t.name).toLowerCase(),t.id as string]));
@@ -9471,7 +9480,7 @@ async function peoplePage(target:HTMLElement){
     {key:'rank',label:'Current rank',ordered:rows('categories').map(r=>name('categories',r.id)),groupFirst:true,text:p=>of(p).ranks.map(id=>name('categories',id)).join(' '),terms:p=>of(p).ranks.map(id=>name('categories',id)),facet:p=>of(p).ranks.length?of(p).ranks.map(id=>name('categories',id)):['No current rank'],ids:p=>of(p).ranks,
       cell:p=>of(p).ranks.length?chipsOf('categories',of(p).ranks,['rank','ranks']):badge('No current rank','warn')},  // a scheduling gap (P-25)
     {key:'services',label:'Clinical eligibility',text:p=>of(p).services.map(id=>name('services',id)).join(' '),terms:p=>of(p).services.map(id=>name('services',id)),facet:p=>of(p).services.length?of(p).services.map(id=>name('services',id)):['No current eligibility'],ids:p=>of(p).services,sort:p=>of(p).services.length,
-      cell:p=>of(p).services.length?chipsOf('services',of(p).services,['clinic','clinics']):badge('No current eligibility','warn')},
+      cell:p=>of(p).services.length?clinicsOf(of(p).services):badge('No current eligibility','warn')},
     // Search reads skills, programmes and tags as related records (a picked one by id), each name on its own.
     {key:'skills',label:'Skills',text:p=>of(p).skills.map(id=>name('capabilities',id)).join(' '),search:'related',terms:p=>of(p).skills.map(id=>name('capabilities',id)),refs:{kind:'capabilities',ids:p=>of(p).skills},facet:p=>of(p).skills.map(id=>name('capabilities',id)),sort:p=>of(p).skills.length,
       cell:p=>of(p).skills.length?chipsOf('capabilities',of(p).skills,['skill','skills'],'tag-chip'):none()},

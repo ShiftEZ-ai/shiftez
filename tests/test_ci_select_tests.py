@@ -34,6 +34,7 @@ HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEAT
 # New routes, commands and Undo entries that no sweep covers yet.
 API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
 UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
+MIGRATION_REHEARSAL = "tests/test_postgres_migration_rehearsal.py"
 # These check every test file, so a pull request that changes only tests can break them.
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
@@ -98,7 +99,7 @@ def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
     assert {path for path, found in guards.items() if found} == (
-        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
+        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS, MIGRATION_REHEARSAL})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -171,6 +172,24 @@ def test_declaration_guards_run_for_what_they_list_and_their_sweeps_never_as_gua
     # Minutes long, so they are chosen by closeness and never required.
     for sweep in ("api_get_role_privacy_sweep", "api_command_sweep_settings", "undo_registry"):
         assert invariant_guards(repository.text[f"tests/test_{sweep}.py"]) is None
+
+
+@pytest.mark.parametrize("changed,expected", [
+    ("migrations/versions/0186_payment_provider.py", "full"),
+    ("migrations/safety.py", "full"),
+    ("alembic.ini", "full"),
+    ("scripts/manage.py", "full"),
+    (MIGRATION_REHEARSAL, "full"),
+    ("README.md", "unit"),
+])
+def test_migration_rehearsal_guard_selects_postgres_shard_for_migration_and_manage_changes(
+        repository, seed, changed, expected):
+    chosen = select([changed], repository, seed, budget=0)
+    assert chosen[MIGRATION_REHEARSAL] == expected
+    needs = repository.needs(seed)
+    assert needs(MIGRATION_REHEARSAL) == (True, False)
+    planned = plan_shards({MIGRATION_REHEARSAL: expected}, seed, needs, max_workers=1, target=60, cores=4)
+    assert matrix(planned["tests"]) == [{"shard": 1, "postgres": expected == "full", "needs_web": False}]
 
 
 @pytest.mark.parametrize("budget", [0, BUDGET])

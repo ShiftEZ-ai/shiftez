@@ -1751,16 +1751,19 @@ def _spans(rule, lines, policy=None):
 
 
 def _meets(x, y):
-    return max(x[0], y[0]) < min(x[1], y[1])
+    return x[0] < x[1] and y[0] < y[1] and max(x[0], y[0]) < min(x[1], y[1])
 
 
 def _pairs(members, spans):
     """(k, n), k before n in `members`, whose dates overlap: a sweep by start date, so members on dates that never meet
     are never compared (shortcut: members that all overlap still make every pair — that many pairs is the answer)."""
+    members = [m for m in members if spans[m][0] < spans[m][1]]
     at, active, out = {m: i for i, m in enumerate(members)}, [], []
     for m in sorted(members, key=lambda m: spans[m][0]):
         active = [a for a in active if spans[a][1] > spans[m][0]]  # ended before m starts: meets nothing later either
-        out += [(a, m) if at[a] < at[m] else (m, a) for a in active if _meets(spans[a], spans[m])]
+        # Every active span started no later than `m` and ends after its start. The sweep invariant already
+        # proves a strict overlap, so calling `_meets` here only repeats two comparisons for every surviving pair.
+        out += [(a, m) if at[a] < at[m] else (m, a) for a in active]
         active.append(m)
     return out
 
@@ -2080,6 +2083,7 @@ def uncounted_elsewhere(policy, by_number=None):
 def _cross_tier_pairs(members, tiers, spans):
     """(broad, narrow) pairs in `members` with different tiers and overlapping dates, never pairing same-tier lines."""
     import heapq
+    members = [m for m in members if spans[m][0] < spans[m][1]]
     by_tier = {}
     for m in sorted(members, key=lambda m: spans[m][0]):
         start, end, tm = spans[m][0], spans[m][1], tiers[m]
@@ -2088,13 +2092,14 @@ def _cross_tier_pairs(members, tiers, spans):
                 continue
             while active and active[0][0] <= start:
                 heapq.heappop(active)
+            # `active` contains only spans whose end is after this start. Since members are processed in
+            # nondecreasing start order, that heap invariant is the complete overlap test.
             for _, a in active:
-                if _meets(spans[a], spans[m]):
-                    yield (a, m) if t < tm else (m, a)
+                yield (a, m) if t < tm else (m, a)
         heapq.heappush(by_tier.setdefault(tm, []), (end, m))
 
 
-def outranking_by_number(policy):
+def outranking_by_number(policy, *, by_number=None):
     """{(line index, number): [winning line indexes]} — blank inherits reviewed: a more specific line
     replaces a broader line's number only when it sets that number itself (a value, or None to remove it), with the same
     where, days, hours and measure on overlapping dates and a strength that lets it (`_strength_takes_over`); a number it
@@ -2109,7 +2114,8 @@ def outranking_by_number(policy):
     tiers = [tier(line) for line in lines]
     if len(set(tiers)) < 2:
         return {}
-    spans, out, by_number = _spans(rule, lines, policy), {}, _by_number(rule)
+    spans, out = _spans(rule, lines, policy), {}
+    by_number = _by_number(rule) if by_number is None else by_number
     takes_over = _strength_takes_over(policy, entry, by_number)
     for (k, _), group in by_number.items():
         if _slot(entry, k, rule, lines[group[0]], list(lines[group[0]].get('numbers') or {}))['kind'] in NEVER_OVERRIDDEN:
@@ -2281,7 +2287,7 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
     return lines
 
 
-def both_apply(policy, *, same=None, include_safety=False):
+def both_apply(policy, *, same=None, include_safety=False, by_number=None):
     """[(k, n)]: lines of equal tier that set the same number (with a value) with the same where and measure on
     overlapping dates — neither is more specific, so both apply to anyone both name (a rank and a #tag). The same line
     twice aside (`duplicates`). Include safety to report matching numbers that bind across tiers too."""
@@ -2290,7 +2296,7 @@ def both_apply(policy, *, same=None, include_safety=False):
     same = set(duplicates(rule) if same is None else same)
     tiers, spans, out = [tier(line) for line in lines], _spans(rule, lines, policy), set()
     entry = _entry(rule)
-    for (number, _), group in _by_number(rule).items():
+    for (number, _), group in (by_number if by_number is not None else _by_number(rule)).items():
         first = lines[group[0]]
         if include_safety and _slot(entry, number, rule, first, list(first['numbers']))['kind'] in NEVER_OVERRIDDEN:
             out.update(p for p in _pairs([n for n in group if has_value(lines[n], number)], spans) if p not in same)
@@ -2339,7 +2345,7 @@ def weaker_lines(policy, would):
     return sorted(out)
 
 
-def inherited(policy, would=None):
+def inherited(policy, would=None, *, by_number=None):
     """{line id: {number: {value, level, from}}} — the numbers a line leaves blank and takes from a broader line that
     counts the same thing there (`_group`: where, days, hours and the measure the number would write on this line; the
     nearest tier that sets it, covering its people today when `would` — line id → people — is given), as the resolver
@@ -2360,7 +2366,7 @@ def inherited(policy, would=None):
     if not possible:
         return {}
     spans, out, sets, held = _spans(rule, lines, policy), {}, {}, {}
-    for (k, group), members in _by_number(rule).items():  # (group, number, tier): the lines that set it, in order
+    for (k, group), members in (by_number if by_number is not None else _by_number(rule)).items():  # (group, number, tier): the lines that set it, in order
         for w in members:
             sets.setdefault((group, k, tiers[w]), []).append(w)
 
@@ -2384,7 +2390,13 @@ def inherited(policy, would=None):
                 bucket = (group, k, t)
                 if bucket not in sets:
                     continue
-                src = next((w for w in (holding(bucket, mine) if mine else sets[bucket]) if _meets(spans[n], spans[w])), None)
+                target = spans[n]
+                if target[0] >= target[1]:
+                    continue
+                # `spans` are normalized to half-open strings. Reject disjoint candidates with the two direct
+                # bounds before selecting the first source, avoiding a helper call for every blank line.
+                src = next((w for w in (holding(bucket, mine) if mine else sets[bucket])
+                            if spans[w][0] < spans[w][1] and target[0] < spans[w][1] and spans[w][0] < target[1]), None)
                 if src is not None:
                     if has_value(lines[src], k):
                         source = lines[src]
@@ -2396,7 +2408,7 @@ def inherited(policy, would=None):
     return out
 
 
-def contradictions(policy, would=None):
+def contradictions(policy, would=None, *, by_number=None):
     """[(line index, the inherited numbers at fault, inherited(…) of that line)]: a blank number taken from a broader
     line that contradicts the line's own, min ≤ target ≤ max read on effective numbers (a "max 0" taking a minimum).
     The one reading, for Needs attention and the check as you edit. Safety numbers are never taken over: every line holds
@@ -2405,7 +2417,7 @@ def contradictions(policy, would=None):
     rule = policy['definition']['rule']
     entry, lines, out = _entry(rule), rule.get('lines') or [], []
     by_id = {line['id']: line for line in lines}
-    got_all = inherited(policy, would)
+    got_all = inherited(policy, would, by_number=by_number)
     for n, line in enumerate(lines):
         got = {k: v for k, v in got_all.get(line['id'], {}).items()
                if _slot(entry, k, rule, by_id[v['from']], list(by_id[v['from']]['numbers']))['kind'] not in NEVER_OVERRIDDEN}
@@ -2999,13 +3011,14 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                 _fix(c['kind'], False, [{'line_id': ids[l['line']], 'numbers': l['numbers']} for l in c['lines']],
                      lines=[{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}} for l in c['lines']])
                 for c in x['choices']] or [_fix('change', line_id=ids[x['line']])]))
-        for n, bad, got in contradictions(row, would):
+        by_number = _by_number(rule)
+        for n, bad, got in contradictions(row, would, by_number=by_number):
             line = lines[n]
             none = {**line['numbers'], **{k: {'value': None, 'level': got[k].get('level', 'mandatory')} for k in bad}}
             out.append(issue('inherits', [n, *sorted({index[got[k]['from']] for k in bad})], {'line': ids[n], 'inherited': {k: got[k] for k in bad}},
                              count=len(people[n]), fixes=[_fix('none', True, [{'line_id': ids[n], 'numbers': none}], numbers=bad), _fix('acknowledge')]))
         out.extend(issue('ambiguous_count', [found['line']], fixes=[_fix('acknowledge')]) for found in ambiguous_counts(row))
-        beaten = outranking_by_number(row)
+        beaten = outranking_by_number(row, by_number=by_number)
         if uncounted := uncounted_elsewhere(row, beaten):
             taken = winning_today(row, would, beaten)
             out.extend(issue('uncounted_elsewhere', [n, k], count=len(found), fixes=[_fix('acknowledge')])
@@ -3020,7 +3033,8 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                 out.append(issue('shadowed', [n], {'winners': [ids[w] for w in winners], 'numbers': keys}, count=len(people[n]),
                                  fixes=[_fix('acknowledge', True), _fix('remove', False,
                                      [{'line_id': ids[n], 'remove': True}], line_id=ids[n])]))
-        for k, n in both_apply(row):
+        same_lines = duplicates(rule)
+        for k, n in both_apply(row, same=same_lines, by_number=by_number):
             met = people[k] & people[n]
             if not met:
                 continue
@@ -3056,7 +3070,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
             gone = [_fix('remove', False, [{'line_id': ids[n], 'remove': True}], line_id=ids[n])] if idle_here else []
             out.append(issue('weaker', [n, *at], {'covers': covers, 'always': always, 'today': {'reach': reach, 'of': len(people[n])}},
                              count=len(people[n] & set().union(*(people[k] for k in at))), fixes=[_fix('acknowledge', True), *gone]))
-        for k, n in duplicates(rule):
+        for k, n in same_lines:
             out.append(issue('duplicate', [k, n], fixes=[_fix('remove', True, [{'line_id': ids[n], 'remove': True}], line_id=ids[n]),
                                                        _fix('remove', False, [{'line_id': ids[k], 'remove': True}], line_id=ids[k])]))
         for n, line in enumerate(lines):

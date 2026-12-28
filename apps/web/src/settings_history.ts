@@ -215,7 +215,7 @@ export async function openAuditDetail(events:Row[],summary:string,group?:string)
   if(e.detail?.input_changes_truncated===true){
     const query=group==='organisation'?'?group=organisation':'';
     try{e={...e,...await get<Row>(`/api/audit/${encodeURIComponent(String(e.id))}${query}`,{fresh:true})};}
-    catch(error){if(sessionChanged(error))return;notify(`Could not load the audit entry. ${(error as Error).message||''}`,'error',undefined,error);}
+    catch(error){if(sessionChanged(error))return;readFailed('the audit entry',error,()=>void openAuditDetail(events,summary,group));}
   }
   if(request!==auditDetailRequest)return;
   const zone=departmentTimeZone(),said=auditValues(e);

@@ -6,7 +6,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from starlette.requests import Request
 
 from apps.api import models as m
@@ -98,9 +98,10 @@ def world(h):
         db.add(comparison)
         db.flush()
         comparison = comparison.id
+        audit_event_id = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.department_id == h.seed['department_id']).order_by(m.AuditEvent.seq))
     return SimpleNamespace(people=people, publication=publication, draft=draft['id'], submitted=submitted['id'],
                            issued=published['id'], request=request['id'], shift=h.detail(draft)['shifts'][0]['id'],
-                           comparison=comparison)
+                           comparison=comparison, audit_event_id=audit_event_id)
 
 
 def table(world):
@@ -190,6 +191,7 @@ def test_every_answer_uses_the_general_words_when_the_department_chooses_them(h,
                     ids = {'workspace_id': workspace, 'publication_id': world.publication, 'person_id': world.people[0],
                            'catalogue_id': 'rest_between_duties',
                            'shift_id': world.shift, 'day': '2026-10-05', 'request_id': world.request, 'result_id': world.comparison}
+                    ids['event_id'] = world.audit_event_id
                     path = route.format_map(ids)
                     params = {**spec.params, **({'other_id': world.issued} if route.endswith('/compare') else {}),
                               **(PERIOD if 'start' in spec.params else {}), **more.get(route, {})}

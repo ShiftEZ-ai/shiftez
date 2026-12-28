@@ -66,10 +66,10 @@ from .rule_serialization import stored_definition
 # 98: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 99: the same schedules; a mandatory rolling limit over rota work only drops its switches and end-anchored windows (#4812).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
-# 101: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
+# 103: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
 #      last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
 #      the work is its own (#4930, #5044).
-COMPILER_VERSION = 'cp-sat-101'
+COMPILER_VERSION = 'cp-sat-103'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

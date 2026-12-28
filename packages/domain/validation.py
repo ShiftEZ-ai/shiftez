@@ -74,10 +74,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 98: in Allocation order an advice never replaces a mandatory place (#4760).
 # 99: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
-# 101: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
+# 105: where a number of a person changes inside a week, a month or a block, a quota counts all work there for the number of the
 #      last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
 #      the work is its own (#4930, #5044).
-ENGINE_VERSION = "manual-core-101"
+ENGINE_VERSION = "manual-core-105"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

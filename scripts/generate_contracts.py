@@ -46,7 +46,7 @@ CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdate
 CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableViewDefinition, s.TableViewInput,
             s.TableViewDefaultInput, s.TableViewDefaults, s.CollectionFilter]
 CLASSES += [s.ConditionResolveInput, s.ConditionDateParseInput, s.DepartmentCreateInput, s.DepartmentCreatePreview]
-CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCatalogueCheckContext]
+CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCompactReach, s.RuleCatalogueCheckContext]
 CLASSES += [s.RuleFamilyConflicts]
 CLASSES += [s.CatalogueCounts, s.PeoplePickerPage]
 CLASSES += [s.ConditionResolution, s.ConditionDateMatch, s.ConditionDateParseResult]
@@ -89,7 +89,9 @@ CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationO
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
 CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
-CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview]
+CLASSES += [s.SupportRequest, s.SupportGrantView, s.SupportGrantList, s.PlatformSupport]
+CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview,
+            s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
 for collection in s.BULK_COLLECTIONS.values():
@@ -235,7 +237,7 @@ def render():
     content += "export const GENERATION_WEIGHT_PRESETS = " + json.dumps(s.GENERATION_WEIGHT_PRESETS) + " as const;\n"
     for name in ('USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS', 'SESSION_STATE_LABELS', 'ABSENT_WORD',
                  'SCORE_WEIGHT_LABELS', 'SCORE_WEIGHT_HELP', 'RULE_KINDS', 'RULE_HELP',
-                 'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
+                 'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'SUPPORT_HOURS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS', 'WEEKEND_START_DEFAULT', 'WEEKEND_DAYS_DEFAULT',
                  'PASSWORD_LIMITS', 'CSV_IMPORT_LIMITS', 'DATE_SET_IMPORT_CHARACTERS', 'SHIFT_COPY_LIMIT',
@@ -350,7 +352,7 @@ def render():
     for name, field in times.items():
         field['unit'] = 'minutes' if name.endswith('_minutes') else 'seconds'
     content += "export const GENERATION_TIME_FIELDS = " + json.dumps(times) + " as const;\n"
-    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS'):
+    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const SEARCH_DEFAULTS = " + json.dumps(s.SearchOptions().model_dump(mode='json')) + " as const;\n"
     content += "export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];\n"

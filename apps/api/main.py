@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import re
 import signal
 import sqlite3
@@ -48,7 +49,7 @@ from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor)
+                   session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -60,7 +61,7 @@ from .serialization import record, job_record, json_value, progress_mapping, pro
 from . import agent_transport
 from .services import agent_oauth
 from .services.job_slots import expired_validation, reported_job_status
-from .services.leave_disclosure import disclose_leave, with_leave_wording
+from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
@@ -292,12 +293,15 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
                 "Too many reports or exports in a short time; wait a minute and try again")
 
-    def actor_for(request, db, write=False, *, paused_too=False):
+    def actor_for(request, db, write=False, *, paused_too=False, support_too=False):
         actor = agent_transport.read_actor(request, write)
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
                                  settings=settings, expected_session_id=request.headers.get(session_header),
-                                 paused_too=paused_too)
+                                 paused_too=paused_too, support_too=support_too)
+            # Support access only reads: every other method is refused, whether or not its route counts as a change.
+            if request.method not in ("GET", "HEAD") and not support_too:
+                refuse_support_change(actor)
         else:
             from .services import workspace_access  # register shared graph visibility as in session authentication
             from .db import bind_organisation
@@ -755,7 +759,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.head("/auth/session", status_code=204, response_class=Response)
     def check_session(request: Request):
         with transaction(engine) as db:
-            actor = actor_for(request, db, write=True)  # checks the current cookie pair without mutating the session
+            actor = actor_for(request, db, write=True, support_too=True)  # checks the current cookie pair without mutating the session
             return Response(status_code=204, headers={session_header: actor.session_id})
 
     @app.post("/auth/refresh", response_model=s.LoginResponse)
@@ -763,7 +767,7 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
 
         def rotate(db):
-            actor = actor_for(request, db, write=True)
+            actor = actor_for(request, db, write=True, support_too=True)
             return rotate_session(db, actor, settings, presented_token=request.cookies[cookie_name])
         values = liveness_write(engine, rotate, context={"route": "auth.refresh"})
         login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
@@ -791,7 +795,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def revoke(db):
             try:
                 # A pause keeps sessions for later, so this one must end now or it would return with the organisation.
-                actor = actor_for(request, db, write=True, paused_too=True)
+                actor = actor_for(request, db, write=True, paused_too=True, support_too=True)
             except Problem as refused:
                 # A session an administrator ended still signs out here: its browser must ask the provider for fresh sign-in.
                 session = refused.status == 401 and ended_session(db, request.cookies.get(cookie_name),
@@ -1049,14 +1053,15 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, feature_flags, organisation_settings, training
+        from .services import access, bulk_staged, feature_flags, organisation_settings, support_access, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
-                    "department": record(department, exclude=("email_settings",)), "organisation": record(org),
+                    "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
+                    "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "features": feature_flags.enabled_features(db, actor.organisation_id),
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
@@ -1080,6 +1085,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "duty_types": [{"id": i, "created_at": c.isoformat(), "colour": (d or {}).get("colour") or ""} for i, c, d in db.execute(
                         select(m.AssignmentType.id, m.AssignmentType.created_at, m.AssignmentType.definition)
                         .where(m.AssignmentType.department_id == actor.department_id))],
+                    "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
                     "version": __version__, "release": build()["release"]}  # the web client compares its own build at start
 
@@ -2958,7 +2964,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     winners.setdefault(target, []).append(p)
             plain = active_rules([p for p in raw_policies if p["id"] in winners], overrides=False, context=data) if winners else ()
             data = {**data, "policies": policies, "_policy_applies_cache": {}, "_policy_applies_people": True,
-                    "_scope_interval_cache": {}, "_person_dates_cache": {}, "_categories_cache": {}, "_capabilities_cache": {}}
+                    "_scope_interval_cache": {}, "_person_dates_cache": {}, "_categories_cache": {}, "_capabilities_cache": {},
+                    # Each check keeps its own limit on possible duties. One shared by the whole session would run out,
+                    # and leave the last people without their rules.
+                    "_line_index_cache": {}, "_quota_subject_context_budget": [math.inf]}
             approver_ids = {exc["approved_by"] for exc in data.get("exceptions", ()) if exc.get("approved_by")}
             names = (dict(db.execute(select(m.Identity.id, m.Identity.display_name)
                                      .where(m.Identity.id.in_(approver_ids))).all())
@@ -3119,7 +3128,6 @@ def create_app(settings: Settings | None = None, engine=None):
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
-            db.refresh(workspace, attribute_names=("validation",))
             from .services.former_staff import published_check
             validation = published_check(db, workspace, normalized_check(workspace.validation) or {})
             # The map omits scheduling inputs. Label it from a proven hint or the
@@ -4038,7 +4046,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            return check_policy(db, actor, body.get("definition", {}))
+            form = s.RuleReply.model_validate({'reply': body.get('reply', 'full')})
+            return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full')
 
     @app.get("/api/policies/groups")
     def policy_groups(request: Request):
@@ -5226,6 +5235,18 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return billing.catalogue(db, actor_for(request, db))
 
+    @app.get("/api/billing/account", response_model=s.BillingAccount)
+    def billing_account(request: Request):
+        from .services import invoices
+        with transaction(engine) as db:
+            return invoices.account(db, actor_for(request, db))
+
+    @app.get("/api/billing/settings", response_model=s.InvoiceSettingsReply)
+    def invoice_settings(request: Request):
+        from .services import invoices
+        with transaction(engine) as db:
+            return invoices.settings_view(db, actor_for(request, db))
+
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
         from .services import organisation_settings
@@ -5323,19 +5344,86 @@ def create_app(settings: Settings | None = None, engine=None):
     def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
-                                                 request.state.correlation_id)
+                                                 settings, request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
     def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
-                                                 request.state.correlation_id)
+                                                 settings, request.state.correlation_id)
+
+    @app.get("/api/platform/organisations/{organisation_id}/billing", response_model=s.BillingAccount)
+    def platform_billing_account(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.billing_account(engine, lambda db: actor_for(request, db), organisation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/payments", response_model=s.BillingAccount)
+    def record_platform_payment(organisation_id: s.ID, data: s.PaymentInput, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.record_payment(engine, platform_writer(request), organisation_id, data,
+                                                     request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/invitation", response_model=s.PlatformOrganisationChanged)
     def reissue_platform_invitation(organisation_id: s.ID, data: s.Decision, request: Request):
         from .services import platform_organisations
         return platform_organisations.reissue_invitation(engine, platform_writer(request), organisation_id, data.reason,
                                                          settings, request.state.correlation_id)
+
+    @app.get("/api/platform/organisations/{organisation_id}/support", response_model=s.PlatformSupport)
+    def platform_support(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations, support_access
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, platform_organisations.PERMISSION)
+        # A second transaction: this one is bound to the organisation it is about.
+        with transaction(engine) as db:
+            return support_access.platform_view(db, actor, organisation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/support", response_model=s.SupportGrantList)
+    def request_support(organisation_id: s.ID, data: s.SupportRequest, request: Request):
+        from .services import support_access
+        return support_access.request(engine, platform_writer(request), organisation_id, data, request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/support/{grant_id}/end", response_model=s.SupportGrantList)
+    def end_own_support(organisation_id: s.ID, grant_id: s.ID, data: s.Decision, request: Request):
+        from .services import support_access
+        return support_access.end_as_operator(engine, platform_writer(request), organisation_id, grant_id, data.reason,
+                                              request.state.correlation_id)
+
+    def moved_session(values):
+        login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
+        response = JSONResponse(login.model_dump(mode="json"), headers={session_header: values["session_id"]})
+        install_cookies(response, values)
+        return response
+
+    @app.post("/api/platform/organisations/{organisation_id}/support/{grant_id}/open", response_model=s.LoginResponse)
+    def open_support(organisation_id: s.ID, grant_id: s.ID, request: Request):
+        from .services import support_access
+        return moved_session(support_access.open_session(engine, platform_writer(request), organisation_id, grant_id,
+                                                         settings, request.state.correlation_id))
+
+    @app.post("/api/support-access/leave", response_model=s.LoginResponse)
+    def leave_support(request: Request):
+        from .services import support_access
+        request.state.database.write_intent = True
+        return moved_session(retry_write(engine, lambda db: support_access.leave(
+            db, actor_for(request, db, write=True, support_too=True), settings, request.state.correlation_id)))
+
+    @app.get("/api/support-access", response_model=s.SupportGrantList)
+    def support_requests(request: Request):
+        from .services import support_access
+        with transaction(engine) as db:
+            return support_access.organisation_view(db, actor_for(request, db))
+
+    @app.post("/api/support-access/{grant_id}/{decision}", response_model=s.SupportGrantList)
+    def decide_support(grant_id: s.ID, decision: Literal["approve", "decline", "end"], data: s.Decision, request: Request):
+        from .services import support_access
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: support_access.decide(
+            db, actor_for(request, db, write=True), grant_id, decision, data.reason, request.state.correlation_id))
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
@@ -5468,7 +5556,7 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.detail["self_approved"].as_string().is_not(None))
         collection = f['collection_filter']
         if ids_only and not reads_reason(f):
-            masked = audit_log.masked_reason(e)
+            masked = audit_log.masked_reason(e, actor=actor)
         else:
             query, masked = audit_log.with_displayed_reason(db, actor, query)
         shown = audit_log.summary_match(db, actor, f["q"]) if (f["q"] or "").strip() else []

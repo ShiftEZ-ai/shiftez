@@ -484,7 +484,7 @@ def test_published_rota_with_a_cancelled_lead_operational_check_and_cover_alert(
     def alerts():
         with transaction(h.app.state.engine) as db:
             duties = [db.get(m.Shift, sid) for sid in (led, active)]
-            return short_duties(db, db.get(m.Workspace, w['id']), duties)
+            return set(short_duties(db, db.get(m.Workspace, w['id']), duties))
     # The cover alert speaks of the minimum number of people only. A missing lead alone sends none, whatever the
     # line counts; the operational check above is what names it.
     assert alerts() == set()

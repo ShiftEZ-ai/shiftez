@@ -3056,12 +3056,22 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
     Safety rules keep every matching default and person-line obligation, and cannot be overridden. Every copy keeps
     the rule's id. Idempotent: the copies carry no lines or overrides of their own.
     `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
-    from packages.contracts.schemas import line_field, line_rule, safety_rule
-    from .rule_lines import bound_policies, expand, named_refusal, read_quality_for, source_edits
+    from packages.contracts.schemas import NEVER_OVERRIDDEN, line_field, line_rule, safety_rule
+    from .rule_lines import (bound_policies, expand, is_provably_non_safety_policy, named_refusal,
+                             read_quality_for, redacted_other_department_refusal, source_edits)
     if isinstance(policies, dict):
         context, policies = policies, policies.get('policies') or []
     workspace_dept = (department_id if department_id is not None
                       else ((context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None))
+    if workspace_dept is not None:
+        for p in policies:
+            if not isinstance(p, dict):
+                raise redacted_other_department_refusal()
+            if p.get('department_id') not in (None, workspace_dept) and _active_policy(p):
+                definition = p.get('definition')
+                rule = definition.get('rule') if isinstance(definition, dict) else None
+                if not isinstance(rule, dict) or not isinstance(rule.get('kind'), str) or not rule['kind']:
+                    raise redacted_other_department_refusal()
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
     policies = bound_policies(policies, context, read_quality=read_quality)
     live = [p for p in policies if _active_policy(p)]
@@ -3086,19 +3096,30 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
         if p['definition']['rule']['kind'] == 'catalogue':
             if catalogue_ids is not None and p['definition']['rule'].get('id') not in catalogue_ids:
                 continue
+            source = p
             try:
                 source = p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)
                 out.extend(expand(source))
-            except ValidationError as error:
+            except (ValidationError, KeyError, TypeError, ValueError, AttributeError) as error:
                 if other_dept:
-                    continue
-                raise named_refusal(p, error) from error
+                    if is_provably_non_safety_policy(source):
+                        continue
+                    raise redacted_other_department_refusal(error) from error
+                if isinstance(error, ValidationError):
+                    raise named_refusal(p, error) from error
+                raise
             continue
+        if other_dept and p['definition']['rule']['kind'] in NEVER_OVERRIDDEN:
+            from .solver_rules import definition_issues
+            if definition_issues(p['definition'], historical=True):
+                raise redacted_other_department_refusal()
         try:
             copies = source_edits(_copies(p, replaced_by, line_field, line_rule))
-        except (ValidationError, ValueError):
+        except (ValidationError, ValueError) as error:
             if other_dept:
-                continue
+                if is_provably_non_safety_policy(p):
+                    continue
+                raise redacted_other_department_refusal(error) from error
             raise
         for copy in copies:
             definition = copy['definition']

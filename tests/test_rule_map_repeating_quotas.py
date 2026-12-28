@@ -600,8 +600,8 @@ def test_rota_check_scopes_unreadable_rules_to_the_rotas_department(h):
             assert error['details'][0]['field'] == expected_field, (role, path, error)
 
 
-def test_rota_check_ignores_sibling_malformed_and_safety_damage_but_fails_closed_on_own(h):
-    """#5567: malformed shapes, broken safety/proposed/fair-share rules in Dept B never affect Dept A; Dept A fails only on its own."""
+def test_rota_check_ignores_sibling_non_safety_damage_but_fails_closed_on_own(h):
+    """#5567: unreadable provably non-safety rules in Dept B never affect Dept A; Dept A fails closed on its own."""
     from .governance_support import identity
     from .test_organisation_isolation import create_sibling_department
 
@@ -611,26 +611,24 @@ def test_rota_check_ignores_sibling_malformed_and_safety_damage_but_fails_closed
     identity(h, 'sibling_coordinator', ['coordinator'], department=dept_b)
     identity(h, 'sibling_approver', ['approver'], department=dept_b)
 
-    malformed_id, broken_safety_id, broken_quota_id, broken_goal_id, proposed_bad_id = (str(uuid4()) for _ in range(5))
-    bad_safety_line = line(numbers={'min': {'value': -5, 'level': 'mandatory'}})
+    broken_quota_id, broken_v2_quota_id, broken_goal_id, proposed_bad_id = (str(uuid4()) for _ in range(4))
     bad_quota_line = limit(20, starts_on='2026-10-01', settings=block(metric='session_units', window_alignment='rolling'))
+    bad_v2_quota_line = limit(18, starts_on='2026-10-01', settings=block(metric='duties', window_alignment='rolling'))
     proposed_bad_line = limit(15, starts_on='2026-10-01', settings=block(metric='session_units', window_alignment='rolling'))
     with transaction(h.app.state.engine, write=True) as db:
         common = dict(department_id=dept_b, starts_on=date(2020, 1, 1), owner='Synthetic owner', source='Synthetic source',
                       created_by=h.seed['identities']['sibling_coordinator'],
                       approved_by=h.seed['identities']['sibling_approver'])
         db.add_all([
-            m.Policy(id=malformed_id, name='Dept B malformed', kind='min_rest', definition={},
-                     status='active', active=True, **common),
-            m.Policy(id=broken_safety_id, name='Dept B broken safety', kind='catalogue',
-                     definition={'scope': {}, 'severity': 'mandatory',
-                                 'rule': {'kind': 'catalogue', 'id': 'rest_between_duties',
-                                          'catalogue_version': 1, 'on': True, 'lines': [bad_safety_line]}},
-                     status='active', active=True, **common),
             m.Policy(id=broken_quota_id, name='Dept B broken quota', kind='catalogue',
                      definition={'scope': {}, 'severity': 'mandatory',
                                  'rule': {'kind': 'catalogue', 'id': 'session_units_per_week',
                                           'catalogue_version': 1, 'on': True, 'lines': [bad_quota_line]}},
+                     status='active', active=True, **common),
+            m.Policy(id=broken_v2_quota_id, name='Dept B broken v2 workload quota', kind='catalogue',
+                     definition={'scope': {}, 'severity': 'mandatory',
+                                 'rule': {'kind': 'catalogue', 'id': 'workload_limit',
+                                          'catalogue_version': 2, 'on': True, 'lines': [bad_v2_quota_line]}},
                      status='active', active=True, **common),
             m.Policy(id=broken_goal_id, name='Dept B incomplete goal', kind='catalogue',
                      definition={'scope': {}, 'severity': 'advisory',
@@ -645,17 +643,18 @@ def test_rota_check_ignores_sibling_malformed_and_safety_damage_but_fails_closed
         ])
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
 
-    dept_b_ids = (malformed_id, broken_safety_id, broken_quota_id, broken_goal_id, proposed_bad_id,
-                  bad_safety_line['id'], bad_quota_line['id'], proposed_bad_line['id'])
+    dept_b_tokens = (broken_quota_id, broken_v2_quota_id, broken_goal_id, proposed_bad_id,
+                     'Dept B broken quota', 'Dept B broken v2 workload quota', 'Dept B incomplete goal',
+                     'Dept B proposed bad quota', bad_quota_line['id'], bad_v2_quota_line['id'], proposed_bad_line['id'])
 
     validated = h.lifecycle(draft, 'validate')
     assert validated['validation']['valid']
     assert not any(f['code'].startswith('FAIR_SHARE_GOAL_') for f in validated['validation']['findings'])
-    assert all(token not in json.dumps(validated) for token in dept_b_ids)
+    assert all(token not in json.dumps(validated) for token in dept_b_tokens)
     for role in ('coordinator', 'approver', 'auditor'):
         for path in (f"/api/workspaces/{draft['id']}/fix-list", f"/api/workspaces/{draft['id']}/summary"):
             said = json.dumps(h.get(role, path))
-            assert all(token not in said for token in dept_b_ids), (role, path)
+            assert all(token not in said for token in dept_b_tokens), (role, path)
 
     # Now damage Dept A's own rule too: Dept A must fail closed naming ONLY Dept A's rule, never Dept B's.
     damage(h, counted)
@@ -664,17 +663,78 @@ def test_rota_check_ignores_sibling_malformed_and_safety_damage_but_fails_closed
         error = h.lifecycle(draft, action, status=422)['error']
         assert error['code'] == 'SCHEMA_INVALID', (action, error)
         assert error['details'][0]['field'] == expected_own, (action, error)
-        assert all(token not in json.dumps(error) for token in dept_b_ids), (action, error)
+        assert all(token not in json.dumps(error) for token in dept_b_tokens), (action, error)
     for role in ('coordinator', 'approver', 'auditor'):
         reply = h.client(role).get(f"/api/workspaces/{draft['id']}/fix-list")
         assert reply.status_code == 422, (role, reply.text)
         error = reply.json()['error']
         assert error['code'] == 'SCHEMA_INVALID' and error['details'][0]['field'] == expected_own
-        assert all(token not in json.dumps(error) for token in dept_b_ids), (role, error)
+        assert all(token not in json.dumps(error) for token in dept_b_tokens), (role, error)
+
+
+def test_rota_check_fails_closed_redacted_on_sibling_safety_or_malformed_rules(h):
+    """#5567 + Invariant #1: corrupted cross-dept safety or unprovable-kind rules fail closed with zero Dept B disclosure."""
+    from .governance_support import identity
+    from .test_organisation_isolation import create_sibling_department
+
+    draft, _, _, _ = department(h)
+    sibling = create_sibling_department(h)
+    dept_b = sibling['id']
+    identity(h, 'sibling_coordinator', ['coordinator'], department=dept_b)
+    identity(h, 'sibling_approver', ['approver'], department=dept_b)
+
+    bad_safety_line = line(numbers={'min': {'value': -5, 'level': 'mandatory'}})
+    cases = [
+        ('catalogue_safety', 'catalogue', {
+            'scope': {}, 'severity': 'mandatory',
+            'rule': {'kind': 'catalogue', 'id': 'rest_between_duties',
+                     'catalogue_version': 1, 'on': True, 'lines': [bad_safety_line]}}, 'SCHEMA_INVALID'),
+        ('primitive_safety', 'min_rest', {
+            'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'min_rest', 'hours': -5}}, 'SCHEMA_INVALID'),
+        ('malformed_shape', 'min_rest', {}, 'SOLVER_RULE_INCOMPATIBLE'),
+        ('unknown_catalogue', 'catalogue', {
+            'scope': {}, 'severity': 'mandatory',
+            'rule': {'kind': 'catalogue', 'id': 'unknown_safety_entry',
+                     'catalogue_version': 1, 'on': True, 'lines': [bad_safety_line]}}, 'SCHEMA_INVALID'),
+    ]
+
+    other_id = str(uuid4())
+    for index, (case, kind, definition, expected_code) in enumerate(cases):
+        other_name = f'Dept B synthetic {case} rule'
+        with transaction(h.app.state.engine, write=True) as db:
+            if index == 0:
+                db.add(m.Policy(
+                    id=other_id, department_id=dept_b, name=other_name, kind=kind, definition=definition,
+                    status='active', active=True, starts_on=date(2020, 1, 1), owner='Synthetic owner', source='Synthetic source',
+                    created_by=h.seed['identities']['sibling_coordinator'], approved_by=h.seed['identities']['sibling_approver']))
+            else:
+                row = db.get(m.Policy, other_id)
+                row.name, row.kind, row.definition = other_name, kind, definition
+                row.revision += 1
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+        leaks = (other_id, other_name, bad_safety_line['id'], dept_b, 'lines.0')
+        for action in ('validate', 'submit'):
+            error = h.lifecycle(draft, action, status=422)['error']
+            assert error['code'] == expected_code, (case, action, error)
+            assert error['details'][0]['field'] == 'rules.other_department', (case, action, error)
+            assert all(token not in json.dumps(error) for token in leaks), (case, action, error)
+        for role in ('coordinator', 'approver', 'auditor'):
+            for path in (
+                f"/api/workspaces/{draft['id']}/fix-list",
+                f"/api/workspaces/{draft['id']}/summary",
+                f"/api/workspaces/{draft['id']}/rule-map",
+            ):
+                reply = h.client(role).get(path)
+                assert reply.status_code == 422, (case, role, path, reply.text)
+                error = reply.json()['error']
+                assert error['code'] == expected_code, (case, role, path, error)
+                assert error['details'][0]['field'] == 'rules.other_department', (case, role, path, error)
+                assert all(token not in json.dumps(error) for token in leaks), (case, role, path, error)
 
 
 def test_domain_check_entry_points_scope_unreadable_rules_to_workspace_department():
-    """#5567: domain check entry points ignore other departments' unreadable rules while failing closed on own."""
+    """#5567 + Invariant #1: non-safety cross-dept unreadable rules are skipped; safety/unprovable-kind fail closed redacted."""
     from packages.domain.input_manifest import manifest
     from packages.domain.rule_explainer import explain_rules
     from packages.domain.solver_rules import compatibility_issues
@@ -691,25 +751,67 @@ def test_domain_check_entry_points_scope_unreadable_rules_to_workspace_departmen
                                    department_id='other', name='Dept B readable rest')
     bad_other_line = limit(3, settings=block(window_alignment='rolling'))
     other_quota = counting('duties_per_month', 1, bad_other_line, department_id='other', name='Dept B quota')
-    other_safety = counting('rest_between_duties', 1, line(numbers={'min': {'value': -4, 'level': 'mandatory'}}),
-                            department_id='other', name='Dept B broken rest')
     other_goal = counting('fair_share', 2, line(numbers={'apply': {'value': None, 'level': 'medium'}}),
                           department_id='other', name='Dept B incomplete goal')
     data['departments'] = {own_dept: {'id': own_dept}, 'other': {'id': 'other'}}
-    data['policies'] = [healthy, other_readable_rest, other_quota, other_safety, other_goal]
-    data['_live_safety_staleness'] = {'policies': [healthy, other_readable_rest, other_quota, other_safety, other_goal]}
-    dept_b_unreadable_ids = (other_quota['id'], other_safety['id'], other_goal['id'], bad_other_line['id'])
+    data['policies'] = [healthy, other_readable_rest, other_quota, other_goal]
+    data['_live_safety_staleness'] = {'policies': [healthy, other_readable_rest, other_quota, other_goal]}
+    non_safety_ids = (other_quota['id'], other_goal['id'], bad_other_line['id'])
 
-    # Readable other-department rules stay intact while unreadable other-department rules are ignored.
+    # Readable other-department safety rules stay intact while unreadable non-safety other-department rules are skipped.
     assert [p['id'] for p in active_rules(data['policies'], context=data)] == [healthy['id'], other_readable_rest['id']]
     assert applicable_policies(data) == []
     checked = evaluate(data)
-    assert checked['valid'] and all(token not in json.dumps(checked) for token in dept_b_unreadable_ids)
+    assert checked['valid'] and all(token not in json.dumps(checked) for token in non_safety_ids)
     built = manifest(data, include_review=True)
-    assert built['token'] and all(token not in json.dumps(built) for token in (other_quota['id'], other_safety['id'], bad_other_line['id']))
+    assert built['token'] and all(token not in json.dumps(built) for token in (other_quota['id'], bad_other_line['id']))
     assert compatibility_issues(data) == []
-    assert all(token not in json.dumps(rule_map(data, reach_only=True), default=str) for token in dept_b_unreadable_ids)
-    assert all(token not in json.dumps(explain_rules(data)) for token in dept_b_unreadable_ids)
+    assert all(token not in json.dumps(rule_map(data, reach_only=True), default=str) for token in non_safety_ids)
+    assert all(token not in json.dumps(explain_rules(data)) for token in non_safety_ids)
+
+    # Corrupted cross-department mandatory safety or unprovable-kind rules MUST fail closed and redact all Dept B identifiers.
+    bad_safety_line = line(numbers={'min': {'value': -4, 'level': 'mandatory'}})
+    damaged_other_rules = [
+        counting('rest_between_duties', 1, bad_safety_line, department_id='other', name='Dept B broken rest'),
+        {'id': str(uuid4()), 'department_id': 'other', 'name': 'Dept B bad min_rest', 'kind': 'min_rest',
+         'status': 'active', 'active': True, 'revision': 1, 'starts_on': '2026-01-01', 'ends_on': None,
+         'definition': {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'min_rest', 'hours': -5}}},
+        {'id': str(uuid4()), 'department_id': 'other', 'name': 'Dept B bad duty run rest', 'kind': 'rest_after_duty_run',
+         'status': 'active', 'active': True, 'revision': 1, 'starts_on': '2026-01-01', 'ends_on': None,
+         'definition': {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'rest_after_duty_run', 'hours': -2}}},
+        {'id': str(uuid4()), 'department_id': 'other', 'name': 'Dept B bad transition', 'kind': 'forbidden_transition',
+         'status': 'active', 'active': True, 'revision': 1, 'starts_on': '2026-01-01', 'ends_on': None,
+         'definition': {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'forbidden_transition', 'from_types': 'bad'}}},
+        {'id': str(uuid4()), 'department_id': 'other', 'name': 'Dept B malformed shape', 'kind': 'min_rest',
+         'status': 'active', 'active': True, 'revision': 1, 'starts_on': '2026-01-01', 'ends_on': None,
+         'definition': {}},
+        counting('unknown_catalogue_entry', 1, bad_safety_line, department_id='other', name='Dept B unknown catalogue'),
+    ]
+    for damaged_rule in damaged_other_rules:
+        damaged_data = {**deepcopy(data), 'policies': [healthy, other_readable_rest, damaged_rule]}
+        secret_tokens = (damaged_rule['id'], damaged_rule['name'], bad_safety_line['id'])
+        with pytest.raises(ValidationError) as refused:
+            active_rules(damaged_data['policies'], context=damaged_data)
+        errors = refused.value.errors(include_input=False, include_url=False)
+        assert errors[0]['loc'] == ('rules', 'other_department'), (damaged_rule['name'], errors)
+        assert all(token not in json.dumps(errors) for token in secret_tokens), (damaged_rule['name'], errors)
+
+        with pytest.raises(ValidationError) as eval_refused:
+            evaluate(damaged_data)
+        eval_errors = eval_refused.value.errors(include_input=False, include_url=False)
+        assert eval_errors[0]['loc'] == ('rules', 'other_department'), (damaged_rule['name'], eval_errors)
+        assert all(token not in json.dumps(eval_errors) for token in secret_tokens), (damaged_rule['name'], eval_errors)
+
+        issues = compatibility_issues(damaged_data)
+        assert issues and issues[0]['field'] == 'rules.other_department', (damaged_rule['name'], issues)
+        assert all(token not in json.dumps(issues) for token in secret_tokens), (damaged_rule['name'], issues)
+
+    # Org-wide (department_id=None) unreadable rules still fail closed with their exact rule ID and line.
+    org_wide = counting('duties_per_month', 1, bad_other_line, department_id=None, name='Org-wide unreadable quota')
+    org_wide_data = {**deepcopy(data), 'policies': [healthy, org_wide]}
+    with pytest.raises(ValidationError) as org_refused:
+        active_rules(org_wide_data['policies'], context=org_wide_data)
+    assert org_refused.value.errors()[0]['loc'] == ('rules', org_wide['id'], 'definition', 'rule', 'lines', 0, 'window_days')
 
     # On Dept B's own workspace, checking still fails closed naming Dept B's unreadable rule.
     dept_b_data = {**deepcopy(data), 'workspace': {**data['workspace'], 'department_id': 'other'},

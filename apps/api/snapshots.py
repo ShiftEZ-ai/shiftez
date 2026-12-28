@@ -1898,12 +1898,20 @@ def checked_policy_shapes(policies, *, department_id=None):
     if not malformed:
         return policies
     from .errors import require
+    from packages.domain.rule_lines import redacted_other_department_issue
     from packages.domain.solver_rules import definition_issues
 
-    issues = [{**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
-              for row in malformed if row['status'] == 'active' and row.get('active', True)
-              and (department_id is None or row.get('department_id') in (None, department_id))
-              for issue in definition_issues(row.get('definition'), historical=True)]
+    issues, other_dept_damaged = [], False
+    for row in malformed:
+        if not (row['status'] == 'active' and row.get('active', True)):
+            continue
+        if department_id is None or row.get('department_id') in (None, department_id):
+            issues.extend({**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
+                          for issue in definition_issues(row.get('definition'), historical=True))
+        else:
+            other_dept_damaged = True
+    if other_dept_damaged:
+        issues.append(redacted_other_department_issue())
     require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking this rota', 422, issues)
     return [row for row in policies if row not in malformed]
 

@@ -17,11 +17,13 @@ from collections import Counter
 from copy import deepcopy
 from functools import lru_cache
 
+from typing import get_args
+
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError, to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, catalogue_entry, counting_conflict, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, PRIMITIVE_MODELS, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -1403,7 +1405,9 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
                 if isinstance(error, ValidationError) and not for_solver:
                     workspace_dept = (context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None
                     if workspace_dept is not None and binding['source'].get('department_id') not in (None, workspace_dept):
-                        continue
+                        if is_provably_non_safety_policy(binding['source']):
+                            continue
+                        raise redacted_other_department_refusal(error) from error
                     raise
                 raise _binding_error(binding, 'rule_shape', 'Cannot reconstruct the approved rule from its lines.') from error
             if source is not None:
@@ -2678,26 +2682,109 @@ def without_unresolved_lines(policies):
     return kept, found
 
 
+OTHER_DEPARTMENT_SAFETY_REFUSAL = 'An active safety rule in another department cannot be read; resolve it before checking this rota'
+_NON_SAFETY_PRIMITIVE_KINDS = frozenset(
+    get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS) - NEVER_OVERRIDDEN
+
+
+def is_provably_non_safety_policy(policy):
+    """True only when `policy` has enough valid structure to prove it cannot express a safety rule."""
+    from packages.contracts.rule_catalogue import entry_kinds
+    if not isinstance(policy, dict):
+        return False
+    definition = policy.get('definition')
+    rule = definition.get('rule') if isinstance(definition, dict) else None
+    if not isinstance(rule, dict):
+        return False
+    rule_kind = rule.get('kind')
+    if not isinstance(rule_kind, str) or not rule_kind or rule_kind in NEVER_OVERRIDDEN:
+        return False
+    row_kind = policy.get('kind')
+    if row_kind is not None and (not isinstance(row_kind, str) or row_kind in NEVER_OVERRIDDEN or row_kind != rule_kind):
+        return False
+    if rule_kind == 'catalogue':
+        version = rule.get('catalogue_version', 1)
+        if type(version) is not int:
+            return False
+        entry = catalogue_entry(rule.get('id'), version)
+        if entry is None:
+            return False
+        if not entry.get('safety') and not (set(entry_kinds(entry)) & NEVER_OVERRIDDEN):
+            return True
+        if version == 2 and entry.get('mixed_safety'):
+            lines = rule.get('lines')
+            if not isinstance(lines, list) or not lines:
+                return False
+            for line in lines:
+                if not isinstance(line, dict) or line.get('mode') == 'no_duties':
+                    return False
+                numbers = line.get('numbers')
+                if not isinstance(numbers, dict) or not numbers:
+                    return False
+                for key, item in numbers.items():
+                    try:
+                        slot = _slot(entry, key, rule, line, numbers)
+                    except (KeyError, TypeError, ValueError, AttributeError):
+                        return False
+                    if slot['kind'] in NEVER_OVERRIDDEN:
+                        return False
+                    if rule.get('id') == 'workload_limit' and key == 'max' and isinstance(item, dict) and item.get('value') == 0:
+                        return False
+            return True
+        return False
+    return rule_kind in _NON_SAFETY_PRIMITIVE_KINDS
+
+
+def redacted_other_department_refusal(error=None):
+    """Fail closed on an unreadable safety or unprovable-kind rule in another department without disclosing its id, name or line."""
+    title = error.title if isinstance(error, ValidationError) else 'Policy'
+    return ValidationError.from_exception_data(title, [
+        {'type': PydanticCustomError('value_error', OTHER_DEPARTMENT_SAFETY_REFUSAL), 'input': None,
+         'loc': ('rules', 'other_department')}])
+
+
+def redacted_other_department_issue():
+    """Redacted solver/shape incompatibility issue for an unreadable safety or unprovable-kind rule in another department."""
+    return {'field': 'rules.other_department', 'code': 'INVALID_RULE_DEFINITION',
+            'message': OTHER_DEPARTMENT_SAFETY_REFUSAL, 'source_kind': 'policy'}
+
+
 def without_other_department_unreadable(policies, department_id):
     """Keep this department's rules intact (so checks fail closed on them) and keep every readable rule
-    from other departments, skipping only malformed or unreadable rules belonging to another department."""
+    from other departments. Skip an unreadable active rule from another department ONLY when it is provably
+    non-safety; fail closed with a redacted refusal for any unreadable safety or unprovable-kind rule."""
     if department_id is None:
         return list(policies)
+    from packages.contracts.schemas import NEVER_OVERRIDDEN
+    from .solver_rules import definition_issues
     kept = []
     for policy in policies:
-        if not isinstance(policy, dict) or policy.get('department_id') in (None, department_id):
+        if not isinstance(policy, dict):
+            raise redacted_other_department_refusal()
+        if policy.get('department_id') in (None, department_id):
             kept.append(policy)
             continue
+        active = policy.get('status') == 'active' and policy.get('active', True)
         definition = policy.get('definition')
         rule = definition.get('rule') if isinstance(definition, dict) else None
-        if not isinstance(rule, dict):
+        if not isinstance(rule, dict) or not isinstance(rule.get('kind'), str) or not rule['kind']:
+            if active:
+                raise redacted_other_department_refusal()
             continue
-        if rule.get('kind') == 'catalogue':
+        if rule['kind'] == 'catalogue':
             try:
-                if unresolved_lines(policy):
+                broken = bool(unresolved_lines(policy))
+            except (KeyError, TypeError, ValueError, AttributeError) as error:
+                if not active or is_provably_non_safety_policy(policy):
                     continue
-            except (KeyError, TypeError, ValueError, AttributeError):
-                continue
+                raise redacted_other_department_refusal(error) from error
+            if broken:
+                if not active or is_provably_non_safety_policy(policy):
+                    continue
+                raise redacted_other_department_refusal()
+        elif active and rule['kind'] in NEVER_OVERRIDDEN:
+            if definition_issues(definition, historical=True):
+                raise redacted_other_department_refusal()
         kept.append(policy)
     return kept
 

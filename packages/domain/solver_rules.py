@@ -230,7 +230,8 @@ def _fact_problem(fact):
 def compatibility_issues(data):
     from packages.contracts.schemas import has_quota_policy
     from .conditions import active_rules
-    from .rule_lines import RuleBindingError, bound_policies, check_policy_envelope, without_other_department_unreadable
+    from .rule_lines import (RuleBindingError, bound_policies, check_policy_envelope, is_provably_non_safety_policy,
+                             redacted_other_department_issue, without_other_department_unreadable)
 
     dept = (data.get('workspace') or {}).get('department_id')
 
@@ -262,11 +263,20 @@ def compatibility_issues(data):
                      'message': 'Invalid resolved source lines.'}]
 
     def check(policies, *, defer_goals=False):
-        return [{**issue, **identity(policy)}
-                for policy in policies
-                if policy['status'] == 'active' and policy.get('active', True)
-                and (dept is None or policy.get('department_id') in (None, dept))
-                for issue in issues(policy, defer_goals)]
+        found, other_dept_damaged = [], False
+        for policy in policies:
+            if not (policy['status'] == 'active' and policy.get('active', True)):
+                continue
+            row_issues = issues(policy, defer_goals)
+            if not row_issues:
+                continue
+            if dept is None or policy.get('department_id') in (None, dept):
+                found.extend({**issue, **identity(policy)} for issue in row_issues)
+            elif not is_provably_non_safety_policy(policy):
+                other_dept_damaged = True
+        if other_dept_damaged:
+            found.append(redacted_other_department_issue())
+        return found
 
     def identity(source):
         ident, revision = source.get('id'), source.get('revision')
@@ -277,7 +287,10 @@ def compatibility_issues(data):
         return {'field': field, 'code': 'INVALID_RULE_DEFINITION', 'message': message,
                 'source_kind': kind, **identity(source)}
 
-    policies = without_other_department_unreadable(data['policies'], dept)
+    try:
+        policies = without_other_department_unreadable(data['policies'], dept)
+    except ValidationError:
+        return [redacted_other_department_issue()]
     try:
         for policy in policies:
             check_policy_envelope(policy)
@@ -286,16 +299,20 @@ def compatibility_issues(data):
     defer_goals = bool(data.get('source_bindings') and not data.get('_catalogue_v2_materialized'))
     found = check(policies, defer_goals=defer_goals)
     # Native and source-bound facts both inspect the line before a policy exists to validate.
+    other_dept_fact_damaged = False
     for fact in data.get('scheduling_facts') or ():
         data.get('_check_budget', lambda: None)()
         if not isinstance(fact, dict):
             return [source_issue({}, 'fact', 'The scheduling fact needs a record.')]
         if fact.get('status', 'active') != 'active' or not fact.get('on', True):
             continue
-        if dept is not None and fact.get('department_id') not in (None, dept):
-            continue
         if problem := _fact_problem(fact):
-            found.append(source_issue(fact, *problem))
+            if dept is None or fact.get('department_id') in (None, dept):
+                found.append(source_issue(fact, *problem))
+            elif fact.get('kind') not in ('workload', 'target', 'overtime_offer'):
+                other_dept_fact_damaged = True
+    if other_dept_fact_damaged and not any(issue.get('field') == 'rules.other_department' for issue in found):
+        found.append(redacted_other_department_issue())
     if found:
         return found
     # Proof inputs have raw destinations; API snapshots already contain these source partitions.

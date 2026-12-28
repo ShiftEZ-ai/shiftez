@@ -1,4 +1,4 @@
-import {el,icon,menu,menuSource,opens,armed,disarmKey,reportError,type IconName,type MenuItem} from './dom.js';
+import {el,icon,menu,menuSource,opens,armed,disarmKey,reportError,toggleClass,type IconName,type MenuItem} from './dom.js';
 import {observeSize} from './loading.js';
 
 /** One action on the selected records. `primary` is solid accent (one per bar), `more` goes into the ⋯ menu, `danger`
@@ -37,10 +37,10 @@ export function syncSelectionBars(){
     if(!b.root.hidden)any=true;
   }
   if(!any&&typeof document.querySelector==='function')any=!!document.querySelector('.selection-bar:not([hidden])');
-  document.documentElement?.classList.toggle('has-selection-bar',any);
+  toggleClass(document.documentElement,'has-selection-bar',any);
   if(typeof document.querySelectorAll==='function'){
     for(const p of document.querySelectorAll<HTMLElement>('.page-planner')){
-      p.classList.toggle('has-selection-bar',!!p.querySelector('.selection-bar:not([hidden])'));
+      toggleClass(p,'has-selection-bar',typeof p.querySelector==='function'&&!!p.querySelector('.selection-bar:not([hidden])'));
     }
   }
 }

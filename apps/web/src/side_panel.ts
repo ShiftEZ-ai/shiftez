@@ -1,4 +1,4 @@
-import {keepSections,el,icon,guard,askDirtyDialog,panelHighlight,whenPageMounts,openerOf,pressedFrom,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {keepSections,el,icon,guard,askDirtyDialog,panelHighlight,whenPageMounts,openerOf,pressedFrom,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,toggleClass,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -23,20 +23,21 @@ export function setPanelWidth(aside:HTMLElement,width:string){
   dockShell(aside)?.style.setProperty('--panel-w',width);
 }
 function syncDockClasses(shell:HTMLElement|null,aside:HTMLElement|null){
-  if(!shell||!shell.classList.contains('shell'))return;
-  const docked=!!aside&&aside.parentElement===shell&&aside.classList.contains('dock-panel');
-  shell.classList.toggle('has-dock-panel',docked);
-  shell.classList.toggle('has-dock-decide',docked&&!!aside.querySelector('.rc-decide-foot'));
+  if(!shell?.classList?.contains?.('shell'))return;
+  const docked=!!aside&&aside.parentElement===shell&&!!aside.classList?.contains?.('dock-panel');
+  toggleClass(shell,'has-dock-panel',docked);
+  toggleClass(shell,'has-dock-decide',docked&&typeof aside.querySelector==='function'&&!!aside.querySelector('.rc-decide-foot'));
 }
 function syncPlannerSidePanel(from?:HTMLElement|null){
-  const body=from?.closest<HTMLElement>('.planner-body')||document.querySelector<HTMLElement>('.planner-body');
+  const body=(typeof from?.closest==='function'?from.closest<HTMLElement>('.planner-body'):null)
+    ||(typeof document!=='undefined'&&typeof document.querySelector==='function'?document.querySelector<HTMLElement>('.planner-body'):null);
   if(!body)return;
-  body.classList.toggle('has-side-panel',!!body.querySelector('.side-panel:not([hidden],.slot-covered)'));
+  toggleClass(body,'has-side-panel',typeof body.querySelector==='function'&&!!body.querySelector('.side-panel:not([hidden],.slot-covered)'));
 }
 function mountDock(shell:HTMLElement,aside:HTMLElement){
   const prev=dockShell(aside);
   prev?.style.removeProperty('--panel-w');
-  if(prev&&prev!==shell)prev.classList.remove('has-dock-panel','has-dock-decide');
+  if(prev&&prev!==shell)prev.classList?.remove?.('has-dock-panel','has-dock-decide');
   shell.append(aside);
   syncDockClasses(shell,aside);
   const width=dockWidths.get(aside);
@@ -385,7 +386,7 @@ function finish(back:boolean,leaving=false){
   const cur=open;if(!cur)return;open=null;pending=null;
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
   // Out before the frame lets go of its width: what holds the focus styles the page as it leaves.
-  const shell=dockShell(cur.aside);cur.aside.remove();shell?.style.removeProperty('--panel-w');shell?.classList.remove('has-dock-panel','has-dock-decide');cur.g.dispose();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
+  const shell=dockShell(cur.aside);cur.aside.remove();shell?.style.removeProperty('--panel-w');shell?.classList?.remove?.('has-dock-panel','has-dock-decide');cur.g.dispose();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;
   // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
   const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');

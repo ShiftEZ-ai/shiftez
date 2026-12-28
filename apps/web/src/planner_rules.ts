@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,toggleClass,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -602,7 +602,7 @@ function placePanelFocus(aside:HTMLElement,focus:boolean,had:FocusHint|null,from
 }
 function syncHostPanel(el:HTMLElement|null|undefined=host){
   if(!el)return;
-  el.classList.toggle('has-rk-panel',!!el.querySelector(':scope>.rk-panel'));
+  toggleClass(el,'has-rk-panel',typeof el.querySelector==='function'&&!!el.querySelector(':scope>.rk-panel'));
 }
 function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   // Live refreshes redraw the panel: whoever was typing in its search, or on a rule, stays there.

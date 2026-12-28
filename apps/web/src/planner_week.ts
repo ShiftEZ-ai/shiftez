@@ -7,7 +7,7 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {handoverFields,handoverOpen} from './handover.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday,toggleClass} from './dom.js';
 import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
@@ -988,7 +988,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     // maintenance: the session's panel closed before its save's check landed (the person moved on): its result is no toast,
     // which would arrive late and out of context. The footer's rota health already shows the counts; it is said politely.
     else if(panel){if(panel.flash)sayPolitely(panel.flash);panel=null;}
-    layout.classList.toggle('has-wk-panel',!!layout.querySelector(':scope>.wk-panel'));
+    toggleClass(layout,'has-wk-panel',typeof layout.querySelector==='function'&&!!layout.querySelector(':scope>.wk-panel'));
     hooks.onPanelChange?.(panel?.workspace===w.id?panel.shift||null:null);
     // After the view has drawn (the grid and agenda add their content once this returns).
     queueMicrotask(()=>highlightFocus(root,w.id));
@@ -1428,7 +1428,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
         for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');if(s.locked&&!s.context)cell.classList.add('has-lock');}
-        if(cell.querySelector('.iss-mark,.pchip.gap'))cell.classList.add('has-issue-or-gap');
+        if(typeof cell.querySelector==='function'&&cell.querySelector('.iss-mark,.pchip.gap'))cell.classList?.add?.('has-issue-or-gap');
         // Only the cell's first line clears its selection box and session marker (D78); the lines below take the full width.
         cell.querySelector(':scope>:is(.pchip,.team-box,.wk-open-row)')?.classList.add('wk-first');
         const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap)')];

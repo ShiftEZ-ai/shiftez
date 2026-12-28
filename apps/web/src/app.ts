@@ -21,7 +21,7 @@ import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
 import {sendOnceMore} from './duty_now.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
-import {onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,syncContainedLayout,reportError,dropHoverCard,keepHover,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,syncContainedLayout,toggleClass,reportError,dropHoverCard,keepHover,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -1341,7 +1341,7 @@ function accountMenu(anchor:HTMLElement){
     document.addEventListener('keydown',fold,true);
     // Appearance is three menuitemradio items in the one menu (N-16): arrows move focus, Enter or Space chooses.
     const choice=(value:Theme,label:string,name:IconName)=>{const b=el('button',{type:'button',role:'menuitemradio','aria-checked':String(theme()===value)},icon(name),label);b.addEventListener('click',()=>{setTheme(value);panel.querySelectorAll('[role=menuitemradio]').forEach(n=>n.setAttribute('aria-checked',String(n===b)));});return b;};
-    if(!anchor.classList.contains('mobile-account'))panel.classList.add('from-sidebar');
+    if(!anchor.classList?.contains?.('mobile-account'))panel.classList?.add?.('from-sidebar');
     panel.append(
       el('div',{class:'popover-head'},avatar(me!.display_name),el('div',{class:'truncate'},el('strong',{},me!.display_name),el('small',{class:'account-roles'},me!.roles.map(roleLabel).join(' · ')))),
       // Only what belongs to the account: the bell opens the inbox, the sidebar and Ctrl K search, Setup has its own page.
@@ -2781,26 +2781,30 @@ function openPlannerDrafts(anchor:HTMLElement,cfg:Omit<PickerConfig,'key'|'label
 }
 /** Sync `.has-empty-primary` on `.planner-bar` so CSS needs no `body:has(#schedule-view .empty-state .button.primary)`. */
 function syncScheduleEmptyAction(scope:ParentNode=document){
+  if(typeof document==='undefined'||typeof document.querySelector!=='function')return;
   const bar=document.querySelector<HTMLElement>('.topbar .planner-bar');
   if(!bar)return;
-  bar.classList.toggle('has-empty-primary',!!scope.querySelector('#schedule-view .empty-state .button.primary'));
+  toggleClass(bar,'has-empty-primary',typeof scope?.querySelector==='function'&&!!scope.querySelector('#schedule-view .empty-state .button.primary'));
 }
 /** Set `aria-busy` on `#schedule-view` and mark non-fixed descendants with `.busy-dim` for phone greyscale without `:has()`. */
 function setScheduleBusy(panel:Element|null,busy:boolean){
   if(!panel)return;
-  for(const n of panel.querySelectorAll('.busy-dim'))n.classList.remove('busy-dim');
-  if(!busy){panel.removeAttribute('aria-busy');return;}
-  panel.setAttribute('aria-busy','true');
+  if(typeof panel.querySelectorAll==='function')for(const n of panel.querySelectorAll('.busy-dim'))n.classList?.remove?.('busy-dim');
+  if(!busy){panel.removeAttribute?.('aria-busy');return;}
+  panel.setAttribute?.('aria-busy','true');
   const keep=new Set<Element>();
-  for(const fixed of panel.querySelectorAll('.side-panel,.view-legend')){
-    let cur:Element|null=fixed;
-    while(cur&&cur!==panel){keep.add(cur);cur=cur.parentElement;}
+  if(typeof panel.querySelectorAll==='function'){
+    for(const fixed of panel.querySelectorAll('.side-panel,.view-legend')){
+      let cur:Element|null=fixed;
+      while(cur&&cur!==panel){keep.add(cur);cur=cur.parentElement;}
+    }
   }
   const mark=(parent:Element)=>{
+    if(!parent?.children)return;
     for(const child of parent.children){
-      if(child.matches('.side-panel,.view-legend'))continue;
+      if(typeof child.matches==='function'&&child.matches('.side-panel,.view-legend'))continue;
       if(keep.has(child))mark(child);
-      else child.classList.add('busy-dim');
+      else child.classList?.add?.('busy-dim');
     }
   };
   mark(panel);
@@ -2809,7 +2813,7 @@ function setScheduleBusy(panel:Element|null,busy:boolean){
  *  one. Kept outside schedulePage on purpose: a closure there holding the bar it replaced chained every older render
  *  (and its whole grid) to the live page (perf audit SC-01). */
 function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
-  bar.classList.toggle('has-rota-switcher',!!bar.querySelector('.rota-switcher'));
+  toggleClass(bar,'has-rota-switcher',typeof bar.querySelector==='function'&&!!bar.querySelector('.rota-switcher'));
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
   // A press belongs to the rota and the stage it was made for; one that acts at once (no dialog), to its revision too.
   keepPresses(bar,b=>w?[w.id,w.status,...(b.matches('[data-undo-edit],[data-shortcut=redo],[data-at-once]')?[w.revision]:[])].join(':'):'no-rota');
@@ -3018,7 +3022,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
   dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active&&active.closest('.topbar,#main')){if(active.matches(FOCUS_CONTROLS))lostFocus=controlKey(active);lostCause=active.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null;}shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
-  if(main.classList.contains('page-contained')!==(view==='rules')){main.classList.toggle('page-contained');syncContainedLayout(main);restackToasts();}  // a message still shown gives this page its room
+  if(main.classList.contains('page-contained')!==(view==='rules')){toggleClass(main,'page-contained',view==='rules');syncContainedLayout(main);restackToasts();}  // a message still shown gives this page its room
   syncSelectionBars();
   main.classList.toggle('page-wide',['schedule','people','configuration','insights','console'].includes(view));
   if(refusal){

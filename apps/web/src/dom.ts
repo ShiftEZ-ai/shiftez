@@ -982,12 +982,22 @@ export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
 export const emptyLine=(text:string,action?:Node|null,cls='')=>el('p',{class:'muted empty-line'+(cls?' '+cls:'')},text,...(action?[' ',action]:[]));
+/** Toggle a CSS class safely, supporting lightweight DOM stubs that lack `classList` or `classList.toggle`. */
+export function toggleClass(el:Element|null|undefined,name:string,on:boolean):void{
+  const cl=el?.classList;
+  if(!cl)return;
+  if(typeof cl.toggle==='function')cl.toggle(name,on);
+  else if(on)cl.add?.(name);
+  else cl.remove?.(name);
+}
 /** Sync compact button-count classes on a `.section-head .actions` row so CSS needs no `:has(>.button~.button)`. */
 export function syncSectionHeadActions(actions:HTMLElement){
   let buttons=0;
-  for(const child of actions.children)if(child.classList.contains('button'))buttons++;
-  actions.classList.toggle('has-2-buttons',buttons>=2);
-  actions.classList.toggle('has-3-buttons',buttons>=3);
+  if(actions?.children){
+    for(const child of actions.children)if(child?.classList?.contains?.('button'))buttons++;
+  }
+  toggleClass(actions,'has-2-buttons',buttons>=2);
+  toggleClass(actions,'has-3-buttons',buttons>=3);
 }
 /** `title` is the section's name, or its `helpHeading` when an explanation waits behind "?". */
 export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => {
@@ -998,35 +1008,37 @@ export const sectionHead = (title: string|HTMLElement, description?: string, ...
 /** Sync explicit layout classes on `#main.page-contained` and its wrapper divs so Rules scrolls inside `#main` without broad `:has()` descendants. */
 export function syncContainedLayout(main:HTMLElement|null){
   if(!main)return;
-  if(!main.classList.contains('page-contained')){
-    main.classList.remove('has-rt','has-lines','has-lines-scroll','has-contained-extra');
-    for(const n of main.querySelectorAll('.wraps-rt,.wraps-lines,.wraps-lines-any,.has-table-scroll'))n.classList.remove('wraps-rt','wraps-lines','wraps-lines-any','has-table-scroll');
+  const qsa=(n:Element|null|undefined,s:string)=>typeof n?.querySelectorAll==='function'?n.querySelectorAll(s):[];
+  const qs=<T extends Element=HTMLElement>(n:Element|null|undefined,s:string):T|null=>typeof n?.querySelector==='function'?n.querySelector<T>(s):null;
+  if(!main.classList?.contains?.('page-contained')){
+    main.classList?.remove?.('has-rt','has-lines','has-lines-scroll','has-contained-extra');
+    for(const n of qsa(main,'.wraps-rt,.wraps-lines,.wraps-lines-any,.has-table-scroll'))n.classList?.remove?.('wraps-rt','wraps-lines','wraps-lines-any','has-table-scroll');
     return;
   }
-  for(const n of main.querySelectorAll('.wraps-rt,.wraps-lines,.wraps-lines-any'))n.classList.remove('wraps-rt','wraps-lines','wraps-lines-any');
-  const rt=main.querySelector<HTMLElement>('.rt');
-  const lineTable=main.querySelector<HTMLElement>(':scope>div>div>[data-table=rule-line-db]');
-  const lineBody=lineTable?.querySelector<HTMLElement>(':scope>.dt-body')||null;
-  const hasLineScroll=!!lineBody?.querySelector(':scope>.table-scroll');
-  const hasExtra=!!main.querySelector(':scope>div>div>:is(.rc-waiting,.rl-sec,.notice)');
-  main.classList.toggle('has-rt',!!rt);
-  main.classList.toggle('has-lines',!!lineTable);
-  main.classList.toggle('has-lines-scroll',hasLineScroll);
-  main.classList.toggle('has-contained-extra',hasExtra);
+  for(const n of qsa(main,'.wraps-rt,.wraps-lines,.wraps-lines-any'))n.classList?.remove?.('wraps-rt','wraps-lines','wraps-lines-any');
+  const rt=qs<HTMLElement>(main,'.rt');
+  const lineTable=qs<HTMLElement>(main,':scope>div>div>[data-table=rule-line-db]');
+  const lineBody=qs<HTMLElement>(lineTable,':scope>.dt-body');
+  const hasLineScroll=!!qs(lineBody,':scope>.table-scroll');
+  const hasExtra=!!qs(main,':scope>div>div>:is(.rc-waiting,.rl-sec,.notice)');
+  toggleClass(main,'has-rt',!!rt);
+  toggleClass(main,'has-lines',!!lineTable);
+  toggleClass(main,'has-lines-scroll',hasLineScroll);
+  toggleClass(main,'has-contained-extra',hasExtra);
   if(rt){
     // Matches .page-contained :is(div:has(>.rt),div:has(>div>.rt)) and .page-contained>div:has(>div>div>.rt) (up to 3 wrappers during background redraw).
     let p=rt.parentElement,depth=0;
-    while(p&&p!==main&&depth<3){if(p.tagName==='DIV')p.classList.add('wraps-rt');p=p.parentElement;depth++;}
+    while(p&&p!==main&&depth<3){if(p.tagName==='DIV')p.classList?.add?.('wraps-rt');p=p.parentElement;depth++;}
   }
   if(lineTable){
-    lineTable.classList.toggle('has-table-scroll',hasLineScroll);
-    if(lineBody)lineBody.classList.toggle('has-table-scroll',hasLineScroll);
+    toggleClass(lineTable,'has-table-scroll',hasLineScroll);
+    if(lineBody)toggleClass(lineBody,'has-table-scroll',hasLineScroll);
     if(hasLineScroll){
       let p=lineTable.parentElement,depth=0;
       while(p&&p!==main&&depth<2){
         if(p.tagName==='DIV'){
-          p.classList.add('wraps-lines-any');
-          if(!hasExtra)p.classList.add('wraps-lines');
+          p.classList?.add?.('wraps-lines-any');
+          if(!hasExtra)p.classList?.add?.('wraps-lines');
         }
         p=p.parentElement;depth++;
       }
@@ -4310,7 +4322,7 @@ export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div'
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
   const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
-  if(items.length>=9)list.classList.add('is-crowded');
+  if(items.length>=9)list.classList?.add?.('is-crowded');
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});

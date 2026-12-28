@@ -7,7 +7,7 @@ import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a fai
  * every change is an existing command, so rules, audit and Undo are unchanged. */
 import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
-  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy,FOCUS_CONTROLS,keepFocus} from './dom.js';
+  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy,FOCUS_CONTROLS,keepFocus,toggleClass} from './dom.js';
 import {readOutcome,get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
@@ -870,10 +870,10 @@ function wishControls(ctx:Context,w:WishPoints){
   let actions:HTMLElement|null=null;
   const syncToolbar=()=>{
     const bar=actions?.parentElement;
-    if(bar?.classList.contains('dt-toolbar'))bar.classList.toggle('has-wish-summary',!!summary&&!summary.hidden);
+    if(bar?.classList?.contains?.('dt-toolbar'))toggleClass(bar,'has-wish-summary',!!summary&&!summary.hidden);
   };
   // Open, the calendar's own meter (for the month it shows) is the one shown, and the tool keeps the shared open mark (.is-open).
-  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;syncToolbar();calendar.setAttribute('aria-expanded',String(calendarOpen));calendar.classList.toggle('is-open',calendarOpen);if(!calendarOpen){box.replaceChildren();return;}
+  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;syncToolbar();calendar.setAttribute('aria-expanded',String(calendarOpen));toggleClass(calendar,'is-open',calendarOpen);if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
     wishesPanel(ctx,ctx.refresh).then(n=>box.replaceChildren(n),e=>box.replaceChildren(readFailed('the wish calendar',e,show)));};
   // Visible label on desktop; collapses to an icon tool at narrow widths via the shared toolbar rules.

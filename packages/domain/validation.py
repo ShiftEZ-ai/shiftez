@@ -76,7 +76,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 106: a mandatory problem that a published rota had already is marked in the check of a change to it (#4952).
-ENGINE_VERSION = "manual-core-106"
+# 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
+ENGINE_VERSION = "manual-core-111"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

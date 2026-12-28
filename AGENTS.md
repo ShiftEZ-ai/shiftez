@@ -58,6 +58,6 @@ Define every shared concept once across backend and frontend—never duplicate d
 
 - **Keep it simple:** Make the smallest correct change, reuse existing helpers, and avoid speculative abstractions or bug workarounds.
 - **Fast by default:** Keep API queries, web rendering, and solver paths fast—avoid N+1 queries, unnecessary full-snapshot recomputation, and blocking hot paths; respect the p75 page budgets in [DESIGN.md](DESIGN.md) and the `cpu_budget` / `wall_benchmark` tests.
-- **Focused PRs with product tests:** Keep pull requests small, self-contained, and backed by tests covering the changed behavior.
+- **Focused PRs with product tests:** Keep pull requests small, self-contained, and backed by tests covering the changed behavior. Include `Closes #N`, `Refs #N`, or `No issue: <reason>` in the PR body and attach at least one `kind:*` label (`review-gate` requires both on non-bot PRs).
 - **No process bloat:** Never add custom agent hooks, custom git publishers, or process-policing CI scripts.
 - **Related docs:** [DELIVERY.md](DELIVERY.md) (branching, CI, releases, backups), [DESIGN.md](DESIGN.md) (UI design system), [SECURITY.md](SECURITY.md) (vulnerability reporting).

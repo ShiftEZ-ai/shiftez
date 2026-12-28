@@ -1470,8 +1470,11 @@ def toolbar(scope, name):
     button = button.or_(scope.locator(".wb-tabs").get_by_role("button", name="All views", exact=True) if name == "Saved views" else
                         scope.locator("button.wb-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])"))))
     fold = scope.locator('.dt-fold[aria-expanded="false"]')  # a phone's Schedule: its tools open first, as a person does
-    expect(button.or_(fold).first).to_be_visible()
-    if not button.count():
+    # The width says whether this is a phone, as for the page itself. A missing button does not: a list that takes another's
+    # place has none for a moment.
+    phone = page.evaluate("matchMedia('(max-width:720px)').matches")
+    expect((button.or_(fold) if phone else button).first).to_be_visible()
+    if phone and not button.count():
         fold.click()
     workbench = "wb-ib" in button.get_attribute("class").split()
     if button.get_attribute("aria-expanded") != "true":
@@ -1866,7 +1869,7 @@ def decide(page,label):
     save_dialog(dialog,label)
 
 
-SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"billing":["configuration","inbox"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
+SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"billing":["configuration"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
 
 
 def test_every_permitted_surface_loads_without_javascript_errors(browser,live_server,h):
@@ -1882,8 +1885,9 @@ def test_every_permitted_surface_loads_without_javascript_errors(browser,live_se
             surfaces.append('today')
         context,page=sign_in(browser,live_server,role)
         page.on("pageerror",lambda error:scripts.append(str(error)))
-        navigate(page,"home")
-        expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
+        if role!="billing":  # its first page is Plan & billing: it has no Home
+            navigate(page,"home")
+            expect(page.get_by_role("heading",name="Needs you",exact=True)).to_be_visible()
         for surface in surfaces:
             navigate(page,surface)
             reads_settled(page)

@@ -169,8 +169,8 @@ def test_equal_tiers_are_never_paired_for_who_wins(monkeypatch):
     policy = made('duties_per_week', [{'id': L(n), 'numbers': {'max': {'value': 3, 'level': 'mandatory'}}, **({'who': people[n]} if n else {})}
                                       for n in range(200)])
     pairs = []
-    sweep = R._pairs
-    monkeypatch.setattr(R, '_pairs', lambda *args: pairs.extend(found := sweep(*args)) or found)
+    sweep = R._cross_tier_pairs
+    monkeypatch.setattr(R, '_cross_tier_pairs', lambda *args: pairs.extend(found := list(sweep(*args))) or found)
     assert R.outranking_by_number(policy) == {(0, 'max'): list(range(1, 200))}
     assert len(pairs) == 199  # one broad line against each narrow one, not the 19,900 pairs of the rule
 

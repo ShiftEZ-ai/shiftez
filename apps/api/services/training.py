@@ -6,10 +6,11 @@ from datetime import date, timedelta
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import and_, false, func, or_, select, true, tuple_
+from sqlalchemy import and_, false, func, null, or_, select, true, tuple_
 from sqlalchemy.orm import lazyload
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
+from packages.domain.whereabouts import short_code
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, department_person, require_catalogue_read, require_role, person_access
 from apps.api.errors import Problem, require
@@ -307,14 +308,20 @@ def board(db, actor, start, end, programme_id=None):
             "cohorts": (m.Cohort, {r.cohort_id for r in rotations}),
             "rotation_types": (m.RotationType, {r.rotation_type_id for r in rotations} | {(c["proposed"] or {}).get("rotation_type_id") for c in changes}),
             "services": (m.Service, {r.service_id for r in rotations} | {(c["proposed"] or {}).get("service_id") for c in changes})}
-    names = {kind: dict(db.execute(select(cls.id, cls.name).where(cls.department_id == dep, cls.id.in_(ids - {None}))).all()) if ids - {None} else {}
-             for kind, (cls, ids) in refs.items()}
+    stored = {"rotation_types": m.RotationType.short_name, "services": m.Service.short_code}
+    names, codes = {}, {}
+    for kind, (cls, ids) in refs.items():
+        rows = db.execute(select(cls.id, cls.name, stored.get(kind, null())).where(
+            cls.department_id == dep, cls.id.in_(ids - {None}))).all() if ids - {None} else []
+        names[kind] = {row_id: name for row_id, name, _ in rows}
+        if kind in stored:
+            codes[kind] = {row_id: short_code(name, code) for row_id, name, code in rows}
     choices = rotation_choices(db, actor)
     S = m.SourceMapping
     reference_conflicts = sorted(set(db.scalars(select(S.target_id).where(S.department_id == dep,
         S.target_kind == s.ROTATION_REFERENCE_FORMAT, S.target_id.in_({r.id for r in rotations}),
         S.source_key.endswith('/leave-conflict'))))) if rotations else []
-    return {"start": start.isoformat(), "end": end.isoformat(), "names": names, "choices": choices,
+    return {"start": start.isoformat(), "end": end.isoformat(), "names": names, "codes": codes, "choices": choices,
             "people": [{"id": p.id, "display_name": p.display_name, "short_code": p.short_code, "notes": notes.get(p.id, 0)}
                        for p in sorted(people.values(), key=lambda p: (p.display_name.casefold(), p.id))],
             "memberships": [record(x) for x in memberships], "rotations": [record(r) for r in rotations],

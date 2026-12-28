@@ -37,6 +37,26 @@ SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 # Plan and payment information is this role's alone: an administrator does not inherit it.
 BILLING_ROLE: RoleName = "billing"
+# Route-level access for a billing-only session. Command permissions continue to govern individual plan changes.
+BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/api/about"),
+    ("GET", "/api/billing"),
+    ("GET", "/api/billing/account"),
+    ("GET", "/api/conditions/catalogue"),
+    ("GET", "/api/contracts"),
+    ("GET", "/api/me"),
+    ("GET", "/api/me/profile"),
+    ("GET", "/api/openapi.json"),
+    ("GET", "/api/time/resolve"),
+    ("HEAD", "/auth/session"),
+    ("POST", "/auth/logout"),
+    ("POST", "/auth/refresh"),
+    ("POST", "/api/account/password"),
+    ("POST", "/api/billing/checkout"),
+    ("POST", "/api/billing/checkout/refresh"),
+})
+# Department-member roles can use the operational people and planning surfaces.
+DEPARTMENT_MEMBER_ROLES: tuple[RoleName, ...] = tuple(role for role in ROLE_NAMES if role != BILLING_ROLE)
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE, BILLING_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
@@ -192,7 +212,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
-    ), ROLE_NAMES),
+    ), DEPARTMENT_MEMBER_ROLES),
     # Staging a broad change is itself a write; read-only staff and auditors may not create one.
     'bulk.stage': ('coordinator', 'approver', 'credentialer', 'admin', 'programme_lead', 'operator'),
     **dict.fromkeys((
@@ -216,7 +236,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'email.microsoft.connect', 'email.microsoft.disconnect', 'event.occurrence.update',
         'department_content.remind',
     ), ('admin', 'coordinator')),
-    **dict.fromkeys(('event.rsvp', 'department_content.seen', 'notification.acknowledge'), ROLE_NAMES),
+    **dict.fromkeys(('event.rsvp', 'department_content.seen', 'notification.acknowledge'), DEPARTMENT_MEMBER_ROLES),
     **dict.fromkeys((
         'rotation.plan', 'rotation.copy', 'rotation.undo_plan', 'rotation.remove',
     ), ('admin', 'coordinator', 'programme_lead')),
@@ -227,7 +247,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     ), ('programme_lead',)),
     'catalogue.department': ('admin', 'coordinator'),
     'catalogue.programmes': ('admin', 'coordinator', 'programme_lead'),
-    'request.withdraw': ROLE_NAMES,
+    'request.withdraw': DEPARTMENT_MEMBER_ROLES,
 }
 PERMISSIONS['programme_membership.withdraw'] = PERMISSIONS['catalogue.programmes']
 PERMISSIONS['rotation.restore'] = PERMISSIONS['rotation.remove']
@@ -3535,6 +3555,7 @@ def quota_target_amount(metric, amount):
 
 QUOTA_AMOUNT_MAX = 100_000
 BLOCK_QUOTA_MAX_DAYS = 366
+SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3948,7 +3969,7 @@ class SupervisionContinuity(Schema):
     """Require or target recurring named supervision with the same eligible supervisor across a continuing rotation."""
     kind: Literal['supervision_continuity']
     minimum_pairings: int = Field(default=1, ge=1, le=100, strict=True)
-    period_days: int = Field(default=28, ge=1, le=366, strict=True)
+    period_days: int = Field(default=28, ge=1, le=SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS, strict=True)
     same_supervisor: bool = Field(default=True, strict=True)
     chain_rotations: bool = Field(default=True, strict=True)
     supervisor_conditions: Conditions | None = Field(default=None)
@@ -4514,7 +4535,7 @@ def validate_catalogue_settings(entry, settings, prefix=()):
 def _catalogue_pair_errors(rule, entry, authoring=False):
     """Check resolved pairs, allowing a line to complete or clear inherited settings. `authoring` (the rule check and
     propose only) adds the Companion cover trigger, which stored rules from before it may lack."""
-    from .rule_catalogue import slot_for_number
+    from .rule_catalogue import counting_conflict, slot_for_number
     guards = {
         'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
                                          + _companion_errors(values)),
@@ -4539,6 +4560,11 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
     if authoring:
+        # A saved version stays readable and is listed for review (rule_lines.attention); a new one counts one way.
+        plain = rule.model_dump(mode='json', include={'id', 'catalogue_version', 'settings'})
+        errors.extend((('lines', n, 'numbers', 'max'), 'ambiguous_count', f'Line {n + 1}: {issue}')
+                      for n, line in enumerate(rule.lines)
+                      if (issue := counting_conflict(plain, line.model_dump(mode='json'))))
         if duty_relative_dates(rule.settings):
             errors.append((('settings',), 'duty_relative_date', DUTY_RELATIVE_REASON))
         errors.extend((('lines', n, name), 'duty_relative_date', f'Line {n + 1}: {DUTY_RELATIVE_REASON}')
@@ -5790,6 +5816,7 @@ class SessionSummary(Schema):
 
 FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capacity_short',
                            'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit',
+                           'maximum_below_minimum',
                            'allocation_order_skipped']
 
 
@@ -5839,10 +5866,30 @@ class QuotaProration(Schema):
     # draft still needs or may add after counting all scheduled work, including this draft.
     commitments: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     remaining: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # The part of `commitments` in the unpublished context draft: it can still change, issued work cannot.
+    tentative_commitments: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+
+
+class OpposingMaximum(Schema):
+    """The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own
+    record. `text` says both sides, the same on every screen."""
+    rule_id: str | None = None
+    rule_name: str | None = None
+    line: int | None = Field(default=None, ge=0)
+    line_id: str | None = None
+    slot: str | None = None
+    metric: QuotaMetric
+    amount: float = Field(ge=0)
+    starts_on: date
+    ends_on: date
+    periods: int = Field(default=1, ge=1)  # `amount` holds in each of them, `period_days` long.
+    period_days: int = Field(ge=1)
+    text: str
 
 
 class FindingCause(Schema):
     code: FindingCauseCode
+    maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
     eligible_people_basis: Literal['potential_cover_known_records'] | None = None
     sessions_found: int = Field(ge=0)
     eligible_people: int = Field(ge=0)
@@ -5928,6 +5975,8 @@ class FindingFixPrefill(Schema):
     person_id: str | None = None
     shift_ids: list[str] = Field(default_factory=list)
     rule_id: str | None = None
+    line: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    line_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     scope: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -5943,7 +5992,7 @@ class FindingSeriesMatch(Schema):
 
 class FindingFixHint(Schema):
     action: Literal['add_sessions', 'open_eligibility', 'open_leave', 'open_rotation',
-                    'open_rota', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
+                    'open_rota', 'open_rule', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
     prefill: FindingFixPrefill
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
@@ -10959,6 +11008,7 @@ class AutoschedulePrecheckReference(Schema):
     shift_id: ID | None = None
     person_id: ID | None = None
     rule_id: ID | None = None
+    maximum_rule_id: ID | None = Field(default=None, exclude_if=lambda value: value is None)  # What stands against it.
 
 
 class AutoschedulePrecheckIssue(Schema):
@@ -11134,7 +11184,8 @@ class ReadinessRecordIssue(Schema):
 
 
 class ReadinessShortfall(Schema):
-    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL',
+                  'MINIMUM_ABOVE_MAXIMUM']
     failure_class: FailureClass = 'configuration'
     rule_ids: list[ID]
     person_ids: list[ID]
@@ -11145,6 +11196,7 @@ class ReadinessShortfall(Schema):
     metric: QuotaMetric
     required: float
     possible: float
+    maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PeriodReadiness(Schema):
@@ -11513,19 +11565,19 @@ PWA_NOTIFICATION_EVENTS = [
     {'id': DUTY_REMINDER_EVENT_ID, 'label': 'Duty reminder', 'audience': audience_definition(DUTY_REMINDER_EVENT_ID).description, 'roles': ['staff'], 'required': False},
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
     {'id': 'absence_reported', 'label': ABSENCE_REPORT_LABEL + " reported", 'audience': audience_definition('absence_reported').description, 'roles': ['coordinator'], 'required': True},
-    {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'review', 'label': 'Rota review', 'audience': audience_definition('review').description, 'roles': ['coordinator', 'approver', 'programme_lead'], 'required': False},
     {'id': 'swap', 'label': 'Swap or give-away', 'audience': audience_definition('swap').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},
     {'id': 'request', 'label': 'Request decision', 'audience': audience_definition('request').description, 'roles': ['staff', 'coordinator', 'approver', 'programme_lead'], 'required': False},
     {'id': 'availability', 'label': 'Availability changed', 'audience': audience_definition('availability').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},
     {'id': 'rule', 'label': 'Rule proposal or decision', 'audience': audience_definition('rule').description, 'roles': ['coordinator', 'approver'], 'required': False},
-    {'id': 'announcement', 'label': 'Announcement', 'audience': audience_definition('announcement').description, 'roles': list(ROLE_NAMES), 'required': False},
-    {'id': 'event', 'label': 'Calendar event', 'audience': audience_definition('event').description, 'roles': list(ROLE_NAMES), 'required': False},
-    {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'announcement', 'label': 'Announcement', 'audience': audience_definition('announcement').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
+    {'id': 'event', 'label': 'Calendar event', 'audience': audience_definition('event').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
+    {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'generation_finished', 'label': 'Auto-schedule finished', 'audience': audience_definition('generation_finished').description, 'roles': ['coordinator'], 'required': False, 'default_push': 'off'},
     {'id': 'credential_impact', 'label': 'Eligibility review needed', 'audience': audience_definition('credential_impact').description, 'roles': ['staff', 'coordinator', 'approver', 'credentialer'], 'required': False},
     {'id': COVER_ALERT_EVENT_ID, 'label': 'Published duty needs cover', 'audience': audience_definition(COVER_ALERT_EVENT_ID).description, 'roles': ['coordinator'], 'required': False},
-    {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'self_approval', 'label': 'Self-approval used', 'audience': audience_definition('self_approval').description, 'roles': ['coordinator', 'approver', 'auditor'], 'required': False},
 ]
 PWA_EVENT_IDS = tuple(event['id'] for event in PWA_NOTIFICATION_EVENTS)
@@ -11962,6 +12014,8 @@ class RotationBoard(Schema):
     start: date
     end: date
     names: dict[Literal["programmes", "cohorts", "rotation_types", "services"], dict[ID, str]]
+    # What a bar too narrow for its rotation's name says instead (whereabouts.short_code).
+    codes: dict[Literal["rotation_types", "services"], dict[ID, str]] = Field(default_factory=dict)
     choices: RotationBoardChoices
     people: list[dict[str, Any]]
     memberships: list[dict[str, Any]]

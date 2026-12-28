@@ -36,7 +36,8 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
     const p=r.proration;
     if(!p?.status)return calc(r);
     const remaining=r.comparison==='maximum'?'available':'needed';
-    return `${calc(r)} · ${p.commitments} outside this draft · ${p.remaining} ${remaining}`;
+    const tentative=p.tentative_commitments?` (${p.tentative_commitments} unpublished)`:'';
+    return `${calc(r)} · ${p.commitments} outside this draft${tentative} · ${p.remaining} ${remaining}`;
   };
   const rows=report.rows.map((r,i)=>({...r,key:String(i)}));
   panel.append(dataTable<QuotaRow&{key:string}>({id,noun:['commitment','commitments'],rows,rowId:r=>r.key,searchLabel:'Search commitments',searchPlaceholder:'Person or rule',

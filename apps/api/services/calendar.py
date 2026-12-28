@@ -96,6 +96,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
     from .people import duty_ranks
     from packages.domain.supervision_teams import session_supervision_summary, team_facts
     ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], org.timezone,
+                        issued=draft is not None and draft.status in ('published', 'superseded'),
                         roles=actor.permits(*PERMISSIONS['schedule.read_team']))
     ranked_by_id = {s['id']: s for s in ranked}
     for shifts, state, source, services, locations in sources:
@@ -143,14 +144,13 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                   and e['person_id'] == actor.person_id]
     if own_duties:
         from .person_workload import (
-            TURNAROUND_CONTEXT_DAYS, department_min_rest_hours, duty_turnarounds, own_published_duties,
-            tight_turnaround_threshold,
+            TURNAROUND_CONTEXT_DAYS, department_tight_turnaround, duty_turnarounds, own_published_duties,
         )
         pad = timedelta(days=TURNAROUND_CONTEXT_DAYS)
         ctx_start = start - pad if start > date.min + pad else date.min
         ctx_end = end + pad if end < date.max - pad else date.max
         context_duties = own_published_duties(db, actor.department_id, actor.person_id, ctx_start, ctx_end, org.timezone)
-        threshold = tight_turnaround_threshold(department_min_rest_hours(db, actor.department_id))
+        threshold = department_tight_turnaround(db, actor.department_id)
         turnarounds = duty_turnarounds(context_duties, org.timezone, tight_threshold_hours=threshold)
         for duty in own_duties:
             if duty['id'] in turnarounds:

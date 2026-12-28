@@ -96,6 +96,56 @@ def test_a_published_rota_keeps_the_roles_it_was_issued_with(h):
     assert sorted(row['participation'] for row in file) == sorted([*roles.values()] * 2)
 
 
+def issued(h, state):
+    """A rota issued with its roles, in force or replaced by a later one; after that the rank of the trainee ends."""
+    rota, roles, member = filled(h)
+    published = h.publish(rota)['publication_id']
+    if state == 'superseded':
+        h.publish(h.workspace('Synthetic amendment', '2026-10-04', '2026-10-18', base=published))
+    ends(h, member)
+    now = h.detail(rota)['workspace']
+    assert now['status'] == state
+    return now, roles
+
+
+@both
+@pytest.mark.parametrize('state', ['published', 'superseded'])
+def test_the_calendar_of_an_issued_rota_names_the_roles_it_was_issued_with(h, state):
+    rota, roles = issued(h, state)
+    read = h.get('coordinator', f"/api/calendar{WINDOW}&workspace_id={rota['id']}")
+    duties = [event for event in read['events'] if event['kind'] == 'duty' and event['source_id'] == rota['id']]
+    assert sorted((event['person_id'], event.get('role_on_duty') or event['participation']) for event in duties) == sorted([*roles.items()] * 2)
+    assert [(session['supervisor_count'], session['trainee_count']) for session in read['sessions'] if session['source_id'] == rota['id']] == [(1, 1)] * 2
+
+
+@both
+@pytest.mark.parametrize('state', ['published', 'superseded'])
+def test_why_on_an_issued_rota_names_the_roles_it_was_issued_with(h, state):
+    rota, roles = issued(h, state)
+    for shift in h.detail(rota)['shifts']:
+        answer = h.client('coordinator').post('/api/planner/why', json={
+            'workspace_id': rota['id'], 'expected_revision': rota['revision'], 'shift_ids': [shift['id']]})
+        assert answer.status_code == 200, answer.text
+        [session] = answer.json()['sessions']
+        assert {row['person_id']: row['participation'] for row in session['rows'] if row['group'] == 'assigned'} == roles
+
+
+def test_an_old_duty_without_its_type_or_its_people_is_read_all_the_same(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api.services import people
+    from packages.domain.supervision_teams import with_duty_ranks
+    at = {'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T16:00:00+02:00'}
+    data = {'organisation': {'timezone': TEST_ZONE}, 'types': {None: {'department_id': 'd'}}, 'capabilities': {}, 'grants': [],
+            'categories': {'first': {'id': 'first', 'name': 'first', 'starts_on': '2020-01-01', 'ends_on': None}},
+            'memberships': [{'id': 'a', 'person_id': 'p', 'department_id': 'd', 'category_id': 'first', 'starts_on': '2020-01-01', 'ends_on': None}]}
+    [duty] = with_duty_ranks(data, [{'id': 's', 'workspace_id': 'w', 'service_ids': [], **at, 'participants': [{'id': 'x', 'person_id': 'p', 'participation': 'staff', **at}],
+        'type_snapshot': {'definition': {'supervision': {'trainee_category_ids': ['first'], 'capability_id': 'skill'}}}}])
+    assert [(p['rank'], p['role_on_duty']) for p in duty['participants']] == [('first', 'trainee')]
+    monkeypatch.setattr(people, '_issued_roles_cache', {})
+    rows = [('issued', [{'id': 'without people'}, {'id': 'none', 'participants': None}, {'id': 's', 'participants': duty['participants']}])]
+    assert people.issued_roles(SimpleNamespace(execute=lambda _: rows), {'issued'}) == {'issued': {'x': 'trainee'}}
+
+
 def test_a_rota_issued_before_roles_were_kept_shows_the_stored_ones_and_a_change_of_one_duty_tells_nobody_else(h, monkeypatch):
     from packages.domain import supervision_teams
     rota, roles, _ = filled(h, participation='trainee')

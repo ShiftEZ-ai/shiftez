@@ -130,6 +130,8 @@ export interface WeekHooks {
   onShowEveryone?:()=>void;
   /** Phone published Schedule hides desktop planning issue badges while retaining vacancy marks and the footer status pill. */
   hidePlanningBadges?:boolean;
+  /** The day a link names: a phone's day list opens there (dayAgenda). Without one it opens at today. */
+  linkedDay?:string;
   /** The reader's next duty (label and where it opens): an empty view of your own duties offers it (L18). */
   nextDuty?:()=>Promise<{label:string;go:()=>void}|null>;
   /** Places filled / needed per day and group (planners). Staff's own duties are partial data: no tallies (S-19). */
@@ -694,7 +696,7 @@ export function personalChipWords(o:{
   const place=sessionPlace(named.has('service')?[]:[o.service],named.has('location')?'':o.location);
   return [skipTime?'':o.time,place].filter(Boolean).join(' · ')||'On duty';
 }
-export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[];turnarounds?:ReadonlyMap<string,DutyTurnaround>;hidePlanningBadges?:boolean}){
+export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'open'>,o:{data?:WorkspaceData;days:readonly string[];key:Legend;onlyMine?:boolean;sessions?:readonly Row[];turnarounds?:ReadonlyMap<string,DutyTurnaround>;hidePlanningBadges?:boolean;/** Filled with what an item says must be fixed that no finding says. */unsaid?:Map<string,Row>}){
   const zone=ctx.me.organisation.timezone,me=ctx.me.person_id,key=o.key,onlyMine=!!o.onlyMine;
   // Paper is read by people who did not print it: it names everyone on each duty, never "You", whatever the scope.
   const you=weekView.forPrint?null:me,dropOwn=onlyMine&&!weekView.forPrint;
@@ -733,13 +735,15 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       const gap=o.data&&!open&&!isClosed(s)&&!told?roleGap(o.data,s.id,cover.get(s.id)):'';
       const others=o.hidePlanningBadges||isClosed(s)||told?[]:sessionErrs.filter(f=>!(open&&OPEN_PLACE_CODES.has(String(f.code)))&&!(gap&&(gap==='lead'?leadCodes.has(String(f.code)):isCoverCode(f.code)&&!leadCodes.has(String(f.code))))&&!(clashesOf(s).length&&f.code==='TIME_OVERLAP')&&!(teams.some(x=>x.problem)&&BOX_CODES.has(String(f.code))));
       const away=o.hidePlanningBadges?null:awayOn(s,s.publication_id?'published':String(o.data?.workspace.status||''),ofShift.get(s.id)||[],fullName,notice?me:null);
-      if(away?.unsaid)others.push({id:'away:'+s.id,revision:0,code:'UNAVAILABLE',severity:'error',message:away.words,shift_id:s.id});
+      if(away?.unsaid){const f={id:'away:'+s.id,revision:0,code:'UNAVAILABLE',severity:'error',message:away.words,shift_id:s.id};others.push(f);o.unsaid?.set(String(s.id),f);}
+      // Said where the name stands: "O. Field away". Somebody drawn in a team box keeps the line below.
+      const gone=away&&on('people')&&!dropOwn?rest.filter(p=>away.ids.includes(String(p.person_id))):[],here=gone.length?rest.filter(p=>!gone.includes(p)):rest;
       const boxes=teams.length?el('span',{class:'ag-teams'},...teams.map(x=>teamView(x.t,{density:'card',presentational:true,nameOf:short,fullName,rankOf:rank,problem:x.problem,layout:teamLayout(),hue:dutyColour(s),key})),
         // Coded names: the item's own full line already says everyone in words.
         namesHidden()?null:el('span',{class:'sr-only'},teams.map(x=>teamLabel(x.t,fullName,rank,x.problem)).join('; '))):null;
-      const who=!on('people')?[]:dropOwn?rest.map((p:Row)=>{const sup=showPairs('agenda')&&p.supervisor_person_id;
+      const who=!on('people')?[]:dropOwn?here.map((p:Row)=>{const sup=showPairs('agenda')&&p.supervisor_person_id;
           return p.person_id===me?(sup?'(with '+nameOf(sup)+')':''):nameOf(p.person_id)+(sup?' (with '+nameOf(sup)+')':'');}).filter(Boolean)
-        :showPairs('agenda')?[teamText(rest,nameOf,tl,s.participants as Row[])].filter(Boolean):s.participants.map((p:Row)=>nameOf(p.person_id)+tl(p));
+        :showPairs('agenda')?[here.length?teamText(here,nameOf,tl,s.participants as Row[]):''].filter(Boolean):here.map((p:Row)=>nameOf(p.person_id)+tl(p));
       // The TL in the line of names: that line is its mark (the names are words, TL the shared tag).
       const led=!dropOwn&&on('lead')&&leadMark.on&&on('people')&&(showPairs('agenda')?rest:s.participants as Row[]).some(p=>p.team_lead);
       // Open places, rule issues and closures are written on the item; the key explains only colours and marks.
@@ -750,18 +754,19 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       // tooltip and accessible name, and the item opens the session with everyone in full.
       const all=s.participants.length?teamText(s.participants as Row[],id=>id===you?'You':fullNameOf(people.get(id))):'';
       const full=namesHidden()?all:'',tip=full||(who.join(', ').length>80?all:'');
-      const named=who.length?who.join(', '):dropOwn||boxes||!on('people')?'':'No one yet';
+      const named=who.length?who.join(', '):dropOwn||boxes||gone.length||!on('people')?'':'No one yet';
       if(named)line.splice(whoAt,0,(n=>{const sw=led?markTag('lead'):null;return sw?key.mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;})(el('span',{class:'ag-part','data-part':'people'},named)));
+      const goneLine=gone.length?el('small',{class:'ag-away',...(full?{'aria-hidden':'true'}:{})},`${gone.map(p=>nameOf(p.person_id)+tl(p)).join(', ')} away`):null;
       if(s.uncounted_people)line.push(uncountedNote(key,s.uncounted_people));
       const ownTurnaround=own&&!isClosed(s)?o.turnarounds?.get(String(s.id)):null;
       const b=el('button',{type:'button',class:`ag-item${own?' mine':''}${isClosed(s)?' cancelled':''}`,'data-session':s.id,'data-person':s.participants.map((p:Row)=>p.person_id).join(' '),...(own?{'aria-current':'true'}:{}),...(tip?{'data-tip':tip}:{})},
         time?el('span',{class:'ag-time mono','data-part':'time'},time.text):null,
         // What the session is, for a screen reader, when the view hides its time or duty name.
         !time||!head.some(x=>x.key==='duty')?el('span',{class:'sr-only'},`${s.type_snapshot.name}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`):null,
-        el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,boxes,
+        el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,goneLine,boxes,
           full?el('span',{class:'sr-only'},[...itemWords(parts.filter(x=>x!==time&&!HEAD.has(x.key))),...(on('people')?[full]:[])].join(' · ')):null,
           turnaroundNode(ownTurnaround,'ag-turnaround'),
-          away?el('small',{class:'ag-leave',...(away.unsaid?{'aria-hidden':'true'}:{})},away.words):null,notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
+          away&&away.count>gone.length?el('small',{class:'ag-leave',...(away.unsaid?{'aria-hidden':'true'}:{})},away.words):null,notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :gap?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(gap):null,
         others.length?agIssue(others):null,
@@ -781,6 +786,8 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
 export const agendaEmptyWords=(days:number,personal:boolean)=>personal
   ?(days>1?`${days} days without duties`:'No duties')
   :(days>1?`${days} days without sessions`:'No sessions');
+/** The periods whose earlier days somebody opened today: they stay open while the page redraws or the person comes back. */
+const earlierOpen=new Set<string>();
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks,planner:{data:WorkspaceData;add?:(day:string)=>void}):HTMLElement;
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:Pick<WeekHooks,'name'|'details'|'open'>):HTMLElement;
 export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:Pick<WeekHooks,'name'|'details'|'open'>,planner?:{data:WorkspaceData;add?:(day:string)=>void}){
@@ -802,18 +809,23 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
     const mine=(s.participants as Row[]).find(p=>p.person_id===me);
     return mine?[{id:String(s.id),start:mine.start||s.start,end:mine.end||s.end}]:[];
   }):[];
-  const turnarounds=ownDuties.length?computeDutyTurnarounds(ownDuties,zone):undefined;
+  const turnarounds=ownDuties.length?computeDutyTurnarounds(ownDuties,zone,planner?.data.tight_turnaround_hours??undefined):undefined;
   const hidePlanningBadges=!!(hooks as WeekHooks).hidePlanningBadges;
-  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown,turnarounds,hidePlanningBadges});
+  const unsaid=new Map<string,Row>();
+  const item=sessionItems(ctx,hooks,{data:planner?.data,days:period.days,key,onlyMine,sessions:shown,turnarounds,hidePlanningBadges,unsaid});
   // Each day's findings, in the findings' order: one pass, not every finding per day.
   const findingsOn=byDayOf(findings.filter(f=>shiftDay.has(f.shift_id)),f=>shiftDay.get(f.shift_id)!);
+  /** A day's issues, each with the session it is about. `more`: also what only the items say. */
+  const issuesOn=(day:string,more=false):MarkIssue[]=>{
+    if(hidePlanningBadges)return [];
+    const here=new Map((inDay.get(day)||[]).map(x=>[x.id,x]));
+    return [...findingsOn.get(day)||[],...more?[...here.keys()].flatMap(id=>unsaid.get(String(id))||[]):[]].flatMap(f=>{const s=here.get(f.shift_id);
+      return s&&(f.severity==='error'||showAdvisory('agenda')&&f.severity==='warning')?[findingIssue(f,[`${s.type_snapshot.name} ${formatTime(s.start,zone)}`,f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · '))]:[];});};
   const dayNodes=period.days.map(day=>{
     const items=[...inDay.get(day)||[]].sort((a,b)=>String(a.start).localeCompare(String(b.start)));
     const mine=items.filter(s=>!isClosed(s)&&s.participants.some((p:Row)=>p.person_id===me)).length;
     // The day's issues rolled up on its heading (D78), as the Week grid's day header does.
-    const here=new Map(items.map(x=>[x.id,x]));
-    const dayIssues=hidePlanningBadges?[]:(findingsOn.get(day)||[]).flatMap(f=>{const s=here.get(f.shift_id);
-      return s&&(f.severity==='error'||showAdvisory('agenda')&&f.severity==='warning')?[findingIssue(f,[`${s.type_snapshot.name} ${formatTime(s.start,zone)}`,f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · '))]:[];});
+    const dayIssues=issuesOn(day);
     return el('section',{class:'ag-day','aria-label':formatDate(day,zone)},
       (planner?(h:HTMLElement)=>tag(h,{kind:'day',label:dayTitle(day),day,days:[day],shifts:items.map(s=>s.id)},{pin:true}):(h:HTMLElement)=>h)(el('h3',{class:'ag-head',...(day===today?{'aria-current':'date'}:{})},el('span',{},formatDay(day,'UTC')),day===today?el('span',{class:'ag-today'},'Today'):null,
         dateMarks(planner?.data.date_set_markers?.[day]),issueMarker(dayIssues,{title:formatDate(day,zone),key}),
@@ -823,17 +835,39 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   });
   // A month on a phone (and a week without Add session, for someone who does not plan it): a run of days without sessions (one or more) is one line ("4 days without sessions"); choosing
   // it shows those days (each with its Add session).
-  const days:HTMLElement[]=[];
-  for(let i=0;i<dayNodes.length;){
-    let j=i;while((period.unit==='month'||!planner?.add)&&j<dayNodes.length&&dayNodes[j].querySelector(':scope>.ag-none'))j++;
-    if(j===i){days.push(dayNodes[i]);i++;continue;}
-    // The whole period empty: the one empty state (its title says the period; the navigator already shows the dates).
-    if(i===0&&j===dayNodes.length){const h=hooks as WeekHooks;days.push(scheduleEmpty(period.unit||'week',{filtered:(h.unfiltered||[]).some(s=>period.days.includes(dayOf(s))),hooks:h,create:!!planner?.add,published:!planner||planner.data.workspace.status==='published'}));break;}
-    const run=dayNodes.slice(i,j),f=(d:string)=>formatDay(d,'UTC');
-    const open=el('button',{type:'button',class:'ag-gap'},el('span',{},agendaEmptyWords(run.length,personal)),el('small',{class:'muted'},run.length>1?`${f(period.days[i])} – ${f(period.days[j-1])}`:f(period.days[i])));
-    open.addEventListener('click',()=>{open.replaceWith(...run);run[0].tabIndex=-1;run[0].focus();});
-    days.push(open);i=j;
-  }
+  const merges=period.unit==='month'||!planner?.add,empty=(i:number)=>!!dayNodes[i].querySelector(':scope>.ag-none');
+  const linked=(hooks as WeekHooks).linkedDay||'',f=(d:string)=>formatDay(d,'UTC');
+  const opens=<T extends HTMLElement>(row:T,days:readonly string[]):T=>{if(linked&&days.includes(linked))row.dataset.linked='';return row;};
+  const rows=(from:number,to:number):HTMLElement[]=>{
+    const out:HTMLElement[]=[];
+    for(let i=from;i<to;){
+      let j=i;while(merges&&j<to&&empty(j))j++;
+      if(j===i){out.push(opens(dayNodes[i],[period.days[i]]));i++;continue;}
+      const run=dayNodes.slice(i,j);
+      const open=el('button',{type:'button',class:'ag-gap'},el('span',{},agendaEmptyWords(run.length,personal)),el('small',{class:'muted'},run.length>1?`${f(period.days[i])} – ${f(period.days[j-1])}`:f(period.days[i])));
+      open.addEventListener('click',()=>{open.replaceWith(...run);run[0].tabIndex=-1;run[0].focus();});
+      out.push(opens(open,period.days.slice(i,j)));i=j;
+    }
+    return out;
+  };
+  /** The days before today, in one row that says what must be fixed in them, and which places are open. */
+  const earlier=(to:number)=>{
+    const past=period.days.slice(0,to),sessions=past.flatMap(d=>inDay.get(d)||[]).filter(s=>!isClosed(s)),w=planner?.data.workspace;
+    const open=sessions.reduce((n,s)=>n+openBeside(cover.get(s.id),false),0),gap=planner&&hidePlanningBadges&&!open?sessions.map(s=>roleGap(planner.data,s.id,cover.get(s.id))).find(Boolean):'';
+    const waits=!!w&&!hidePlanningBadges&&sessions.some(s=>outOfDate(w).has(String(s.id)));
+    const words=open?`${open} open`:gap?ROLE_GAP_WORDS[gap]:'';
+    const b=carryIssues(el('button',{type:'button',class:'ag-gap ag-earlier','data-focus-key':'ag-earlier','aria-label':[`Earlier · ${plural(to,'day')}`,open?plural(open,'open place'):words].filter(Boolean).join(' · ')},el('span',{},`Earlier · ${plural(to,'day')}`),words?el('span',{class:'ag-open'},words):null),
+      past.flatMap(d=>issuesOn(d,true)),{title:'Earlier days',key,wait:waits?{mark:waitMark(w!,key),words:checkWords(w!).toLowerCase()}:null});
+    b.addEventListener('click',()=>{earlierOpen.add(at);const all=rows(0,to);b.replaceWith(...all);all[0].tabIndex=-1;all[0].focus();});
+    return b;
+  };
+  // The period that holds today opens at today. Days before it that are all empty keep their own line, where there is one.
+  const now=period.days.indexOf(today),at=[today,period.unit||'week',period.days[0]].join(),past=period.days.slice(0,Math.max(now,0));
+  const folds=now>0&&!weekView.forPrint&&!earlierOpen.has(at)&&!past.includes(linked)&&shown.length>0&&(!merges||past.some((_,i)=>!empty(i)));
+  // The whole period empty: the one empty state (its title says the period; the navigator already shows the dates).
+  const h=hooks as WeekHooks,days=merges&&dayNodes.length&&dayNodes.every((_,i)=>empty(i))
+    ?[scheduleEmpty(period.unit||'week',{filtered:(h.unfiltered||[]).some(s=>period.days.includes(dayOf(s))),hooks:h,create:!!planner?.add,published:!planner||planner.data.workspace.status==='published'})]
+    :folds?[earlier(now),...rows(now,dayNodes.length)]:rows(0,dayNodes.length);
   const nav=periodNav(periodTitle(period,zone),period.unit||'week',period,onPage);
   if(!planner)return swipe(hostLegend(el('div',{class:'ag'},nav,...days,key.root),key),period,onPage);
   const layout=el('div',{class:'wk-layout'},swipe(hostLegend(el('div',{class:'ag wk-content'},...days,key.root),key),period,onPage));

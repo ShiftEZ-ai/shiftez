@@ -163,6 +163,8 @@ def test_a_role_that_differs_from_the_rank_stays_chosen_through_save_copy_and_un
 @pytest.mark.parametrize('way', ['basic', 'full'])
 def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h, way):
     """The advice belongs to a person and to no session, so a run that checks session by session leaves it out."""
+    if way == 'full':
+        use_cp_sat(h)  # before the first request: a client signed in earlier keeps asking the app without the solver
     rota, person, member = staffed(h, 'hand', participation='trainee')
     ends(h, member)
     assert len(by_hand(check(h, rota))) == 1
@@ -170,8 +172,6 @@ def test_auto_schedule_fills_a_rota_that_holds_a_role_kept_by_hand(h, way):
     duty, supervisor = places(h, rota, person)[0][0]['assignment_type_id'], h.seed['people'][1]
     rota = h.shift(h.detail(rota)['workspace'], start, end, typ=duty, people=[
         {'person_id': supervisor, 'start': start, 'end': end}])['workspace']
-    if way == 'full':
-        use_cp_sat(h)
     rota = filled(h, rota, person, 1, **({'scheduler': partial(generate, time_budget_seconds=5)} if way == 'full' else {}))
     assert [chosen_role(p) for _, p in places(h, rota, person)] == ['trainee', 'trainee', None]
     assert len(by_hand(check(h, rota))) == 1
@@ -323,15 +323,15 @@ def test_a_rank_that_begins_ends_or_becomes_another_is_read_on_the_day_whoever_p
 
 
 @contextmanager
-def before_the_update(patch, check_number=99):
+def before_the_update(patch, check_number=100):
     """The last builds that took the stored role as the answer, with their own numbers."""
-    with numbered(patch, f'manual-core-{check_number}', {98: 'cp-sat-97', 99: 'cp-sat-99'}[check_number], f'bounded-greedy-{check_number - 21}') as earlier:
+    with numbered(patch, f'manual-core-{check_number}', {98: 'cp-sat-97'}.get(check_number, f'cp-sat-{check_number}'), f'bounded-greedy-{check_number - 21}') as earlier:
         for module in (validation, supervision_teams):
             earlier.setattr(module, 'chosen_role', lambda p: None if p['participation'] == 'staff' else p['participation'])
         yield
 
 
-@pytest.mark.parametrize('check_number', [98, 99])
+@pytest.mark.parametrize('check_number', [98, 99, 100])
 @pytest.mark.parametrize('rule', ['supervised every week', 'two duties as trainee'])
 def test_an_open_draft_checked_before_the_update_needs_a_new_check_which_says_the_rank_that_ended(h, monkeypatch, rule, check_number):
     definition, code = RULES[rule]
@@ -348,7 +348,7 @@ def test_an_open_draft_checked_before_the_update_needs_a_new_check_which_says_th
     assert h.detail(rota)['workspace']['validation_current'] is True
 
 
-@pytest.mark.parametrize('check_number', [98, 99])
+@pytest.mark.parametrize('check_number', [98, 99, 100])
 @pytest.mark.parametrize('state', ['finished', 'running'])
 def test_a_proposal_and_a_run_of_before_the_update_are_refused_where_only_a_limit_reads_differently(h, monkeypatch, state, check_number):
     use_cp_sat(h)

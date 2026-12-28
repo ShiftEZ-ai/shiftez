@@ -166,6 +166,30 @@ def test_after_a_move_in_a_draft_they_have_their_own_role_and_no_lead(rota, seco
         assert not db.get(m.Assignment, department.place(one, 'T')).team_lead
 
 
+@pytest.mark.parametrize('way', ['move', 'swap'])
+@pytest.mark.parametrize('chosen', [True, False], ids=['chosen', 'by-rank'])
+def test_a_role_chosen_against_their_rank_goes_along_in_a_draft(rota, way, chosen):  # noqa: F811
+    """P is no trainee by rank. Where the planner made them one, that goes along with them to the other duty."""
+    department = Department(rota)
+    supervisor = department.ids['S']
+    supervised = rota.detail(department.draft)['shifts'][0]['assignment_type_id']  # a supervisor is named only on such a duty
+    draft = department.draft = fast_shift(rota, department.draft, *THIRD, typ=supervised, people=[booked(supervisor, THIRD)])['workspace']
+    one, two, three = sorted(rota.detail(draft)['shifts'], key=lambda row: row['start'])
+    if chosen:
+        with transaction(rota.app.state.engine, write=True) as db:
+            place = db.get(m.Assignment, department.place(two, 'P'))
+            place.participation, place.supervisor_person_id = 'trainee', supervisor
+    if way == 'move':
+        reply = rota.command('coordinator', 'draft.move', {
+            'workspace_id': draft['id'], 'assignment_id': department.place(two, 'P'), 'target_shift_id': three['id'],
+            'reason': 'Needed on the other day', **({'supervisor_person_id': supervisor} if chosen else {})}, revision=draft['revision'])
+    else:
+        reply = rota.command('coordinator', 'draft.swap', {
+            'workspace_id': draft['id'], 'first_assignment_id': department.place(one, 'T'), 'second_assignment_id': department.place(two, 'P'),
+            'reason': 'Exchange two duties'}, revision=draft['revision'])
+    assert department.shown(reply['workspace'])[2 if way == 'move' else 0]['P'] == (TRAINEE if chosen else STAFF)
+
+
 @pytest.mark.parametrize('way', [*WAYS, 'moved in the list', 'moved in a draft'])
 def test_the_overtime_of_a_place_never_hides_hours_from_a_mandatory_limit(rota, way):  # noqa: F811
     """T and P may each work four ordinary hours a week and do, on the third day; their other duty is overtime. The duty

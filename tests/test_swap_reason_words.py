@@ -23,8 +23,9 @@ EVENING = ("2026-10-05T16:00:00+02:00", "2026-10-05T20:00:00+02:00")
 class Clinic:
     """One supervised duty: S with their trainee T, and R with theirs, P. The colleague C and the trainee N come from outside."""
 
-    def __init__(self, h, gives, kind="give", more=False):  # noqa: F811
-        """`more`: C also works the next evening, and H has a duty elsewhere at the time of the supervised one."""
+    def __init__(self, h, gives, kind="give", more=False, skills=0):  # noqa: F811
+        """`more`: C also works the next evening, and H has a duty elsewhere at the time of the supervised one. `skills`: so many
+        on that duty need the skill that S, R and C have."""
         self.h, self.ids, self.kind = h, dict(zip("SCT", h.seed["people"])), kind
         with transaction(h.app.state.engine, write=True) as db:
             for name, rank in (("R", "category"), ("P", "trainee_category"), ("N", "trainee_category"), ("H", "category")):
@@ -43,7 +44,9 @@ class Clinic:
                 identity(h, role, ["staff"], self.ids[name])
         typ = h.configure("assignment_types", {"name": "Synthetic supervised clinic", "starts_on": "2020-01-01", "definition": {
             "supervision": {"trainee_category_ids": [h.seed["trainee_category"]], "capability_id": h.seed["supervisor_capability"],
-                            "trainees_per_supervisor": 1, "require_pairing": True}}})["record"]
+                            "trainees_per_supervisor": 1, "require_pairing": True},
+            **({"requirements": [{"from_minute": 0, "to_minute": None, "minimum": 1, "target": 1, "maximum": 6, "distinct_capability_seats": False,
+                                  "capabilities": [{"capability_id": h.seed["supervisor_capability"], "minimum": skills}]}]} if skills else {})}})["record"]
         seat = dict(zip(("start", "end"), DAY))
         w = fast_shift(h, fast_workspace(h), *DAY, typ=typ["id"], people=[
             {**seat, "person_id": self.ids[name], "participation": "trainee" if under else "supervisor",
@@ -214,9 +217,9 @@ ABSENCES = ("leave", "protected time", "an event", "another programme")
 OF_THE_TWO = {"too little rest": "a rule", "not qualified": "C not qualified", "not free": ("C", "leave"), "a duty then": "a duty then"}
 
 
-def told(pool, kind, step, *causes):
+def told(pool, kind, step, *causes, skills=0):
     """Whatever the two read at this step: in the list of colleagues and at the answer, or once the agreed swap has ended."""
-    clinic = Clinic(pool.prepare_test(), "a supervisor", kind, more=True)
+    clinic = Clinic(pool.prepare_test(), "a supervisor", kind, more=True, skills=skills)
     h = clinic.h  # noqa: F811
     if step == "ended":
         swap_automation(h, prepare=True, publish=False)
@@ -289,3 +292,39 @@ def test_a_duty_of_another_department_at_that_time_reads_as_not_free(_w2a_swaps_
     safe = {"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}
     assert (choice["eligible"], choice["message"], choice["findings"]) == (False, safe["message"], [safe])
     assert "elsewhere" not in str(options)
+
+
+@pytest.mark.parametrize("absence", ABSENCES)
+@pytest.mark.parametrize("step", ["offer and answer", "ended"])
+def test_a_skill_that_the_swap_takes_from_the_duty_concerns_the_two(_w2a_swaps_sqlite_pool, h, without_it, step, absence):  # noqa: F811
+    """Two there need the skill. C has it no more: that is said, whatever else is the case with R, who has it too."""
+    key = ("skill", step)
+    if key not in without_it:
+        without_it[key] = told(_w2a_swaps_sqlite_pool, "give", step, "C not qualified", skills=2)
+    both = told(_w2a_swaps_sqlite_pool, "give", step, "C not qualified", ("R", absence), skills=2)
+    assert both == without_it[key] and WAITS not in str(both)
+    assert step == "ended" or "This swap would leave a duty without the required skills." in str(both)
+
+
+@pytest.mark.parametrize("step", ["offer and answer", "ended"])
+def test_a_skill_that_only_somebody_else_does_not_bring_that_day_is_no_reason_of_the_two(_w2a_swaps_sqlite_pool, h, step):  # noqa: F811
+    read = told(_w2a_swaps_sqlite_pool, "give", step, ("R", "leave"), skills=2)
+    assert WAITS in str(read) and "required skills" not in str(read)
+
+
+def test_every_code_is_on_one_side():
+    """About one of the two, about somebody else, or about the duty itself; a head count that names nobody reads like any other."""
+    preview = object.__new__(swaps.Eligibility)
+    seats = [{"person_id": who, "id": who, "participation": role} for who, role in (("GIVER", "supervisor"), ("THIRD", "supervisor"))]
+    preview.shifts, preview.data, preview.handed = {"duty": {"id": "duty", "participants": seats}}, {}, {("duty", "HANDED")}
+    preview.after = {"duty": {"id": "duty", "participants": [{**seats[0], "person_id": "TAKER"}, seats[1]]}}
+    people, counted = {"GIVER", "TAKER"}, {"SUPERVISION_GAP", "CAPABILITY_GAP"}  # tried on real duties above
+
+    def of_the_rota(code, person):
+        return preview.of_the_rota({"code": code, "person_id": person, "shift_id": "duty"}, people)
+    for code in set(swaps.AUDIENCE_WORDS) - counted - {swaps.SWAP_WAITS}:
+        assert of_the_rota(code, "THIRD") and not of_the_rota(code, "HANDED"), code
+        assert of_the_rota(code, "TAKER") == (code == "SUPERVISION_PAIRING"), code  # they come as a trainee, and THIRD cannot take them
+        assert not of_the_rota(code, None), code
+    says = {preview.explain({"code": code, "shift_id": None}, set()) for code in swaps.OF_THE_CREW}
+    assert says == {"This swap fails a required scheduling check. Ask the coordinator to arrange cover."}

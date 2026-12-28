@@ -11,7 +11,7 @@ from packages.contracts import schemas as s
 from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
-from packages.domain.validation import (coverage_boundary_inputs, effective_type_definition, evaluate, joined_participants, participation_start_day,
+from packages.domain.validation import (capabilities_for, coverage_boundary_inputs, effective_type_definition, evaluate, joined_participants, participation_start_day,
                                         person_active_on, qualified_supervisor, resource_sessions, trainee_cap, trainee_intervals, type_department,
                                         workload_predecessors, workload_selected)
 from apps.api import models as m
@@ -176,6 +176,8 @@ SAFE_AUDIENCE_REASONS = frozenset(AUDIENCE_WORDS.values()) | {NO_OTHER_STAFF, UN
 NOT_FREE_CODES = frozenset(code for code, words in AUDIENCE_WORDS.items() if words == _AUDIENCE_NOT_FREE)
 # Whoever would get the duty cannot have it: not free, not allowed, or on another duty then.
 HINDRANCES = RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {"TIME_OVERLAP"}
+# Head counts of a whole session. They name nobody and read alike (explain), whoever is missing.
+OF_THE_CREW = {"COVERAGE_GAP", "SCOPED_COVERAGE_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_LEVEL"}
 OPTIONAL_NOTE_COMMANDS = {"swap.offer", "swap.accept", "swap.counteroffer", "swap.confirm", "swap.withdraw"}
 
 
@@ -784,7 +786,7 @@ class Eligibility:
         self.handed = {(sid, p["person_id"]) for sid in changed for p in self.shifts[sid]["participants"]
                        if p.get("supervisor_person_id") in {q["person_id"] for q in self.shifts[sid]["participants"] if q["id"] in replacements}}
         # Where the swap itself leaves too few to supervise: counted by their part in the duty, never by who is there that day.
-        self.short = {shift["id"] for shift in shifts if shift["id"] in changed and self.too_few_lead(self.shifts[shift["id"]], shift)}
+        self.after = {shift["id"]: shift for shift in shifts if shift["id"] in changed}
         # Patch the department's reservation index for the exchanged duties only. The context holds every duty that
         # overlaps a checked session, so the other reservations a supervisor check reads are the same.
         from .staffing import _trial_supervision_commitments
@@ -814,8 +816,7 @@ class Eligibility:
         # One filter for whatever the two are told, at every step: as soon as something is about the two, only that is said. What
         # the session would lack, or what is wrong with somebody else on it, says something about the others.
         errors = [{**f, "code": "UNAVAILABLE"} if self.elsewhere(f) else f for f in errors]
-        two = [f for f in errors if not self.of_the_rota(f, people)
-               and (f.get("person_id") in people or (f.get("shift_id"), f.get("person_id")) in self.handed)]
+        two = [f for f in errors if f["code"] not in OF_THE_CREW and not self.of_the_rota(f, people)]
         if any(f["code"] in HINDRANCES and f.get("person_id") in people for f in two):
             # Whoever cannot have the duty then is refused for that: what follows from some kinds only would tell which it is.
             two = sorted((f for f in two if f.get("person_id") in people and f["code"] not in SUPERVISION_CODES),
@@ -875,20 +876,36 @@ class Eligibility:
         return [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
 
     def of_the_rota(self, finding, people):
-        """Whether this is about the time or the place of somebody who is not in the swap, or about a supervisor who is not:
-        never a reason about the two, and the same answer whether that person is away, has no room or may not supervise."""
+        """Whether this is about somebody who is not in the swap, or about something the duty lacked before it: never a reason
+        about the two, and the same answer whether that person is away, has no room or may not do it. What is about the duty
+        itself (its clinic, its room, its setup) concerns the two; a head count that names nobody is on neither side (OF_THE_CREW)."""
         code, pid, sid = finding['code'], finding.get('person_id'), finding.get('shift_id')
-        if code in {'SUPERVISION_GAP', 'SUPERVISION_PAIRING'}:
-            swapped = sid in self.short if code == 'SUPERVISION_GAP' else (sid, pid) in self.handed
-            return not swapped and any(p['participation'] == 'supervisor' and p['person_id'] not in people
-                                       for p in self.shifts[sid]['participants'])
-        return code in RECIPIENT_DUTY_CODES | NOT_FREE_CODES | {'SUPERVISOR_CAPACITY', 'SUPERVISOR_SCOPED_CAPACITY'} and pid not in people
+        if code in {'SUPERVISION_GAP', 'CAPABILITY_GAP'}:
+            return not self.lost_by_the_swap(finding, people)
+        if code == 'SUPERVISION_PAIRING' and pid in people:
+            return self.led_by_others(sid, people)  # a trainee who comes, and nobody there can take them
+        if pid is not None:
+            return pid not in people and (sid, pid) not in self.handed
+        return sid is not None and sid not in self.after and code not in OF_THE_CREW
 
-    def too_few_lead(self, before, after):
-        lead, was, trainees = (sum(p['participation'] == role for p in shift['participants'])
-                               for shift, role in ((after, 'supervisor'), (before, 'supervisor'), (after, 'trainee')))
-        rule = effective_type_definition(self.data, after).get('supervision')
-        return bool(rule) and lead < was and trainees > lead * trainee_cap(rule['trainees_per_supervisor'], trainees)
+    def led_by_others(self, sid, people):
+        return any(p['participation'] == 'supervisor' and p['person_id'] not in people for p in self.shifts[sid]['participants'])
+
+    def lost_by_the_swap(self, finding, people):
+        """Whether the swap itself leaves the duty without: counted by who holds the skill or supervises there, never by who is
+        there that day."""
+        before, after = (rows.get(finding.get('shift_id')) for rows in (self.shifts, self.after))
+        if after is None:
+            return False
+        if finding['code'] == 'SUPERVISION_GAP':
+            was, now = (sum(p['participation'] == 'supervisor' for p in shift['participants']) for shift in (before, after))
+            trainees = sum(p['participation'] == 'trainee' for p in after['participants'])
+            cap = trainee_cap(effective_type_definition(self.data, after)['supervision']['trainees_per_supervisor'], trainees)
+            return not self.led_by_others(before['id'], people) or now < was and trainees > now * cap
+        detail = finding.get('detail') or {}
+        was, now = (sum(detail.get('capability_id') in capabilities_for(self.data, p['person_id'], shift, aware(finding['start']), aware(finding['end']))
+                        for p in shift['participants']) for shift in (before, after))
+        return now < min(was, detail.get('required', 0))
 
     def elsewhere(self, finding):
         """A double booking with a duty of another department: staff here cannot see that duty, so it is no reason to name."""
@@ -937,7 +954,6 @@ class Eligibility:
             'SUPERVISION_RANK': 'The trainee and the supervisor on this duty may not be paired.',
             'SUPERVISOR_CAPACITY': 'A supervisor on this duty would have more trainees than allowed.',
             'SUPERVISOR_SCOPED_CAPACITY': 'A supervisor on this duty would have more trainees than allowed.',
-            'SUPERVISION_LEVEL': 'This swap would spread the trainees on a duty too unevenly.',
             'ATTACHMENT_PAIRING': 'A trainee on this duty is attached to another supervisor.',
             'RESOURCE_CAPACITY': 'Too many people would work at the same place at that time.',
             'CALENDAR_CLOSED': 'The clinic or location is closed for this duty.',
@@ -1609,7 +1625,7 @@ def check_agreed(db, swap_id):
     for code, words, pid in [*found, *stands]:
         if pid in people and (code == COLLEAGUE_NOT_FREE or (code, words, pid) in stands):
             own.setdefault(pid, words)
-        elif pid is None and words not in theirs and code in SUPERVISION_CODES and (code, words, pid) in stands:
+        elif pid is None and code != SWAP_WAITS and words not in theirs and (code, words, pid) in stands:
             for person in people:
                 own.setdefault(person, words)
     return {"refusal": refusal, "about": about, "own": {pid: words for pid, words in own.items() if pid not in about}}

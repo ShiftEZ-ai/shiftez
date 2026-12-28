@@ -115,22 +115,36 @@ def test_the_batch_leaves_the_sessions_and_undo_that_one_check_per_duty_left(h, 
         with monkeypatch.context() as patched:
             if not batched:
                 patched.setattr(bulk, '_session_edits', lambda *_: False)
-            if not batched and case == 'cleared' and order == 'LE':
-                status, preview = post(h, '/api/commands/preview', {'payload': renewed()})
-                assert status == 200, preview
-                status, refused = post(h, '/api/commands', {
-                    'payload': renewed(), 'expected_fingerprint': preview['fingerprint']})
-                assert status == 409 and refused['error']['code'] == 'MIN_REST', refused
-                assert booked() == before
-                continue
             _, reply, counted = run(h, monkeypatch, renewed())
         assert counted == ((2, 2) if batched else (len(order), 2 * len(order)))
         seen.append((booked(), breaches(checks(h, later).fresh['findings'])))
         status, undone = post(h, '/api/commands', {'payload': reply['undo']['payload']})
         assert status == 200, undone
         assert booked() == before
-    assert len(seen) == 1 or seen[0] == seen[1]
-    assert seen[0][0] != before
+    assert seen[0] == seen[1] and seen[0][0] != before
+
+
+@both_databases
+def test_batched_unrelated_edits_leave_a_preexisting_draft_linked_breach_report_only(h):
+    """A draft's existing cross-rota breach must not be attributed to an unrelated edit in the other draft."""
+    person = h.seed['people'][0]
+    typ = open_type(h)
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    earlier, (evening,) = rota(h, 0, lambda w: [duty(h, w, 14, [person], typ=typ, times=EVENING)])
+    later, (morning, idle) = rota(h, 1, lambda w: [duty(h, w, 15, [person], typ=typ, times=MORNING),
+                                                   duty(h, w, 18, typ=typ)], context=earlier)
+
+    payload = sent(later, [edit(later, idle, location_id=h.seed['locations'][1]),
+                          edit(earlier, evening, location_id=h.seed['locations'][1])])
+    status, preview = post(h, '/api/commands/preview', {'payload': payload})
+    assert status == 200, preview
+    assert not [finding for finding in preview['warnings'] if finding['code'] == 'MIN_REST']
+
+    status, applied = post(h, '/api/commands', {'payload': payload, 'expected_fingerprint': preview['fingerprint']})
+    assert status == 200, applied
+    assert applied['counts']['changed'] == 2
+    status, undone = post(h, '/api/commands', {'payload': applied['undo']['payload']})
+    assert status == 200, undone
 
 
 @both_databases

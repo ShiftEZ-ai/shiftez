@@ -2745,19 +2745,10 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     warnings = [{"workspace_id": impact["workspace_id"], **finding} for impact in impacts for finding in impact["introduced"]]
     creation_only = _session_creation(value, items)
     session_only = _session_writes(value, items, {'shift.create', 'shift.update'})
-    if session_only:
-        known = {(finding.get('workspace_id'), finding.get('code'), finding.get('shift_id'),
-                  finding.get('person_id'), finding.get('start'), finding.get('end')) for finding in warnings}
-        for row in rows:
-            for reply in row.get('results', []):
-                workspace_id = (reply.get('workspace') or {}).get('id')
-                for finding in (reply.get('validation') or {}).get('findings', []):
-                    key = (workspace_id, finding.get('code'), finding.get('shift_id'),
-                           finding.get('person_id'), finding.get('start'), finding.get('end'))
-                    if key not in known:
-                        warnings.append({'workspace_id': workspace_id, **finding})
-                        known.add(key)
     statuses = {impact['workspace_id']: impact['status'] for impact in impacts}
+    edited_drafts = {reply['workspace']['id'] for row in rows for reply in row.get('results', [])
+                     if reply.get('authorization_command', {}).get('kind') in {'shift.create', 'shift.update'}
+                     and reply.get('workspace', {}).get('status') == 'draft'}
     restored_findings = {}
     if undo_source:
         source = db.get(m.CommandReceipt, undo_source)
@@ -2815,9 +2806,6 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
         row["issues"].extend(issues)
         chosen = _chosen(value, row["index"], issues)
         advisory = actor.permits(*s.PERMISSIONS["schedule.read_team"]) and all(f.get("severity") in {"advisory", "warning"} for f in own)
-        edited_drafts = {reply['workspace']['id'] for reply in row.get('results', [])
-                          if reply.get('authorization_command', {}).get('kind') in {'shift.create', 'shift.update'}
-                          and reply.get('workspace', {}).get('status') == 'draft'}
         report_only = session_only and actor.permits(
             *s.PERMISSIONS['schedule.read_team']) and all(
             f['workspace_id'] in edited_drafts and statuses[f['workspace_id']] == 'draft' for f in own)

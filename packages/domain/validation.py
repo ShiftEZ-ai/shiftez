@@ -3552,11 +3552,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
+            older = bool(rule.get('_older_version')) and severity == 'error'
+            if older:
+                severity = 'warning'
             extra = {**(extra or {}), 'rule_severity': rule['definition']['severity'],
                      'rule_strength': rule['definition'].get('strength', 'medium'),
                      **{k: line[k] for k in ('line', 'slot') if k in line},
                      **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {}),
-                     **({'older_version': True} if rule.get('_older_version') else {})}
+                     **({'older_version': True} if older else {})}
         if policy:
             rule = reported_rule_id(policy)
         rule_version = None
@@ -3667,6 +3670,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add('CATALOGUE_VALIDITY_CHANGED', f"{label} {change['name']} {state} since this draft was made",
             severity='warning', extra=change)
 
+    def without_replaced_older(items):
+        if not data.get('_older_rules'):
+            return items
+        # Where today's rule is broken as well, only today's is said.
+        def place(finding):
+            return tuple(finding[key] for key in ('code', 'shift_id', 'person_id', 'start', 'end'))
+        broken = {place(f) for f in items if f['severity'] == 'error'}
+        return [f for f in items if not (f['detail'] or {}).get('older_version') or place(f) not in broken]
+
     if quota_only:
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
@@ -3675,7 +3687,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
-        return {'scope': 'quotas', 'findings': checked_findings(findings, data),
+        return {'scope': 'quotas', 'findings': checked_findings(without_replaced_older(findings), data),
                 'quota_report': quota_report, **rules_note}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
@@ -4553,7 +4565,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if policy["status"] != "active" or kind in NOT_PERSON_RULES:
             continue  # shape rules: evaluate_shapes below
         severity = "error" if policy["definition"]["severity"] == "mandatory" else "warning"
-        if severity == 'warning' and person_shifts is not None:
+        if (severity == 'warning' or policy.get('_older_version')) and person_shifts is not None:
             continue
         defer_limit = draft_assignment_save and defer_draft_assignment_rule(policy['definition'])
         only = data.get("person_rule_subjects") if partial is None or complete_partial else partial["people"]
@@ -4824,6 +4836,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 and data.get('_balance_focus') is not None
                 and any(p['status'] == 'active'
                         and p['definition'].get('severity') == 'mandatory'
+                        and not p.get('_older_version')
                         and p['definition']['rule'].get('kind') == 'balance_goal'
                         and p['definition']['rule'].get('distribution') == 'share'
                         and p['definition']['rule'].get('share_bound') == 'maximum'
@@ -4835,8 +4848,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             evaluate_goals({**data, 'focus_ids': goal_focus, '_distribution_people': set(subjects)},
                            add, quota_report={}, mandatory_share_caps_only=True)
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
-        return {"session_findings": checked_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data),
-                "person_findings": checked_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data),
+        session_items = without_replaced_older([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"])
+        person_items = without_replaced_older([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:])
+        return {"session_findings": checked_findings(session_items, data),
+                "person_findings": checked_findings(person_items, data),
                 'coverage': coverage,
                 "quota_report": quota_report}
 
@@ -5066,13 +5081,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ranked = ranked_goals(data) if not quota_only else []
     ranked_turns = None if trial or skip_rounds else ranked_report(
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
-    if data.get('_older_rules'):
-        # Where today's rule is broken as well, only today's is said.
-        def place(finding):
-            return tuple(finding[key] for key in ('code', 'shift_id', 'person_id', 'start', 'end'))
-        broken = {place(f) for f in findings if f['severity'] == 'error'}
-        findings = [f for f in findings if not (f['detail'] or {}).get('older_version') or place(f) not in broken]
-    findings = checked_findings(findings, data)
+    findings = checked_findings(without_replaced_older(findings), data)
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']

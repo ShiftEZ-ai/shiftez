@@ -186,3 +186,21 @@ def test_a_safety_rule_of_the_draft_binds_on_after_the_department_relaxed_it(h, 
         approve(h, propose(h, entry, [row], catalogue_version=2, policy_id=rule['id'], revision=rule['revision'])['record'])
     draft, submit = both_answers(h, rota)
     assert draft == submit and before <= draft, (before, draft, submit)
+
+
+def test_older_mandatory_limit_is_not_scored_as_an_advisory_goal(h):
+    """An older mandatory cap stays mandatory in active_rules so score_review_lines never scores it as a low goal."""
+    from packages.domain.score import schedule_score, score_review_lines
+
+    rule = limit(h, 'max', 2, MUST)
+    rota = worked(h, MORE)
+    limit(h, 'max', 3, MUST, before=rule)
+    data = h.snapshot(rota)
+    check = evaluate(data)
+    assert not any(f['severity'] == 'error' for f in check['findings'])
+    assert any(f['severity'] == 'warning' and f['rule_id'] == rule['id'] and f['detail'].get('older_version')
+               for f in check['findings'])
+    review = score_review_lines(data, check)
+    assert not [row for row in review['lines'] if row['rule_id'] == rule['id']]
+    scored = schedule_score(data, check)
+    assert not [row for row in scored['contributions'] if row.get('rule_id') == rule['id']]

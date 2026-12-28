@@ -3127,9 +3127,9 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
                 'rule': rule if rule['kind'] == 'balance_goal' else {**rule, '_current_safety_scope': True}}}
         replaced = older.get((policy['id'], policy.get('revision', 1))) if ordinary else None
         if replaced is not None and obligation_slot(policy) not in replaced:
-            # Submit reads today's rule only, so here the older limit is worth a word and stops nothing.
-            policy = {**{key: value for key, value in policy.items() if key != '_current_safety_scope'}, '_older_version': True,
-                      'definition': {**policy['definition'], 'severity': 'advisory', 'strength': 'low'}}
+            # Submit reads today's rule only, so validation notes the older limit as a warning and stops nothing;
+            # its stored mandatory severity stays intact for scoring, overtime authority, and rule-projection readers.
+            policy = {**{key: value for key, value in policy.items() if key != '_current_safety_scope'}, '_older_version': True}
         resolved.append(policy)
     return resolved
 

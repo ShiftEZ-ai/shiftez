@@ -5,7 +5,7 @@ tests/test_api_valid_write_route_sweep.py refuses it for everyone else first."""
 from dataclasses import dataclass, field
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from packages.contracts import schemas as s
 from .api_command_cases import (DATA_KEY_ATTR, REASON, at, catalogue_rule, closable, draft, proposal, relation, residency, scoring,
                                 service, with_accounts)
@@ -89,6 +89,27 @@ def _(h, method, path):
     return Send('operator', options={'content': raster(), 'headers': {'content-type': 'image/png'}})
 
 
+@route('POST /api/billing/checkout', 'POST /api/billing/checkout/refresh')
+def _(h, method, path):
+    from apps.api.services import payment_providers as providers
+    from .test_billing_invoices import set_up
+    from .test_billing_online_payment import connect
+    from .test_billing_plans import choose, save_plan
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    set_up(h)
+    choose(h, save_plan(h))
+    connect(h)
+    patches = ((providers.Moyasar, 'open_page', lambda self, page: providers.Page('synthetic', 'https://pay.example.test/1')),
+               (providers.Moyasar, 'look_up', lambda self, reference: providers.Outcome((providers.Received('synthetic', 1, 'SAR'),), True)))
+    if path.endswith('refresh'):
+        from datetime import timedelta
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.BillingCheckout(organisation_id=h.seed['organisation_id'], provider='moyasar', live=False, token='synthetic', url='',
+                                     opened_by=h.seed['identities']['billing'],
+                                     reference='synthetic', amount_minor=1, currency='SAR', expires_at=m.now() + timedelta(hours=1)))
+    return Send('billing', patches=patches)
+
+
 @route('PUT /api/organisation/feature-flags/{flag_key}')
 def _(h, method, path):
     from datetime import date
@@ -98,6 +119,28 @@ def _(h, method, path):
             db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
                                  role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
+
+
+@route('PUT /api/releases/{version}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],
+                             'published': True}, path={'version': '0.0.1'})
+
+
+@route('PUT /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'name': 'Synthetic feature', 'stage': 'gradual', 'percent': 10},
+                path={'flag_key': 'synthetic_feature'})
+
+
+@route('DELETE /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.FeatureRollout(flag_key='synthetic_feature', name='Synthetic feature')
+        db.add(row)
+        db.flush()
+        rollout_id = row.id
+    return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'rollout_id': rollout_id, 'expected_revision': 1})
 
 
 @route('POST /api/platform/organisations')
@@ -117,6 +160,46 @@ def _(h, method, path):
     if path.endswith('reactivate'):
         post(h, f"/{made['id']}/pause")
     return Send('operator', {'reason': REASON}, path={'organisation_id': made['id']})
+
+
+def support_grant(h, there, asker, *, approved=False):
+    """A department of one organisation, asked for by someone of another."""
+    from datetime import timedelta
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, there['organisation_id'])
+        grant = m.SupportGrant(department_id=there['department_id'], requested_by=h.seed['identities'][asker],
+                               reason=REASON, hours=4)
+        if approved:
+            grant.decided_by, grant.decided_at = h.seed['identities']['b_admin'], m.now()
+            grant.expires_at = m.now() + timedelta(hours=4)
+        db.add(grant)
+        db.flush()
+        return {'organisation_id': there['organisation_id'], 'grant_id': grant.id}
+
+
+@route('POST /api/platform/organisations/{organisation_id}/support', 'POST /api/platform/organisations/{organisation_id}/support/{grant_id}/end',
+       'POST /api/platform/organisations/{organisation_id}/support/{grant_id}/open')
+def _(h, method, path):
+    there = h.seed['neighbours']['organisation']
+    if path.endswith('support'):
+        return Send('operator', {'department_id': there['department_id'], 'hours': 4, 'reason': REASON},
+                    path={'organisation_id': there['organisation_id']})
+    ids = support_grant(h, there, 'operator', approved=path.endswith('open'))
+    return Send('operator', {'reason': REASON} if path.endswith('end') else None, path=ids)
+
+
+@route('POST /api/support-access/{grant_id}/{decision}')
+def _(h, method, path):
+    return Send('admin', {'reason': REASON}, path={'grant_id': support_grant(h, h.seed, 'b_admin')['grant_id'], 'decision': 'approve'})
+
+
+@route('POST /api/platform/organisations/{organisation_id}/payments')
+def _(h, method, path):
+    from .test_billing_invoices import payment, set_up
+    from .test_billing_plans import choose, save_plan
+    set_up(h)
+    choose(h, save_plan(h))
+    return Send('operator', payment(h, 57500), path={'organisation_id': h.seed['organisation_id']})
 
 
 @route('PUT /api/system/monitor-integration')

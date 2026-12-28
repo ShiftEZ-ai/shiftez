@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from packages.domain import schedule_export as files
+from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .test_print_paper_layout_defects import PRINT_DOM
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
@@ -39,10 +40,14 @@ SETUP = """
   if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true,...(input.around==='away'?{absence_reports:[{person_id:'b',status:'approved'}]}:{})});}
   if(input.locked)shifts[0].locked=true;
   if(input.closed)shifts[0].cancelled=true;
+  // What the Schedule's own views draw for published paper.
+  if(input.published){data.workspace.status='published';Object.assign(data,sp.publishedPaper(data,true));shifts.splice(0,shifts.length,...data.shifts);}
   if(input.absent)shifts[0].absence_reports=[{person_id:input.absent===true?'a':input.absent,status:'approved'}];
   // Leave recorded after the last check: the session itself says it, no finding does.
   if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:input.away==='rotation'?'EXTERNAL_ROTATION':'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
     if(input.away==='spare')shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});}
+  // Published, read by the staff member who is away themselves: the cover they are sent still has them on it.
+  if(input.mine){data.workspace.status='published';ctx.me.person_id='a';if(input.mine==='leave')shifts[0].approvedLeaveFor='a';}
   if(input.booked){if(data.workspace.validation)data.workspace.validation.findings=[];(shifts[0].double_booking_conflicts||=[]).push({shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'});}
   // Two people fill a Month cell; what the session still lacks stands behind its "+N".
   if(input.role){shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});data.workspace.validation.findings=[];
@@ -57,7 +62,7 @@ SETUP = """
     if(input.counted)v.counted_shift_ids=['broke','fine'];
     if(input.gap)v.findings=[{code:'COVERAGE_GAP',severity:'error',message:'Too few people',shift_id:'broke',start:shifts[0].start,end:shifts[0].end}];}
   pr.setCheckEnded?.(id=>id==='w'&&!!input.ended);
-  const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:true,dnd:n=>n,checkEnded:()=>!!input.ended};
+  const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:!input.mine,dnd:n=>n,...(input.mine?{checks:false}:{}),checkEnded:()=>!!input.ended};
   const period={unit:'week',days:drawnDays,page:0,has_previous:false,has_next:false},host=()=>dom.el('div',{});
   const lookOf=(more)=>Object.assign(scheduleDefaults(),{bench:{on:'off'}},more);
   const other=(more,extra={})=>{const view=lookOf(more),at=host(),named=pl.displayName,dims=dimensions({catalogues:ctx.catalogues,data,times:[],zone:'UTC',name:named,test:()=>true},view);
@@ -190,6 +195,19 @@ def test_a_session_changed_since_its_check_never_looks_fine(states, layout):
         assert OLD in ended['said'] or ended['marks'], ended['said'][:600]  # what had to be fixed shows again
 
 
+def test_published_paper_takes_nothing_from_a_check_that_no_longer_holds(client_modules):
+    """publishedPaper hands the views a check of its own making: what the shared rule holds back stays held back in it."""
+    sheets = ['listSheet', 'monthPaper', 'coveragePaper', 'boardPaper', 'panel']
+    now, checking, ended, never = (drawn(client_modules, sheets, published=True, **state) for state in ({}, {'changed': True}, {'changed': True, 'ended': True}, {'never': True}))
+    covered = [state['listSheet']['badges'].count('Covered') for state in (now, checking, ended, never)]
+    # Of three sessions one had something to fix, so two are covered. A sheet whose check no longer holds says it of none,
+    # as it gives no number of places.
+    assert covered == [2, 0, 0, 0], covered
+    assert 'Covered' in now['panel']['said'] and all('Covered' not in state['panel']['said'] for state in (checking, ended, never))
+    for sheet in sheets:
+        assert OLD not in checking[sheet]['said'] and checking[sheet]['fine'] == 0, (sheet, checking[sheet])
+
+
 # The numbers of the changed sessions alone, and any total they are in.
 OLD_PLACES = r'\b\d+/[2-7]\b|\b\d+ of [2-7] places|\+ ?[24]\b|\b[24] open|overfilled'
 
@@ -215,7 +233,8 @@ def test_places_of_a_changed_session_are_only_what_is_known_after_the_change(cov
         state = covered(cover, name)[layout]
         assert 'error' not in state, state
         assert name == 'checked' or state['clocks'] or layout == 'panel' or re.search('checking|not checked', state['said'], re.I), state['said'][:600]
-        return re.findall(OLD_PLACES, state['said'])
+        # "Staff A Example, +2: …" counts the other people on the session, who are known without a check: no places.
+        return re.findall(OLD_PLACES, re.sub(r'(?<=Staff A Example, )\+2(?=: )', '', state['said']))
     for cover in ('open', 'filled', 'over'):
         assert places(cover, 'checking') == [], cover
     for cover in ('filled', 'over'):
@@ -262,20 +281,25 @@ def test_one_edit_of_a_rota_never_checked_does_not_make_the_rest_look_checked(ed
     assert state['bars'] == 0 and state['fine'] == 0, state
 
 
+def of_day(name, day):
+    """Whether a day's button is of this day: "3 Oct 2026, …", "Sat 3 Oct 2026, …" or, with numbers on it, "Sun 4, 1/1: 4 Oct 2026, …"."""
+    return re.match(rf'(?:[A-Z][a-z]{{2}} )?(?:{day}, [^:]*: )?{day} Oct 2026', name)
+
+
 def test_a_day_around_a_draft_is_published_only_where_a_publication_covers_it(client_modules):
     """Every layout with days asks the one rule (planner_logic publishedOn): the day before the publication belongs to no
     rota, and the published day never reads as empty."""
     got = drawn(client_modules, ['grid', 'matrix', 'month', 'coverage', 'coveragePaper'], around=True)
     for layout, state in got.items():
         assert 'error' not in state, state
-        nobody, issued = ([n for n in state['names'] if n.startswith(f'{day} Oct 2026')] for day in (3, 4))
+        nobody, issued = ([n for n in state['names'] if of_day(n, day)] for day in (3, 4))
         if layout != 'matrix':  # its heads name the day alone; the card and the key say the rest
             assert nobody and all('outside this rota' in n for n in nobody[:1]) and not any('published' in n for n in nobody), (layout, nobody)
             assert any('published, read-only' in n for n in issued), (layout, issued)
             assert not any('outside this rota' in n for n in issued), (layout, issued)
         assert state['grey'], layout
     for layout in ('month', 'coverage', 'coveragePaper'):
-        head = next(n for n in got[layout]['names'] if n.startswith('4 Oct 2026'))
+        head = next(n for n in got[layout]['names'] if of_day(n, 4))
         assert '1 session' in head and '0 sessions' not in head, head
 
 
@@ -347,6 +371,20 @@ def test_a_published_day_beside_a_draft_names_the_absence_its_head_counts(client
     assert any('1 person, published, read-only' in cell for cell in there['cells']) and ' away' not in there['said'], there['cells']
 
 
+@pytest.mark.parametrize(('mine', 'words'), [('leave', 'Leave approved'), ('pattern', 'Your duty overlaps unavailability')])
+def test_a_staff_members_own_absence_is_said_to_them_without_a_count_of_places(client_modules, mine, words):
+    """As the earlier look says it, never "Staff A away", and no "1 of 1 places filled" beside it."""
+    views = ['month', 'monthMarks', 'hours', 'board']
+    own, plain = drawn(client_modules, views, away=True, mine=mine), drawn(client_modules, views, mine=mine)
+    for view in views:
+        said = own[view].get('said', '')
+        assert words in said and 'A Example away' not in said and 'SA away' not in said, (view, own[view])
+        beside = [part for part in said.split(' | ')[1:] if words in part]
+        assert beside and not any('places filled' in part for part in beside), (view, beside)
+        assert words not in plain[view]['said'], view
+    assert 'places filled' in plain['month']['said']
+
+
 def test_a_session_with_enough_people_without_the_one_away_stays_covered_and_says_so(client_modules):
     said = drawn(client_modules, ['panel', 'agenda', 'day'], away='spare')
     assert 'Covered, though a is away' in said['panel']['said'], said['panel']['said'][:300]
@@ -383,7 +421,7 @@ def test_a_sheet_from_an_old_check_counts_no_places(client_modules):
     for old in ({'dated': True}, {'changed': True}, {'never': True}):
         for name, state in drawn(client_modules, sheets, **old).items():
             assert 'error' not in state and not re.search(places, state['said']), (old, name, state)
-            assert 'dated' not in old or 'Covered' not in state['said'], (name, state)
+            assert 'Covered' not in state['said'], (old, name, state)
 
 
 def test_a_sheet_counts_only_from_a_check_that_holds(client_modules):
@@ -536,11 +574,11 @@ SAID = {
     'absent': ({'absent': True, 'cover': 'filled'}, 'Absent · needs cover', 'Absent · needs cover'),
     'closed': ({'closed': True}, 'Closed', ''),
     'open places': ({'cover': 'open', 'gap': True}, 'Mandatory headcount gap', 'Mandatory headcount gap'),
-    'waiting': ({'changed': True}, 'Checking', 'Unknown'),
+    'waiting': ({'changed': True}, 'Checking', 'Checking'),
     'double-booked and absent': ({'booked': True, 'absent': True}, 'Double-booked · 1 more', 'Double-booked'),
     'one double-booked, another absent': ({'booked': True, 'absent': 'b', 'cover': 'filled'}, 'Double-booked · 1 more', 'Double-booked'),
     'absent and open places': ({'absent': True, 'cover': 'open', 'gap': True}, 'Absent · needs cover · 1 more', 'Absent · needs cover'),
-    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover'),
+    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover · Checking'),
     'double-booked and open places': ({'booked': True, 'cover': 'open', 'gap': True}, 'Double-booked · 1 more', 'Double-booked'),
 }
 
@@ -551,11 +589,10 @@ def test_the_list_and_the_file_lead_with_the_same_word(client_modules, case):
     got = drawn(client_modules, ['list'], data=True, **state)
     shift, validation = got['data']['shift'], got['data']['validation']
     assert got['list']['badges'][0] == status, got['list']['badges']
-    # A draft changed since its check has no proof of cover for a file (_current_draft_validation).
     rows = [{**r, 'start': shift['start'], 'end': shift['end']} for r in validation['coverage'] if r['shift_id'] == 'broke']
-    checked = None if state.get('changed') else files.CoverageIndex(
-        {'broke': tuple(rows)}, {'broke': tuple(f for f in validation['findings'] if f['shift_id'] == 'broke')})
-    assert files._coverage_value(shift, checked) == coverage
+    whole = {**validation, 'coverage': rows, 'engine_version': ENGINE_VERSION, 'contracts': check_contracts(), 'scope': None}
+    checked = files.earlier_coverage_index(whole, running=True) if state.get('changed') else files.live_coverage_index(whole)
+    assert checked is not None and files._coverage_value(shift, checked) == coverage
 
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):

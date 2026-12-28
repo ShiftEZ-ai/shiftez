@@ -75,6 +75,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("DELETE", AGENT_PATH): "agent_disabled_empty",
     # External monitor webhook (requires configured shared secret token; 404/401 when unconfigured/wrong)
     ("POST", "/api/system/monitor-events"): "monitor_webhook",
+    # A payment provider's notice: its unguessable address is not found, and what was paid is asked of the provider.
+    ("POST", "/api/billing/notices/{organisation_id}/{token}"): "public_404",
 }
 
 QUERY_SAMPLES: dict[str, dict[str, str]] = {
@@ -98,6 +100,7 @@ QUERY_SAMPLES: dict[str, dict[str, str]] = {
 # Routes that bypass the browser same-origin header check by design.
 ORIGIN_EXEMPT_NON_SAFE = frozenset({
     ("POST", "/api/system/monitor-events"),
+    ("POST", "/api/billing/notices/{organisation_id}/{token}"),
     ("POST", AGENT_PATH),
     ("DELETE", AGENT_PATH),
     ("POST", TOKEN),
@@ -136,13 +139,15 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
     samples = {
         **dict.fromkeys((
             "batch_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
-            "event_id", "exception_id", "fact_id", "image_id", "import_id", "job_id", "notification_id",
+            "event_id", "exception_id", "fact_id", "grant_id", "image_id", "import_id", "job_id", "notification_id",
             "observation_id", "occurrence_id", "policy_id", "publication_id", "report_id", "request_id",
             "result_id", "sequence_id", "series_id", "staged_id", "swap_id", "tag_id",
         ), MISSING_ID),
         "catalogue_id": "people_per_session",
         "organisation_id": h.seed["organisation_id"],
+        "decision": "approve",
         "flag_key": "pilot_planner",
+        "version": "0.0.1",
         "day": "2026-10-05",
         "kind": "services",
         "object_id": h.seed["services"][0],
@@ -150,6 +155,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
         "person_id": person_id,
         "shift_id": shift_id,
         "token": MISSING_TOKEN,
+        "organisation_id": h.seed["organisation_id"],
         "workspace_id": workspace["id"],
     }
     queries = {

@@ -72,6 +72,26 @@ def coverage_rows(check):
     return result
 
 
+def planned_places(shift, rows):
+    """One duty's staffing as it was planned, for its whole length: the places its stored `rows` need and the people on it.
+    Who is available is no part of it, nor is where the check divided the duty. A duty with supervision counts the places
+    its type asks for: how many its supervision and its rules need was stored for the people available."""
+    from .validation import is_open_extra_cover
+    definition = (shift.get('type_snapshot') or {}).get('definition') or {}
+    supervised = definition.get('supervision')
+    closed = next((row['status'] for row in rows if row['status'] in {'cancelled', 'closed'}), None)
+    parts = [(0 if closed else max(row.get('required') or 0, 0 if supervised else row.get('places_needed') or 0),
+              row.get('scheduled') or 0) for row in rows]
+    needed = max(need for need, _ in parts)
+    missing = max(0, *(need - on for need, on in parts))
+    planned = max(needed - missing, min(on for _, on in parts))
+    return {'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'], 'required': needed, 'scheduled': planned,
+            'available_eligible': planned,  # the name the pages count people by; here the people planned
+            'places_needed': needed, 'places_filled': needed - missing, 'places_open': missing,
+            'status': closed or ('gap' if missing and not is_open_extra_cover(definition)  # extra cover may stay open
+                                 else 'covered' if needed else 'not_staffed')}
+
+
 def session_supervision_counts(rows):
     """Peak per-session supervision counts across coverage intervals of one session."""
     supervisor_count = trainee_count = pairing_credit = 0

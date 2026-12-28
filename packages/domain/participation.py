@@ -71,12 +71,14 @@ def double_booked_people(shift) -> set[str]:
     return {row['person_id'] for row in shift.get('double_booking_conflicts') or () if row['code'] == 'TIME_OVERLAP'}
 
 
-def mark_absent(shifts) -> list[dict]:
+def mark_absent(shifts, person_id=None) -> list[dict]:
     """The same sessions for the files, marking who is absent and whose supervisor is: never the kind of absence or its
-    reason."""
+    reason. `person_id`: the one person a file is about, who then is the only one it can mark."""
     result = []
     for shift in shifts:
         away = absent_people(shift)
+        if person_id is not None:
+            away &= {person_id}
         result.append({**shift, 'participants': [
             {**p, 'absent': p['person_id'] in away, 'supervisor_absent': p.get('supervisor_person_id') in away}
             for p in shift['participants']]} if away else shift)
@@ -104,4 +106,25 @@ def replaced_participants(participants, replacements, *, redirect_supervision=Tr
     return [{**p, 'person_id': replacements.get(p['id'], p['person_id']),
              'supervisor_person_id': people.get(p.get('supervisor_person_id'), p.get('supervisor_person_id')),
              **({'override_reason': None} if replacements.get(p['id'], p['person_id']) != p['person_id'] else {})}
+            for p in participants]
+
+
+def depends_on(participants, leaving):
+    """What the person in the seat `leaving` has on a duty: the lead, and the trainees who are named to them. Another lead
+    may stay: leadership.still_led."""
+    return bool(leaving.get('team_lead')), sorted(p['person_id'] for p in participants if p['id'] != leaving['id']
+                                                  and p.get('supervisor_person_id') == leaving['person_id'])
+
+
+def without(participants, leaving):
+    """The people of a duty once the person in the seat `leaving` is gone and nobody takes over: their trainees stay, named
+    to nobody, for the check to say."""
+    return hand_over([p for p in participants if p['id'] != leaving['id']], None, dict.fromkeys(depends_on(participants, leaving)[1]))
+
+
+def hand_over(participants, team_lead, supervisors):
+    """The same people with the lead given to `team_lead` (None: to nobody) and each of these trainees to their new
+    supervisor (None: to nobody). Everybody else's role and pair stays."""
+    return [{**p, **({'team_lead': True} if p['person_id'] == team_lead else {}),
+             **({'supervisor_person_id': supervisors[p['person_id']]} if p['person_id'] in supervisors else {})}
             for p in participants]

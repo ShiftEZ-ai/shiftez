@@ -80,6 +80,8 @@ HEAD_ROLES = {
     'catalogue.undo_create': ('admin',),
     'catalogue.update': ('admin',),
     'closure.create': ('admin', 'coordinator'),
+    'closure.remove': ('admin', 'coordinator'),
+    'closure.update': ('admin', 'coordinator'),
     'date_set.adjust': ('admin',),
     'date_set.copy_next_year': ('admin',),
     'date_set.delete': ('admin',),
@@ -286,6 +288,7 @@ HEAD_ROLES = {
     'workspace.approve': ('approver', 'programme_lead'),
     'workspace.archive': ('admin', 'coordinator'),
     'workspace.archive_due': ('coordinator',),
+    'workspace.worked': ('admin', 'coordinator'),
     'workspace.baseline.capture': ('coordinator',),
     'workspace.baseline.refresh.apply': ('coordinator',),
     'workspace.baseline.refresh.preview': ('coordinator',),
@@ -540,15 +543,18 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'generation.sequence.start': ('coordinator',),
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),
-             'agent_grant.revoke': tuple(s.ROLE_NAMES)}
+             'agent_grant.revoke': tuple(s.ROLE_NAMES),
+             **dict.fromkeys(('billing.plan.save', 'billing.settings.save', 'billing.provider.save'), s.PERMISSIONS['billing.plans']),
+             **dict.fromkeys(('billing.plan.choose', 'billing.details.save', 'billing.subscription.end', 'billing.subscription.resume'),
+                             s.PERMISSIONS['billing.manage'])}
     expected = HEAD_ROLES | added
     assert registered == set(expected), sorted(registered ^ set(expected))
     role_changes = {**DELIBERATE_ROLE_CHANGES,
                     'branding.update': s.PERMISSIONS['branding.configure'],
                     'branding.undo': s.PERMISSIONS['branding.configure'],
                     **dict.fromkeys(('role.grant', 'role.revoke', 'role.restore'), ('admin', *s.SYSTEM_ROLES, s.INSTALLATION_ADMIN_ROLE))}
-    previous_roles = set(s.ROLE_NAMES) - {s.INSTALLATION_ADMIN_ROLE}
+    previous_roles = set(s.ROLE_NAMES) - {s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE}
     for kind, head_roles in expected.items():
         if set(head_roles) == previous_roles:
-            head_roles = (*head_roles, s.INSTALLATION_ADMIN_ROLE)
+            head_roles = (*head_roles, s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE)
         assert tuple(command_roles(s.Command(kind=kind))) == role_changes.get(kind, head_roles), kind

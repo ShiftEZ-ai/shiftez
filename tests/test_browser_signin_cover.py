@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 from scripts.system_command import LEGACY_PREFIX
 
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
+from .test_browser import browser, fill_sign_in, live_server, navigate, reads_settled, sign_in, wait_until  # noqa: F401
 from .test_browser_access_pages import Reader
 from .test_browser_requests import new_request
 from .test_browser_session import end_sessions, identify_again
@@ -215,16 +215,73 @@ def test_an_open_search_closes_and_works_again_afterwards(browser, live_server, 
         context.close()
 
 
+@pytest.mark.parametrize('ending', ['another account', 'another account, a form open', 'signed out', 'access ended'])
+def test_another_account_starts_afresh(browser, live_server, h, ending):
+    words = ending == 'another account, a form open'
+    context, page = typed_form(browser, live_server)[:2] if words else sign_in(browser, live_server, 'coordinator')
+    try:
+        if not words:
+            navigate(page, 'people')
+            name = h.get('coordinator', '/api/directory')['people'][0]['display_name']
+            expect(page.locator('#main').get_by_text(name).first).to_be_visible()
+        page.evaluate('() => { window.__first = true; }')
+        assert not words or page.evaluate(HELD, TYPED)
+        if ending.startswith('another account'):
+            end_sessions(h, page)
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            shade = page.locator(SHADE)
+            expect(shade.get_by_role('status')).to_be_visible()
+            if not shade.get_by_label('Username or email', exact=True).is_visible():
+                shade.get_by_role('button', name='Use another account', exact=True).click()
+            identify_again(shade, 'staff')[1].click()
+            page.wait_for_function('() => window.__first === undefined')
+            expect(page.get_by_role('button', name=re.compile('^Account menu, '))).to_be_visible(timeout=20000)
+            assert not page.evaluate(HELD, TYPED)
+            return
+        if ending == 'signed out':
+            page.get_by_role('button', name=re.compile('^Account menu, ')).click()
+            page.get_by_role('menuitem', name='Sign out', exact=True).click()
+        else:
+            held = []
+            page.route('**/auth/config', lambda route: held.append(route))
+            page.evaluate("window.dispatchEvent(new CustomEvent('session-expired', {detail: {code: 'ACCESS_REVOKED'}}))")
+            wait_until(page, lambda: held, 'the sign-in was not asked for')
+            assert name not in page.content()
+            held[0].continue_()
+        expect(page.get_by_label('Username or email', exact=True).or_(page.get_by_label('Password', exact=True)).first).to_be_visible()
+        for step in (lambda: page.keyboard.press('Control+k'), lambda: page.keyboard.press('Control+Shift+F'),
+                     lambda: page.evaluate('() => history.back()')):
+            step()
+            reads_settled(page)
+            expect(page.locator('dialog.palette, .fb-dialog')).to_have_count(0)
+            assert name not in page.content()
+    finally:
+        context.close()
+
+
 REFUSED = {'error': {'code': 'SESSION_EXPIRED', 'message': 'ended'}}
+
+
+def refuse_reads(page, renew):
+    """Every read is refused, from when `renew` has changed the session's key: refused before that, the session has ended."""
+    reads, early, changed = re.compile('/api/'), [], []
+
+    def refuse(route):
+        route.fulfill(status=401, json=REFUSED)
+    page.route(reads, lambda route: refuse(route) if changed else early.append(route))
+    renew()
+    changed.append(True)
+    for route in early:
+        refuse(route)
+    return reads
 
 
 def unchecked(page, renew, late=False):
     """Every read is refused and nothing can be asked about the session, whose key `renew` has changed; `again` ends that.
     `late`: the question gets its answer, but only then."""
-    reads, asked = re.compile('/api/'), []
-    page.route(reads, lambda route: route.fulfill(status=401, json=REFUSED))
+    asked = []
     page.route('**/auth/session', lambda route: (asked.append(route), late or route.abort()))
-    renew()
+    reads = refuse_reads(page, renew)
     page.evaluate("window.dispatchEvent(new Event('online'))")
     wait_until(page, lambda: asked, 'the session was not asked about')
     shade = page.locator(SHADE)
@@ -303,7 +360,8 @@ def test_a_session_that_holds_after_all_gives_the_page_back(browser, live_server
         context.close()
 
 
-def test_the_way_back_asks_the_server_again(browser, live_server, h):
+@pytest.mark.parametrize('meanwhile', ['the session ended', 'another account signed in'])
+def test_the_way_back_asks_the_server_again(browser, live_server, h, meanwhile):
     """Offered to somebody who began to type while the page was drawn afresh under the sign-in; pressed after a change."""
     context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
@@ -323,6 +381,9 @@ def test_the_way_back_asks_the_server_again(browser, live_server, h):
         back = shade.get_by_role('button', name=re.compile('^Continue as '))
         expect(back).to_be_visible(timeout=20_000)
         end_sessions(h, page)
+        if meanwhile == 'another account signed in':
+            assert context.request.post(live_server + '/auth/login', headers={'origin': live_server},
+                                        data={'username': 'staff', 'password': TEST_PASSWORD}).ok
         back.click()
         expect(back).to_have_count(0)
         expect(shade).to_contain_text('your session was ended')
@@ -332,10 +393,49 @@ def test_the_way_back_asks_the_server_again(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.parametrize('typed', ['', 'sam'], ids=['nothing typed', 'a name typed'])
+def test_another_account_meets_the_sign_in_page(browser, live_server, h, typed):
+    """The page asks for its own session, which has ended: it starts afresh."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        menu = page.get_by_role('button', name=re.compile('^Account menu, '))
+        first = menu.get_attribute('aria-label').removeprefix('Account menu, ')
+        drawn = h.get('coordinator', '/api/catalogues')['people'][0]['display_name']
+        wait_until(page, lambda: page.evaluate(FRAME) and page.evaluate(HELD, drawn), 'the list was not drawn')
+        shade, again = unchecked(page, lambda: renewed(page))
+        name = shade.get_by_label('Username or email', exact=True)
+        expect(name.or_(shade.get_by_role('button', name='Use another account', exact=True)).first).to_be_visible()
+        if not name.is_visible():
+            shade.get_by_role('button', name='Use another account', exact=True).click()
+        account = []
+        page.route('**/api/me', lambda route: (account.append(route), len(account) == 1 and route.continue_()))
+        again()
+        wait_until(page, lambda: len(account) == 2, 'the page was not drawn afresh')
+        if typed:
+            name.fill(typed)
+        assert context.request.post(live_server + '/auth/login', headers={'origin': live_server},
+                                    data={'username': 'staff', 'password': TEST_PASSWORD}).ok
+        account[1].continue_()
+        page.unroute('**/api/me')
+        expect(page.locator('#main.login-layout')).to_be_visible(timeout=20_000)
+        expect(page.locator('#main')).to_contain_text('your session was ended')
+        expect(shade).to_have_count(0)
+        page.clock.install()
+        for _ in range(24):  # and it stays so
+            assert not page.evaluate(FRAME) and not page.evaluate(HELD, drawn)
+            later(page, 250)
+        fill_sign_in(page, 'staff')
+        expect(menu).to_be_visible(timeout=20_000)
+        reads_settled(page)
+        assert first not in page.evaluate('document.documentElement.outerHTML + JSON.stringify([{...localStorage}, {...sessionStorage}])')
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize(('read', 'wait'), [('catalogues**', 0), ('catalogues**', 5), ('pulse', 0)],
                          ids=['at its lists', 'at its lists, a slow sign-in page', 'later'])
 def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, live_server, h, read, wait):
-    """The page behind waits, however long the sign-in page takes."""
+    """The page behind waits, however long the sign-in page takes. The name given meanwhile is there again, no password."""
     context, page = sign_in(browser, live_server, 'coordinator', route='people')
     try:
         assert page.evaluate(FRAME)
@@ -346,6 +446,15 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         again()
         wait_until(page, lambda: held, 'the page was not drawn afresh')
         reads_settled(page, held=held)  # the lists and the pulse are read together: `later` is once the lists are there
+        full, name = read != 'pulse', page.get_by_label('Username or email', exact=True)  # full: the sign-in page takes over
+        if full:
+            other = shade.get_by_role('button', name='Use another account', exact=True)
+            expect(name.or_(other).first).to_be_visible()
+            if not name.is_visible():
+                other.click()
+            name.fill('sam')
+            shade.get_by_role('button', name='Continue', exact=True).click()
+            shade.get_by_label('Password', exact=True).fill('Typed too')
         end_sessions(h, page)
         page.evaluate('() => { const seen = ' + FRAME + '; window.__seen = 0; const look = () => { if (seen()) window.__seen++; requestAnimationFrame(look); }; look(); }')
         if wait:
@@ -358,7 +467,48 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         expect(page.locator('.login-form form').first).to_be_visible(timeout=20_000)
         reads_settled(page)
         assert page.evaluate('() => window.__seen') == 0
-        assert page.locator(SHADE).count() == (read == 'pulse')  # else the sign-in page itself
+        assert page.locator(SHADE).count() == (not full)  # else the sign-in page itself
+        if full:
+            expect(name).to_have_value('sam')
+            expect(page.locator('#current-password')).to_have_value('')
+    finally:
+        context.close()
+
+
+NO_ANSWER = {'busy': lambda route: route.fulfill(status=503), 'no connection': lambda route: route.abort(),
+             'another page': lambda route: route.fulfill(status=200, content_type='text/html', body='')}
+
+
+@pytest.mark.parametrize(('answer', 'session'), [('busy', 'ended'), ('busy', 'holds'), ('no connection', 'ended'), ('another page', 'holds')])
+def test_the_page_behind_waits_for_an_answer(browser, live_server, h, answer, session):
+    """A read was refused while the page was drawn afresh. The question is asked again until it has an answer."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        shade, again = unchecked(page, lambda: renewed(page))
+        held, asked, question = [], [], re.compile('/auth/session$')
+        page.route('**/api/pulse', lambda route: held.append(route))
+        again()
+        wait_until(page, lambda: held, 'the page was not drawn afresh')
+        reads_settled(page, held=held)
+        if answer == 'no connection':  # the refusal itself is in doubt then
+            renewed(page)
+        if session == 'ended':
+            end_sessions(h, page)
+        page.evaluate('() => { const seen = ' + FRAME + '; window.__seen = 0; const look = () => { if (seen()) window.__seen++; requestAnimationFrame(look); }; look(); }')
+        page.route(question, lambda route: (asked.append(route), NO_ANSWER[answer](route)))
+        for route in held:  # before unroute, which would let them go itself
+            route.fulfill(status=401, json=REFUSED)
+        page.unroute('**/api/pulse')
+        wait_until(page, lambda: len(asked) > 2 or page.evaluate('() => window.__seen'), 'the session was not asked about again')
+        assert page.evaluate('() => window.__seen') == 0
+        expect(shade).to_contain_text('could not be checked')
+        page.unroute(question)
+        if session == 'holds':
+            expect(shade).to_have_count(0, timeout=20_000)
+            assert page.evaluate(FRAME)
+        else:
+            expect(shade).to_contain_text('your session was ended', timeout=20_000)
+            assert page.evaluate('() => window.__seen') == 0
     finally:
         context.close()
 
@@ -383,12 +533,11 @@ def test_the_page_is_covered_again_when_the_session_stays_in_doubt(browser, live
             else:
                 route.abort()
         again()
-        asks, reads = re.compile('/auth/session$'), re.compile('/api/')
+        asks = re.compile('/auth/session$')
         page.route(asks, question)
         expect(shade).to_have_count(0, timeout=90_000)  # a question without an answer ends after a minute
         assert asked[-1]  # that question was asked, and nobody answered
-        page.route(reads, lambda route: route.fulfill(status=401, json=REFUSED))
-        renewed(page)
+        reads = refuse_reads(page, lambda: renewed(page))
         if session == 'ended':
             end_sessions(h, page)
         page.evaluate("window.dispatchEvent(new Event('online'))")
@@ -407,7 +556,9 @@ def test_the_page_is_covered_again_when_the_session_stays_in_doubt(browser, live
         context.close()
 
 
-def test_a_form_waits_for_its_account(browser, live_server, h):
+@pytest.mark.parametrize(('who', 'covered'), [('staff', True), ('staff', False), ('changing-reader', True)],
+                         ids=['another account, covered', 'another account, not yet covered', 'the same account'])
+def test_a_form_waits_for_its_account(browser, live_server, h, who, covered):
     """The live stream had a fault and waits to try again. Meanwhile the session ended, and a role with it."""
     reader = Reader(browser, live_server, h, 'coordinator', 'approver')
     context, page = reader.context, reader.page
@@ -423,20 +574,32 @@ def test_a_form_waits_for_its_account(browser, live_server, h):
         page.evaluate("""() => { const real = window.setTimeout; window.setTimeout = run => { window.__retry = run; return 0; };
             window.__stream.dispatchEvent(new MessageEvent('error', {data: '{"retry": true}'})); window.setTimeout = real; }""")
         end_sessions(h, page)
-        reader.lose('coordinator')
+        same = who == 'changing-reader'
+        if same:
+            reader.lose('coordinator')
         assert context.request.post(live_server + '/auth/login', headers={'origin': live_server},
-                                    data={'username': 'changing-reader', 'password': TEST_PASSWORD}).ok
+                                    data={'username': who, 'password': TEST_PASSWORD}).ok
         second = context.new_page()
         second.goto(live_server)
         expect(second.get_by_role('button', name=re.compile('^Account menu, '))).to_be_visible(timeout=20_000)
         shade = page.locator(SHADE)
-        page.evaluate("window.dispatchEvent(new Event('online'))")
-        expect(shade).to_be_visible(timeout=15_000)
+        if covered:
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            expect(shade).to_be_visible(timeout=15_000)
         page.evaluate('() => window.__retry()')
-        page.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
-        given = page.get_by_role('dialog', name='What you typed')
-        expect(given).to_be_visible(timeout=20_000)
-        assert [box.input_value() for box in given.get_by_role('textbox').all()] == [TYPED] and not shade.count()
+        if same:
+            page.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
+            given = page.get_by_role('dialog', name='What you typed')
+            expect(given).to_be_visible(timeout=20_000)
+            assert [box.input_value() for box in given.get_by_role('textbox').all()] == [TYPED] and not shade.count()
+            return
+        wait_until(page, lambda: not page.evaluate(SHOWN, TYPED), 'the form still stands')
+        page.clock.install()
+        for _ in range(24):
+            later(page, 250)
+            assert not page.evaluate(SHOWN, TYPED)
+        if covered:
+            expect(shade).to_be_visible()
     finally:
         context.close()
 
@@ -502,7 +665,8 @@ def test_the_way_back_goes_when_its_session_ends(browser, live_server, h, presse
         context.close()
 
 
-def test_a_new_sign_in_is_asked_about_once_and_then_on_return(browser, live_server, h):
+@pytest.mark.parametrize('who', ['same account', 'another account'])
+def test_a_new_sign_in_is_asked_about_once_and_then_on_return(browser, live_server, h, who):
     """The page waits under its cover and does not use the new session by itself."""
     context, page, words = typed_form(browser, live_server)
     page.clock.install()
@@ -511,7 +675,7 @@ def test_a_new_sign_in_is_asked_about_once_and_then_on_return(browser, live_serv
     def new_sign_in():
         end_sessions(h, page)
         assert context.request.post(live_server + '/auth/login', headers={'origin': live_server},
-                                    data={'username': 'coordinator', 'password': TEST_PASSWORD}).ok
+                                    data={'username': 'coordinator' if who == 'same account' else 'staff', 'password': TEST_PASSWORD}).ok
     try:
         shade, again = unchecked(page, new_sign_in)
         sent = []
@@ -523,9 +687,14 @@ def test_a_new_sign_in_is_asked_about_once_and_then_on_return(browser, live_serv
         assert [url.replace(live_server, '') for url in sent] == ['/auth/session']
         expect(shade).to_be_visible()
         expect(words).to_be_hidden()
-        page.evaluate("() => { window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
-        expect(shade).to_have_count(0, timeout=12_000)
-        expect(words).to_have_value(TYPED)
+        page.evaluate("() => { window.__first = true; window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); }")
+        if who == 'same account':
+            expect(shade).to_have_count(0, timeout=12_000)
+            expect(words).to_have_value(TYPED)
+        else:
+            page.wait_for_function('() => window.__first === undefined')
+            expect(page.get_by_role('button', name=re.compile('^Account menu, '))).to_be_visible(timeout=20_000)
+            assert not page.evaluate(HELD, TYPED)
     finally:
         context.close()
 
@@ -592,5 +761,24 @@ def test_what_is_typed_straight_after_the_sign_in_lands_in_the_field(browser, li
             page.keyboard.type(more)
             typed = typed[:-1] + more + typed[-1] if kind == 'text' else typed + more
             expect(field).to_have_value(typed)
+    finally:
+        context.close()
+
+
+def test_a_page_opened_with_back_is_there_once_the_server_has_answered(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        wait_until(page, lambda: page.evaluate(FRAME), 'the page was not drawn')
+        search = page.locator('#main input[type=search]').first
+        search.focus()
+        held = []
+        page.route('**/api/me', lambda route: held.append(route))
+        assert not page.evaluate("() => { for (const kind of ['pagehide', 'pageshow']) window.dispatchEvent(new PageTransitionEvent(kind, {persisted: true})); return (" + FRAME + ')(); }')
+        wait_until(page, lambda: held, 'the server was not asked')
+        held[0].continue_()
+        page.unroute('**/api/me')
+        wait_until(page, lambda: page.evaluate(FRAME), 'the page did not come back')
+        expect(search).to_be_focused()
+        expect(page.locator(SHADE)).to_have_count(0)
     finally:
         context.close()

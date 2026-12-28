@@ -10,12 +10,12 @@ from zoneinfo import ZoneInfo
 from ortools.sat.python import cp_model
 
 from .assignment_override import limit_excuse
-from .cp_sat import runs
+from .cp_sat import runs, session_reach
 
-from .conditions import counting_views, has_session_lines, scope_tree
+from .conditions import counting_views, has_session_lines, safety_scope_inputs, scope_tree
 from .draft_assignment_rules import LIMIT_CODES
 from .time import aware, local_midnight, overlaps
-from .validation import (ancestor_ids, exception_for, named_people, policy_applies,
+from .validation import (ancestor_ids, exception_for, named_people, policy_applies, week_parts,
                          workload_matches, workload_windows, person_rows, workload_gap_blockers,
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
@@ -76,6 +76,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         pairs_by_trainee[sid, pid].append((supervisor, pair))
 
     flags = {}
+    reaches = session_reach(data)
 
     def either(xs):
         """A literal that is true exactly when any of xs is; one per distinct set of duties."""
@@ -146,11 +147,13 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 original_penalise(expression, {**policy, '_score_person': pid}, worst, bound)
             if named is not None and pid not in named:
                 continue  # the rule names other people (policy_applies would say no to every duty)
+            entries = week_parts(data, policy, entries)
             applies = {}  # regular and overtime forms of a duty share one answer
             for row in entries:
                 key = row[0]['id'], row[2], row[3]
                 if row[0]['id'] in focus and key not in applies:
-                    applies[key] = policy_applies(data, policy, pid, row[0], row[2], row[3])
+                    applies[key] = (reaches(policy, row[0], row[2], row[3])
+                                    and policy_applies(data, policy, pid, row[0], row[2], row[3]))
             focal = [row for row in entries if row[0]['id'] in focus and applies[row[0]['id'], row[2], row[3]]
                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
             if not focal:
@@ -181,6 +184,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     continue
                 selected.append(({'id': 'external:' + r['id'], 'location_id': None}, {'overtime': False}, a, b, model.new_constant(1)))
             if rule['kind'] == 'travel_buffer':
+                places = safety_scope_inputs(data, rule)
                 # Focus duties at identical times and place are one run (see cp_sat.runs): one pair per pair of slots.
                 applying = {(row[0]['id'], row[2], row[3], row[1]['overtime']) for row in focal}
                 ordered = runs(sorted(selected, key=lambda row: (row[2], row[3])), lambda row: (
@@ -198,8 +202,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         if c < b:
                             continue  # overlapping work is exclusive already
                         known = s['location_id'] and t['location_id']
-                        if known and not (rule['from_location_id'] in ancestor_ids(data, s['location_id'])
-                                          and rule['to_location_id'] in ancestor_ids(data, t['location_id'])):
+                        if known and not (rule['from_location_id'] in ancestor_ids(places, s['location_id'])
+                                          and rule['to_location_id'] in ancestor_ids(places, t['location_id'])):
                             continue
                         if exception_for(data, policy, pid, min(b, c), max(b, c)):
                             continue
@@ -376,11 +380,30 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             starts = [row[2] for row in selected]
             longest = max((row[3] - row[2] for row in selected), default=timedelta(0))
             focal_ids = {id(row) for row in focal}
+            # A mandatory rolling total needs neither switches nor end-anchored windows while every row it counts is
+            # rota work the rule applies to. Of the chosen work in an exceeded window [a, a + W), take the duty running
+            # at a, or else the first to start after a. That duty's own window [start, start + W) counts at least as
+            # much: every later start for duties; for hours, sliding there adds a covered instant for each one it can
+            # lose, as chosen duties never overlap. The duty is counted, so the rule applies to it and its window is on.
+            # This needs one bound everywhere: an exception, or work already fixed near by (which may raise a bound
+            # here or in keep_no_worse), keeps the full form. So does advice, which is charged for every window.
+            movable = (rule['window'] == 'rolling' and policy['definition']['severity'] == 'mandatory'
+                       and allowance is None and rule.get('group_by', 'all') == 'all'
+                       and not (policy['definition'].get('exception_allowed') and any(
+                           e['policy_id'] == policy['id'] and e['person_id'] == pid for e in data['exceptions'])))
+            own_starts = set(starts)
+            settled = [(row[2], row[3]) for row in selected if row[4].domain.min() > 0] if movable else []
             for (a, b), origins in sorted(windows.items()):
                 nearby = [row for row in selected[bisect_left(starts, a - longest):bisect_left(starts, b)] if a < row[3]]
                 focal_here = [row[4] for row in nearby if id(row) in focal_ids]
                 if not focal_here or exception_for(data, policy, pid, a, b):
                     continue
+                # Hours count every duty touching the window; duties are counted where they start.
+                window_rows = nearby if rule['kind'] == 'max_hours' else selected[bisect_left(starts, a):bisect_left(starts, b)]
+                plain = (movable and all(id(row) in focal_ids for row in window_rows)
+                         and not any(c < b + (b - a) and a - longest < d for c, d in settled))
+                if plain and a not in own_starts:
+                    continue  # only a duty's end makes this window: the windows from duty starts imply it
                 gate = []
 
                 def enabled(origins=origins, focal_here=focal_here):
@@ -414,7 +437,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 else:
                     maximum, ceiling = rule['maximum'], len(selected)
                     counted_rows = []
-                    for row in selected[bisect_left(starts, a):bisect_left(starts, b)]:
+                    for row in window_rows:
                         shift, participant, c, d, x = row
                         left_out = excused(row)
                         if not left_out:
@@ -458,8 +481,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                 focused_groups[key].append(x)
                 # Calendar windows contain every duty that touches them, so when all counted work is in the
                 # rota being scheduled the window is necessarily active: a plain (stronger) linear constraint.
-                implied = (rule['window'] != 'rolling' and rule.get('group_by', 'all') != 'supervisor'
-                           and all(id(row) in focal_ids for row in counted_rows))
+                implied = plain or (rule['window'] != 'rolling' and rule.get('group_by', 'all') != 'supervisor'
+                                    and all(id(row) in focal_ids for row in counted_rows))
                 for key, terms in sorted(groups.items()):
                     active = [] if implied else enabled()
                     if not implied and rule['kind'] == 'max_duties' and rule.get('group_by') in {'supervisor', 'weekday'}:

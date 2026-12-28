@@ -751,7 +751,8 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True):
+    """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition, stored_quota=stored_quota)
@@ -767,17 +768,19 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
                 # Activation needs the admission checks; reach details belong to the operator's preview.
                 check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
                 return result
-            from packages.domain.rule_map import reach
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
+            check_definition_count_budget(data, value.model_dump(mode='json'))
+            from packages.domain.rule_map import reach
             preview_record = {'id': 'preview', 'department_id': actor.department_id, 'status': 'active', 'active': True,
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
-            check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
-            result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
+            found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
+            if reach_details:
+                result['reach_details'] = found.get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result
@@ -990,13 +993,10 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
-    safety_ids = {p.id for p in policies if s.safety_rule(
-        (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {})}
-    safety_selectors = {}
-    if safety_ids:
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        safety_selectors = dict.fromkeys(safety_ids, selector_currency)
+    from apps.api.workspace_baselines import safety_selector_currencies
+    safety_selectors = safety_selector_currencies(db, actor, {
+        p.id: (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {}
+        for p in policies})
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
     from apps.api.snapshots import FEASIBILITY_RECEIPT_MANIFEST
     receipt_rows = db.execute(select(m.Job.id, m.Job.seq, *FEASIBILITY_RECEIPT_MANIFEST)

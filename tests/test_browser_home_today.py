@@ -393,7 +393,7 @@ def test_staff_see_the_weeks_ahead_and_what_is_not_published(browser, live_serve
         expect(page.locator('#main .hw')).to_have_count(0)
 
 
-def test_the_weeks_stay_readable_in_the_room_a_side_panel_leaves(browser, live_server, h):
+def test_the_weeks_stay_readable_in_the_room_they_have(browser, live_server, h):
     """By the room the card has, not the window's: seven days while a duty's time fits on one line, else the same duties and
     time away as a list, where a night says both its ends and time away its last day."""
     a, b, _ = h.seed['people']
@@ -425,9 +425,8 @@ def test_the_weeks_stay_readable_in_the_room_a_side_panel_leaves(browser, live_s
             return found
         closed = [look(width) for width in (900, 1024, 1225)]  # 1225: the first width with Needs you beside the weeks
         assert all(not c['list'] and c['days'] == 35 for c in closed), closed
-        page.set_viewport_size({'width': 1024, 'height': 900})
-        page.locator('#main .home-hero-with').get_by_role('button', name=re.compile('^Staff 02')).click()
-        expect(page.locator('.dock-panel.person-panel')).to_be_visible()
+        # A wide window with little room for the page, as beside an open side panel.
+        page.evaluate("document.querySelector('.workspace-shell').style.maxWidth = '360px'")
         opened = look(1024)
         assert opened['list'] and opened['days'] == len(opened['items']) == 4 and not opened['hatch'], opened
         assert [i.split(' ')[0] for i in opened['items'][:3]] == ['08:00–12:00', '22:00–06:00', '13:00–17:00'], opened
@@ -435,7 +434,7 @@ def test_the_weeks_stay_readable_in_the_room_a_side_panel_leaves(browser, live_s
         assert re.fullmatch(rf'until \w{{3}} {last.day} \w{{3}} Annual', opened['items'][3]), opened
         expect(page.locator('#main .home-weeks')).to_have_accessible_name('Coming up')
         for width in (1100, 1200):
-            look(width)
+            assert look(width)['list'], width
         # A duty in the list keeps its own menu.
         page.locator('#main .hw-item.duty:not(.cont)').nth(1).click()
         expect(page.get_by_role('menu', name=re.compile('^Actions for '))).to_be_visible()
@@ -633,7 +632,7 @@ def until(page, check):
     raise AssertionError(page.locator('#main').inner_text())
 
 
-def test_a_phones_duty_keeps_its_actions_beside_the_clinic(browser, live_server, h):
+def test_a_phones_duty_keeps_its_actions_beside_the_time_and_its_clinic_across_the_row(browser, live_server, h):
     """A long clinic wraps beside the ⋯, which stays 44 px and on the row's first line, also beside a tag; no row's ⋯ reaches the next."""
     populated(h)
 
@@ -658,15 +657,19 @@ def test_a_phones_duty_keeps_its_actions_beside_the_clinic(browser, live_server,
             for r in found:
                 assert r['more']['w'] >= 44 and r['more']['h'] >= 44, (width, r)
                 assert abs(middle(r['more']) - middle(r['day'])) <= 3 and r['more']['x'] >= r['time']['right'], (width, r)
-                if width == 390:  # beside the clinic, whose name takes several lines
-                    assert r['time']['right'] < r['clinic']['x'] and r['clinic']['right'] <= r['more']['x'] and r['clinic']['h'] > 2 * r['time']['h'], r
+                # The clinic across the row under the time, on two lines at most.
+                assert r['clinic']['y'] >= r['time']['bottom'] and r['clinic']['x'] <= r['day']['x'] + 1 and r['clinic']['right'] >= r['more']['right'] - 1, (width, r)
+                assert r['clinic']['h'] < 3 * r['time']['h'], (width, r)
+                assert r['clinic']['y'] >= r['more']['bottom'] - .5, (width, r)  # the whole ⋯ can be pressed
             assert all(a['more']['bottom'] <= b['more']['y'] for a, b in zip(found, found[1:])), (width, found)
             assert page.evaluate(CUT) == [], width
         # My requests: its count and All stay on the heading's line.
         page.set_viewport_size(PHONE)
         head = page.locator('#main .home-requests .home-head')
         parts = [head.get_by_role('heading'), head.get_by_text('1 waiting', exact=True), head.get_by_role('button', name=re.compile('^All'))]
-        at = [middle({'y': b['y'], 'h': b['height']}) for b in (part.bounding_box() for part in parts)]
+        # All at one moment: the page above may still settle after the resize.
+        at = page.evaluate('nodes => nodes.map(n => {const r = n.getBoundingClientRect(); return r.y + r.height / 2;})',
+                           [part.element_handle() for part in parts])
         assert max(at) - min(at) <= 4, at
 
 

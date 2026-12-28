@@ -13,6 +13,7 @@ from .test_api_write_and_command_sweep import WRITE_ROUTE_EXPECTATIONS
 # Write routes without a valid request here, each with its reason. A route in neither list fails the first test below.
 UNEXERCISED_WRITE_ROUTES = {
     ('POST', '/api/commands'): 'One case per command kind in test_api_command_sweep_*.py',
+    ('POST', '/api/support-access/leave'): 'It takes a support session, which no role signs in to: tests/test_support_access.py',
 }
 # What each route answers where that is not the usual refusal (see Expected).
 NEIGHBOURS = ('organisation', 'sibling')
@@ -29,11 +30,13 @@ EXPECTED = {
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
                      ('POST', '/api/admin/auth-config/test-connection')), SHARED),
-    **dict.fromkeys((key for key in ROUTES if key[1].startswith('/api/platform/')), INSTALLATION),
+    # The whole organisation's balance, its other departments included (test_billing_online_payment.py).
+    **dict.fromkeys((('POST', '/api/billing/checkout'), ('POST', '/api/billing/checkout/refresh')), INSTALLATION),
+    **dict.fromkeys((key for key in ROUTES if key[1].startswith(('/api/platform/', '/api/releases/', '/api/feature-rollouts/'))), INSTALLATION),
     ('POST', '/api/admin/branding/images'): SHARED,
     # Only these roles have a list of people to select from.
     **dict.fromkeys((('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows')),
-                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin'})}),
+                    {**LEFT_OUT, 'limited': frozenset({'staff', 'operator', 'installation_admin', 'billing'})}),
     **dict.fromkeys((('POST', '/api/bulk/leave-file/check'), ('POST', '/api/people/properties'), ('POST', '/api/account-onboarding/preview'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/check'),
                      ('POST', '/api/rules/catalogue/{catalogue_id}/effect')), LEFT_OUT),

@@ -77,9 +77,8 @@ def posted(page):
 @pytest.mark.parametrize('name,kind', [('Run auto-schedule', 'generation'), ('Check the whole rota', 'validation')])
 def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_again_during_the_press(browser, cp_server, h, name, kind, pointer):
     w = _seed_sunday_and_monday(h, 'Held panel')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=pointer == 'touch', route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         button = panel.get_by_role('button', name=name, exact=True)
@@ -102,9 +101,8 @@ def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_aga
 @pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
 def test_continue_never_continues_another_run_that_took_its_place_during_the_press(browser, cp_server, h, pointer):
     workspace, first = needs_more_time_run(h, 'Continue replaced')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch')
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, has_touch=pointer == 'touch', route=f"planner/{workspace['id']}")
     try:
-        open_rota(page, workspace['id'])
         open_scheduling(page)
         go = page.locator('#auto-panel [data-run-continue]')
         expect(go).to_be_visible()
@@ -208,7 +206,8 @@ DUTY = '.wk-grid button.pchip'
 
 @contextmanager
 def late_cover(browser, live_server, h, pointer):
-    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again."""
+    """The published week with its cover still being read: `draw()` lets the answer in, which draws the week again. The
+    answer has news: one that only repeats the check stored at publication leaves the week as it is."""
     people = h.seed['people'][:2]
     w = h.workspace('Published week', '2026-10-11', '2026-10-18')
     for day in range(11, 15):
@@ -229,6 +228,10 @@ def late_cover(browser, live_server, h, pointer):
 
             def draw():
                 with page.expect_response(COVERAGE) as reply:
+                    while held[COVERAGE]:
+                        route = held[COVERAGE].pop()
+                        response = route_fetch(route)
+                        route.fulfill(response=response, json={**response.json(), 'rules_note': 'Synthetic note.'})
                     held.release(COVERAGE)
                 reply.value.finished()
                 reads_settled(page)
@@ -1319,9 +1322,8 @@ def test_a_top_bar_button_held_down_does_nothing_once_the_access_is_withdrawn(br
 
 def test_the_news_that_a_run_did_not_start_waits_for_no_press_and_stays(browser, cp_server, h):
     w = _seed_sunday_and_monday(h, 'Refused start')
-    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"planner/{w['id']}")
     try:
-        open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
         with holding(page) as held:

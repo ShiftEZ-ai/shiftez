@@ -9,7 +9,6 @@ the fastest of a few opens counts, so one slow frame does not decide it. No fixe
 
 shortcut: the margin (RATIO, SLACK_MS) is generous because it could not be measured on the owner's Mac (testing there is
 paused, 7 Nov 2026); tighten it from the first CI run's printed timings (see the test's output)."""
-import os
 
 import pytest
 
@@ -19,9 +18,8 @@ from .test_browser_frontend_budget import timed_open
 
 pytestmark = pytest.mark.browser
 
-SLOWER = (2 if os.getenv('CI') else 1) * float(os.getenv('PW_CPU_THROTTLE') or 1)
 RATIO = 1.5            # the new drawing may cost at most half again the plain grid's first paint
-SLACK_MS = 150 * SLOWER  # plus a small absolute slack, for a fast baseline
+SLACK_MS = 150  # plus a small absolute slack, for a fast baseline
 OPENS = 3
 
 
@@ -31,7 +29,8 @@ def saved_view(h, name, properties):
 
 
 @pytest.mark.wall_benchmark
-def test_week_first_paint_with_pills_teams_and_markers_stays_within_the_plain_grid_budget(browser, live_server, h):
+@pytest.mark.both_looks
+def test_week_first_paint_with_pills_teams_and_markers_stays_within_the_plain_grid_budget(browser, live_server, h, record_property):
     w, *_ = scale_department(h)
     w = h.lifecycle(w, 'validate')['workspace']
     plain = saved_view(h, 'Fictional plain grid', [{'key': 'supervisor', 'on': False}, {'key': 'rule', 'on': False}])
@@ -50,6 +49,8 @@ def test_week_first_paint_with_pills_teams_and_markers_stays_within_the_plain_gr
             times[view['name']] = min(runs)
         base, new = times[plain['name']], times[drawn['name']]
         print(f'D78 Week first paint: plain {base:.0f} ms, pills/teams/markers {new:.0f} ms (budget {base * RATIO + SLACK_MS:.0f} ms)')
+        record_property('plain_ms', round(base))
+        record_property('drawn_ms', round(new))
         assert new <= base * RATIO + SLACK_MS, times
     finally:
         context.close()

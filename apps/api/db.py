@@ -521,9 +521,10 @@ def _role_input_organisations(session, organisation_ids):
 
 
 def require_compatible_formats(value):
-    from .errors import require_compatible_overtime_lines, require_compatible_supervision
-    require_compatible_supervision(value)
-    require_compatible_overtime_lines(value)
+    from .errors import may_hold_new_format, require_compatible_overtime_lines, require_compatible_supervision
+    if may_hold_new_format(value):  # one pass for both checks
+        require_compatible_supervision(value)
+        require_compatible_overtime_lines(value)
 
 
 @event.listens_for(Session, 'before_flush')
@@ -1631,6 +1632,11 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                             + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "
                                if read_statement_timeout_ms else "")
                             + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'; "
+                            # Large values (a rota's check, the copy an Undo restores) compress more than twice as
+                            # fast with lz4. Only a server that lists it is asked, and only when nobody chose a method there;
+                            # any other server keeps its own. Every row records its method, so old and new ones mix.
+                            + "SELECT set_config('default_toast_compression', 'lz4', false) FROM pg_settings "
+                            "WHERE name = 'default_toast_compression' AND source = 'default' AND 'lz4' = ANY(enumvals); "
                             # Compiling a query costs far more here than it saves: a page of the audit log spent four
                             # fifths of its time in the compiler. Every read is short, so none is compiled.
                             + "SET jit = off; "

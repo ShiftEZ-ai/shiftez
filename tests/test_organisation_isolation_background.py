@@ -8,7 +8,6 @@ import queue
 import threading
 from types import SimpleNamespace
 from uuid import uuid4
-from weakref import WeakKeyDictionary
 
 import httpx
 import pytest
@@ -99,9 +98,11 @@ class Stream:
 
 
 @pytest.fixture(autouse=True)
-def no_fault_of_another_test(monkeypatch):
-    """The health check reads the faults of every database of this process, also of an earlier test's."""
-    monkeypatch.setattr(organisation_faults, "_DATABASE_FAULTS", WeakKeyDictionary())
+def no_fault_of_another_test():
+    """A fault is kept as long as its engine, which outlives its test until Python frees it. `lasting` asks about every engine."""
+    organisation_faults._DATABASE_FAULTS.clear()
+    yield
+    organisation_faults._DATABASE_FAULTS.clear()
 
 
 @pytest.fixture

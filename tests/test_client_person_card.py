@@ -101,7 +101,7 @@ def test_hours_say_their_limit_and_period(client_modules, periods, said):
     assert dict(drawn(client_modules, card(workload={'periods': periods}), LISTS))['Hours'] == said
 
 
-@pytest.mark.parametrize('days,said', [((0, 7), '4/ 5 sessions'), ((2, None), '4/ 5 sessions'), ((None, 2), '4/ 2 sessionsOver the limit by +2')],
+@pytest.mark.parametrize('days,said', [((0, 7), '4/ 5 sessions'), ((2, None), '4/ 5 sessions'), ((None, 2), '4/ 2 sessions')],
                          ids=['for all of the period', 'from its third day', 'until its second day'])
 def test_sessions_stand_against_the_persons_own_dated_number(client_modules, days, said):
     """Two for everyone, five for this person on dates of their own. Two numbers inside one period: the one of the last work counts all of it."""

@@ -1491,7 +1491,8 @@ def _lines_count_together(copies, changes, ranked=False):
             continue  # no maximum, or it stands in for a limit of another rule and counts the work of that one
         people, work = _people_and_work(d['scope'])
         clock = {key: d['scope'].get(key) for key in _CLOCK_KEYS}
-        reading = copy['id'], copy.get('_current_safety_scope') == 'mandatory'  # `_on_both_lists` reads a rule twice under its id
+        # An advice never replaces a must, so each strength counts by itself. `_on_both_lists` reads a rule twice under its id.
+        reading = _reading(copy)
         key = freeze_key([*reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
         line = copy, people, (copy.get('starts_on'), copy.get('ends_on'))
         groups.setdefault(key, []).append(line)
@@ -1506,7 +1507,7 @@ def _lines_count_together(copies, changes, ranked=False):
                 continue
             near, by_rank, span = near_people(people)
             # Everyone's number in an older rule gives way to a person's own row whatever work that row names.
-            beside = rows[copy['id'], copy.get('_current_safety_scope') == 'mandatory'] if has_session_lines(d['scope'].get('conditions'), {OWN_LINE}) else near
+            beside = rows[_reading(copy)] if has_session_lines(d['scope'].get('conditions'), {OWN_LINE}) else near
             if id(beside) not in turns:
                 turns[id(beside)] = beside, changes.first(beside)
             dated = (run or _last_counts_all(rule)) and any(when != dates and changes(copy, line) for line, _, when in turns[id(beside)][1])
@@ -1527,6 +1528,11 @@ def _lines_count_together(copies, changes, ranked=False):
             # number for a clinic also that work belongs to those days (`_beside`).
             together[id(copy)] = joined if run or not others else _beside_numbers(joined, others, alone=alone['counted'] or not _last_counts_all(rule))
     return _linked([together.get(id(copy), copy) for copy in copies])
+
+
+def _reading(copy):
+    """The rule and the strength of a number: only those with the same can follow each other."""
+    return copy['id'], copy.get('_current_safety_scope') == 'mandatory', copy['definition'].get('severity', 'mandatory') == 'mandatory'
 
 
 def _people_and_work(scope):

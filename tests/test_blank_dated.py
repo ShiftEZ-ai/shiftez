@@ -118,10 +118,10 @@ def judged(kind, lines, days, rank_from=None, weekdays=range(7), listed=range(DA
             return any(applies(w, d) and lines[w][0] > lines[n][0] and (w in must and (lines[w][1] is not None or strength(w, d) == MUST) or n not in must)
                        for w in range(len(lines)))
 
-        def holds(d):
-            return [n for n in range(len(lines)) if applies(n, d) and lines[n][1] is not None and not taken(n, d)]
+        def holds(d):  # the musts alone: an advice beside them neither has the last work nor adds any
+            return [n for n in must if applies(n, d) and lines[n][1] is not None and not taken(n, d)]
         if name == 'block_quota' or rank_from is not None and any(line[0] == 2 for line in lines):
-            broken |= {n for n, count in counted([(first, end)], days, holds) if n in must and count > lines[n][1]}
+            broken |= {n for n, count in counted([(first, end)], days, holds) if count > lines[n][1]}
         for n in must if name == 'max_duties' else ():  # alone: its people's work of the whole week in which it applies to some
             mine = [d for d in days if first <= d < end and counts(d) and not taken(n, d)]
             if lines[n][1] is not None and any(applies(n, d) for d in mine) and sum(names(n, d) for d in mine) > lines[n][1]:
@@ -170,6 +170,26 @@ def test_neither_scheduler_places_what_the_meaning_forbids(kind):
             chosen = {row['shift_id'] for row in result.get('additions', ())}
             placed = [d for d, shift in zip(days, empty['shifts']) if shift['id'] in chosen]
             assert not judged(kind, lines, placed, rank_from), (engine.__module__, result['status'], lines, days, placed)
+
+
+@pytest.mark.parametrize('kind', [*KINDS, 'a quota of any seven days'])
+def test_an_advice_changes_no_mandatory_error(kind):
+    """An advice never replaces a must (owner's decision): the errors, with their periods and counts, are those without the advice."""
+    def told(lines, days, rank_from):
+        policy = rule(kind, lines)
+        return sorted((f['start'], f['end'], f['detail'].get('amount', f['detail'].get('maximum')), f['detail'].get('actual', f['detail'].get('days')))
+                      for f in finding_observations(evaluate({**world(days, rank_from=rank_from), 'policies': [policy]}))
+                      if f['rule_id'] == policy['id'] and f['severity'] == 'error')
+    rng, hit = random.Random(f'advice {kind}'), 0
+    for _ in range(40):
+        lines = [(1, rng.randint(1, 4), MUST, None, None)] + [
+            (rng.choice([2, 3]), rng.choice([None, 0, 1, 2, 3]), strength, *rng.choice([(None, None), (day, None), (None, day), (day, day + 7)]))
+            for strength in (MUST, ADVICE, ADVICE) for day in [rng.randint(7, 18)]]
+        days, rank_from = sorted(rng.sample(range(DAYS), rng.randint(4, 9))), rng.choice([None, None, 4, 11])
+        musts = told([line for line in lines if line[2] == MUST], days, rank_from)
+        assert told(lines, days, rank_from) == musts, (lines, days, rank_from)
+        hit += bool(musts)
+    assert hit > 5
 
 
 DATED = [(1, 2, MUST, None, None), (2, 3, ADVICE, 7, None), (3, 4, BLANK, None, None)]

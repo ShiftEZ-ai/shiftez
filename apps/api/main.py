@@ -5041,6 +5041,7 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import score_check_api
         with transaction(engine) as db:
             actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
             return score_check_api.view_import(db, actor, scoped(db, m.ScoreCheckImportBatch, import_id, actor))
 
     @app.get("/api/score-imports/{import_id}/check")
@@ -5050,6 +5051,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # Refreshing the check writes gaps and inferred dates. Queue behind other writers before reading the import.
         with transaction(engine, write=True) as db:
             actor = score_actor_for(request, db)
+            require_role(actor, 'coordinator')
             return score_check_api.view_check(db, actor, scoped(db, m.ScoreCheckImportBatch, import_id, actor), settings)
 
     @app.get("/api/score-imports/{import_id}/matches", response_model=s.ImportMatches)

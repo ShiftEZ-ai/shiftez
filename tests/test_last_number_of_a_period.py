@@ -158,6 +158,20 @@ FORMS = {'hours a week': KINDS['hours a week'][:2], 'duties a week': KINDS['duti
          'a quota of duties': ({**WEEKS_AS_QUOTA[0], 'metric': 'duties'}, 'amount')}
 
 
+@pytest.mark.parametrize('lines,days', [([everyone(2), own(4, None, THU)], [TUE, WED, THU]), ([everyone(4), own(1, THU)], [TUE, THU])])  # Monday is free, and under the other number
+def test_an_explanation_counts_the_duties_that_the_number_counts(lines, days):
+    """What a duty earns is shared between people for a limit with one number (#5558). Of numbers one after the other it depends on
+    whose number it is: the last one counts the duties of the days before it too, and its explanation says how many there are."""
+    policy, data = rule(WEEK, lines), world(list(range(MON, SUN + 1)))
+    for shift, day in zip(data['shifts'], range(MON, SUN + 1), strict=True):
+        shift['locked'] = False
+        if day not in days:
+            shift['participants'] = []
+    [finding] = [row for row in evaluate({**data, 'policies': [policy]})['findings'] if row['rule_id'] == policy['id']]
+    assert finding['detail']['actual'] == len(days)
+    assert finding['cause']['possible'] == finding['cause']['places_available'] == 7
+
+
 @pytest.mark.parametrize('form', ['a line', 'an older rule'])
 def test_who_changes_rank_is_no_condition_of_the_rule(form):
     """The people whose rank changes are read apart, but only to count: a rule is told in the same words, once, as when nobody's changes."""

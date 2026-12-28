@@ -21,5 +21,5 @@ export function repeatedNote(rows:readonly RepeatedTime[]=[],saved=true):HTMLEle
 export function sayRepeated(message:string,rows:readonly RepeatedTime[]=[]):void{
   if(!rows.length){notify(message);return;}
   notify(`${message.replace(/\.?$/,'.')} ${repeatedWords(rows)}`,'warning',undefined,undefined,
-    {label:'Show',run:()=>dockPanel({key:'repeated-times',title:'Times that come twice',build:({body})=>{body.append(...repeatedNote(rows));}})},{undoOnWarning:true,stay:true});
+    {label:'Show',run:()=>dockPanel({key:'left-out',title:'Times that come twice',build:({body})=>{body.append(...repeatedNote(rows));}})},{undoOnWarning:true,stay:true});
 }

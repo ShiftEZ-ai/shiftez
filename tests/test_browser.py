@@ -111,20 +111,242 @@ def _live_server_env(h,origin):
             "ROTA_GENERATION_ENGINE":h.settings.generation_engine,**getattr(h,"server_env",{})}
 
 
-@pytest.fixture
-def live_server(h,monkeypatch,tmp_path,request):
-    """The real API over real HTTP (uvicorn) in its own process, as a deployment runs it, forked from this test worker
-    (which has already imported everything) instead of started as a new interpreter: no seconds of start-up per test.
-    Where fork does not exist (Windows) it is served from a thread of this worker instead.
-    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
-    import multiprocessing
-    import logging
+class _ReusableLiveServerApp:
+    """Dispatch requests to the app for the current test while Uvicorn stays alive."""
+
+    def __init__(self):
+        import asyncio
+        import threading
+
+        self._app = None
+        self._loop = None
+        self._loop_ready = threading.Event()
+        self._lock = threading.Lock()
+        self._asyncio = asyncio
+        self._tasks_before_app = set()
+
+    async def __call__(self, scope, receive, send):
+        self._loop = self._asyncio.get_running_loop()
+        self._loop_ready.set()
+        app = self._app
+        if app is None:
+            # The reusable Uvicorn process is ready before the first test app is installed.
+            from starlette.responses import JSONResponse
+            status = 200 if scope["type"] == "http" and scope["path"] in {"/health/live", "/health/ready"} else 503
+            await JSONResponse({"status": "unavailable"}, status_code=status)(scope, receive, send)
+            return
+        try:
+            await app(scope, receive, send)
+        except self._asyncio.CancelledError:
+            if self._app is not app:
+                return
+            raise
+
+    def run(self, coroutine):
+        if not self._loop_ready.wait(15):
+            raise RuntimeError("Reusable Uvicorn server did not expose its event loop")
+        return self._asyncio.run_coroutine_threadsafe(coroutine, self._loop).result(30)
+
+    def activate(self, app):
+        async def enter():
+            self._tasks_before_app = set(self._asyncio.all_tasks())
+            context = app.router.lifespan_context(app)
+            await context.__aenter__()
+            self._app = app
+            return context
+
+        with self._lock:
+            return self.run(enter())
+
+    def deactivate(self, app, context):
+        async def leave():
+            from apps.api import live
+
+            if self._app is app:
+                self._app = None
+            live.begin_draining()
+            current = self._asyncio.current_task()
+            pending = [task for task in self._asyncio.all_tasks()
+                       if task not in self._tasks_before_app and task is not current and not task.done()]
+            if pending:
+                _, pending = await self._asyncio.wait(pending, timeout=0.5)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    await self._asyncio.gather(*pending, return_exceptions=True)
+            await context.__aexit__(None, None, None)
+            self._tasks_before_app.clear()
+
+        with self._lock:
+            self.run(leave())
+
+
+_BROWSER_PROCESS_CACHES = (
+    ("apps.api.oidc", "_JWKS_CACHE"),
+    ("apps.api.services.home", "_HOME_CACHE"),
+    ("apps.api.services.schedule_view", "_summaries"),
+    ("apps.api.services.schedule_view", "_schedule_etags"),
+    ("apps.api.services.schedule_view", "_operational_cache"),
+    ("apps.api.services.fairness", "_department_data_cache"),
+    ("apps.api.services.fairness", "_department_data_building"),
+    ("apps.api.services.fairness", "_eligibility_cache"),
+    ("apps.api.services.fairness", "_eligibility_building"),
+    ("apps.api.services.fairness", "_goals_building"),
+    ("apps.api.services.staffing", "_STAFFING_INDEX_CACHE"),
+    ("apps.api.services.staffing", "_WHY_SOURCE_CACHE"),
+    ("apps.api.services.staffing", "_WHY_RESULT_CACHE"),
+    ("apps.api.services.bulk_selection", "_ROWS_CACHE"),
+    ("apps.api.services.issues", "PLANS"),
+    ("apps.api.services.rule_catalogue", "_catalogue_cache"),
+    ("apps.api.services.rule_catalogue", "_catalogue_building"),
+    ("apps.api.services.rule_catalogue", "_baseline_catalogue_cache"),
+    ("apps.api.services.rule_masks", "_MASKS"),
+    ("apps.api.services.workspace_reads", "_SHARED_INPUTS_CACHE"),
+    ("apps.api.services.read_projection_warming", "_last_warmed"),
+    ("apps.api.services.common", "_PUBLICATION_LABELS"),
+    ("apps.api.services.duty_reminders", "_positions"),
+    ("apps.api.workspace_baselines", "_VERIFIED_BASELINES"),
+    ("apps.api.serialization", "_RECORD_PLAN"),
+    ("apps.api.serialization", "_SHIFT_LINK_PLAN"),
+)
+
+_BROWSER_PROCESS_CACHE_FUNCTIONS = (
+    ("apps.api.db", "_live_relationship_options"),
+    ("apps.api.db", "live_mentorship_clause"),
+    ("apps.api.schema", "supported_revision"),
+    ("apps.api.schema", "earlier_schema"),
+    ("apps.api.services.catalogue", "_referencing_tables"),
+    ("apps.api.services.catalogue", "_json_reference_columns"),
+    ("apps.api.services.schedule_view", "_revision_stamp_query"),
+    ("apps.api.workspace_baselines", "_review_adapter"),
+    ("packages.domain.conditions", "_is_date_field"),
+    ("packages.domain.conditions", "_bucket_descriptor"),
+    ("packages.domain.conditions", "_bucket_tree"),
+    ("packages.domain.conditions", "_choice_scope"),
+    ("packages.domain.conditions", "_own_bucket"),
+    ("packages.domain.date_sets", "_resolved_entry"),
+    ("packages.domain.participation", "_cached_presence_intervals"),
+    ("packages.domain.rule_lines", "_valid"),
+    ("packages.domain.rule_lines", "_sources"),
+    ("packages.domain.rule_lines", "_expanded"),
+    ("packages.domain.rule_conflicts", "_answer"),
+    ("packages.domain.rule_damage", "_judged"),
+    ("packages.domain.time", "_parsed"),
+    ("packages.domain.time", "local_midnight"),
+    ("packages.domain.time", "_local_stamp"),
+    ("packages.domain.time", "local_clock"),
+    ("packages.domain.time", "zone_info"),
+    ("packages.domain.time", "parse_date"),
+    ("packages.domain.validation", "_authority_intervals"),
+    ("packages.domain.validation", "_workload_windows"),
+)
+
+
+def _clear_browser_process_state():
+    """Drop tenant-keyed process state after an app is retired from the reusable server."""
+    for module_name, attribute in _BROWSER_PROCESS_CACHES:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        value = getattr(module, attribute, None)
+        clear = getattr(value, "clear", None)
+        if clear is not None:
+            clear()
+    for module_name, attribute in _BROWSER_PROCESS_CACHE_FUNCTIONS:
+        module = sys.modules.get(module_name)
+        clear = getattr(getattr(module, attribute, None), "cache_clear", None) if module is not None else None
+        if clear is not None:
+            clear()
+    from apps.api import auth, db, oidc
+    from threading import BoundedSemaphore
+    auth.PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
+    db._faults.clear()
+    db._engine_faults.clear()
+    db._quarantined.clear()
+    oidc._JWKS_CACHE.clear()
+    executor = oidc._PUBLIC_FETCHES
+    from concurrent.futures import ThreadPoolExecutor
+    shutdown = getattr(executor, "shutdown", None)
+    if shutdown is not None:
+        shutdown(wait=True, cancel_futures=True)
+    oidc._PUBLIC_FETCHES = ThreadPoolExecutor(max_workers=16, thread_name_prefix="public-json")
+
+
+def _restore_environment(snapshot):
+    """Restore the worker environment even when application code changed it directly."""
+    for key in tuple(os.environ):
+        if key not in snapshot:
+            del os.environ[key]
+    os.environ.update(snapshot)
+
+
+def _clear_app_list_cache(app):
+    """Clear the per-app catalogue cache before the app object is released."""
+    import inspect
+    seen, waiting = set(), [route.endpoint for route in app.routes
+                            if inspect.isfunction(getattr(route, "endpoint", None))]
+    while waiting:
+        function = waiting.pop()
+        if id(function) in seen:
+            continue
+        seen.add(id(function))
+        for name, cell in zip(function.__code__.co_freevars, function.__closure__ or ()):
+            value = cell.cell_contents
+            if name == "list_cache":
+                clear = getattr(value, "clear", None)
+                if clear is not None:
+                    clear()
+            elif inspect.isfunction(value):
+                waiting.append(value)
+
+
+def _start_reusable_live_server(startup_log):
+    """One Uvicorn listener with apps installed per test."""
+    import socket
     import threading
     import uvicorn
+
+    proxy = _ReusableLiveServerApp()
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    instance = uvicorn.Server(uvicorn.Config(
+        proxy, log_level="warning", access_log=False, timeout_graceful_shutdown=1,
+        headers=[("connection", "close")], lifespan="off", log_config=None))
+    thread = threading.Thread(target=instance.run, kwargs={"sockets": [sock]},
+                              name="reusable-live-server", daemon=True)
+    thread.start()
+    try:
+        _wait_for_live_server(origin, thread.is_alive, startup_log)
+        yield proxy, origin, thread, instance
+    finally:
+        instance.should_exit = True
+        thread.join(15)
+        if thread.is_alive():
+            instance.force_exit = True
+            thread.join(5)
+        sock.close()
+
+
+def _reusable_live_server_impl(tmp_path_factory):
+    """One Uvicorn listener per browser module, with apps installed per test."""
+    startup_log = tmp_path_factory.mktemp("reusable-live-server") / "startup.log"
+    yield from _start_reusable_live_server(startup_log)
+
+
+@pytest.fixture
+def live_server(h,monkeypatch,tmp_path,request):
+    """The real API over HTTP, reusing one Uvicorn listener while isolating each test's app and process state.
+    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
+    import logging
+    import threading
+    from sqlalchemy import event as sa_event
+    from sqlalchemy.orm import Session as SaSession
     from starlette.responses import JSONResponse
     from apps.api.main import create_app
     from apps.api.logging_setup import JsonFormatter
     from apps.api.settings import Settings
+    environment_before = dict(os.environ)
     # Keep each attempt outside pytest's retry basetemp: a recovered failure still needs its first server log.
     log_dir=Path(os.getenv("PW_API_LOG_DIR",str(tmp_path)))
     log_dir.mkdir(parents=True,exist_ok=True)
@@ -142,13 +364,55 @@ def live_server(h,monkeypatch,tmp_path,request):
         logging.getLogger("uvicorn").removeHandler(handler)
         handler.close()
     request.addfinalizer(close_log)
-    sock=socket.socket();sock.bind(("127.0.0.1",0))
-    origin=f"http://127.0.0.1:{sock.getsockname()[1]}"
+    # Reuse the module-scoped Uvicorn listener for function-scoped tests (resolving dynamically preserves the
+    # 4-argument signature for module-scoped direct live_server.__wrapped__ callers and avoids pytest skipping
+    # default-valued fixture parameters).
+    reusable_server = None
+    owned_server = None
+    if getattr(request, "scope", None) == "function" and hasattr(request, "getfixturevalue"):
+        try:
+            reusable_server = request.getfixturevalue("_reusable_live_server")
+        except pytest.FixtureLookupError:
+            reusable_server = None
+    if reusable_server is None:
+        # Keep the startup log outside PW_API_LOG_DIR so tests inspecting API logs see only the per-test log file.
+        startup_dir = Path(tmp_path) / "reusable-live-server"
+        startup_dir.mkdir(parents=True, exist_ok=True)
+        owned_server = _start_reusable_live_server(startup_dir / f"startup-{uuid.uuid4().hex[:8]}.log")
+        reusable_server = next(owned_server)
+    proxy, origin, thread, _ = reusable_server
     for key,value in _live_server_env(h,origin).items():
         monkeypatch.setenv(key,value)
-    forked="fork" in multiprocessing.get_all_start_methods()
-    backend="process" if forked else "thread"
-    def server():
+    # Preserve process-isolated SQLite semantics: writes via the test harness engine (h.command/h.shift/process_one,
+    # including arbitrarily nested OptionEngine wrappers) and direct live.changed() calls on the test thread never
+    # pushed in-process live SSE notifications into the forked live_server subprocess, whereas HTTP writes handled by
+    # live_server's own app.state.engine on its server/threadpool threads (and PostgreSQL LISTEN/NOTIFY) still do.
+    from apps.api import live as live_updates
+    harness_engine = h.app.state.engine
+    harness_pool = harness_engine.pool
+    isolate_harness_live = harness_engine.dialect.name != "postgresql"
+    test_thread_id = threading.get_ident()
+    original_live_changed = live_updates.changed
+
+    def _drop_harness_sqlite_live_changes(session):
+        bind = session.get_bind()
+        engine = getattr(bind, "engine", bind)
+        if harness_pool is not None and getattr(engine, "pool", None) is harness_pool:
+            session.info.pop("_live_changes", None)
+
+    def _ignore_test_thread_live_changed(*args, **kwargs):
+        if threading.get_ident() == test_thread_id:
+            return
+        original_live_changed(*args, **kwargs)
+
+    if isolate_harness_live:
+        sa_event.listen(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
+        live_updates.changed = _ignore_test_thread_live_changed
+    backend="thread"
+    app=None
+    context=None
+    activation_started=False
+    try:
         _live_server_event(log_path,"before_create_app",backend=backend,pid=os.getpid())
         app=create_app(Settings.from_env())
         def without_job_worker(app):
@@ -161,11 +425,6 @@ def live_server(h,monkeypatch,tmp_path,request):
             return serve
         if not getattr(h, "live_worker", False):
             app.add_middleware(without_job_worker)
-        if forked:
-            from apps.api import auth
-            diagnostic_log = logging.getLogger("rota.test_server")
-            auth._admit_activity = _observe_session_activity(auth._admit_activity, diagnostic_log)
-            diagnostic_log.info("browser_diagnostic_binding", extra={"database_backend": app.state.engine.dialect.name})
         _live_server_event(log_path,"app_constructed",backend=backend,pid=os.getpid())
         if delay_ms:=os.getenv("PW_API_DELAY_MS"):
             import asyncio
@@ -176,35 +435,41 @@ def live_server(h,monkeypatch,tmp_path,request):
                 if request.url.path.startswith("/api/"):
                     await asyncio.sleep(random.random()*delay)
                 return await call_next(request)
-        # Tell clients to discard each socket before it can race Uvicorn's idle close.
-        instance=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False,timeout_graceful_shutdown=1,
-                                               headers=[("connection","close")]))
-        _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())
         logging.getLogger("uvicorn").addHandler(handler)
         logging.getLogger("rota.test_server").info("api_server_start",extra={"pid":os.getpid()})
-        return instance
-    process=None
-    if forked:
-        process=multiprocessing.get_context("fork").Process(target=lambda:server().run(sockets=[sock]),daemon=True)
-        process.start()
-        alive=process.is_alive
-        def stop():
-            process.terminate();process.join(15)
-            if process.is_alive():process.kill();process.join()
-    else:
-        instance=server()
-        thread=threading.Thread(target=instance.run,kwargs={"sockets":[sock]},name="live-server",daemon=True)
-        thread.start()
-        alive=thread.is_alive
-        def stop():
-            instance.should_exit=True;thread.join(15)
-            instance.config.app.state.engine.dispose()
-    try:
-        _wait_for_live_server(origin,alive,log_path,process=process)
+        activation_started=True
+        context=proxy.activate(app)
+        _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())
+        _wait_for_live_server(origin,thread.is_alive,log_path)
         yield origin
     finally:
-        stop()
-        sock.close()
+        try:
+            if isolate_harness_live:
+                if live_updates.changed is _ignore_test_thread_live_changed:
+                    live_updates.changed = original_live_changed
+                sa_event.remove(SaSession, "after_commit", _drop_harness_sqlite_live_changes)
+        finally:
+            try:
+                if app is not None and context is not None:
+                    proxy.deactivate(app, context)
+                elif activation_started:
+                    from apps.api import live
+                    if proxy._loop is not None:
+                        live.detach(proxy._loop)
+            finally:
+                try:
+                    if app is not None:
+                        _clear_app_list_cache(app)
+                        app.state.engine.dispose()
+                finally:
+                    try:
+                        _clear_browser_process_state()
+                    finally:
+                        try:
+                            _restore_environment(environment_before)
+                        finally:
+                            if owned_server is not None:
+                                next(owned_server, None)
 
 # A synthetic storage prefix of a previous web bundle (storage_names.ts), never a real one.
 PRIOR_APP="prior_app"
@@ -636,14 +901,20 @@ def no_opening_hours(h):
 
 
 def sign_in(browser,origin,role,viewport=None,*,credentials=None,route=None,**options):
-    """A signed-in page for `role`: signs in through the real login endpoint (the cookies the form would get) and opens
-    the app (optionally directly on `#route`, avoiding an unused Home load). The form itself is exercised by
-    sign_in_with_form and the account and session tests."""
+    """Open a signed-in page, reusing proved seeded session state when available.
+
+    Explicit credentials still use the real login endpoint. The form itself is exercised by
+    ``sign_in_with_form`` and the account and session tests.
+    """
+    from tests.browser_seed import storage_state
+    harness = getattr(browser, 'harness', None)
+    cookies = getattr(harness, 'browser_auth', {}).get(role, {})
+    seeded_state = None if credentials is not None else storage_state(origin, cookies, harness=harness, role=role)
+    if seeded_state is not None:
+        options.setdefault('storage_state', seeded_state)
     context=new_context(browser,viewport,**options)
-    from tests.browser_seed import authenticated
     try:
-        cookies=getattr(getattr(browser,'harness',None),'browser_auth',{}).get(role,{})
-        if credentials is not None or not authenticated(context,origin,cookies):
+        if seeded_state is None:
             username,password=credentials if credentials is not None else (role,TEST_PASSWORD)
             reply=context.request.post(origin+"/auth/login",data={"username":username,"password":password},headers={"origin":origin})
             assert reply.ok,f"Sign-in failed (HTTP {reply.status})"
@@ -950,11 +1221,15 @@ def new_look(panel):
 def expect_schedule_view(page, name, drafts=None, seconds=45):
     """The Schedule shows this view: today's View settings button names it, on the new page its tab is the open one.
     `drafts` is how a second draft is shown ("Off", "Side by side", "Overlay"), None where the test asks nothing of it."""
-    today = page.locator(".planner-toolbar:not(.wb-bar)").get_by_role("button", name=re.compile(r"^View settings"))
-    shown = today.or_(page.locator(".wb-bar").get_by_role("tab", selected=True))
+    today = page.locator('.planner-toolbar:not(.wb-bar) button.dt-tool[aria-label^="View settings"]')
+    shown = page.locator(".wb-bar").get_by_role("tab", selected=True)
     mode = {None: "", "Off": "$"}.get(drafts, rf" · {drafts}$")
-    expect(shown).to_have_accessible_name(re.compile(rf"^(View settings: {re.escape(name)}{mode}|{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$))"),
-                                          timeout=seconds * 1000)
+    expect(today.or_(shown).first).to_be_attached(timeout=seconds * 1000)
+    said = re.compile(rf"^(View settings: {re.escape(name)}{mode}|{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$))")
+    if today.count():  # a phone folds it with its other tools: its words are read, not looked at
+        expect(today).to_have_attribute("aria-label", said, timeout=seconds * 1000)
+    else:
+        expect(shown).to_have_accessible_name(said, timeout=seconds * 1000)
     if drafts and page.locator(".wb-bar").count():
         panel = view_settings(page.locator(".planner-toolbar"), "Layers")
         expect(panel.get_by_role("radiogroup", name="Second draft").get_by_role("radio", name=drafts, exact=True)).to_be_checked()
@@ -1077,15 +1352,16 @@ def wait_until(page, done, failure, seconds=30):
     """Until `done()` is true: a state set by a Playwright event callback (a route, a response). Each call into the page
     lets Playwright deliver pending events; no fixed wait, and never without an end (a state that cannot arrive fails
     here with `failure` instead of hanging the shard). `failure` may be a function, read when the wait gives up, so the
-    message says the state as it is then."""
+    message says the state as it is then. The answer that ends the wait is the one asserted: asked again, a page still
+    settling may already say otherwise."""
     deadline = time.monotonic() + seconds
-    while not done() and time.monotonic() < deadline:
+    while not (reached := done()) and time.monotonic() < deadline:
         try:
             page.evaluate("0")
         except PlaywrightError as exc:  # the state awaited may be a navigation (a reload): its page answers again after it
             if 'Execution context was destroyed' not in str(exc):
                 raise
-    assert done(), failure() if callable(failure) else failure
+    assert reached, failure() if callable(failure) else failure
 
 
 def pause_clock(page, ahead_ms=1000):
@@ -1179,6 +1455,13 @@ def press_escape(page):
     page.keyboard.press("Escape")
 
 
+def unfold(page):
+    """A phone's Schedule keeps Search and its tools behind one button: open it (nothing to do elsewhere)."""
+    fold = page.locator('#main .dt-toolbar.folds > .dt-fold')
+    if fold.count() and fold.get_attribute('aria-expanded') == 'false':
+        fold.click()
+
+
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
@@ -1186,6 +1469,10 @@ def toolbar(scope, name):
     # The new Schedule's tools open pages of one panel, and its saved views are among All views.
     button = button.or_(scope.locator(".wb-tabs").get_by_role("button", name="All views", exact=True) if name == "Saved views" else
                         scope.locator("button.wb-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])"))))
+    fold = scope.locator('.dt-fold[aria-expanded="false"]')  # a phone's Schedule: its tools open first, as a person does
+    expect(button.or_(fold).first).to_be_visible()
+    if not button.count():
+        fold.click()
     workbench = "wb-ib" in button.get_attribute("class").split()
     if button.get_attribute("aria-expanded") != "true":
         if workbench:
@@ -1359,6 +1646,18 @@ def planner_tool(page, item):
     page.get_by_role("menu", name=name, exact=True).get_by_role("menuitem", name=re.compile(rf"^{re.escape(item)}( |$)")).first.click()
 
 
+def bar_step(page, name):
+    """Press a step of the rota's top bar (Auto-schedule, How to read this schedule, Submit for review…): a phone's bar
+    keeps the name, the state, Undo and Add, and has the rest in Rota tools."""
+    step = page.locator(".planner-bar").get_by_role("button", name=name, exact=True, include_hidden=True)
+    expect(step).to_be_attached()
+    if step.is_visible() or not page.evaluate("matchMedia('(max-width:720px)').matches"):
+        page.get_by_role("button", name=name, exact=True).click()
+    else:  # a held step says why in the menu and waits: open it once the step can go on, as a person would again
+        expect(step).not_to_have_attribute("aria-disabled", "true")
+        planner_tool(page, name)
+
+
 def show_names(page, value):
     """How the schedule names people: View settings › Properties › Person label (the shared editor, view_settings.ts
     labelBody) with only this name format and nothing added but the title (Staff number: no name, the number alone)."""
@@ -1439,10 +1738,15 @@ def open_scheduling(page):
     """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
     itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
     still opens it (app.ts pressAuto, issue 4451)."""
-    button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
-    button.hover()
-    if button.get_attribute("aria-expanded")!="true":
-        button.click()
+    button=page.locator(".planner-bar .auto-button")
+    expect(button).to_be_attached()
+    if not button.is_visible():  # a phone keeps it in Rota tools
+        if button.get_attribute("aria-expanded")!="true":
+            planner_tool(page,"Auto-schedule")
+    else:
+        button.hover()
+        if button.get_attribute("aria-expanded")!="true":
+            button.click()
     expect(page.locator("#auto-panel")).to_be_visible()
 
 
@@ -1547,7 +1851,8 @@ def decide(page,label):
     confirm). Both have an optional audit reason."""
     if label in {"Submit for review","Publish rota"}:
         submit=label=="Submit for review"
-        page.get_by_role("button",name="Submit for review…" if submit else "Publish…",exact=True).click()
+        if submit:bar_step(page,"Submit for review…")
+        else:page.get_by_role("button",name="Publish…",exact=True).click()
         dialog=page.get_by_role("dialog",name=re.compile("^Submit .* for review$" if submit else "^Publish "))
         # ME-25: the optional note (shown to the approver when submitting).
         dialog.get_by_label("Note for the approver (optional)" if submit else "Note (optional)",exact=True).fill("Independent UI acceptance review")

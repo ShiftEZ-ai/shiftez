@@ -115,7 +115,10 @@ def overlay(data, result, additions, removals, *, transient=False):
     The session and person identify a proposed place, so several proposals can share one snapshot, in any order, and
     repeating one changes no assignment.
     """
-    value = copy.deepcopy(data)
+    # Only sessions and the rota row change: the tables stay shared, and working caches never pass between the two rotas.
+    value = {key: copy.deepcopy(part) if key.startswith('_') else part for key, part in data.items()}
+    value['workspace'] = {**data['workspace']}
+    value['shifts'] = [{**row, 'participants': [{**p} for p in row['participants']]} for row in data['shifts']]
     removed = {result['removals'][i]['assignment_id'] for i in removals}
     places = defaultdict(dict)
     for i in additions:

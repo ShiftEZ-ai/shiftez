@@ -194,8 +194,9 @@ def test_clinic_week_grid_at_department_scale(department_scale_recurring_grid):
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_recurring_grid_cpu_budget(department_scale_recurring_grid):
+def test_department_scale_recurring_grid_cpu_budget(department_scale_recurring_grid, record_property):
     _, _, _, _, elapsed = department_scale_recurring_grid
+    record_property('grid_seconds', round(elapsed, 2))
     assert elapsed < (20 if os.getenv('CI') else 10)
 
 

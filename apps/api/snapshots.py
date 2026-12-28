@@ -183,9 +183,9 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Live stages that are part of the domain input even though they are not
     # copied into the shared catalogue projection above.
     SnapshotInputSpec('organisation', m.Organisation, 'general', 'organisation', None,
-        frozenset({'revision', 'input_revision', 'availability_revision', 'paused_at', 'paused_reason'}),
+        frozenset({'revision', 'input_revision', 'availability_revision', 'paused_at', 'paused_reason', 'pause_billed'}),
         SnapshotInputBaseline('live', fields=dict.fromkeys((
-            'paused_at', 'paused_reason', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+            'paused_at', 'paused_reason', 'pause_billed', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
             'share_people_between_departments',
         ), ()))),
     SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
@@ -2215,7 +2215,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         from .workspace_baselines import bind_todays_lists
         bind_todays_lists(result, todays_lists)
     if workspace.status in ('published', 'superseded') and not current_scheduling:
-        from .publication_rules import bind_checked_lists
+        from .publication_rules import bind_checked_lists, bind_present_places
+        if operational and baseline is not None:
+            bind_present_places(result, live_inputs['locations'])
         kept_lists = m.Publication.snapshot['fairness_qualification']['checked_lists']
         bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
                            else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)),

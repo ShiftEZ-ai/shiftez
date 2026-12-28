@@ -120,7 +120,7 @@ import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {nextTryDue,noteRunAnswer,runHandedOver,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
 import {decidesStep,notDecider} from './review_facts.js';
-import {canCreateRequest} from './request_words.js';
+import {canCreateRequest,when as requestWhen} from './request_words.js';
 import {wishKindLabel} from './wishes.js';
 import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
 import {recordUse} from './record_use.js';
@@ -147,7 +147,7 @@ import {partExceptionWords,exceptionStage,exceptionBadge,ruleSentence as sentenc
 import {wishTypeSettingsFields} from './wishes.js';
 import {conditionBuilder,operands,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {diagnosticContext} from './candidate_review.js';
-import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
+import type {NotificationRequest,AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard,swapInPanel} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
@@ -167,7 +167,7 @@ import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover 
 import {type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor} from './draft_kinds.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
+import {REQUEST_STAGES,type RequestStage,TERMS,PARTICIPATION,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
@@ -13498,12 +13498,18 @@ const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
 function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
   // A message is whole where it must be acknowledged, and on a phone; elsewhere a cut one says so and opens in place.
-  const words=el('span',{class:'note-msg'},noteMessage(n)),more=el('button',{type:'button',class:'link-button small note-more',hidden:true,'aria-expanded':'false','aria-label':'More: '+title},'More');
+  // A request's days and where it stands now (read with the list, under Requests' own visibility): they say more than the stored sentence.
+  const rq=n.request as NotificationRequest|null|undefined,days=rq?.start?requestWhen({id:'',revision:0,source:'request',start:rq.start,end:rq.end},zone()):'';
+  const stands=rq?.sent&&!rq.decide?statusBadge(rq.stage,REQUEST_STAGES[rq.stage as RequestStage]||rq.stage):null;
+  const words=el('span',{class:'note-msg'},days&&rq?.sent?days:[days,noteMessage(n)].filter(Boolean).join(' · ')),more=el('button',{type:'button',class:'link-button small note-more',hidden:true,'aria-expanded':'false','aria-label':'More: '+title},'More');
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
-    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),words),
+    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`),stands),words),
     owed?button('I acknowledge',async()=>{after(await acknowledge(n));},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
       :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{after(await ackNote(n));},{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
+  // The one next step stands before the tick, for the keyboard too.
+  const step=(words:string,run:()=>unknown)=>{const b=button(words,run,'secondary small',{'aria-label':`${words}: ${title}`});b.classList.add('note-step');item.children[2]!.before(b);};
+  if(rq?.decide)step('Review',()=>openNote(n));
   item.append(more);
   // Written only when it changes: writing it again made the browser style the page once for each notification.
   observeSize(words,()=>{const whole=words.scrollHeight<=words.clientHeight+1;if(!item.classList.contains('open')&&more.hidden!==whole)more.hidden=whole;});
@@ -13515,7 +13521,7 @@ function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
   // A coordinator's notice about an absence on a published duty: Replace opens on that duty.
   const ra=n.replace_action as {shift_id?:string;assignment_id?:string;start?:string}|undefined;
   if(ra?.shift_id&&ra.assignment_id&&n.link?.request_id&&permits(CAPABILITY.COORDINATOR))
-    item.append(button('Replace',()=>openAbsenceReplacement(ctx(),String(n.link.request_id)),'secondary small',{'aria-label':'Replace: '+title}));
+    step('Replace',()=>openAbsenceReplacement(ctx(),String(n.link.request_id)));
   return item;
 }
 /** The bell's menu opens on the click (maintenance: it used to wait for its read, so a first click looked dead and a second

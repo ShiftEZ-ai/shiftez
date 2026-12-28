@@ -3090,6 +3090,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .note-item:is(.owed,.open) .note-msg{display:block}
 @media(max-width:720px){.note-item .note-msg{display:block}.note-item>.note-acknowledge{grid-column:2;justify-self:start}}  /* read first, then acknowledge */
 .note-more{grid-column:2;justify-self:start}
+.note-item:has(>.note-step){grid-template-columns:32px 1fr auto auto}.note-step{align-self:center}
+@media(max-width:720px){.note-item:has(>.note-step){grid-template-columns:32px 1fr auto}.note-item>.note-step{grid-area:2/2;justify-self:start}}
 .note-ack{width:28px;height:28px;color:var(--muted)}.note-ack:hover{color:var(--ink)}
 .note-acknowledge{align-self:center;white-space:nowrap}
 .note-read{display:grid;place-items:center;width:28px;height:28px;color:var(--muted)}

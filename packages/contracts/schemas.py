@@ -2220,6 +2220,16 @@ class AnnouncementReceiptList(Schema):
     total: int
 
 
+class NotificationRequest(Schema):
+    """The request a notice is about, as this reader could open it in Requests at this moment. It is read with the list and
+    never stored with the notice, so it is in no push message or email either."""
+    start: datetime | None = Field(default=None, description='Absent where the notice says the dates itself, or they are not one span.')
+    end: datetime | None = None
+    stage: str = Field(description='Where it stands now: waiting, approved, declined or withdrawn.')
+    sent: bool = Field(description='The notice says that it was sent, not what was decided.')
+    decide: bool = Field(description='It waits for this reader.')
+
+
 class NotificationRow(Schema):
     id: str
     revision: int
@@ -2234,6 +2244,7 @@ class NotificationRow(Schema):
     source_id: str | None
     kind: str
     link: dict[str, str]
+    request: NotificationRequest | None = None
     acknowledgement_required: bool
     replace_action: dict[str, Any] | None = None
     duty_changes: dict[str, list[dict[str, Any]]] | None = None

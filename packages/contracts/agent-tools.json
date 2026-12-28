@@ -8034,6 +8034,61 @@
     "outputSchema": {
       "type": "object",
       "$defs": {
+        "NotificationRequest": {
+          "additionalProperties": false,
+          "description": "The request a notice is about, as this reader could open it in Requests at this moment. It is read with the list and\nnever stored with the notice, so it is in no push message or email either.",
+          "properties": {
+            "start": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Absent where the notice says the dates itself, or they are not one span.",
+              "title": "Start"
+            },
+            "end": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "End"
+            },
+            "stage": {
+              "description": "Where it stands now: waiting, approved, declined or withdrawn.",
+              "title": "Stage",
+              "type": "string"
+            },
+            "sent": {
+              "description": "The notice says that it was sent, not what was decided.",
+              "title": "Sent",
+              "type": "boolean"
+            },
+            "decide": {
+              "description": "It waits for this reader.",
+              "title": "Decide",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "stage",
+            "sent",
+            "decide"
+          ],
+          "title": "NotificationRequest",
+          "type": "object"
+        },
         "NotificationRow": {
           "additionalProperties": false,
           "properties": {
@@ -8122,6 +8177,17 @@
               },
               "title": "Link",
               "type": "object"
+            },
+            "request": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NotificationRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "acknowledgement_required": {
               "title": "Acknowledgement Required",

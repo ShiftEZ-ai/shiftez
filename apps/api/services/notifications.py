@@ -75,6 +75,31 @@ def with_pairs(db, items):
                                     for side, rows in item['duty_changes'].items()}
 
 
+def _requests(db, actor, payloads):
+    """{notification id: the days and state of its request}, under the visibility Requests has for this reader now. Whoever
+    can no longer open it, or whose request belongs to a person whose details were removed, keeps the stored words alone."""
+    from .availability import REQUEST_STAGE, decision_scope, erased_request_subjects, request_read_scope
+    R = m.RequestRecord
+    wanted = {note: payload['request_id'] for note, payload in payloads.items() if payload.get('request_id')}
+    if not wanted or not actor.permits('staff', 'coordinator', 'approver', 'programme_lead'):
+        return {}
+    found = {row.id: (row, bool(decide)) for row, decide in db.execute(
+        select(R, and_(R.status == 'submitted', decision_scope(db, actor, R))).where(
+            R.id.in_(set(wanted.values())), R.department_id == actor.department_id, request_read_scope(db, actor)))}
+    erased = erased_request_subjects(db, actor, [row for row, _ in found.values()])
+    result = {}
+    for note, request_id in wanted.items():
+        row, decide = found.get(request_id, (None, False))
+        if row is None or row.person_id in erased:
+            continue
+        # An absence report's own words hold its duty; an overtime offer is a choice of dates.
+        spans = row.kind not in ('absence_report', 'overtime_availability')
+        result[note] = {'start': json_value(row.start) if spans else None, 'end': json_value(row.end) if spans else None,
+                        'stage': REQUEST_STAGE.get(row.status, row.status), 'decide': decide,
+                        'sent': payloads[note].get('request_status', 'submitted') == 'submitted'}
+    return result
+
+
 def _rows(db, actor, *filters, limit=100, offset=0):
     N, O = m.Notification, m.Outbox
     rows = db.execute(select(N, _kind(), O.payload, m.DepartmentContent.importance,
@@ -111,10 +136,12 @@ def _rows(db, actor, *filters, limit=100, offset=0):
     from .notification_names import current_labels
     from .swaps import stored_audience_reason
     labels = current_labels(db, rows, actor.person_id)
+    requests = _requests(db, actor, {row.id: payload or {} for row, kind, payload, *_ in rows if kind == 'request'})
     result = [{**record(row), "kind": kind,
         **({"message": stored_audience_reason(row.message)}
            if kind == "swap" and payload.get("notice") == "no_recipients" else {}),
         **labels.get(row.id, {}),
+        "request": requests.get(row.id),
         "acknowledged_at": json_value(acknowledged_at if row.source_kind in {"department_content", "event"}
                                       else row.acknowledged_at),
         "acknowledgement_required": importance == "must_acknowledge" or bool(

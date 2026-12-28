@@ -396,9 +396,19 @@ export function offlineDutiesScreen(
     if (focused === retryButton) view.retryButton.focus();
     if (focused === clearButton) view.clearButton.focus();
   }};
-  window.addEventListener('online', retry, {once: true, signal: events.signal});
+  let reconnectAttempted = false;
+  const retryOnReconnect = () => {
+    if (reconnectAttempted) return;
+    reconnectAttempted = true;
+    retry();
+  };
+  window.addEventListener('online', retryOnReconnect, {once: true, signal: events.signal});
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshOfflineDuties();
+    if (document.hidden) return;
+    // Mobile browsers can regain connectivity while this tab sleeps without firing `online`.
+    // Retry before refreshing because a refresh replaces the DOM and detaches this closure.
+    if (navigator.onLine) retryOnReconnect();
+    else refreshOfflineDuties();
   }, {signal: events.signal});
   return {root: main, retryButton, clearButton};
 }

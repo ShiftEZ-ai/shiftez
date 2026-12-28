@@ -2,6 +2,17 @@
 from tests.test_client_read_recovery import run
 
 
+def test_install_change_listener_can_remove_itself(client_modules):
+    run(client_modules, r"""
+const {onInstallChange}=await mod('pwa.js');
+let calls=0;
+onInstallChange(()=>{calls++;return false;});
+window.dispatchEvent(new Event('appinstalled'));
+window.dispatchEvent(new Event('appinstalled'));
+assert.equal(calls,1);
+""")
+
+
 def test_this_device_row_gates_tab_alerts_on_department_and_server_push(client_modules):
     run(client_modules, r"""
 const {thisDeviceRow}=await mod('notifications.js');

@@ -52,13 +52,13 @@ export function operatingCalendarFields(ctx:Context,row?:Row){
   }
   definition.overrides?.forEach(addOverride);
   // Holidays & dates off: "On <set> [entries]: Closed | Open these hours". The first rule that matches a day applies.
-  const sets=ctx.catalogues.date_sets||[],rules=el('div',{}),ruleReads:{read:()=>DateSetCalendarRule;node:HTMLElement;paint:(i:number)=>void;focus:()=>void}[]=[];
+  const sets=ctx.catalogues.date_sets||[],setChoices=sets.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · not in use':'')})),rules=el('div',{}),ruleReads:{read:()=>DateSetCalendarRule;node:HTMLElement;paint:(i:number)=>void;focus:()=>void}[]=[];
   // Move rule up is off on the first rule (nothing to pass); a rule's buttons and legend name its set.
   const order=()=>ruleReads.forEach((r,i)=>r.paint(i));
   // Reordering or removing a rule changes the calendar without an input event: tell the form (dirty-close guard, preview).
   const changed=()=>rules.dispatchEvent(new Event('change',{bubbles:true}));
   function addRule(value?:DateSetCalendarRule){
-    const set=select('Date set',sets.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · not in use':'')})),value?.date_set_id||'');
+    const set=select('Date set',setChoices,value?.date_set_id||'');
     attachEmptySetup(ctx,set,'date_sets','',false);
     const setName=()=>{const r=sets.find(x=>x.id===set.input.value);return r?labelOf(r):'a date set';};
     // The entries of the chosen set: the shared picker, none chosen means all (the same words as the rule builder).

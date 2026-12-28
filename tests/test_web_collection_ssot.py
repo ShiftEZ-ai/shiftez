@@ -49,6 +49,13 @@ def test_rules_and_rotation_board_use_the_shared_filter():
     assert 'conditionFilter(' in board and 'filter:{count:' not in board
 
 
+def test_rotation_board_reuses_constant_time_colour_indexes():
+    board = (SRC / 'rotation_board.ts').read_text(encoding='utf-8')
+    assert 'const kindIndex=new Map<string,number>()' in board
+    assert 'const colourIndex=' in board
+    assert 'kinds.indexOf(' not in board
+
+
 def test_dropdowns_are_the_shared_select_or_picker():
     native = {p.name: len(re.findall(r"el\('select'", p.read_text(encoding='utf-8'))) for p in SRC.glob('*.ts')}
     outside = {name: n for name, n in native.items() if n and name not in {'dom.ts', 'picker.ts'}}

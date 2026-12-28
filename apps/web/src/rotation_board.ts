@@ -120,14 +120,18 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   const byName=(m:Record<string,string>)=>Object.entries(m).sort((x,y)=>x[1].localeCompare(y[1])).map(([id])=>id);
   // Types offered in the palette too, so a chip and the bar it becomes share their hue.
   const kinds=view.colourBy==='rotation_type'?[...byName({...board.choices.rotation_types,...board.names.rotation_types}),...byName({...board.choices.services,...board.names.services})]:byName(board.names[view.colourBy==='service'?'services':'cohorts']);
+  // Colour lookups run once per visible bar and legend entry. Keep them constant-time when a board has many kinds.
+  const kindIndex=new Map<string,number>();
+  kinds.forEach((id,i)=>{if(!kindIndex.has(id))kindIndex.set(id,i);});
+  const colourIndex=(id:string|undefined|null)=>kindIndex.get(id||'')??-1;
   const keyOf=(r:Row)=>view.colourBy==='rotation_type'?r.rotation_type_id||r.service_id:view.colourBy==='service'?r.service_id:r.cohort_id;
-  const colour=(r:Row)=>{const i=kinds.indexOf(keyOf(r));return i<0?'slate':HUES[i%HUES.length];};
+  const colour=(r:Row)=>{const i=colourIndex(keyOf(r));return i<0?'slate':HUES[i%HUES.length];};
   /** A rotation's colour in the key (the timeline's legend): what its hue stands for, in the hues' order. */
   const colourKey=(r:Row):NonNullable<Bar['keys']>=>{const k=keyOf(r);
     // A rotation with nothing to colour it by is slate: that, too, is in the key.
     if(!k)return [{key:'colour:none',mark:'tl-block duty-slate',words:view.colourBy==='rotation_type'?'No rotation type':view.colourBy==='service'?'No clinic':'No cohort',order:0.999}];
     const words=view.colourBy==='rotation_type'?(r.rotation_type_id?named('rotation_types',r.rotation_type_id):named('services',r.service_id)):named(view.colourBy==='service'?'services':'cohorts',k);
-    return [{key:'colour:'+k,mark:`tl-block duty-${colour(r)}`,words,order:(kinds.indexOf(k)+1)/(kinds.length+1)}];};
+    return [{key:'colour:'+k,mark:`tl-block duty-${colour(r)}`,words,order:(colourIndex(k)+1)/(kinds.length+1)}];};
   const nowDay=today>=start&&today<end?today:start;
   const current=(id:string)=>rotationsOf(id).find(r=>r.starts_on<=nowDay&&r.ends_on>nowDay);
   const away=(id:string,day=today)=>leaveOf(id).some(x=>x.starts_on<=day&&x.ends_on>day);
@@ -313,7 +317,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function programmes(){return (ctx.catalogues.programmes||[]).filter(p=>p.active!==false);}
 
   // ---- Planning by hand: the palette, drag and drop, governed commands (timeline_drag.ts, POST /api/timeline/*) ----
-  const hueOfType=(id:string)=>HUES[Math.max(0,kinds.indexOf(id))%HUES.length];
+  const hueOfType=(id:string)=>HUES[Math.max(0,colourIndex(id))%HUES.length];
   const templates=()=>(ctx.catalogues.rotation_templates||[]).filter(t=>t.active!==false);
   /** A type's usual length: its most common block in the templates, else four weeks. */
   const lengthOf=(id:string):[number,'weeks'|'months']=>{const seen=new Map<string,number>();

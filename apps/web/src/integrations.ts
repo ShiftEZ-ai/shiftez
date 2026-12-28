@@ -31,14 +31,15 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
     const stale=watchChangedWhileEditing({slot:conflict,what:'integration settings',scopes:['settings'],
       reload:async()=>{setLeave(null);replacing=false;apply(await get<GithubIntegrationStatus>('/api/integrations/github'));},
       check:async()=>(await background<GithubIntegrationStatus>('/api/integrations/github')).revision!==revision});
-    const app=s.source==='app',left=s.token_expires_at?Date.parse(s.token_expires_at)-Date.now():null;
+    const app=s.source==='app',left=s.token_expires_at?Date.parse(s.token_expires_at)-Date.now():null,
+      expiryDate=s.token_expires_at&&(app&&s.connected||left!==null&&left<WARN_DAYS*DAY)?formatDate(s.token_expires_at,zone):null;
     const state=!s.connected?badge('Not connected','neutral'):s.last_test_ok===false?badge('Last check failed','err'):badge(app?'Connected':'Connected from server settings','ok');
     const notices:HTMLElement[]=[];
     // Plain words for admins; the setting's name only for whoever runs the server.
     if(!s.key_configured){const n=note('A GitHub token cannot be saved on this server yet. Ask whoever runs the server to turn on saved secrets.','warning');
       n.append(el('details',{class:'hint'},el('summary',{},'For whoever runs the server'),el('p',{},'Set the encryption key FMUC_DATA_KEY. Until then only server settings (FEEDBACK_GITHUB_TOKEN) can connect GitHub.')));notices.push(n);}
-    if(left!==null&&left<=0)notices.push(note(`The token expired on ${formatDate(s.token_expires_at!,zone)}. Replace it to create issues again.`,'error'));
-    else if(left!==null&&left<WARN_DAYS*DAY)notices.push(note(`The token expires on ${formatDate(s.token_expires_at!,zone)}. Replace it before then.`,'warning'));
+    if(left!==null&&left<=0)notices.push(note(`The token expired on ${expiryDate}. Replace it to create issues again.`,'error'));
+    else if(left!==null&&left<WARN_DAYS*DAY)notices.push(note(`The token expires on ${expiryDate}. Replace it before then.`,'warning'));
     if(s.last_test_ok===false)notices.push(note('GitHub refused the token or the repository at the last check. Replace the token, or check that Issues is enabled on the repository.','error'));
     const facts:[string,Child][]=s.connected?[
       ['Repository',el('a',{href:`https://github.com/${s.repo}`,target:'_blank',rel:'noopener noreferrer'},s.repo||'')],
@@ -46,7 +47,7 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
       ...(app?[['Connected by',`${s.connected_by_name||'—'} · ${when(s.connected_at)}`] as [string,Child],
         ['Last check',s.last_tested_at?`${when(s.last_tested_at)} · ${s.last_test_ok?'worked':'failed'}`:'—'] as [string,Child],
         ['Last issue created',when(s.last_used_at)] as [string,Child],
-        ['Expires',s.token_expires_at?formatDate(s.token_expires_at,zone):'Not reported by GitHub'] as [string,Child]]
+        ['Expires',expiryDate??'Not reported by GitHub'] as [string,Child]]
         :[['Set in','Server settings (FEEDBACK_GITHUB_TOKEN). Connect here to manage it in the app instead.'] as [string,Child]]),
     ]:[];
     const actions=el('div',{class:'form-footer integration-actions'});

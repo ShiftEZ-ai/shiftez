@@ -7,7 +7,7 @@ import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a fai
  * every change is an existing command, so rules, audit and Undo are unchanged. */
 import {skeleton} from './loading.js';
 import {statusLabel,footerStatus,el,icon,button,armed,badge,note,notify,plural,field,area,select,multi,check,withIcon,iconButton,sectionHead,formDialog,confirmAction,
-  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy,FOCUS_CONTROLS,keepFocus} from './dom.js';
+  dateUnits,formatDate,formatTime,formatDay,toLocal,statusBadge,weekdayOptions,labelOf,phoneQuery,showDialog,grants,type IconName,emptyLine,unlinkedEmpty,disabledWhy,FOCUS_CONTROLS,keepFocus,toggleClass} from './dom.js';
 import {readOutcome,get,background,command,newest,sessionKey,sessionChanged,holdUndo,onSessionReset,rotaMeta,pageReadSignal} from './api.js';
 import {dateRange,dateList,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableAsOf,tableSearch,tableSearchOptions,tableSort,tableServerConditions,type RowAction} from './table_view.js';
@@ -867,16 +867,22 @@ function wishControls(ctx:Context,w:WishPoints){
   const own=w.used!==undefined;
   const box=el('div',{id:'request-wish-calendar',class:'request-wish-calendar'});
   let summary=own?wishSummary(w):null;
+  let actions:HTMLElement|null=null;
+  const syncToolbar=()=>{
+    const bar=actions?.parentElement;
+    if(bar?.classList?.contains?.('dt-toolbar'))toggleClass(bar,'has-wish-summary',!!summary&&!summary.hidden);
+  };
   // Open, the calendar's own meter (for the month it shows) is the one shown, and the tool keeps the shared open mark (.is-open).
-  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;calendar.setAttribute('aria-expanded',String(calendarOpen));calendar.classList.toggle('is-open',calendarOpen);if(!calendarOpen){box.replaceChildren();return;}
+  const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;syncToolbar();calendar.setAttribute('aria-expanded',String(calendarOpen));toggleClass(calendar,'is-open',calendarOpen);if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
     wishesPanel(ctx,ctx.refresh).then(n=>box.replaceChildren(n),e=>box.replaceChildren(readFailed('the wish calendar',e,show)));};
   // Visible label on desktop; collapses to an icon tool at narrow widths via the shared toolbar rules.
   const calendar=el('button',{type:'button',class:'dt-tool','aria-controls':'request-wish-calendar','aria-label':'Wish calendar','data-tip':'Wish calendar'},icon('calendar'),el('span',{class:'dt-tool-label'},'Wish calendar'));
   calendar.addEventListener('click',()=>{calendarOpen=!calendarOpen;show();});
   show();
-  const update=(next:WishPoints)=>{if(next.used!==undefined){const fresh=wishSummary(next);fresh.hidden=calendarOpen;if(summary)summary.replaceWith(fresh);else calendar.before(fresh);summary=fresh;}if(calendarOpen)show();};
-  return {actions:el('div',{class:'request-wishes',role:'group','aria-label':own?'Wish points':'Wishes'},summary,calendar),calendar:box,update};
+  const update=(next:WishPoints)=>{if(next.used!==undefined){const fresh=wishSummary(next);fresh.hidden=calendarOpen;if(summary)summary.replaceWith(fresh);else calendar.before(fresh);summary=fresh;syncToolbar();}if(calendarOpen)show();};
+  actions=el('div',{class:'request-wishes',role:'group','aria-label':own?'Wish points':'Wishes'},summary,calendar);
+  return {actions,calendar:box,update};
 }
 function wishSummary(w:WishPoints){
   return el('span',{class:'request-wish-summary'},el('meter',{min:0,max:w.budget_points,value:w.used,low:Math.ceil(w.budget_points*0.7),high:w.budget_points,optimum:0,'aria-label':`${w.used} of ${w.budget_points} wish points used in ${periodName(w.period,w.start)}`}),
@@ -905,7 +911,7 @@ const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.c
   'availability.record':'Recorded','availability.update':'Changed','availability.restore':'Restored','availability.undo_create':'Removed','availability_pattern.propose':'Proposed','availability_pattern.restore':'Restored','availability.retract':'Retracted','availability_pattern.end':'Ended','wish.update':'Changed','wish.withdraw':'Withdrawn','wish.restore':'Restored',
   'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared','swap.supervisor':'Supervisor changed','swap.prepare_again':'Rota change prepared again','swap.still_waits':'Waits for approval',
   'swap.prepare_refused':'Not prepared automatically · needs a coordinator','swap.publish_refused':'Not published automatically · needs a coordinator','swap.published':'Published','swap.ended':'Ended','swap.expired':'Ended',
-  'swap.withdraw':'Withdrawn','swap.withdrawn':'Withdrawn','swap.reject':'Declined','swap.rejected':'Declined',
+  'swap.withdraw':'Withdrawn','swap.withdrawn':'Withdrawn','swap.reject':'Declined','swap.rejected':'Declined','swap.superseded':'Ended',
   'request.undo':'Decision undone','request.restore':'Restored','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};
 /** A decision's own word comes from where the request now stands; once a decision was undone, that is no longer known. */
 const FACT_EVENTS:Record<string,string>={propose:'Proposed',activate:'Approved',decline:'Declined',undo:'Undone',retire:'Retired'};

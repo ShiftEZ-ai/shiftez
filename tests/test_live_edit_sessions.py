@@ -44,14 +44,16 @@ def update(rota, session, **changed):
 @pytest.mark.parametrize('visibility', ['shared', 'private'])
 def test_the_live_message_follows_the_rights_of_the_rotas_page(live_server, h, visibility):
     """Every role: who is told more than that the rota changed is exactly who may open it."""
-    roles = [role for role in s.ROLE_NAMES if role != s.INSTALLATION_ADMIN_ROLE]
-    for role in roles:
+    roles = [role for role in s.DEPARTMENT_MEMBER_ROLES if role != s.INSTALLATION_ADMIN_ROLE]
+    for role in (*roles, s.BILLING_ROLE):
         identity(h, 'only_' + role, [role])
     rota = h.shift(h.workspace('Synthetic plan'))['workspace']
     [session] = h.detail(rota)['shifts']
     if visibility == 'private':
         with transaction(h.app.state.engine, write=True) as db:
             set_access(h, db, rota['id'], 'private')
+    for path in ('/api/events', f"/api/workspaces/{rota['id']}/parts?part=edit&{WEEK}&shift_id={session['id']}"):
+        assert h.client('only_' + s.BILLING_ROLE).get(path).status_code == 403
     readers = {role: Reader(live_server, 'only_' + role) for role in roles}
     owner = Reader(live_server, 'coordinator')
     owner.saves(*update(rota['id'], session, participants=seats(session, h.seed['people'][:2])), rota['revision'])

@@ -73,8 +73,9 @@ READERS = {
 
 # Readers inside a transaction of one of those, named here because they must run too.
 WITHIN = {
-    'main.lost_jobs': 'main loop',
-    'main.queued_job_available': 'main loop',
+    'main.unfinished_statuses': 'main loop',
+    'main.lost_jobs': 'lost run',  # only asked when a job is running
+    'main.queued_job_available': 'validation',  # only asked when a job is queued
     'main.dispatch_batch': 'main loop',
     'cover_alerts.due_checks': 'main loop',
     'cover_alerts.prepare': 'main loop',

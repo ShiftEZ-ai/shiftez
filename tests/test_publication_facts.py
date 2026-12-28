@@ -1,6 +1,7 @@
 """Published reads open a snapshot only when they must, after the reader's access is known, and never change it."""
 import copy
 import re
+from collections import OrderedDict
 from contextlib import contextmanager
 
 import pytest
@@ -57,6 +58,7 @@ def test_publication_list_reads_names_once_and_filters_first(request, database):
 
 
 def test_publication_facts_belong_to_one_department_and_stay_bounded(h, monkeypatch):
+    monkeypatch.setattr(publication_facts, '_publication_facts', OrderedDict())  # it also holds those of earlier tests
     issued = published(h)
     h.get('coordinator', f'/api/publications/{issued}')
     with transaction(h.app.state.engine) as db:
@@ -67,7 +69,11 @@ def test_publication_facts_belong_to_one_department_and_stay_bounded(h, monkeypa
         counts = publication_facts.issued_counts(db, publication)
         counts['must'] = -1  # a caller owns what it is given
         assert publication_facts.issued_counts(db, publication)['must'] != -1
-        assert len(publication_facts._publication_facts) == 1
+        publication_facts._publication_facts.clear()
+        assert publication_facts.issued_valid(db, publication) == publication.validation['valid']
+        assert [key[3] for key in publication_facts._publication_facts] == ['issued_valid']
+        publication_facts.issued_counts(db, publication)  # keeping a second one drops the older
+        assert [key[3] for key in publication_facts._publication_facts] == ['issued_counts']
 
 
 @pytest.mark.parametrize('role', ['coordinator', 'approver', 'staff'])

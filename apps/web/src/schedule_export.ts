@@ -129,7 +129,11 @@ export interface ServerExportShiftRef{
   day?:string;
   /** Inclusive local end date (YYYY-MM-DD) of the session, for overnight overlap checks. */
   endDay?:string;
+  /** Somebody on it is not shown on the page; the file has the session with everybody. */
+  others?:boolean;
 }
+/** What a file of what is shown holds: its sessions, whole, which is said where the page does not show everybody on them. */
+export const shownHereWords=(count:number,others=false)=>`Shown here (${plural(count,'session')}${others?`, with everybody on ${count===1?'it':'them'}`:''})`;
 export interface ServerExportRota{
   source:ScheduleExportDraft|ScheduleExportPublished;
   name:string;
@@ -1777,8 +1781,8 @@ export function exportDialog(host:ExportHost){
     const serverScopeWords=(payload:ScheduleExportInput|null)=>{
       if(serverWhat==='mine')return 'My duties';
       if(serverWhat==='shown'){
-        const count=payload?.shift_ids?.length??0;
-        const base=`Shown here (${plural(count,'session')})`;
+        const ids=new Set(payload?.shift_ids),one=!serverCtx?.teamRead||!!serverCtx.filteredPersonId;  // then only that person's lines
+        const base=shownHereWords(ids.size,!one&&!!serverCtx?.shownShifts?.some(s=>s.others&&ids.has(s.id)));
         return serverCtx?.teamRead&&serverCtx.filteredPersonId&&serverCtx.filteredPersonName?`${base} · ${serverCtx.filteredPersonName}`:base;
       }
       return 'Whole rota';

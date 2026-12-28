@@ -76,6 +76,21 @@ def test_the_sheets_and_the_web_page_show_whom_people_shows(browser, live_server
         held = held_by(file)
         assert {p['n'] for p in held['people']} == {names[p] for p in shown}
         assert [s.get('more') for s in held['sessions']] == ([None, 1, None] if how == 'a hidden rank' else [1, 1, 1])
+        # Excel has whole sessions, and its window says so only while somebody on them is not shown.
+        for shows, words in ((False, 'Shown here (3 sessions, with everybody on them)'), (True, 'Shown here (4 sessions)')):
+            if shows:
+                if how == 'a hidden rank':
+                    page.evaluate(CHANGE, {'hiddenGroups': []})
+                else:
+                    page.get_by_role('searchbox', name='Search people', exact=True).fill('')
+                expect(page.locator(f'#schedule-view [data-row-person="{learner}"]')).to_be_visible()
+                settled(page)
+            dialog = open_dialog(page)
+            choose(dialog, 'Format', 'Excel (.xlsx)')
+            choose(dialog, 'What', 'Shown here')
+            expect(dialog.locator('.export-tabular-facts')).to_contain_text(words)
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+            expect(dialog).to_have_count(0)
         assert not wrong, '\n'.join(map(str, wrong))
         assert not errors, errors
     finally:

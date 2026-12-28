@@ -1,5 +1,5 @@
 /** The planner: the Schedule with its panels, checks, drafts and auto-schedule results. Loaded whole, on the first visit: page_code.ts. */
-export {notChecked,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,teamLayout,highlightFocus} from './planner_week.js';
+export {notChecked,openSession,coverOf,drawnPeople,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,teamLayout,highlightFocus} from './planner_week.js';
 export {scheduleEmpty,scheduleNav,layered,calendarDays,dayTimeline} from './schedule.js';
 export {scheduleGrid} from './schedule_grid.js';
 export {refreshPeople,findsPerson,whomShown,timelineItems} from './planner_people.js';

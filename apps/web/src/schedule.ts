@@ -163,7 +163,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** The render layer also accepts a stored publication, whose rows use the snapshot format. */
-export type ScheduleLayer=DutyRevisions & Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
+export type ScheduleLayer=DutyRevisions & Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'tight_turnaround_hours'|'shifts'> &
   {sources:Array<Row|ScheduleWindow['sources'][number]>;coverage:ScheduleWindow['coverage']|Row[];
     findings:ScheduleWindow['findings']|Row[];people:ScheduleWindow['people']|Record<string,Row>;
     locations:ScheduleWindow['locations']|Record<string,Row>;services:ScheduleWindow['services']|Record<string,Row>};
@@ -174,14 +174,14 @@ export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:Lay
   if(!draft){
     const validation=live||(win?.coverage.length&&{valid:!win.findings.some(f=>f.severity==='error'),error_count:win.findings.filter(f=>f.severity==='error').length,
       warning_count:win.findings.filter(f=>f.severity!=='error').length,findings:win.findings,coverage:win.coverage} as unknown as Evaluation)||null;
-    return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,
+    return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,tight_turnaround_hours:win?.tight_turnaround_hours,
       current_fingerprint:'',current_input_revision:win?.current_input_revision??0,current_availability_revision:win?.current_availability_revision??0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
   }
   const w=draft.workspace,inDraft=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);return d>=w.starts_on&&d<w.ends_on;};
   const spans=(win?.sources||[]).filter(s=>s.kind!=='draft').map(s=>[s.starts_on,s.in_force_until||s.ends_on] as [string,string]);
   return {...draft,current_input_revision:Math.max(draft.current_input_revision,win?.current_input_revision??0),
     current_availability_revision:Math.max(draft.current_availability_revision,win?.current_availability_revision??0),
-    context:true,published:spans,date_set_markers:win?.date_set_markers,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
+    context:true,published:spans,date_set_markers:win?.date_set_markers,tight_turnaround_hours:win?.tight_turnaround_hours,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
 }
 
 // ---- Year and Month: one dot per day from the day summaries (GET /api/schedule/days) ----

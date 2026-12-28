@@ -973,6 +973,7 @@ export type BulkApplyResult = {
   "groups"?: Array<Record<string, unknown>>;
   "warnings"?: Array<Record<string, unknown>>;
   "impacts"?: Array<CatalogueWorkspaceImpact>;
+  "repeated_times"?: Array<Record<string, unknown>>;
   "undo"?: Command | null;
   "undoable"?: boolean;
   "undo_partial"?: boolean;
@@ -1049,6 +1050,7 @@ export type BulkPreview = {
   "preview"?: true;
   "kind"?: "bulk.apply";
   "undo"?: null;
+  "repeated_times"?: Array<Record<string, unknown>>;
   "source_fingerprint": string;
   "fingerprint"?: string | null;
   "expected_fingerprint"?: string | null;

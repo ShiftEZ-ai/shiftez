@@ -621,6 +621,22 @@ def test_only_edits_of_different_duties_by_an_editor_of_the_whole_rota_share_a_c
     assert bulk.session_edit_batch(SimpleNamespace(info={}), None, None) is None
 
 
+def test_session_edits_rejects_a_change_that_retargets_another_duty():
+    value = {'reason': REASON, 'item_kind': 'shift.update'}
+    items = [
+        {'target_id': 'one'},
+        {'target_id': 'two', 'changes': [{'field': 'shift_id', 'how': 'set', 'value': 'one'}]},
+    ]
+    assert not bulk._session_edits(value, items)
+
+
+@pytest.mark.parametrize('field', ['workspace_id', 'shift_id'])
+def test_session_edits_rejects_an_untargeted_row_with_retargeting_changes(field):
+    value = {'reason': REASON, 'item_kind': 'shift.update'}
+    items = [{'target_id': None, 'changes': [{'field': field, 'how': 'set', 'value': 'named'}]}]
+    assert not bulk._session_edits(value, items)
+
+
 def test_reads_checks_and_statements_do_not_grow_with_the_duties(h, monkeypatch):
     """5 and 20 published duties: the work of one command, not of each duty. No wall clock."""
     typ, people = open_type(h), h.seed['people'][:3]

@@ -1233,9 +1233,7 @@ def _finish_session_creation(db, actor, groups):
     from . import planning
     from apps.api.serialization import compact_reply
     # A check reads its context draft's sessions: every rota's new rows are written before the first check.
-    for group in groups.values():
-        planning.flush_shift_batch(db, group)
-    for group in _context_first(groups):
+    for group in _written_rotas(db, groups, planning.flush_shift_batch):
         workspace = group['workspace']
         # changed supplies the last revision increment and the one ChangeSet/Undo for the whole draft.
         workspace.revision -= 1
@@ -1474,11 +1472,9 @@ def _bulk_workspace_patch(rows):
             entries.append(delta)
     if not entries or len(workspace_ids) != 1 or workspace_reply is None:
         return None, None
-    unique_markers = {json.dumps(delta, sort_keys=True, separators=(',', ':')) for delta in entries}
-    if len(unique_markers) != 1:
+    if len(entries) != 1:
         return None, None
-    delta = _merge_edit_deltas(rows)
-    return (delta, workspace_reply) if delta is not None else (None, None)
+    return entries[0], workspace_reply
 
 
 def _public_row(reply):
@@ -2569,9 +2565,14 @@ def _session_edits(value, items):
     """Whether every row edits one duty of its own, so the batch can write and check each rota once."""
     if not _session_writes(value, items, {'shift.update'}):
         return False
-    duties = [payload.get('shift_id') or item.get('target_id')
-              for item in items for _, payload in _intended_commands(item, value)]
-    return len(duties) == len(items) == len({str(duty) for duty in duties})
+    duties = []
+    for item in items:
+        _, payload, changes = _commands(item, value)
+        if any(change.get('field') in {'shift_id', 'workspace_id'} for change in changes):
+            return False
+        duties.extend(payload.get('shift_id') or item.get('target_id')
+                      for _ in _intended_commands(item, value))
+    return all(isinstance(duty, str) for duty in duties) and len(duties) == len(items) == len(set(duties))
 
 
 def _checks_each_duty(db, actor, value, items):
@@ -3079,6 +3080,7 @@ def preview(db, actor, command, settings):
         return read_reply(db, actor, result)
     finally:
         savepoint.rollback()
+        db.info.pop('bulk_checks_each_duty', None)
 
 
 def _retained_items(value, indexed):
@@ -3142,14 +3144,17 @@ def apply(db, actor, command, settings):
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
     write = partial(_apply_prepared, db, actor, value, items, settings, only=only, undo_source=undo_source,
                     stage_owner=stage_owner, stage_review_role=stage_review_role)
-    each_duty = db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)
-    if _writes_first(value, items) and not each_duty:
-        reply = _write_first(db, partial(write, write_first=True))
-        if reply is not None:
-            return reply
-        # The rollback expired the targets; refresh them together instead of reloading every row.
-        loaded = _preload(db, actor, items, value)
-    return write()
+    db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)
+    try:
+        if _writes_first(value, items) and not db.info['bulk_checks_each_duty']:
+            reply = _write_first(db, partial(write, write_first=True))
+            if reply is not None:
+                return reply
+            # The rollback expired the targets; refresh them together instead of reloading every row.
+            loaded = _preload(db, actor, items, value)
+        return write()
+    finally:
+        db.info.pop('bulk_checks_each_duty', None)
 
 
 def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, stage_owner, stage_review_role,
@@ -3356,12 +3361,14 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     if undo:
         undo_payload.update(_series_undo_acknowledgement(db, actor, undo_payload))
     edits = [group for group in batch.get("session_edits", {}).values() if group["replies"]]
-    delta = (edits[0]["delta"] if len(edits) == 1 else None) if edits else _merge_edit_deltas(rows)
-    workspace_reply = None
-    if delta is not None:
-        candidates = [reply for row in rows for reply in row.get('results', []) if reply.get('workspace')
-                      and (not edits or 'delta' in reply)]
-        workspace_reply = candidates[-1] if candidates else None
+    if edits:
+        child_deltas = [reply for row in rows for reply in row.get('results', []) if 'delta' in reply]
+        batched_edits = _session_edits(value, items) and not db.info.get('bulk_checks_each_duty')
+        delta = edits[0]["delta"] if batched_edits and len(edits) == 1 and len(edits[0]["replies"]) == 1 else None
+        candidates = [reply for reply in child_deltas if reply.get('workspace')]
+        workspace_reply = candidates[-1] if delta is not None and candidates else None
+    else:
+        delta, workspace_reply = _bulk_workspace_patch(rows)
     return project_result(db, actor, value, {"batch_id": batch_id, "count": applied_count, "item_kinds": sorted(item_kinds),
             "items": rows, "rows": [] if creation_only else rows, "counts": counts, "groups": groups, **undo_summary,
             "warnings": warnings, "impacts": impacts, **repeated,

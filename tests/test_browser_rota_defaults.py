@@ -56,7 +56,7 @@ def test_undated_schedule_and_home_only_offer_actionable_drafts(browser, live_se
     for width in (1440, 390):
         context, page = sign_in(browser, live_server, role, viewport={'width': width, 'height': 1000}, phone_notice=(width == 390))
         try:
-            expect_loaded(page, 'home')
+            expect_loaded(page, 'configuration' if role == 'billing' else 'home')
             if width == 1440:
                 rota = page.locator('.home-rota')
                 if planner:

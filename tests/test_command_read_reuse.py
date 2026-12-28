@@ -177,7 +177,7 @@ def test_applying_a_proposal_still_checks_overtime_observations(h, observed_offe
 
 
 @both
-def test_copied_sessions_are_checked_from_one_read_and_match_a_fresh_check(h, monkeypatch):
+def test_copied_sessions_are_checked_without_a_read_and_match_a_fresh_check(h, monkeypatch):
     source = h.shift(h.workspace())['workspace']
     reads, real = Counter(), snapshots.shift_records
 
@@ -189,7 +189,7 @@ def test_copied_sessions_are_checked_from_one_read_and_match_a_fresh_check(h, mo
     copied = h.command('coordinator', 'workspace.create', {'name': 'Synthetic copy', 'starts_on': '2026-10-11',
         'ends_on': '2026-10-18', 'source_workspace_id': source['id'], 'source_revision': source['revision'],
         'copy_people': True}, hydrate_validation=False)
-    assert reads[copied['workspace']['id']] == 2, 'Once in the preparation, once under the writer'
+    assert reads[copied['workspace']['id']] == 0, 'The copied sessions are known; nothing reads them back'
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, copied['workspace']['id'])
         fresh = snapshots.domain_snapshot(db, row)

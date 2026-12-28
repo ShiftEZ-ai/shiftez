@@ -69,6 +69,25 @@ assert.equal(named(form,'Named supervisor').value,'s1');assert.ok(allowed());
 """)
 
 
+def test_editing_a_managed_session_replaces_its_rule_hold_atomically(client_modules):
+    run(client_modules, EDITOR + r"""
+const order2=await mod('planner_read_order.js'),rules=await mod('planner_rules.js');
+const changes=[];order2.onPlannerReadOrderChange(id=>changes.push(order2.plannerRulesAllowed(id)));
+const form=await open(...pair());assert.equal(allowed(),false);
+const asked=[];const previousFetch=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>{if(path.endsWith('/rule-map')){asked.push(path);return new Promise(()=>{});}return previousFetch(path,opts);};
+globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.requestAnimationFrame=()=>0;
+const host=document.createElement('div'),mainCol=document.createElement('div');main.append(host,mainCol);
+const rota=({workspace:{id:'w1',revision:4,status:'draft'},shifts:[],current_fingerprint:'f4'});
+rules.highlightRule('r1');rules.mountRules(ctx,rota,host,mainCol,{refresh:async()=>{}});await settle();
+assert.equal(asked.length,0,'the current check keeps the rule map held');
+const end=named(form,'Session end');end.value='2026-10-04T13:00';end.dispatchEvent(new Event('input',{bubbles:true}));end.dispatchEvent(new Event('change',{bubbles:true}));form.dispatchEvent(new Event('credentials-changed'));await settle();
+assert.equal(options.length,2,'the edited session starts a replacement supervisor check');
+assert.deepEqual(changes,[],'replacing the check never releases the rules transiently');
+assert.equal(asked.length,0,'the replacement check keeps the rule map held');
+""")
+
+
 @pytest.mark.parametrize('end', ['fails', 'closed'])
 def test_a_check_that_brings_no_answer_lets_the_rules_go(client_modules, end):
     run(client_modules, EDITOR + f"const end={end!r};" + r"""

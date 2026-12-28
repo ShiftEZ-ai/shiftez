@@ -421,7 +421,6 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       return;
     }
     const refocus=!!document.activeElement&&details.contains(document.activeElement);
-    settleController();
     const held=mask();
     if(refocus){input.disabled=false;input.focus();}
     wrap.hidden=previous&&hidden;
@@ -429,6 +428,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     input.disabled=document.activeElement!==input;
     input.setAttribute('aria-busy','true');
     if(parked){
+      settleController();
       // Preserve the actual link, including the option to clear it. No names from an older roster are offered.
       input.removeAttribute('aria-busy');
       wrap.hidden=!held;

@@ -58,6 +58,10 @@ class EvaluationSnapshot(dict):
     def __init__(self, facts):
         super().__init__(facts)
         self.fact_token = _fact_token(self)
+        self.forget_answers()
+
+    def forget_answers(self):
+        """Start again without the session answers and the safety view; the facts and their token stay."""
         self.session_selectors, self.scope_answers, self.session_kinds = {}, {}, {}
         self.safety_view = None
 
@@ -1824,6 +1828,12 @@ def _counted_from(data, line, level, shift):
     return (None, edge) if aware(shift['start']).astimezone(tz).date() < edge else (None,)
 
 
+def _possible_duties(data):
+    """A private view to ask about duties that exist for one question only: tables that name a duty by its address are left
+    out, as nothing could find such an answer again. The facts are the caller's and are not compared for each question."""
+    return EvaluationSnapshot({**data, '_bucket_keys_cache': None, '_scope_matches_cache': None})
+
+
 def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotation_at=None):
     """`rotation_at`: a quota asks for the duty that starts then, and reads the lines above as it reads its own (`rule_holds`)."""
     from .recurrence import usual_assignee_ids
@@ -1858,6 +1868,13 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
     cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b, rotation_at), choice)
     if cache_key in cache:
         return wanted == cache[cache_key]
+    # Every duty of one kind in a week takes the same strength. Only a week in which the line holds on no day is read
+    # from each duty itself: its kept answer is None. A choice, or a quota's own start, is asked for each duty.
+    week_key = ('week', person, context, bool(context_shift.get('_date_projection')),
+                bool(context_shift.get('_quota_subject_context')), week, key, number) if week is not None and not choice and rotation_at is None else None
+    if week_key is not None and cache.get(week_key) is not None:
+        resolved = cache[cache_key] = cache[week_key]
+        return wanted == resolved
     sources = [index[k] for k in setting['sources'] if k in index]
     timeline_key = (person, context, tuple(setting['sources']), number, setting['fallback'])
     timelines = data['_line_index_cache'].setdefault('timelines', {}) if '_line_index_cache' in data else entry[6]
@@ -1898,7 +1915,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
     # A changing level does not create extra quota budgets: one obligation per person, window and choice, at the strongest
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
     if block:
-        data = {**data, '_bucket_keys_cache': None}
+        data = _possible_duties(data)
         a, b = (local_midnight(str(day), zone) for day in block)
         points = sorted(set(change_points(data, person, a, b)) | _source_points([mine, *sources], a, b, zone))
         department = next(p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id'])
@@ -1938,17 +1955,19 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         levels = [level for *_, level, _ in spoken]
         if len(set(levels)) > 1 and spoken[0][5]:  # the strongest of the choice; of the window where the choice has no part of it
             levels = next(([level] for start, end, duty, classes, level, _ in spoken if chosen(start, end, duty, classes, budget)), levels)
-    elif week is not None:
+    elif week is not None and week_key not in cache:
         points = set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone)
         dated = has_session_lines(scope_tree(mine['definition']['scope']), {'date', 'date_set_ids'})
         if dated:  # The line counts a duty by its date: ask for one like this on each day of the week.
-            data = {**data, '_bucket_keys_cache': None}
+            data = _possible_duties(data)
             points |= {local_midnight(str(first + timedelta(days=n)), zone) for n in range(7)}
         levels = []
         for lo, hi in zip(points := sorted(points), points[1:] + [week[1]]):
             duty = {**context_shift, 'start': lo, 'end': hi} if dated else context_shift
             if chosen(lo, hi, duty) and valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
                 levels.append(at(lo, hi, duty))
+        if week_key is not None:
+            cache[week_key] = max(levels, key=LEVELS.index, default=None)
         levels = levels or [at(a, b)]
     else:
         levels = [at(a, b)]

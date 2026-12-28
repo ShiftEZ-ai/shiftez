@@ -72,7 +72,9 @@ def test_chosen_apply_then_undo_restores_the_draft(browser, live_server, h):
         dialog.locator('.dt-table tbody tr').nth(0).locator('input.bulk-check').uncheck()
         joined = _joins(page)
         dialog.get_by_role('button', name='Apply chosen (1 of 2)', exact=True).click()
-        expect(page.get_by_text('Suggestions applied to the draft.')).to_be_visible()
+        message = page.locator('.toast').filter(has_text='Suggestions applied to the draft.')
+        expect(message).to_be_visible()
+        message.hover()  # it leaves after 10 s, and the check below may take longer; the pointer on it keeps it
         _check_after_apply(page, h, w['id'], joined)  # the worker finishes the complete check Apply queued (BE-18)
         # Draft edits save straight away; Undo puts the previous arrangement back.
         page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()

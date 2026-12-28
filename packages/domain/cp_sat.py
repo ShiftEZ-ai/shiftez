@@ -682,6 +682,8 @@ def _discard_build_tables(data):
         del data[key]  # by name, so a table added to the build later goes too
     if hasattr(data, '_fair_share_measurement_cache'):
         del data._fair_share_measurement_cache
+    if type(data) is EvaluationSnapshot:  # A restored preparation may be a plain dict.
+        data.forget_answers()
     for key in ('_supervision_commitments', '_candidate_evidence_policy_source', '_policy_name_static', '_resource_sessions'):
         data.pop(key, None)
     _start_lookup_tables(data)
@@ -738,7 +740,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     _start_lookup_tables(data)
     data['_line_index_cache'] = {}
     from .conditions import resolved_rule_context
-    data = resolved_rule_context(data)
+    # Tags and rules are resolved: from here on only participants and private tables change, never a fact.
+    data = EvaluationSnapshot(resolved_rule_context(data))
     order_rules = allocation_order_rules(data['policies'])
     if snapshot.get('_repair_first_stage_bound') is not None:
         ranked = any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules)
@@ -1170,7 +1173,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             by_shift[sid].append(pid)
 
     control.context.update(prepared_sessions=len(shifts), total_sessions=len(shifts))
-    shortages = (direct_coverage_shortages({**data, 'focus_ids': selected}, evidence, editable)
+    shortages = (direct_coverage_shortages(data.view(focus_ids=selected), evidence, editable)
                  if minimum_repair_people is None and not _for_reconciliation else [])
     publish_issues(shortages, 'unresolved', 'preparing')
     if shortages:

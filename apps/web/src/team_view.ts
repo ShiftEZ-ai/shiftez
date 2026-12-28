@@ -3,6 +3,7 @@ import {TEAM_PROBLEM_WORDS,VIEW_PROPERTY_DEFINITIONS} from './generated.js';
 import {issueMarker,issueLine,carryIssues,type Issue} from './issue_marker.js';
 import {personPill} from './person_pill.js';
 import type {TeamEntry} from './planner_teams.js';
+import {dutyRole} from './terms.js';
 import type {Catalogues,Row} from './types.js';
 
 /** The supervision team (D66, redrawn as D78): one renderer for every place a session shows people.
@@ -30,10 +31,10 @@ export function teamProblem<T extends Paired>(team:readonly TeamEntry<T>[],roste
   const over=found.find(f=>CAPACITY.has(String(f.code))&&f.severity!=='warning');
   if(over&&team.length>1){const d=over.detail||{},limit=Number(d.permitted_maximum??d.maximum),count=Number(d.scheduled);
     if(Number.isFinite(limit)&&Number.isFinite(count))return {kind:'over',count,limit};}
-  if(team.length>1||head.participation!=='trainee'||head.supervisor_person_id&&head.supervisor_person_id!==head.person_id)return null;
+  if(team.length>1||dutyRole(head)!=='trainee'||head.supervisor_person_id&&head.supervisor_person_id!==head.person_id)return null;
   if(found.some(f=>f.code==='SUPERVISION_PAIRING'))return {kind:'needs'};
   // A supervisor is on the session, but this trainee names no one.
-  return roster.some(p=>p.person_id!==head.person_id&&p.participation==='supervisor')?{kind:'unpaired'}:null;
+  return roster.some(p=>p.person_id!==head.person_id&&dutyRole(p)==='supervisor')?{kind:'unpaired'}:null;
 }
 
 /** "A, B and C" (the group's accessible name lists people the way a sentence does). */

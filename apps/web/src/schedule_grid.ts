@@ -20,6 +20,7 @@ import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_labe
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import {clashTag} from './double_booking.js';
+import {dutyRole} from './terms.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {groupToggle,empty} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -157,7 +158,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   // The new look's duties say what People × Days says of them: a must-fix rule, and a trainee's supervisor.
   const pairs=!!table&&showPairs('chip'),issues=table?dutyIssues(data.workspace):null;
   const issuesOf=(list:Unit[])=>list.flatMap(u=>[...(issues?.get(u.pid+':'+u.s.id)||[]).map(f=>findingIssue(f)),...awayProblems(issues,u.s,u.pid)]);
-  const pairOf=(u:Unit)=>{const p=table&&u.pid?(u.s.participants as Row[]).find(x=>x.person_id===u.pid):undefined,lead=p?supervisorOn(u.s,p):'';return {lead:lead?people.get(lead):undefined,alone:p?.participation==='trainee'&&!lead};};
+  const pairOf=(u:Unit)=>{const p=table&&u.pid?(u.s.participants as Row[]).find(x=>x.person_id===u.pid):undefined,lead=p?supervisorOn(u.s,p):'';return {lead:lead?people.get(lead):undefined,alone:!!p&&dutyRole(p)==='trainee'&&!lead};};
   // What stands for several duties ("+N", "2×M") carries what is wrong with every one, a double booking too: no tag of theirs is drawn.
   const heldIssues=(list:Unit[])=>list.flatMap(u=>dutyProblems(issues,u.s,u.pid));
   const markIssues=(n:HTMLElement,list:Unit[],found:Issue[])=>{const clock=waiting(list.map(u=>u.s),key);

@@ -58,7 +58,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 77: in Allocation order an advice never replaces a mandatory place (#4760).
 # 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
-ALGORITHM_VERSION = "bounded-greedy-79"
+# 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
+ALGORITHM_VERSION = "bounded-greedy-80"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

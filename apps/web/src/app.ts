@@ -72,7 +72,8 @@ import {personPill} from './person_pill.js';
 import {type FillIssue,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
 import {dutyColour,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,setWeekLayout} from './week_state.js';
 import {propertiesOf,setDepartmentProperties,itemParts,itemHead,sessionCode,shiftPlace,ITEM_DRAWS,type ItemSurface} from './schedule_item.js';
-import {everOpen,setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,notifyAdded,pickerEmpty,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
+import {everOpen,setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,notifyAdded,type LeftOut as SessionLeftOut,pickerEmpty,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
+import type {RepeatedTime} from './repeated_times.js';
 /** SW3-D-11: the last read outcome of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
@@ -8735,7 +8736,10 @@ function copySelected(data:WorkspaceData){
       // Only the day can be refused here: a named supervisor is copied too, and has to be available on it.
       ()=>data.shifts.some(s=>ids.includes(s.id)&&s.participants.some(p=>p.supervisor_person_id))
         ?()=>'A named supervisor in these sessions can’t be kept on the new day. Choose another day, or change the supervisor in the session first.':undefined);
-    return async()=>{await save();selected.clear();};
+    return async()=>{
+      const {left_out:left=[],repeated_times:repeated=[]}=((await save())||{}) as {left_out?:SessionLeftOut[];repeated_times?:RepeatedTime[]};selected.clear();
+      if(left.length||repeated.length)notifyAdded(ctx(),plural(ids.length-left.length,'session')+' copied.',left,repeated);
+    };
   },'Copy into draft');
 }
 function swapDialog(data:WorkspaceData,firstId='',secondId=''){

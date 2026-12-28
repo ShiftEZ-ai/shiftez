@@ -339,14 +339,15 @@ def test_a_stalled_test_shows_its_stack_and_still_passes(tmp_path, monkeypatch, 
     result = subprocess.run([sys.executable, *arguments, *parallel, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
                             cwd=tmp_path, capture_output=True, text=True, env={"PYTHONPATH": str(ROOT)}, timeout=100)
     assert result.returncode == 0 and "2 passed" in result.stdout, result.stdout + result.stderr
-    assert result.stderr.count("Timeout (") == 1 and "in test_stalls" in result.stderr
+    assert result.stderr.count("Still running after 1 seconds: ") == 1 and "in test_stalls" in result.stderr
 
 
 @pytest.mark.parametrize("bucket", ["tests", "browser"])
 def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
     for arguments, _, _ in commands(shard, bucket):
-        assert arguments[arguments.index("-o") + 1] == f"faulthandler_timeout={STACK_DUMP_SECONDS}"
+        assert arguments[arguments.index("-o") + 1] == f"stack_dump_seconds={STACK_DUMP_SECONDS}"
+        assert not any("faulthandler_timeout" in argument for argument in arguments)  # It can crash the tests it reports.
     assert 0 < STACK_DUMP_SECONDS < TEST_TIMEOUT_SECONDS[bucket]
 
 
@@ -384,7 +385,7 @@ def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tm
     output, errors = capfd.readouterr()
     # The directory before the file name depends on where pytest finds its root.
     assert re.search(r"Still running: (\S+/)?test_stuck\.py::test_stuck\[native\]\n$", output), output
-    assert "Timeout (" in errors and "in test_stuck" in errors  # After STACK_DUMP_SECONDS.
+    assert "Still running after" not in errors  # A test that keeps the interpreter lock is only named at the limit.
     assert output.count("in test_stuck") == 1  # At the limit.
     assert output.count("tests shard 1/1") == 1  # Nothing starts after the limit.
     worker, detached = map(int, pids.read_text(encoding="utf-8").split())

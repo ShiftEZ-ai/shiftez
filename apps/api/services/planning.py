@@ -421,9 +421,8 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions.
 
     With a preview ``trial``, a draft's check is left to compute after the trial has rolled back: this returns None."""
-    if store and any(group.get('shifts') or group.get('links')
-                     for group in db.info.get('bulk', {}).get('session_creation', {}).values()):
-        raise RuntimeError('A rota check cannot be stored while new sessions of its batch are still unwritten')
+    if store:
+        require_batch_written(db)
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
@@ -1100,6 +1099,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         if overlap_result:
             db.info['_command_overlap_flags'] = overlap_result['flags']
     else:
+        require_batch_written(db)
         result, data = prepared
         proposed = data
         if not assignment_prepared:
@@ -2120,14 +2120,16 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     if existing:
         require(existing.workspace_id == workspace.id, "NOT_FOUND", "Session not found", 404)
         require(not existing.locked, "ASSIGNMENT_LOCKED", "Explicitly unlock the session before editing", 409)
-    previous = {p.person_id: p for p in db.scalars(select(m.Assignment).where(
-        m.Assignment.shift_id == existing.id))} if existing else {}
+    known = inputs if inputs is not None else batch.setdefault('inputs', {}) if batch is not None else {}
+    if existing and 'assignments' in known:
+        previous = {p.person_id: p for p in known['assignments'].get(existing.id, ())}
+    else:
+        previous = {p.person_id: p for p in db.scalars(select(m.Assignment).where(
+            m.Assignment.shift_id == existing.id))} if existing else {}
     carried = set()
     if any(p.override_reason for p in previous.values()):
-        # This edit renews the date of a placement: a reason given for somebody else would then count as typed here.
         from .published_changes import carried_reasons
         carried = {seat.id for seat in carried_reasons(db, workspace)}
-    known = batch.setdefault('inputs', {}) if batch is not None else inputs if inputs is not None else {}
     def checked(cls, object_id):
         key = (cls, object_id)
         if key not in known:
@@ -2247,7 +2249,10 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     services_changed = (not existing or existing_service_ids is None
                         or set(value.service_ids) != set(existing_service_ids))
     if existing and services_changed:
-        db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id == row.id))
+        if batch is None:
+            db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id == row.id))
+        else:
+            batch.setdefault('unlinked', []).append(row.id)
     elif batch is None:
         db.flush()
     links, retained_ids = [], set()
@@ -2284,7 +2289,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         links.append(m.Assignment(id=known.get('assignment_ids', {}).get(participant.person_id) or command_id(db),
                                   shift_id=row.id, **fields, **provenance))
     replaced_ids = [prior.id for prior in previous.values() if prior.id not in retained_ids]
-    if replaced_ids:
+    if replaced_ids and batch is not None:
+        batch.setdefault('replaced', []).extend(replaced_ids)
+    elif replaced_ids:
         input_changes.bulk_delete(db, m.Assignment, m.Assignment.id.in_(replaced_ids))
     if batch is None:
         db.add_all(links)
@@ -2315,6 +2322,31 @@ def flush_shift_batch(db, batch):
             db.execute(insert(cls), [insert_values(row) for row in rows])
     db.flush()
     return shifts, links
+
+
+def flush_session_edits(db, batch):
+    """Write what a batch of session edits holds back (see write_shift), as each edit alone would."""
+    for ids in chunks(batch.pop('unlinked', [])):
+        db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(ids)))
+    for ids in chunks(batch.pop('replaced', [])):
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.id.in_(ids))
+    db.add_all(batch.pop('links', []))
+    db.flush()
+
+
+def flush_held_edits(db):
+    """Write the held edits of every rota of the batch: what is read next may read another rota of it as context."""
+    for group in db.info['bulk']['session_edits'].values():
+        flush_session_edits(db, group)
+
+
+def require_batch_written(db):
+    """A check is stored as current only when it could read every session of its batch: a new or edited one still held
+    back (see write_shift) has already moved its rota's revision, so the outdated check would pass for a current one."""
+    batch = db.info.get('bulk') or {}
+    if any(group.get(part) for kind in ('session_creation', 'session_edits') for group in batch.get(kind, {}).values()
+           for part in ('shifts', 'unlinked', 'replaced', 'links')):
+        raise RuntimeError('A rota check cannot be stored while sessions of its batch are still unwritten')
 
 
 def chunks(ids, size=1000):
@@ -2994,7 +3026,7 @@ def target_override(db, actor, command):
 
 
 def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, assignment_inputs=None,
-                              explicit_clears=(), edit_sources=None, current_shift=None):
+                              explicit_clears=(), edit_sources=None, current_shift=None, held=False):
     """Fill missing manual pairings through the same qualification and rule checks as the rota; returns the pairs
     named, as (trainee, supervisor) person ids (empty when none)."""
     from packages.domain.conditions import active_rules
@@ -3016,6 +3048,8 @@ def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, assignm
                    and trainee_intervals(check_inputs, current, person)
                    for person in current['participants']):
             return
+    if held:
+        flush_held_edits(db)  # The pair is chosen from the rota as the batch's earlier edits leave it.
     data = domain_snapshot(db, workspace, shared_inputs=shared_inputs, include_fairness=False,
                            include_objectives=False, edit_sources=edit_sources,
                            include_manifest=edit_sources is None)
@@ -3349,6 +3383,15 @@ def _retain_edited_shift(db, workspace, before, row):
     return captured[0]
 
 
+def held_session(row, value, batch, inputs):
+    """The session a batch has written but not flushed, as its saved record will read."""
+    replaced = set(batch.get('replaced', ()))
+    people = [p for p in (*inputs['assignments'].get(row.id, ()), *batch.get('links', ()))
+              if isinstance(p, m.Assignment) and p.shift_id == row.id and p.id not in replaced]
+    return {**record(row), 'service_ids': sorted(value.service_ids),
+            'participants': [record(p) for p in sorted(people, key=lambda p: p.person_id)]}
+
+
 def keep_saved_pairings(participants, previous):
     """An omitted pairing keeps the saved one; an explicit null clears it (session save and its supervisor options)."""
     for participant in participants:
@@ -3438,7 +3481,12 @@ def save_shift(db, actor, command, update=False):
     if not update and 'session_creation' in db.info.get('bulk', {}):
         from .bulk import create_session
         return create_session(db, actor, workspace, value)
-    before = snapshots.take_precondition(db, workspace).get('content') if update else None
+    batch = None
+    if update and 'session_edits' in db.info.get('bulk', {}):
+        from .bulk import session_edit_batch
+        batch = session_edit_batch(db, actor, workspace)
+    before = (batch['source'].before if batch else
+              snapshots.take_precondition(db, workspace).get('content') if update else None)
     prepared = db.info.pop('_prepared_edit', None) if assignment_reply else None
     if prepared is not None and prepared.rota != (workspace.id, workspace.revision):
         prepared = None
@@ -3447,7 +3495,7 @@ def save_shift(db, actor, command, update=False):
         snapshots.remember_verified_baseline(db, workspace, *prepared.sources['draft_inputs'])
         db.info['_inspected_sessions'] = prepared.shifts
         prepared.snapshot.unmoved = snapshots.currency_match(snapshots.preparation_stamp(db, workspace), prepared.stamp)
-    if before is None or before['workspace']['revision'] != workspace.revision:
+    if batch is None and (before is None or before['workspace']['revision'] != workspace.revision):
         before = (snapshots.workspace_content(db, workspace, shifts=prepared.shifts) if prepared
                   else workspace_content(db, workspace))
     if update:
@@ -3477,7 +3525,7 @@ def save_shift(db, actor, command, update=False):
                     if prepared else
                     {'draft_refs': snapshots._draft_catalogue_refs(db, workspace, own_shifts=before['shifts'])}
                     if assignment_reply else None)
-    inputs = {'edit_sources': edit_sources} if assignment_reply else {}
+    inputs = batch['source'].inputs if batch else {'edit_sources': edit_sources} if assignment_reply else {}
     if prepared:
         inputs['assignment_ids'] = prepared.ids
     if existing and prior:
@@ -3495,10 +3543,11 @@ def save_shift(db, actor, command, update=False):
     if 'bulk' not in db.info:
         inputs['reason_ask'] = None
     override_blockers = BULK_PLACEMENT_BLOCKERS if 'bulk' in db.info else MANUAL_PLACEMENT_BLOCKERS
-    row = write_shift(db, actor, workspace, value, existing, inputs=inputs,
+    row = write_shift(db, actor, workspace, value, existing, inputs=inputs, batch=batch,
                       override_refusal=override_check, override_blockers=override_blockers,
                       existing_service_ids=prior.get('service_ids') if existing and prior else None)
-    edited_shift = _retain_edited_shift(db, workspace, before, row) if assignment_reply else None
+    edited_shift = (held_session(row, value, batch, inputs) if batch else
+                    _retain_edited_shift(db, workspace, before, row) if assignment_reply else None)
     named = False
     if value.participants:
         # Keep an explicit clear visible to admission even when an attachment could fill it again.
@@ -3509,13 +3558,15 @@ def save_shift(db, actor, command, update=False):
             db, workspace, row,
             shared_inputs=inputs.get('shared_inputs'),
             assignment_inputs=inputs.get('assignment_inputs'),
-            explicit_clears=explicit_clears, edit_sources=edit_sources, current_shift=edited_shift)
+            explicit_clears=explicit_clears, edit_sources=edit_sources, current_shift=edited_shift,
+            held=batch is not None)
     if named or any(p.supervisor_person_id for p in value.participants):
         # Every final pairing, chosen, kept or named automatically, needs authority on the session's local start day
         # before admission can report on it (preview, save and bulk all pass here or in bulk.create_session).
         final_shift = edited_shift if edited_shift is not None and not named else shift_record(db, row)
         require_pairing_authority(db, actor, workspace, [final_shift], lambda _: prior or None,
                                   {row.id: named or ()})
+        edited_shift = final_shift
     preparation = db.info.get('_planning_preparation') or {}
     preparing_update = update and preparation.get('kind') == 'shift.update' and not preparation['replay']
     if (assignment_reply and named) or preparing_update:
@@ -3538,6 +3589,9 @@ def save_shift(db, actor, command, update=False):
     if reason_ask:  # nothing left to check is still no reason given
         require(False, 'PERSON_UNAVAILABLE', reason_ask['message'], 422, reason_ask['details'])
     reason = value.override_reason.strip() if value.override_reason is not None else None
+    if batch:
+        from .bulk import keep_session_edit
+        return keep_session_edit(db, actor, batch, edited_shift, reason or 'Edit session')
     result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
                      shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,
                      prepared=admission if assignment_reply else None,

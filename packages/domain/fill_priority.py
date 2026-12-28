@@ -2166,12 +2166,30 @@ class FillPriority:
         """Whether every person's credit belongs to one tier alone, so that only the tier totals matter.
 
         Fixed work, a person credited in part or by several tiers, and tiered trainee places need a credit per person."""
-        return (all(len({self.tiers[key] for key, _ in sources}) == 1
+        person_tiers = defaultdict(set)
+        for _, _, sources in terms:
+            for key, _ in sources:
+                person_tiers[self._source_person(key)].add(self.tiers[key])
+        return (all(len(tiers) == 1 for tiers in person_tiers.values())
+                and all(len({self.tiers[key] for key, _ in sources}) == 1
+                    and any(self._same_choice(chosen, source) for _, source in sources)
                     and not any(self._fixed_presence(self.assignments.get(key, source)) for key, source in sources)
-                    for _, _, sources in terms)
+                    for _, chosen, sources in terms)
                 # Asking for a trainee's flag creates it, so this comes last.
                 and (self.tiered_trainees is None
                      or all(self.tiered_trainees(key) is None for _, _, sources in terms for key, _ in sources)))
+
+    @staticmethod
+    def _source_person(key):
+        return key[1] if isinstance(key, tuple) and len(key) > 1 else key
+
+    @staticmethod
+    def _same_choice(left, right):
+        if isinstance(left, int) and isinstance(right, int):
+            return left == right
+        if isinstance(left, int) or isinstance(right, int):
+            return False
+        return left.index == right.index
 
     def fixed_objectives(self, stage=None):
         stages = STAGE_ORDER if stage is None else (stage,)

@@ -139,8 +139,7 @@ def test_varied_targets_keep_stage_costs_and_statuses(seed):
     people = [(rng.randint(1, 5), (tier,), 'duty') for tier in (last, 2)]
     for _ in range(2):
         tier = rng.choice((last, 1, 2))
-        own_tiers, kind = rng.choice([((tier,), 'duty'), ((tier,), 'seat'), ((tier, tier), 'duty')])
-        people.append((rng.randint(1, 5), own_tiers, kind))
+        people.append((rng.randint(1, 5), (tier,), 'duty'))
     statuses = assert_same_everywhere(
         people, rng.randint(1, 8), lambda every: [every[-1], *rng.sample(every, 8)],
         apart=('0', '1'), gated=bool(seed % 2))
@@ -164,15 +163,16 @@ def test_a_mandatory_conflict_stays_infeasible():
     ((1, (1,), 'fixed'), {}),
     ((1, (1, 2), 'duty'), {}),
     ((1, (0, 1), 'duty'), {'include_unranked': False}),
+    ((1, (1,), 'seat'), {}),
     ((1, (1,), 'duty'), {'trainee': 2}),
-], ids=['fixed-work', 'two-tiers', 'partly-credited', 'tiered-trainee-place'])
+], ids=['fixed-work', 'two-tiers', 'partly-credited', 'partially-credited-source', 'tiered-trainee-place'])
 @pytest.mark.parametrize('gated', [False, True], ids=['always', 'triggered'])
 def test_these_targets_keep_a_credit_per_person(special, options, gated):
     people = [(1, (1,), 'duty'), (2, (1,), 'duty'), special]
-    built, per_person = (build(form, people, 2, gated=gated, **options) for form in (FillPriority, PerPerson))
-    assert built.credits >= len(people)
+    aggregated, per_person = (build(form, people, 2, gated=gated, **options) for form in (FillPriority, PerPerson))
+    assert aggregated.credits >= len(people)
     # The same model, so the same rosters, stage optima and statuses.
-    assert str(built.model.proto) == str(per_person.model.proto)
+    assert str(aggregated.model.proto) == str(per_person.model.proto)
     # Without the special person the target does use one credit.
     assert build(FillPriority, people[:2], 2, gated=gated).credits == 1
 
@@ -182,11 +182,47 @@ def test_a_department_without_a_trainee_in_the_target_is_credited_per_tier():
     assert build(FillPriority, people, 2, trainee=99).credits == 2
 
 
+def test_zero_allowance_builds_no_fill_credit_model():
+    people = [(1, (1,), 'duty'), (4, (2,), 'duty')]
+    for form in (FillPriority, PerPerson):
+        built = build(form, people, 0)
+        assert built.credits == 0
+        assert not built.priorities.costs
+
+
+def test_one_person_spanning_terms_and_tiers_keeps_per_person_credits():
+    model = cp_model.CpModel()
+    first = model.new_bool_var('first')
+    second = model.new_bool_var('second')
+    choices = {('session-a', 'person'): first, ('session-b', 'person'): second}
+    priorities = FillPriority(model, {('session-a', 'person'): 1, ('session-b', 'person'): 2}, choices)
+    priorities.target([(1, first, [(('session-a', 'person'), first)]),
+                       (1, second, [(('session-b', 'person'), second)])], 1)
+    assert sum(variable.name == 'fill_stage_credit' for variable in model.proto.variables) == 2
+
+
 def test_a_target_grows_with_its_tiers_and_not_with_its_people():
     people = [(1, (index % 3,), 'duty') for index in range(100)]
     # Per tier a credit and a cost, and one surplus. Per person a credit with two limits.
     assert build(FillPriority, people, 3).size == (7, 8)
     assert build(PerPerson, people, 3).size == (104, 205)
+
+
+def test_multi_session_model_size_is_exactly_reduced_by_tier_aggregation():
+    def size(form):
+        model = cp_model.CpModel()
+        choices = {(session, str(person)): model.new_bool_var(f'{session}:{person}')
+                   for session in range(5) for person in range(100)}
+        tiers = {key: int(key[1]) % 3 for key in choices}
+        priorities = form(model, tiers, include_unranked=True)
+        for session in range(5):
+            priorities.target([(1, choices[session, str(person)],
+                                [((session, str(person)), choices[session, str(person)])])
+                               for person in range(100)], 3)
+        return len(model.proto.variables), len(model.proto.constraints)
+
+    assert size(FillPriority) == (535, 40)
+    assert size(PerPerson) == (1020, 1025)
 
 
 @pytest.fixture

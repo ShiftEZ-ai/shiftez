@@ -78,3 +78,13 @@ def test_team_rows_is_a_view_setting_with_the_contract_default():
     week = Path('apps/web/src/planner_week.ts').read_text()
     assert 'limit:weekView.forPrint?undefined:weekView.look?.teamRows?.()??weekView.teamRows' in week
     assert 'teamRows:PLANNER_TEAM_ROWS_DEFAULT' in Path('apps/web/src/week_state.ts').read_text()
+
+
+def test_the_marks_follow_the_role_on_the_duty_and_the_stored_one_only_without_it(client_modules):
+    """`role_on_duty` is the server's label (by rank and skill): a duty filled by hand has it although nobody chose a role."""
+    roster = [p('y', role='staff', role_on_duty='supervisor'), p('c', role='staff', role_on_duty='trainee')]
+    assert labels(client_modules, roster) == ['Dr Y', 'Unpaired: C (R3)']
+    assert run(client_modules, 'i.map(p=>t.supervises(p,i))', roster) == [True, False]
+    # A chosen role that the label does not repeat never comes back, and a rota issued without labels shows what is stored.
+    assert labels(client_modules, [p('y', role='supervisor'), p('c', role='trainee', role_on_duty='staff')]) == ['Dr Y', 'C (R3)']
+    assert labels(client_modules, [p('y', role='supervisor', role_on_duty=None), p('c', role_on_duty=None)]) == ['Dr Y', 'Unpaired: C (R3)']

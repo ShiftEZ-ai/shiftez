@@ -409,7 +409,7 @@ def earlier_duties(changes, zone):
     def people(row):
         return words(row), [row.get(key) for key in DUTY_ROLES]
     def rest(row):
-        return {key: value for key, value in row.items() if key not in DUTY_ROLES}
+        return {key: value for key, value in row.items() if key not in (*DUTY_ROLES, 'role_on_duty')}
     left, found = list(changes['removed']), [None] * len(changes['added'])
     for same in (rest, people, words):
         for at, duty in enumerate(changes['added']):
@@ -423,6 +423,11 @@ def duty_role(duty):
     return duty.get('participation') or 'staff', bool(duty.get('overtime'))
 
 
+def named_role(duty):
+    """What the person is on this duty, in words: by rank and skill where nobody chose (`duty_role` says what was chosen)."""
+    return duty.get('role_on_duty') or duty_role(duty)[0]
+
+
 def roles_text(duty, was):
     """What a publication changed in who leads this duty and who supervises whom, for everybody it is about; `was`: the same
     duty before, if there was one. The stored text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
@@ -434,7 +439,7 @@ def roles_text(duty, was):
     if was is not None and was.get('supervisor_person_id') != supervisor:
         if supervisor:
             said.append('new supervisor')
-        elif duty_role(duty)[0] in ('trainee', duty_role(was)[0]):  # whoever has another role now needs none
+        elif named_role(duty) in ('trainee', named_role(was)):  # whoever has another role now needs none
             said.append('no supervisor yet')
     if (was or {}).get('trainee_person_ids') != trainees:
         said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
@@ -446,8 +451,8 @@ def duty_changes_text(changes, zone):
     """(what was, what is now). Where the role or the overtime of a duty changed and nothing else in its words, that is said;
     then who leads it and who supervises whom (roles_text)."""
     def text(duty, other):
-        role, overtime = duty_role(duty)
-        return duty_text(duty, zone) + (f" · as {role}{', overtime' if overtime else ''}" if other and duty_role(other) != (role, overtime) else '')
+        return duty_text(duty, zone) + (f" · as {named_role(duty)}{', overtime' if duty.get('overtime') else ''}"
+                                        if other and duty_role(other) != duty_role(duty) else '')
     before = earlier_duties(changes, zone)
     now = [text(duty, was) + roles_text(duty, was) for duty, was in zip(changes['added'], before)]
     later = [next((duty for duty, was in zip(changes['added'], before) if was is row), None) for row in changes['removed']]

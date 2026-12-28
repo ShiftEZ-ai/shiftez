@@ -26,6 +26,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +41,7 @@ NO_TESTS_COLLECTED = 5
 # runner. pytest-timeout lets a test's own @pytest.mark.timeout replace this.
 TEST_TIMEOUT_SECONDS = {"tests": 600, "browser": 400}
 # A test that runs this long prints every thread's stack once and goes on: pytest never stops, fails or repeats it for
-# this. It names a test stuck in native code, which no test timeout can end.
+# this. A test that keeps the interpreter lock in native code is only named when its shard reaches its time limit.
 STACK_DUMP_SECONDS = 180
 # Wall time for all pytest runs of a shard together, or less with CI_SHARD_LIMIT_SECONDS. The 30-minute job also needs time
 # to set up, stop the tests and upload its records.
@@ -756,28 +757,52 @@ def parse_slices(arguments):
 
 
 running = None  # The file that names the test this process runs.
+dump_after = 0  # Seconds until a test that still runs prints every thread's stack.
+log = None  # The error output as it is before pytest captures it.
+watch = None  # The timer of the running test.
+
+
+def pytest_addoption(parser):
+    parser.addini("stack_dump_seconds", "print every thread's stack once when a test has run this long", default="0")
+
+
+def dump_stacks(nodeid):
+    os.write(log, f"\nStill running after {dump_after:g} seconds: {nodeid}\n".encode())
+    faulthandler.dump_traceback(file=log)
 
 
 def pytest_configure(config):
     """Say which test runs here, and write every thread's stack to a file on SIGUSR1, even from native code."""
-    global running
+    global running, dump_after, log
+    runs_tests = hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None)
+    if runs_tests:  # The xdist controller only hears of its workers' tests.
+        dump_after, log = float(config.getini("stack_dump_seconds")), os.dup(2)
     if not os.environ.get("CI_RUNNING_TESTS"):
         return
     file = Path(os.environ["CI_RUNNING_TESTS"]) / str(os.getpid())
     # A file each, because processes that write to the log together mix up their lines. It stays open for the handler.
     faulthandler.register(signal.SIGUSR1, file=os.open(f"{file}.stacks", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644))
     file.write_text("", encoding="utf-8")
-    if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
-        running = file  # The xdist controller only hears of its workers' tests.
+    if runs_tests:
+        running = file
 
 
 def pytest_runtest_logstart(nodeid):
+    global watch
+    if dump_after:
+        # Not pytest's faulthandler_timeout: its thread reads the stacks while the test runs on, which can crash Python.
+        # A Python thread holds the interpreter lock, so nothing moves while it reads them.
+        watch = threading.Timer(dump_after, dump_stacks, (nodeid,))
+        watch.daemon = True
+        watch.start()
     if running:
         with suppress(OSError):
             running.write_text(nodeid, encoding="utf-8")
 
 
 def pytest_runtest_logfinish():
+    if watch:
+        watch.cancel()
     if running:
         with suppress(OSError):
             running.write_text("", encoding="utf-8")
@@ -814,7 +839,7 @@ def commands(shard, bucket, record=False):
             parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
             names, slices = parse_slices(shard[depth])
             plugins = ["-p", "scripts.ci_shard_tests", *(["-p", "scripts.ci_test_history"] if record else [])]
-            runs.append((["-m", "pytest", "-o", f"faulthandler_timeout={STACK_DUMP_SECONDS}", *parallel, *plugins,
+            runs.append((["-m", "pytest", "-o", f"stack_dump_seconds={STACK_DUMP_SECONDS}", *parallel, *plugins,
                           "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
     return runs

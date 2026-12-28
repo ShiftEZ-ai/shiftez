@@ -245,7 +245,7 @@ def batch(db, actor, command):
             require(seat is not None and seat.shift_id == r['shift_id'] and seat.person_id == r['person_id'],
                     'NOT_FOUND', 'Assignment not found', 404)
             seat.person_id, seat.supervisor_person_id, seat.team_lead, seat.fixed = r['replacement_id'], supervisors[r['assignment_id']], bool(r.get('team_lead')), False
-            seat.participation, seat.overtime = r['participation'], r['overtime']
+            seat.participation, seat.overtime = 'staff', r['overtime']  # Nobody chose a role: rank and skill decide.
             for key, field in planning.assignment_source(actor, 'manual').items():
                 setattr(seat, key, field)
             seat.revision += 1

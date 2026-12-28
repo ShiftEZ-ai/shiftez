@@ -22,44 +22,37 @@ def decisions(result):
     return findings, rows
 
 
-def _recheck_fixture(monkeypatch, *, unkeyed=True):
-    """Small in-memory Recheck harness for session findings without a database fixture."""
-    shift = {'id': 's1', 'participants': [], 'start': '2026-10-04T08:00:00+00:00',
-             'end': '2026-10-04T12:00:00+00:00'}
-    data = {'shifts': [shift], 'focus_ids': ['s1'], 'people': {'p1': {}}, 'policies': []}
-    finding = {'code': 'ROTATION_LEAVE_NEEDS_APPROVAL', 'severity': 'warning', 'shift_id': None,
-               'person_id': 'p1', 'start': '2026-10-04T00:00:00+00:00', 'end': '2026-10-05T00:00:00+00:00',
-               'rule_id': None, 'detail': {}}
-
-    monkeypatch.setattr(generation, 'prepare_assignment_trials', lambda value: dict(value))
-    monkeypatch.setattr('packages.domain.quotas.applicable_policies', lambda value: [])
-    monkeypatch.setattr(generation, 'coverage_boundary_inputs', lambda value: {})
-    monkeypatch.setattr(generation, 'mandatory_order_groups', lambda *args: [])
-    monkeypatch.setattr(generation, 'inactive', lambda value: False)
-
-    def fake_evaluate(value, **kwargs):
-        current = [finding] if unkeyed and value.get('unkeyed_present', True) else []
-        return {'session_findings': current, 'person_findings': [], 'quota_report': {'rows': []}}
-
-    monkeypatch.setattr(generation, 'evaluate', fake_evaluate)
-    return data, finding
+def _recheck_fixture(policy='needs_approval'):
+    return {'organisation': {'timezone': 'Etc/GMT-2'},
+            'workspace': {'id': 'workspace', 'department_id': 'department',
+                          'starts_on': '2026-10-01', 'ends_on': '2026-10-31'},
+            'rotations': [{'id': 'rotation', 'person_id': 'person', 'rotation_type_id': 'type',
+                           'starts_on': '2026-10-04', 'ends_on': '2026-10-05'}],
+            'rotation_types': {'type': {'leave_policy': policy}},
+            'availability': [{'id': 'away', 'person_id': 'person', 'kind': 'recorded_leave',
+                              'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}],
+            'shifts': [], 'focus_ids': [], 'people': {'person': {'id': 'person', 'active': True}},
+            'policies': [], 'exceptions': [], 'services': [], 'locations': [], 'assignment_types': [],
+            'memberships': [], 'programme_memberships': [], 'grants': [], 'eligibilities': [], 'mentorships': [],
+            'fingerprint': 'f' * 64}
 
 
-def test_recheck_preserves_unkeyed_session_findings(monkeypatch):
-    data, finding = _recheck_fixture(monkeypatch)
+def test_recheck_preserves_unkeyed_session_findings():
+    data = _recheck_fixture()
     recheck = generation.Recheck(data)
-    assert recheck.result()['findings'] == [finding]
+    findings = recheck.result()['findings']
+    assert [(f['code'], f['shift_id']) for f in findings] == [('ROTATION_LEAVE_NEEDS_APPROVAL', None)]
 
 
-@pytest.mark.parametrize('present', [True, False])
-def test_recheck_incremental_unkeyed_findings_match_full_check(monkeypatch, present):
-    data, _ = _recheck_fixture(monkeypatch)
+@pytest.mark.parametrize('policy', ['needs_approval', 'not_allowed'])
+def test_recheck_incremental_unkeyed_findings_match_full_check(policy):
+    data = _recheck_fixture(policy)
     recheck = generation.Recheck(data)
-    recheck.prepared['unkeyed_present'] = present
-    incremental = recheck.result(recheck._check({'s1'}, set(), {'s1'}))
-    expected = generation.evaluate({**recheck.prepared, 'unkeyed_present': present})
+    incremental = recheck.result(recheck._check(set(), {'person'}, set()))
+    expected = generation.evaluate(recheck.prepared)
     assert sorted((f['code'], f['shift_id']) for f in incremental['findings']) == sorted(
-        (f['code'], f['shift_id']) for f in expected['session_findings'] + expected['person_findings'])
+        (f['code'], f['shift_id']) for f in expected['findings'])
+    assert generation.generate(data, time_budget_seconds=0.1)['status']
 
 
 def test_decision_comparison_ignores_explanations_but_keeps_every_constraint():

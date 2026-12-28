@@ -29,6 +29,7 @@ export const placeLimit=plannerCode.on('placeLimit');
 export const scheduleEmpty=plannerCode.on('scheduleEmpty');
 export const findsPerson=plannerCode.on('findsPerson');
 export const whomShown=plannerCode.on('whomShown');
+export const drawnPeople=plannerCode.on('drawnPeople');
 export const teamLayout=plannerCode.here('teamLayout');
 export const scheduleNav=plannerCode.on('scheduleNav');
 export const layered=plannerCode.on('layered');

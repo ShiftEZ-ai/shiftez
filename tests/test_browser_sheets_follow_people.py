@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_export_layouts import choose, open_dialog
 from .test_browser_schedule import at, checked, settled, watch
 from .test_browser_schedule_export import open_export
 
@@ -70,6 +71,21 @@ def test_the_sheets_and_the_web_page_show_whom_people_shows(browser, live_server
         file = tmp_path / 'sheet.html'
         saved.value.save_as(str(file))
         look('Web page', file.read_text(encoding='utf-8'))
+        # Excel has whole sessions, and its window says so only while somebody on them is not shown.
+        for shows, words in ((False, 'Shown here (3 sessions, with everybody on them)'), (True, 'Shown here (4 sessions)')):
+            if shows:
+                if how == 'a hidden rank':
+                    page.evaluate(CHANGE, {'hiddenGroups': []})
+                else:
+                    page.get_by_role('searchbox', name='Search people', exact=True).fill('')
+                expect(page.locator(f'#schedule-view [data-row-person="{learner}"]')).to_be_visible()
+                settled(page)
+            dialog = open_dialog(page)
+            choose(dialog, 'Format', 'Excel (.xlsx)')
+            choose(dialog, 'What', 'Shown here')
+            expect(dialog.locator('.export-tabular-facts')).to_contain_text(words)
+            dialog.get_by_role('button', name='Cancel', exact=True).click()
+            expect(dialog).to_have_count(0)
         assert not wrong, '\n'.join(map(str, wrong))
         assert not errors, errors
     finally:

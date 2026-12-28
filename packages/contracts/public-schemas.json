@@ -73216,6 +73216,42 @@
               }
             ],
             "default": null
+          },
+          "page": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "people",
+                    "time",
+                    "hours",
+                    "duty",
+                    "code",
+                    "service",
+                    "location",
+                    "rank",
+                    "programme",
+                    "tags",
+                    "lead",
+                    "overtime",
+                    "supervisor",
+                    "open",
+                    "places",
+                    "away",
+                    "rotations",
+                    "targets"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 18,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
           }
         },
         "title": "PrintSettings",
@@ -77389,6 +77425,42 @@
               }
             ],
             "default": null
+          },
+          "page": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "people",
+                    "time",
+                    "hours",
+                    "duty",
+                    "code",
+                    "service",
+                    "location",
+                    "rank",
+                    "programme",
+                    "tags",
+                    "lead",
+                    "overtime",
+                    "supervisor",
+                    "open",
+                    "places",
+                    "away",
+                    "rotations",
+                    "targets"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 18,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
           }
         },
         "title": "PrintSettings",

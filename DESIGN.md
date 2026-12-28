@@ -1671,8 +1671,29 @@ and a desktop window narrowed below it gets the same rule at once.
 - **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light
   colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
   On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
-  counts scroll beside their names. As on screen, it is the
-  table that says what the view shows (`layoutOfView`).
+  counts scroll beside their names.
+- **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, a
+  window for each person and session, search, filters, quick and saved views, CSV, light and dark, a phone's day list, A4
+  landscape on paper, always light. One file with no address in it: its data, one program allowed by its hash, one stylesheet
+  on the app's tokens (`schedule_page.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
+  functions the sheets use, wherever the page says something of a person; its CSV has the date each stretch ends on.
+  - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off
+    until it is ticked, and a part a role may not see is not offered. `page_data.ts` copies field by field, so what is off is
+    not in the file; the window names what is before it is saved. Leave days say *Away* and no more.
+  - The window names everything in the file, also what no box switches: who is absent on a duty, as this reader's own Schedule
+    marks it (without the mark the file would say they work), how many others a session has, where people are not shown to
+    this reader, closed and published sessions, short codes, what the filters name, whose name it carries and when it was made.
+    It also says what a sent file means: whoever has it can read all of it, and it stays as it is today.
+  - An auto-schedule suggestion no one has accepted is not in the file: it holds the draft as it is, with the places open.
+  - Someone absent on a duty is marked wherever they stand (Grid, a month's square, Staff, their window, the CSV) and those
+    hours are not counted. *No one*, *People not shown* and *+N* are three things. *Today* is the department's day.
+  - On paper every page repeats the title, the dates, *Draft, not published*, what is left out and the days.
+  - What the view leaves out, closed sessions with *Status* off among it, stands above the schedule as on every file, whatever
+    *Active filters* says; its CSV's name ends in "filtered".
+  - Letters and marks always have their key at the foot; everything named (services, places, duties, ranks, weekend, week
+    start, quick views) comes from the data. A block stands under its own day, which a test measures.
+  - Year has no sessions of its own and goes in as drawn.
+  - Saved views stay in the reader's browser, apart for each department (a one-way mark in the file).
 - **The CSV** of a layout holds the chosen rows, columns and fields (for bars *Time* is on by default, as the field list shows); bars and lists give one row per duty or session with ISO
   dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most
   `SCHEDULE_EXPORT_MAX_SHIFTS` sessions: past it the dialog says so before Save and offers the List layout, which has no limit.

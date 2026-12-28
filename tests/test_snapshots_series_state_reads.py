@@ -182,6 +182,26 @@ def test_empty_and_repeated_issued_sessions(backend, monkeypatch):
     assert (len(today.batched), len(today.full)) == (1, 0)
 
 
+def test_series_state_frozen_truthiness_matches_python_across_json_types(backend, monkeypatch):
+    h = backend
+    falsy = (0, 0.0, '', [], {}, None, False)
+    truthy = ('false', 1, [1], {'a': 1}, True)
+    values = (*falsy, *truthy)
+    week = issue(h, 0, states=[{**CLOSED, 'series_state_frozen': value} for value in values])
+    # Entries without an id whose series_state_frozen is falsy must be rejected in SQL, never opening the snapshot.
+    issue(h, 1, states=(OPEN,), shifts=[{'series_state_frozen': value} for value in falsy])
+    rows, today, _ = read_both(h, monkeypatch)
+    assert (len(today.batched), len(today.full)) == (1, 0)
+    by_id = {row['id']: row for row in rows}
+    for ident, value in zip(week.sessions, values):
+        if bool(value):
+            assert by_id[ident]['series_state_frozen'] is True
+            assert by_id[ident]['closed'] is True
+        else:
+            assert 'series_state_frozen' not in by_id[ident]
+            assert 'closed' not in by_id[ident]
+
+
 def test_a_snapshot_without_a_session_list_has_no_issued_states(backend):
     h = backend
     issue(h, 0, shifts=[])

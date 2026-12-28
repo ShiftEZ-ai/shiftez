@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import JSON, Date, DateTime, Text, and_, case, cast, column, false, func, inspect, literal, or_, select, true, tuple_
+from sqlalchemy import JSON, Date, DateTime, Numeric, Text, and_, case, cast, column, exists, false, func, inspect, literal, or_, select, true, tuple_
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
@@ -498,14 +498,29 @@ def _read_series_states(db, publications, ids=None):
             column('value', JSON), with_ordinality='ordinality', joins_implicitly=True).alias('issued_shift')
         value, position = issued.c.value, issued.c.ordinality
         ident = value['id'].as_string()
-        frozen = func.coalesce(value['series_state_frozen'].as_string(), 'false') != 'false'
+        raw_frozen = value['series_state_frozen']
+        frozen = case(
+            ('boolean', raw_frozen.as_string() == 'true'),
+            ('number', cast(raw_frozen.as_string(), Numeric) != 0),
+            ('string', raw_frozen.as_string() != ''),
+            ('array', func.json_array_length(raw_frozen) > 0),
+            ('object', exists(select(literal(1)).select_from(func.json_object_keys(raw_frozen)))),
+            value=func.json_typeof(raw_frozen), else_=False)
         facts = func.json_build_array(*(value[key] for key in fields), type_=JSON)
     else:
         issued = func.json_each(P.snapshot, '$.shifts').table_valued(
             column('value', JSON), 'key', joins_implicitly=True).alias('issued_shift')
         value, position = issued.c.value, issued.c.key
         ident = func.json_extract(value, '$.id')
-        frozen = func.coalesce(func.json_extract(value, '$.series_state_frozen'), 0) != 0
+        raw_frozen = func.json_extract(value, '$.series_state_frozen')
+        frozen = case(
+            ('true', True),
+            ('integer', raw_frozen != 0),
+            ('real', raw_frozen != 0),
+            ('text', raw_frozen != ''),
+            ('array', func.json_array_length(value, '$.series_state_frozen') > 0),
+            ('object', exists(select(literal(1)).select_from(func.json_each(value, '$.series_state_frozen')))),
+            value=func.json_type(value, '$.series_state_frozen'), else_=False)
         facts = func.json_extract(value, *('$.' + key for key in fields), type_=JSON)
     # The department is matched again beside the id; row security applies as in every read of this session.
     query = select(P.id, facts).select_from(P).join(issued, true()).where(

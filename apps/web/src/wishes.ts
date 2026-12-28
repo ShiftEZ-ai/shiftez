@@ -3,7 +3,7 @@
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
 import {WISH_KIND_WORDS} from './settings_defs.js';
-import {helpHeading,keptListFailed,withIcon,el,field,select,check,emptyLine,weekOrder,WEEKDAYS,table,button,badge,note,notify,formDialog,showDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
+import {helpHeading,keptListFailed,withIcon,el,field,select,check,emptyLine,weekOrder,WEEKDAYS,table,button,badge,note,notify,formDialog,showDialog,icon,iconButton,labelOf,formatDate,weekdayNames,departmentWeekend,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -217,6 +217,10 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
     const points0=(k:string)=>String(Math.max(1,Math.min(data.type_settings?.[k]?.default_points||1,most)));
     const type=select('Duty type',data.duty_types.map(t=>({value:t.id,label:t.name})),existing?.assignment_type_id||'');
     const limit=field('Limit','number',existing?.limit??'',{required:true,min:1,step:1}),limited=()=>isPattern(kind.input.value)&&kind.input.value!=='whole_weekends';
+    // A whole weekend has two days: where the department's weekend is one, the wish says which day goes with it.
+    const own=departmentWeekend(),dayBefore=(own.weekend_start+6)%7;
+    const weekend=select('Weekend',[dayBefore,own.weekend_start].map(d=>({value:String(d),label:`${WEEKDAYS[d]} and ${WEEKDAYS[(d+1)%7]}`})),'',true,'Choose the two days');
+    const asksWeekend=()=>kind.input.value==='whole_weekends'&&existing?.kind!=='whole_weekends'&&own.weekend_days===1;
     // A wish for particular days may be asked for once or every week, where the department allows it for its kind.
     const again=select('How often',[{value:'once',label:'Once'},{value:'week',label:'Every week'}],existing?.repeat?'week':'once'),repeat=repeatFields(existing?.repeat as Row|undefined,day,data.period);
     const mayRepeat=()=>!isPattern(kind.input.value)&&(data.type_settings?.[kind.input.value]?.may_repeat!==false||!!existing?.repeat&&kind.input.value===existing.kind);
@@ -230,7 +234,7 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
     const text=field('Note (optional, seen by planners)','text',existing?.note||'',{maxlength:200});
     const sync=()=>{const typed=kind.input.value.endsWith('shift_type');type.wrap.hidden=!typed;type.input.required=typed;type.input.disabled=!typed;
       limit.wrap.hidden=limit.input.disabled=!limited();if(limited())limit.wrap.querySelector('label')!.textContent=`${kind.input.value.startsWith('min')?'At least':'At most'} (${kind.input.value.includes('weekend')?'weekends':'days'})`;
-      again.wrap.hidden=!mayRepeat();repeat.show(weekly());dates.hidden=first.input.disabled=last.input.disabled=weekly();};
+      weekend.wrap.hidden=weekend.input.disabled=!asksWeekend();again.wrap.hidden=!mayRepeat();repeat.show(weekly());dates.hidden=first.input.disabled=last.input.disabled=weekly();};
     kind.input.addEventListener('change',()=>{sync();if(!existing)points.input.value=points0(kind.input.value);showBudget();paintClosed();});
     again.input.addEventListener('change',()=>{sync();showBudget();paintClosed();});sync();
     // Points left in the budget period of the first day (the server sums and enforces the same periods).
@@ -274,10 +278,10 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
     last.input.addEventListener('change',()=>void reread());
     who?.input.addEventListener('change',()=>{showBudget();void reread();});
     points.input.addEventListener('change',showBudget);showBudget();paintClosed();
-    text.wrap.classList.add('span-2');form.append(...(who?[who.wrap]:[]),kind.wrap,type.wrap,limit.wrap,again.wrap,repeat.root,dates,closed,points.wrap,budget,text.wrap);
+    text.wrap.classList.add('span-2');form.append(...(who?[who.wrap]:[]),kind.wrap,type.wrap,limit.wrap,weekend.wrap,again.wrap,repeat.root,dates,closed,points.wrap,budget,text.wrap);
     return async()=>{
       const typed=kind.input.value.endsWith('shift_type'),every=weekly()?repeat.read():null,firstDay=every?.starts_on||dateValue(first.input),lastDay=every?.starts_on||dateValue(last.input);
-      const kept=existing?.kind===kind.input.value?{weekend_start:existing.weekend_start??null,weekend_days:existing.weekend_days??null}:{};
+      const kept=existing?.kind===kind.input.value?{weekend_start:existing.weekend_start??null,weekend_days:existing.weekend_days??null}:asksWeekend()?{weekend_start:Number(weekend.input.value),weekend_days:2}:{};
       const payload={person_id:chosenPerson(),first_day:firstDay,last_day:lastDay,kind:kind.input.value,assignment_type_id:typed?type.input.value:null,points:Number(points.input.value),note:text.input.value,limit:limited()?Number(limit.input.value):null,repeat:every,...kept};
       const info=boundInfo(),p=info?.usage.find(u=>u.start<=firstDay&&firstDay<u.end);
       // WISH_LOCKED: a rota for these days is already settled (submitted, approved or published); its days are said

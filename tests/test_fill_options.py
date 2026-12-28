@@ -1093,9 +1093,9 @@ def test_picker_and_refused_save_give_every_reason_once_in_the_same_words(h):
     assert 'MAXIMUM_PARTICIPANTS' not in {f['code'] for f in row['findings']}
 
 
-@pytest.mark.parametrize('source, role', [('auto_schedule', 'staff'), ('swap', 'staff'), ('manual', 'trainee')])
-def test_whoever_takes_a_place_over_has_a_role_only_if_a_planner_chose_it(source, role):
-    """#5418: a role by rank and skill was that of the person before; the next one is read by their own rank."""
+@pytest.mark.parametrize('source', ['auto_schedule', 'swap', 'manual'])
+def test_whoever_takes_a_place_over_starts_without_the_role_of_the_person_before(source):
+    """#5418 / #5543: what was decided for the person before is no part of the place; the next one is read by their own rank."""
     from tests.test_schedule_score_scale import department
 
     data = department()
@@ -1116,8 +1116,8 @@ def test_whoever_takes_a_place_over_has_a_role_only_if_a_planner_chose_it(source
                     and not any(a['person_id'] == pid for a in data['availability']))
 
     [row], slot = staffing.check_people(data, shift, leaves, {ordinary})
-    assert slot['participation'] == role
-    assert ('supervision' in row) is (role == 'trainee')  # only a trainee needs a supervisor of their own
+    assert slot['participation'] == 'staff'
+    assert 'supervision' not in row  # only a trainee needs a supervisor of their own
 
 
 def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):

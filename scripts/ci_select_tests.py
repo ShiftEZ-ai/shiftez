@@ -35,7 +35,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts import ci_test_history
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
-from scripts.ci_shard_tests import MATRIX_LIMIT, STARTUP_SECONDS, durations, is_browser, matrix, plan_shards
+from scripts.ci_shard_tests import (
+    MATRIX_LIMIT, STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
+    source_needs_postgres,
+)
 
 CODE = ("apps", "packages", "scripts", "tests")
 CONFTEST = "tests/conftest.py"
@@ -337,14 +340,27 @@ class Repository:
         return hashlib.blake2b(b"".join(map(self.digest, parts)), digest_size=8).hexdigest()
 
     def needs(self, history):
+        pg_cache = _make_postgres_audit_cache(self.text.__getitem__)
+
         def answer(path):
             record = history["files"].get(path, {})
             current = record.get("signature") == self.signature(path)
             uses = lambda pattern: any(self.matches(pattern, helper) for helper in self.helpers(path))
             need = lambda key, pattern: (record[key] if current and key in record
                                          else record.get(key, False) or uses(pattern))
+            postgres = need("postgres", POSTGRES)
+            if not postgres and path in self.text:
+                if uses(POSTGRES) or any("getfixturevalue" in self.text[helper] for helper in self.helpers(path)):
+                    postgres = source_needs_postgres(
+                        self.text[path], path=path, read=self.text.__getitem__, _cache=pg_cache, _fast=True,
+                    )
+                else:
+                    pg_cache["results"][(path, None)] = False
             required = Path(path).name.startswith("test_web_") or uses(WEB_REQUIRED)
-            return need("postgres", POSTGRES), required or need("web", WEB_POSSIBLE)
+            return postgres, required or need("web", WEB_POSSIBLE)
+
+        answer._pg_cache = pg_cache
+        answer._pg_read = self.text.__getitem__
         return answer
 
 
@@ -808,7 +824,8 @@ def main():
     if blast:  # The Python tests stay as selected above.
         selection.update((path, "full") for path in repository.tests if is_browser(path))
         workers = full_web_worker_limit(full_web_workers)
-    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
+    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
+                       read=repository.text.__getitem__)
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
     if draft:

@@ -2269,6 +2269,10 @@ def prepare_why(db, actor, value: s.WhyInput):
     # reuse it instead of evaluating the complete rota again.
     defaults = source['department'].get('generation_defaults')
     source['_why_validation'] = _current_validation(workspace, source, defaults)
+    if workspace.status in ('published', 'superseded'):
+        from .people import issued_roles
+        source['_why_issued_roles'] = {ident: role for roles in issued_roles(db, db.scalars(select(m.Publication.id).where(
+            m.Publication.workspace_id == workspace.id)).all()).values() for ident, role in roles.items()}
     # The answer shows names and the rota's revision, which the input fingerprint leaves out: key it like its source.
     # A check can be stored without a new revision; the answer is made from it.
     if can_cache_why and source_key is not None:
@@ -2301,7 +2305,9 @@ def why(source, options, value: s.WhyInput) -> dict:
     from packages.domain.score import placement_effects, schedule_score
     from packages.domain.validation import index_person_rows
     from packages.domain.solver_summary import WHY_GROUPS, why_group
-    workspace = source['workspace']
+    from packages.domain.supervision_teams import shown_role
+    from packages.domain.validation import role_on_duty
+    workspace, issued_roles = source['workspace'], source.get('_why_issued_roles') or {}
     focus = set(source['focus_ids'])
     by_id = {row['id']: row for row in source['shifts'] if row['id'] in focus}
     require(all(sid in by_id for sid in value.shift_ids), 'NOT_FOUND', 'Session not found in this rota', 404)
@@ -2334,7 +2340,10 @@ def why(source, options, value: s.WhyInput) -> dict:
             continue
         rows = [{'person_id': p['person_id'], 'display_name': source['people'][p['person_id']]['display_name'],
                  'group': 'assigned', 'assignment_id': p['id'], 'team_lead': bool(p.get('team_lead')),
-                 'participation': p.get('participation', 'staff'), 'supervisor_person_id': p.get('supervisor_person_id'), 'findings': []}
+                 # An issued rota is not read by today's ranks: it has the roles it was issued with.
+                 'participation': shown_role({**p, 'role_on_duty': issued_roles.get(p['id'])})
+                 if workspace['status'] in ('published', 'superseded') else role_on_duty(source, shift, p),
+                 'supervisor_person_id': p.get('supervisor_person_id'), 'findings': []}
                 for p in shift['participants'] if p['person_id'] in wanted and p['person_id'] in source['people']]
         checked, _ = check_people(source, shift, None, wanted, index=index)
         rows += [{**row, 'group': why_group(row)} for row in checked]

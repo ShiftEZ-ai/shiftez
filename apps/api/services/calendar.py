@@ -8,7 +8,7 @@ from apps.api.auth import department_person, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import workspace_shifts, project_series_shifts
-from packages.contracts.schemas import ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL
+from packages.contracts.schemas import ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL, PERMISSIONS
 from packages.domain.overlap import MAX_DUTY_DURATION
 from packages.domain.time import aware, overlaps
 from packages.domain.recurrence import inactive
@@ -95,7 +95,9 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         sources.append((shifts, draft.status, draft.id, services, locations))
     from .people import duty_ranks
     from packages.domain.supervision_teams import session_supervision_summary, team_facts
-    ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], org.timezone)
+    ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], org.timezone,
+                        issued=draft is not None and draft.status in ('published', 'superseded'),
+                        roles=actor.permits(*PERMISSIONS['schedule.read_team']))
     ranked_by_id = {s['id']: s for s in ranked}
     for shifts, state, source, services, locations in sources:
         shifts = [ranked_by_id[s['id']] for s in shifts]
@@ -132,6 +134,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                     "location_name": locations.get(shift['location_id'], {}).get('name', 'Location not recorded'),
                     "services": service_labels,
                     "participation": participant.get("participation", "staff"),
+                    **({"role_on_duty": participant["role_on_duty"]} if participant.get("role_on_duty") else {}),
                     "supervisor_person_id": participant.get("supervisor_person_id"),
                     **teams[participant["id"]],
                     "team_lead": participant.get("team_lead", False),

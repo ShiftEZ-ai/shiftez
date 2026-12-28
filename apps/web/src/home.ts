@@ -1,4 +1,5 @@
 import {workspaceForm} from './openers.js';
+import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
@@ -7,6 +8,7 @@ import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLo
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
+import {askWorked} from './page_code.js';
 import {type Context} from './forms.js';
 import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
@@ -20,7 +22,7 @@ import {personPill} from './person_pill.js';
 import {todayView} from './home_today.js';
 import {personLink,personRef,personName} from './person_label.js';
 import {addDays} from './planner_logic.js';
-import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
+import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type EventOccurrenceList,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,ownRequestTitle,requestStageWord,withdrawReport,withdrawRequest,title as requestTitle,when as requestWhen} from './request_words.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
@@ -261,7 +263,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
   // With nothing else beside it, all this joins the main column: never an empty column.
   const beside=!!side.querySelector('.panel');if(!beside)main.append(...side.children);
-  (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
+  (beside?side:main).append(eventsCard(ctx,today),noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
   const parts=[main,side].filter(p=>p.querySelector('.panel'));
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
@@ -474,6 +476,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'no_eligibility':row={tone:'warn',title:s(n,'Person without clinics','People without clinics'),action:'Show',go:people({services:['No current eligibility']}),context:'Today · no clinic to be assigned to'};break;
       case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · a current rank is required before scheduling'};break;
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
+      case 'support_requests':row={tone:'warn',title:s(n,'Support access request','Support access requests'),action:'Answer',go:()=>ctx.navigate('access/support'),context:'The support team asks to read a department'};break;
       case 'feedback':row={tone:'warn',title:s(n,'New feedback report','New feedback reports'),action:'Triage',go:()=>ctx.navigate('system/feedback'),context:`Sent from inside ${brand().short_name}`};break;
       case 'to_publish':row={tone:'ok',title:'Ready to publish',...open('Open')};break;
       // SW3-B-04 (maintenance home.py `returned`): a rota or amendment the approver returned, with who and why; Open lands on it
@@ -518,6 +521,8 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'rule_problems':{const all=(i.sample||[]) as unknown as RuleNotice[],list=rulesOf(all);
         row={tone:'warn',title:ruleProblemWords(all),action:list[0]?.opens===false?'':list[0]&&runsOut(list[0])?'Review':'Open rule',go:()=>hooks.openNotice?.(list[0],about(all,list[0])),context:list.length>1?'':list[0]?[list[0].name,whatToDo(list[0])].filter(Boolean).join(' · '):''};
         if(list.length>1)row.items=list.map(x=>({action:x.opens===false?'':runsOut(x)?'Review':'Open rule',context:[x.name||'Personal limit',whatToDo(x)].filter(Boolean).join(' · '),go:()=>hooks.openNotice?.(x,about(all,x))}));break;}
+      case 'archived_worked':row={tone:'neutral',title:s(n,'Archived rota: was it worked?','Archived rotas: were they worked?'),action:'Answer',context:(i.sample||[]).map(r=>r.name).join(', '),
+        go:()=>askWorked(i.sample||[],()=>ctx.refresh())};break;
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
@@ -740,7 +745,7 @@ function todayCard(ctx:Context,hooks:HomeHooks){
     do{today=departmentToday();data=await get<Row>(todayPath(today));}while(today!==departmentToday());
     return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
       all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
-  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
+  },hooks.phone?'':link('Open in Schedule',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
 }
 
 // ---- My next duties (Coming up) and the staff hero ----
@@ -1082,7 +1087,7 @@ const openNotices=new Set<string>();
 onSessionReset(()=>openNotices.clear());
 /** A notice's text with its line breaks: the first lines, and "More" when there is more. Its links are reached by keyboard
  *  too, so one that is still hidden opens the text. */
-function noticeBody(item:Row):{text:HTMLElement;more:HTMLElement}{
+function noticeBody(item:{id:string;name?:string;description?:unknown}):{text:HTMLElement;more:HTMLElement}{
   const id=`notice-${item.id}`,text=el('p',{class:'home-notice-text',id},...noticeText(String(item.description).trim()));
   const more=button('More',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
   const show=(open:boolean)=>{if(open)openNotices.add(id);else openNotices.delete(id);text.classList.toggle('folded',!open);
@@ -1109,6 +1114,18 @@ function acknowledgeNotice(item:Row,after=()=>{}){
   return b;
 }
 
+/** How far ahead Home looks for them. */
+const EVENT_DAYS=60;
+/** Department events this person is asked to: drawn only once there are some, like the notices. */
+function eventsCard(ctx:Context,today:string){
+  const node:HTMLElement=card('events','Events',async()=>{
+    const rows=(await get<EventOccurrenceList>(`/api/events/occurrences?starts_on=${today}&ends_on=${addDays(today,EVENT_DAYS)}&mine=true`,{fresh:true})).occurrences;
+    node.hidden=!rows.length;if(!rows.length)return [];
+    return (await eventsCode.load()).eventList(rows,ctx.me.organisation.timezone,noticeBody);  // loaded only when there is one to show
+  });
+  node.hidden=true;
+  return node;
+}
 /** The department's notices for this person: drawn only once there are some (no skeleton for an optional card, H-11),
  *  an error with Retry when they could not load. Those still waiting for this reader's acknowledgement are handed to
  *  Needs you (`pending`). */

@@ -698,6 +698,33 @@ const begins=(text:string,words:string)=>text.startsWith(words)&&!/^[\p{L}\p{N}]
 export const shownName=(shown:unknown[],more='')=>{const words=shown.map(x=>String(x??'').trim()).filter(x=>x&&x!=='—'),seen=words.join(', ');
   if(!seen||!more||begins(more,seen))return more||seen;
   return `${seen}: ${begins(more,words[0])?more.slice(words[0].length).replace(/^[\s,:·]+/,''):more}`;};
+const wordsIn=(text:string)=>text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[],spoken=new WeakMap<Element,string>();
+/** Names a finished control by what is written on it (shownName), read from the control itself, so the two never part: its
+ *  words in order, then `more`; `more` alone when it begins with them. The space it puts between the parts is what a reader
+ *  hears. `whole`: how many of the first parts are one ("Sun", "27"), and the words to use when nothing else is shown. */
+export function nameByShown<T extends HTMLElement>(n:T,more:string|null|undefined,whole?:{parts:number;words:string}):T{
+  more=more||'';  // nothing beside what it shows: a name, never the end of the whole drawing
+  const parts:string[]=[],shorter:string[]=[];let pill=[0,1];  // where a pill's own name stands among them
+  const read=(at:Node)=>{let before=false,last='';for(const c of [...at.childNodes]){
+    if((c as Element).matches?.('.pchip-alt')){shorter.push((c.textContent||'').trim());continue;}
+    if((c as Element).matches?.('.sr-only,[hidden]'))continue;
+    const had=parts.length,own=(c as Element).matches?.('.pchip-name');if(c.childNodes?.length)read(c);else{const words=(c.textContent||'').trim();if(wordsIn(words).length)parts.push(words);}
+    if(own)pill=[had,parts.length-had];
+    const text=c.textContent||'';if(parts.length>had){if(before&&!/\s$/.test(last)&&!/^\s/.test(text))(c as Element).before?.(document.createTextNode(' '));before=true;}last=text||last;}};
+  read(n);spoken.set(n,more);
+  const narrow=shorter.filter(Boolean).map(form=>[...parts.slice(0,pill[0]),form,...parts.slice(pill[0]+pill[1])].join(' '));
+  if(!more&&!parts.length)return n;
+  if(whole)parts.splice(0,whole.parts,parts.slice(0,whole.parts).join(' '));
+  const shown=wordsIn(parts.join(' ')),begins=(text:string)=>{const said=wordsIn(text);return shown.every((w,i)=>said[i]===w);};
+  const name=!more?parts.join(', '):begins(more)?more:whole&&begins(whole.words)?whole.words:/^\p{L}/u.test(parts[0])&&!whole?shownName(parts,more):`${parts.join(', ')}: ${more}`;
+  // In a narrow cell a pill shows a shorter form instead, or only the person's code (person_pill.ts): said last, so what is
+  // seen is always in the name, and who listens hears the name in full first.
+  const has=(text:string)=>{const said=wordsIn(name),words=wordsIn(text);return said.some((_,i)=>words.every((w,k)=>said[i+k]===w));};
+  n.setAttribute('aria-label',[name,...narrow.filter(x=>!has(x))].join(', '));
+  return n;
+}
+/** What nameByShown was given beside the shown words, for a control whose words change later; undefined: named otherwise. */
+export const saidBeside=(n:Element)=>spoken.get(n);
 /** The one avatar (audit C19): a person's initials in a disc, beside their name (so hidden from screen readers).
  *  `cls`: its variant (app.css .avatar.duty, .muted, .me). tests/test_name_guard.py keeps it the only one. */
 export const avatar=(name:string,cls='')=>el('span',{class:'avatar'+(cls?' '+cls:''),'aria-hidden':'true'},initials(name));
@@ -2068,7 +2095,8 @@ export function enhanceTooltips(){
   document.addEventListener('pointermove',e=>{
     if(e.pointerType!=='mouse'){pointer=null;suppressHoverAt=null;return;}
     pointer={x:e.clientX,y:e.clientY};
-    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY))suppressHoverAt=null;
+    // It moves again, within the thing it rested on too: no pointerover comes for that one, so its card is asked for here.
+    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY)){suppressHoverAt=null;const c=hoverContent(e.target);if(c&&!c.focusOnly)showHover(c);}
   },{passive:true});
   // Focus keeps help only when focus is what shows it: keyboard focus, or an explanation-only button. A control focused by
   // its own click keeps hover help only under the pointer, so help never opens or stays after the pointer has left.
@@ -3187,6 +3215,8 @@ export function validationSummary(form: HTMLFormElement): string {
 export function missingProblem(c: Control): string {
   const name = c.dataset.noun || fieldName(c);  // data-noun: where the label is no thing to choose ("Swap with")
   // Mid-sentence the label starts lower case, unless it starts with an acronym ("GMC number").
+  // A date's label is often one small word ("From"): the message says which date.
+  if (c.classList?.contains('date-text')) { const edge = /^(effective )?(from|until|to)\b/i.exec(name)?.[2].toLowerCase(); if (edge) return edge === 'from' ? 'Choose a start date' : 'Choose an end date'; }
   const noun = name && !/^[A-Z]{2}/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
   const article = noun ? aOrAn(noun) : '';
   const choice = c instanceof HTMLSelectElement || c.type === 'radio' || c.type === 'checkbox' || c.type === 'hidden' || !!c.closest('.pick-field,.pick');
@@ -3744,14 +3774,16 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
   document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }
-/** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
-export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
+/** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
+export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,[role=separator][tabindex],[role=columnheader][tabindex],[role=rowheader][tabindex],[role=gridcell][tabindex]';
 /** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
 const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
+/** What a button opens (data-details: a session, a day, a person) names it as surely as a key of its own. */
+const stableKey=(n:HTMLElement)=>n.getAttribute('data-focus-key')??n.getAttribute('data-details');
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
-  ...(n.hasAttribute('data-focus-key')?{key:n.getAttribute('data-focus-key')!}:{})});
+  ...(k=>k===null?{}:{key:k})(stableKey(n))});
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
@@ -4173,7 +4205,7 @@ export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
   ADMIN:'ui.admin',AUDITOR:'ui.auditor',BILLING:'ui.billing',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
-  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
+  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',SUPPORT_DECIDE:'support.decide',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
 /** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own

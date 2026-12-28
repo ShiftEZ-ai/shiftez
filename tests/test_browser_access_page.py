@@ -109,8 +109,8 @@ def test_give_a_role_offers_only_new_roles_and_its_message_undoes_it(browser, li
         dialog = page.get_by_role('dialog', name='Give a role to ' + target['display_name'])
         # The role they hold already (Staff) is not offered again; the form has no preamble.
         options = dialog.get_by_label('Role', exact=True).locator('option')
-        expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(options.filter(has_text='Credentialer')).to_have_count(1)
+        expect(options.filter(has_text=re.compile('^Staff$'))).to_have_count(0)
         expect(dialog.locator('.dialog-head p')).to_have_count(0)
         dialog.get_by_label('Role', exact=True).select_option('credentialer')
         dialog.get_by_label('Reason', exact=True).fill('Fictional credential cover')
@@ -146,6 +146,7 @@ def test_link_a_sign_in_to_a_person_and_its_message_undoes_it(browser, live_serv
         page.get_by_role('menuitem', name='Link to a person', exact=True).click()
         dialog = page.get_by_role('dialog', name='Link a person to ' + name)
         picker = dialog.get_by_label('Their staff profile', exact=True)
+        expect(picker.locator(f'option[value="{person}"]')).to_have_count(1)
         expect(picker.locator(f'option[value="{unranked}"]')).to_have_count(0)
         picker.select_option(person)
         dialog.get_by_label('Reason', exact=True).fill('Fictional invitation without a staff profile')
@@ -312,8 +313,8 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
 
 
 def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(users_file, browser, live_server, h):
-    """Phone (390x844) Access & approvals: secondary header actions keep visible labels, all three tabs and their count
-    badges fit unclipped inside the tab bar, the saved-view trigger shows 'Default view' untruncated, and nothing scrolls
+    """Phone (390x844) Access & approvals: secondary header actions keep visible labels, the three tabs with a
+    count fit unclipped inside the tab bar, a fourth tab past its edge has the scroll cue, the saved-view trigger shows 'Default view' untruncated, and nothing scrolls
     the page sideways."""
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 390, 'height': 844})
     try:
@@ -342,18 +343,19 @@ def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(us
             assert metrics['height'] >= 43.5 and metrics['width'] >= 43.5, metrics
             assert metrics['right'] <= metrics['innerWidth'] + 1, metrics
 
-        # All three tabs and the third tab's count badge fit unclipped inside the tab bar and viewport.
+        # The third tab's count badge fits unclipped inside the tab bar and viewport; what is past the edge has its cue.
         tablist = page.get_by_role('tablist', name='Access & approvals')
-        expect(tablist.get_by_role('tab')).to_have_count(3)
+        expect(tablist.get_by_role('tab')).to_have_count(4)
         third_badge = tablist.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count')
         expect(third_badge).to_be_visible()
         tab_metrics = tablist.evaluate("""list => {
             const lr = list.getBoundingClientRect();
             const badge = list.querySelectorAll('[role=tab]')[2].querySelector('.tab-count').getBoundingClientRect();
             return {scrollWidth: list.scrollWidth, clientWidth: list.clientWidth,
-                    listRight: lr.right, badgeRight: badge.right, innerWidth: window.innerWidth};
+                    listRight: lr.right, badgeRight: badge.right, innerWidth: window.innerWidth,
+                    fadeEnd: list.classList.contains('fade-end')};
         }""")
-        assert tab_metrics['scrollWidth'] <= tab_metrics['clientWidth'] + 1, tab_metrics
+        assert tab_metrics['fadeEnd'] == (tab_metrics['scrollWidth'] > tab_metrics['clientWidth'] + 1), tab_metrics
         assert tab_metrics['badgeRight'] <= tab_metrics['listRight'] + 1, tab_metrics
         assert tab_metrics['badgeRight'] <= tab_metrics['innerWidth'] + 1, tab_metrics
 
@@ -399,7 +401,7 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         main = page.locator('#main')
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         tablist = page.get_by_role('tablist', name='Access & approvals')
-        expect(tablist.get_by_role('tab')).to_have_count(3)
+        expect(tablist.get_by_role('tab')).to_have_count(4)
         history_tab = tablist.get_by_role('tab', name=re.compile('^Role history'))
         expect(history_tab.locator('.tab-count')).to_have_text('250')
         fonts_ready(page)
@@ -459,8 +461,9 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         assert history_state['tabLeft'] >= history_state['listLeft'] - 1, history_state
         assert history_state['badgeRight'] <= history_state['listRight'] + 1, history_state
         assert history_state['badgeRight'] <= history_state['innerWidth'] + 1, history_state
-        if history_state['scrollWidth'] > history_state['clientWidth'] + 1:
-            assert history_state['fadeStart'] and not history_state['fadeEnd'], history_state
+        past = history_state['scrollWidth'] - history_state['clientWidth'] - history_state['scrollLeft']
+        assert history_state['fadeStart'] == (history_state['scrollLeft'] > 1), history_state
+        assert history_state['fadeEnd'] == (past > 1), history_state  # Support access stands after Role history
 
         # Narrow to 320px to guarantee horizontal overflow and verify both edge fade cues and active-tab reveal.
         page.set_viewport_size({'width': 320, 'height': 844})
@@ -469,6 +472,9 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         expect(tablist).to_have_class(re.compile(r'\bfade-end\b'))
         navigate(page, 'access/history')
         expect(main).to_have_attribute('data-loaded-tab', 'history')
+        expect(tablist).to_have_class(re.compile(r'\bfade-start\b'))
+        navigate(page, 'access/support')
+        expect(main).to_have_attribute('data-loaded-tab', 'support')
         expect(tablist).to_have_class(re.compile(r'\bfade-start\b'))
         expect(tablist).not_to_have_class(re.compile(r'\bfade-end\b'))
     finally:

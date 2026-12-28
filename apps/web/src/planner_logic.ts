@@ -19,9 +19,14 @@ export const isoDay=(date:Date)=>date.toISOString().slice(0,10);
 // Configured weekend: Friday and Saturday (JS getUTCDay 5 and 6).
 /** A department weekend day (Configuration › Department details). */
 export const isWeekend=(day:string)=>WEEKEND_DAYS.includes((new Date(day+'T12:00:00Z').getUTCDay()+6)%7);
-/** The days a copy of sessions may start on: every copy, its overnight end too, lies inside the rota (the server's
- *  OUTSIDE_WORKSPACE). `first` and `last` are the first and last day the sessions take. `day`: a week later when that
- *  fits, else the day after, else the nearest day that does; '' when the sessions fill the rota. */
+/** The first and last day on which these sessions start. A night belongs to the day it starts on. */
+export function startDays(sessions:{start:string}[],zone:string):[string,string]|[]{
+  const days=sessions.map(s=>toLocal(s.start,zone).slice(0,10)).sort();
+  return days.length?[days[0],days[days.length-1]]:[];
+}
+/** The days a copy of sessions may start on: every copy starts on a day of the rota, its last night may end after it (the
+ *  server's OUTSIDE_WORKSPACE). `first` and `last`: see `startDays`. `day`: a week later when that fits, else the day
+ *  after, else the nearest day that does; '' when the sessions fill the rota. */
 export function copyDays(rota:{starts_on:string;ends_on:string},first:string,last:string,nextMonth:string):{min:string;max:string;day:string;presets:[string,string][]}{
   const span=Math.round((Date.parse(last)-Date.parse(first))/864e5),min=rota.starts_on,max=addDays(rota.ends_on,-1-span);
   const fits=(d:string)=>d>=min&&d<=max&&d!==first;
@@ -120,10 +125,10 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   return out;};
 /** Who on a session is away (absentFrom), for a view that draws no struck-through name: how many, who in words, and how
  *  many of them no finding names. The server sends absences with every read and save, so this never waits for a check. */
-export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{count:number;short:string;words:string;unsaid:number}|null{
+export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{ids:string[];count:number;short:string;words:string;unsaid:number}|null{
   const ids=isClosed(s)?[]:[...absentFrom(s,status,findings)].filter(id=>id!==except);if(!ids.length)return null;
   const said=new Set(findings.filter(f=>ABSENCE_CODES.includes(String(f.code))).map(f=>String(f.person_id)));
-  return {count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
+  return {ids,count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
 /** A person's error findings that keep them from filling a place (packages/domain/validation.py rule_coverage_people),
  *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
  *  beside the count on published paper, which may hang on a wall. */

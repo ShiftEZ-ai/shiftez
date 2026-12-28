@@ -21,6 +21,7 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   // Places & services
   locations:{label:'Locations',finds:'clinic room ward site',singular:'location',group:'Places & services',needs:['location_types'],purpose:'Where sessions happen: clinics, rooms, wards or remote.'},
   location_types:{label:'Location types',singular:'location type',group:'Places & services',colour:'auto',purpose:'Kinds of place (clinic room, ward) so duty types and rules can name them.'},
+  closures:{label:'Closures',finds:'close shut location clinic ward holiday refurbishment',singular:'closure',create:'Close a location',group:'Places & services',settings:true,purpose:'When a location is shut, such as for building work. A rota check flags sessions there at those times.'},
   services:{label:'Services',finds:'clinic specialty',singular:'service',group:'Places & services',colour:'own',purpose:'The care you provide; staffed duties need a service, and eligibility says who may work each one.'},
   resource_pools:{label:'Resource pools',finds:'equipment room capacity',singular:'resource pool',group:'Places & services',line:'Rooms or equipment that sessions share.',purpose:'Shared rooms or equipment that sessions draw on; without one nothing is capped.'},
   // People
@@ -39,8 +40,10 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   changes:{label:'Approvals & bulk changes',finds:'governance safety limits',address:'approvals-and-bulk-changes',group:'Planning',settings:true},
   // Messages & alerts
   department_content:{get label(){return TERMS.announcements;},singular:'announcement',address:'announcements',group:'Messages & alerts',purpose:'Shown under Notices on Home.'},
+  events:{label:'Events',finds:'teaching meeting conference rsvp attendance',singular:'event',group:'Messages & alerts',settings:true,purpose:'Teaching, meetings and other department events: when and where they are, who they are for, who read them and who is going.'},
   event_types:{label:'Event types',singular:'event type',address:'event-types',group:'Messages & alerts',colour:'own',purpose:'Kinds of department event, such as teaching or meetings: their usual time, who they are for and whether they take people off duties.'},
   notifications:{label:'Notifications',finds:'push alerts phone email lock screen',group:'Messages & alerts',settings:true},
+  email:{label:'Email',finds:'mail smtp microsoft outlook mailbox sender',group:'Messages & alerts',settings:true},
   reminders:{label:'Reminders & alerts',finds:'announcements events cover alert',address:'reminders',group:'Messages & alerts',settings:true},
   // Organisation: what all departments share, then this one
   organisation:{label:'Organisation details',finds:'company tenant workspace members invitations departments timezone week start name general',address:'organisation',group:'Organisation',settings:true},
@@ -90,7 +93,7 @@ export const addressOf=(kind:string)=>kindOf(kind)?.address||kind;
 export const kindAt=(part:string)=>Object.keys(CONFIG_KINDS).find(k=>CONFIG_KINDS[k].address===part)||part;
 /** Settings pages: no record list, so no count. */
 export const isSettings=(kind:string)=>!!kindOf(kind)?.settings;
-const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','billing_plans','ai_provider','connected_agents']);
+const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','closures','events','billing_plans','ai_provider','connected_agents']);
 /** The loading skeleton shape matching each Configuration or Programmes section's real layout. */
 export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline'{
   const resolved=kindAt(kind);

@@ -689,6 +689,9 @@ export interface ToolbarSpec{
   label:string;
   /** Screens that redraw everything on a change (the planner) give a key, so an open popover stays open across redraws. */
   key?:string;
+  /** On a phone the search and the tools fold behind one button beside the period: what the page is about comes first, and they
+   *  open only when asked for (kept open across redraws; the search also while something is typed). */
+  folds?:boolean;
   /** Period/date navigation controls (‹ period ›, Today, Period, custom Dates, Effective on). Rendered right after Saved view. */
   period?:Child|Child[];
   /** Collection context controls (Measure, Report breakdown, Record type, parent chip, link chips). Rendered after period, before Search. */
@@ -888,6 +891,8 @@ export function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,
   sync();
   return {nodes:[btn,token],sync};
 }
+/** The folded tools a person opened on a phone, by toolbar (`<key>:tools`): a redraw keeps them. */
+const foldsOpen=new Set<string>();
 /** The shared collection toolbar. Its caller says after each draw what it shows (`shown`: the count, what the view
  *  holds before the search and filters, or undefined when the server applied them, and the noun): the toolbar then
  *  says what they hide, none left included ("Filtered: 9 of 43 people shown · Show all"), so no list filtered to
@@ -1000,7 +1005,7 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
       const w=savedBtn.querySelector('.dt-view-warn')!;w.replaceChildren(...(warn?[icon('alert'),el('span',{class:'dt-view-warn-words'},warn)]:[]));
       savedBtn.classList.toggle('on',!!name);savedBtn.classList.toggle('is-unavailable',!!unavail);
       savedBtn.dataset.tip=`Saved views: ${view}${warn?', '+warn:''}${dirty?' (changed)':''}`;savedBtn.setAttribute('aria-label',savedBtn.dataset.tip);syncSaved?.();}
-    paintStrip();
+    paintStrip();paintFolds();
   };
   if(filterBtn){const f=spec.filter!;pop(filterBtn,'Filter',(panel,close)=>{
     // The popover starts with what is active: "Active · 9 of 43 people" and Clear all. Rules of the builder below are
@@ -1169,7 +1174,27 @@ export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTML
     actions:slotChildren('actions',spec.actions),
   };
   strip.setAttribute('data-toolbar-slot','filtered');
-  const root=el('div',{class:'dt-toolbar',role:'group','aria-label':spec.label},...TOOLBAR_SLOTS.flatMap(slot=>slots[slot]),strip);
+  const folded=!!spec.folds&&phoneQuery.matches;
+  let paintFolds=()=>{},parts:Child[]=TOOLBAR_SLOTS.flatMap(slot=>slots[slot]);
+  if(folded){
+    // The keyboard goes as the eye does: the period, the one button, then the rows it opened.
+    const name=searchWrap?'Search, view and filters':'View and filters',at=`${spec.key}:tools`;
+    const tools=el('button',{type:'button',class:'icon-button dt-fold','aria-label':name,'aria-expanded':'false','data-toolbar-slot':'actions'},icon('sliders'),el('span',{class:'dt-tool-count'}));
+    if(spec.key)tools.dataset.focusKey=`${spec.key}:${name}`;
+    tools.addEventListener('click',()=>{if(!foldsOpen.delete(at))foldsOpen.add(at);paintFolds();});
+    paintFolds=()=>{
+      const open=foldsOpen.has(at);
+      // A search in use keeps its box in sight: a list is never narrowed by something out of view.
+      root.classList.toggle('find-open',open||searching());root.classList.toggle('tools-open',open);
+      tools.setAttribute('aria-expanded',String(open));
+      const n=spec.filter?.count()||0,changed=[groupBtn,sortBtn,viewBtn,savedBtn].some(b=>b?.classList.contains('on'));
+      // What failed behind the button shows on it; it comes before the count.
+      const failed=!!savedBtn?.classList.contains('is-unavailable');
+      tools.classList.toggle('on',n>0||changed);tools.classList.toggle('is-unavailable',failed);tools.querySelector('.dt-tool-count')!.textContent=failed?'!':n?String(n):'';
+      tools.setAttribute('aria-label',name+(n?` (${n} active)`:changed?' (changed)':'')+(failed?', Saved views unavailable':''));};
+    parts=[...slots.period,...slots.context,tools,...slots.search,...slots.saved,...slots.filter,...slots.group,...slots.sort,...slots.view,...slots.actions];
+  }
+  const root=el('div',{class:'dt-toolbar'+(folded?' folds':''),role:'group','aria-label':spec.label},...parts,strip);
   sync();
   return {root,strip,sync,search,searchPending:()=>!!timer,shown:(count,of,noun)=>{drawn=[count,of,noun];paintStrip();}};
 }
@@ -1210,7 +1235,14 @@ function roveRows(tbody:HTMLElement){
   });
   return ()=>sync();  // rows appended later join the one Tab stop
 }
-function save(id:string,v:View){if(!tableAccount)return;try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
+/** A filter given for one visit (openOnce): what the list had before, kept on this device meanwhile and back in the list
+ *  once the reader goes elsewhere. A filter they change themselves is theirs and stays. */
+const oneVisit=new Map<string,{page:string;given:string;was:Pick<View,'filters'|'conditions'|'q'|'viewId'|'preset'>}>();
+const pageOf=(hash:string)=>hash.split('?')[0];
+const lasting=(id:string,v:View):View=>{const o=oneVisit.get(id);return o&&JSON.stringify(v.filters)===o.given?{...v,...o.was}:v;};
+if(typeof window!=='undefined')window.addEventListener?.('hashchange',()=>{for(const [id,o] of oneVisit)if(pageOf(location.hash)!==o.page){
+  const v=views.get(id);if(v)Object.assign(v,lasting(id,v));oneVisit.delete(id);}});
+function save(id:string,shown:View){if(!tableAccount)return;const v=lasting(id,shown);try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
 /** What a page that draws its own list keeps beside the tables' states: account-scoped in memory and on this device,
  *  and gone with them at sign-out. Null: nothing kept. */
 const pageStates=new Map<string,string>();
@@ -1234,6 +1266,9 @@ const pendingFilters=new Map<string,Record<string,string[]>>(),pendingConditions
 export function openFiltered(id:string,filters:Record<string,string[]>,q='',conditions:Conditions|null=null){
   pendingFilters.set(id,filters);pendingSearch.set(id,q);pendingConditions.set(id,conditions);
 }
+/** Open a list filtered for this visit only (the Setup guide's "Not set"): the list is as it was on the next one. */
+const pendingOnce=new Set<string>();
+export function openOnce(id:string,filters:Record<string,string[]>){openFiltered(id,filters);pendingOnce.add(id);}
 /** Open a list on a day ('' = today), e.g. a child list on its parent list's As of: applied on that list's next draw. */
 export function openAsOf(id:string,day:string){pendingAsOf.set(id,day);}
 /** A list's current filters, including ones queued by openFiltered (for pages that filter on the server). */
@@ -1273,7 +1308,7 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
+const clearTableMemory=()=>{views.clear();oneVisit.clear();pendingOnce.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
 onSessionReset(()=>{clearTableMemory();viewSaved.clear();viewTurns.clear();});
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt
@@ -1385,6 +1420,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   const preset=pendingFilters.get(spec.id);// An explicit preset (Home's "Active") is the whole filter: no condition from an earlier visit stays under it.
   // A day given on purpose (the parent list's, a link's) wins over the one a named view brings back on its first read.
   const givenDay=pendingAsOf.has(spec.id);if(givenDay){v.as_of=pendingAsOf.get(spec.id)!;pendingAsOf.delete(spec.id);v.page=0;}
+  if(preset&&pendingOnce.delete(spec.id))oneVisit.set(stateId,{page:pageOf(location.hash),given:JSON.stringify(preset),was:{filters:v.filters,conditions:v.conditions,q:v.q,viewId:v.viewId,preset:v.preset}});
+  else if(preset)oneVisit.delete(stateId);
   if(preset){pendingFilters.delete(spec.id);v.filters={...preset};v.conditions=pendingConditions.get(spec.id)??null;pendingConditions.delete(spec.id);v.q=pendingSearch.get(spec.id)||'';v.search_options=undefined;pendingSearch.delete(spec.id);v.page=0;v.viewId='';v.preset=pin?.label||'';}
   // A list paged on the server draws every row it has loaded: one pager, the page's own (no Previous / Next here).
   const size=()=>spec.serverPaged?Math.max(1,spec.rows.length):spec.pageSize||50,facetCols=spec.columns.filter(c=>c.facet),typedCols=spec.columns.filter(c=>c.filter),sortableCols=spec.columns.filter(c=>c.sort!==false&&(c.sort||c.text)),drawable=spec.columns.filter(c=>!c.hidden);

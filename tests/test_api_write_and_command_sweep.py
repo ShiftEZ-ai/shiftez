@@ -29,7 +29,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys((
         "availability.undo_update", "availability.update", "availability_pattern.decide",
-        "availability_pattern.undo", "calendar.protection.propose", "closure.create",
+        "availability_pattern.undo", "calendar.protection.propose", "closure.create", "closure.remove", "closure.update",
         "department_content.remind", "draft.move", "draft.swap", "email.microsoft.connect",
         "email.microsoft.disconnect", "event.occurrence.update", "exception.create",
         "exception.create_many", "generation.apply", "generation.sequence.start",
@@ -58,7 +58,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "workspace.merge.apply", "workspace.merge.preview", "workspace.reconcile_closures",
         "workspace.redo", "workspace.resolve_overlap", "workspace.restore",
         "workspace.rule_adjust", "workspace.share", "workspace.submit",
-        "workspace.target_override", "workspace.undo", "workspace.validate",
+        "workspace.target_override", "workspace.undo", "workspace.validate", "workspace.worked",
     ), COORD),
     **dict.fromkeys((
         "absence_report.settings", "account.end_sessions", "account.invite", "account.resend",
@@ -140,7 +140,8 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("request.decide", "request.decide_many", "workspace.reopen"), roles("coordinator", "approver", "programme_lead")),
     **dict.fromkeys(("staff_import.apply", "staff_import.preview", "staff_import.undo"), roles("coordinator", "credentialer")),
     **dict.fromkeys(("rotation.request_change", "rotation.swap", "timeline.rotation"), roles("staff", "coordinator", "programme_lead")),
-    "billing.plan.save": OPERATOR,
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), OPERATOR),
+    "billing.details.save": BILLING,
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), BILLING),
     **dict.fromkeys(("branding.undo", "branding.update"), INST_ADMIN),
     "job.cancel": roles("coordinator", "operator"),
@@ -166,6 +167,8 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/account-onboarding/preview"): WriteRouteSpec(ADMIN, csrf=True, mutates=False),
     ("PUT", "/api/admin/auth-config"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
     ("DELETE", "/api/admin/auth-config"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
+    ("POST", "/api/billing/checkout"): WriteRouteSpec(BILLING, csrf=True, mutates=True),
+    ("POST", "/api/billing/checkout/refresh"): WriteRouteSpec(BILLING, csrf=True, mutates=True),
     ("POST", "/api/admin/auth-config/test-connection"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=False),
     ("POST", "/api/admin/auth-config/undo"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
     ("POST", "/api/admin/branding/images"): WriteRouteSpec(INST_ADMIN, csrf=True, mutates=True),
@@ -203,9 +206,15 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/score-imports"): WriteRouteSpec(COORD, csrf=True, mutates=True),
     ("POST", "/api/score-imports/{import_id}/sources"): WriteRouteSpec(COORD, csrf=True, mutates=True, path_id_map={"import_id": "score_import_id"}),
     ("POST", "/api/series/preview"): WriteRouteSpec(roles("admin", "coordinator", "approver"), csrf=False, mutates=False),
+    ("DELETE", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
+    ("PUT", "/api/feature-rollouts/{flag_key}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
+    ("PUT", "/api/releases/{version}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
-                      for step in ("pause", "reactivate", "invitation"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
+                      for step in ("pause", "reactivate", "invitation", "payments", "support", "support/{grant_id}/end",
+                                   "support/{grant_id}/open"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
+    ("POST", "/api/support-access/{grant_id}/{decision}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
+    ("POST", "/api/support-access/leave"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL, csrf=True, mutates=False),
@@ -261,12 +270,12 @@ def test_malformed_bodies_are_refused_without_a_server_error_or_a_change(tenants
     before = db_digest(owner)
     raw_roles = {role: h.client(role) for role in s.ROLE_NAMES}
     failures = []
-    # The rule checks report what is wrong with a draft line in a 200 answer; sign-out and refresh read no body.
+    # The rule checks report what is wrong with a draft line in a 200 answer; sign-out and the refreshes read no body.
     reports = {"/api/policies/check", "/api/rules/catalogue/{catalogue_id}/check"}
     with shared_test_client(h) as (_tc, wrap):
         clients = {role: wrap(client) for role, client in raw_roles.items()}
         for (method, template), spec in sorted(WRITE_ROUTE_EXPECTATIONS.items()):
-            if template in {"/auth/session", "/auth/logout", "/auth/refresh"}:
+            if template in {"/auth/session", "/auth/logout", "/auth/refresh", "/api/billing/checkout/refresh"}:
                 continue
             client = clients[next(role for role in s.ROLE_NAMES if role in spec.allowed)]
             reply = client.request(method, _resolve_path(template, world, spec), content=b'{"__malformed__": [1, 2, 3]}', headers={

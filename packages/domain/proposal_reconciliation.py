@@ -20,12 +20,12 @@ from .time import aware
 from .feasibility import compare_findings
 
 
-def comparison(before, after, *, aggregate_coverage=True, severities=('error',)):
+def comparison(before, after, *, aggregate_coverage=True, severities=('error',), protect_intervals=True):
     def check(value):
         return {**value, 'status': 'candidate_feasible' if value['valid'] else 'requirements_conflict',
                 'diagnostics': [], 'candidate_evidence': []}
     result = compare_findings(check(before), check(after), aggregate_coverage=aggregate_coverage,
-                              severities=severities, protect_intervals=True)
+                              severities=severities, protect_intervals=protect_intervals)
     if not all((value.get('quota_report') or {}).get('complete', True) for value in (before, after)):
         result.update(comparison_complete=False, no_new_problems=False)
     # An unverified or avoidable round remains a hold even if the baseline
@@ -110,7 +110,10 @@ def replaced_bookings(shift, removed):
 
 
 def overlay(data, result, additions, removals, *, transient=False):
-    value = copy.deepcopy(data)
+    # Only sessions and the rota row change: the tables stay shared, and working caches never pass between the two rotas.
+    value = {key: copy.deepcopy(part) if key.startswith('_') else part for key, part in data.items()}
+    value['workspace'] = {**data['workspace']}
+    value['shifts'] = [{**row, 'participants': [{**p} for p in row['participants']]} for row in data['shifts']]
     removed = {result['removals'][i]['assignment_id'] for i in removals}
     changes = defaultdict(list)
     for i in additions:

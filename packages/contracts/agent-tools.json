@@ -3053,6 +3053,19 @@
           },
           "title": "Date Set Markers",
           "type": "object"
+        },
+        "tight_turnaround_hours": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.",
+          "title": "Tight Turnaround Hours"
         }
       },
       "required": [
@@ -6992,6 +7005,13 @@
                 }
               ],
               "default": null
+            },
+            "supervision": {
+              "items": {
+                "$ref": "#/$defs/SwapSupervision"
+              },
+              "title": "Supervision",
+              "type": "array"
             }
           },
           "required": [
@@ -7020,6 +7040,36 @@
             "audience_pending"
           ],
           "title": "SwapRequestItem",
+          "type": "object"
+        },
+        "SwapSupervision": {
+          "additionalProperties": false,
+          "description": "Who comes to a duty as a trainee by a prepared swap, and who supervises them there.",
+          "properties": {
+            "person_id": {
+              "title": "Person Id",
+              "type": "string"
+            },
+            "person": {
+              "title": "Person",
+              "type": "string"
+            },
+            "supervisor_person_id": {
+              "title": "Supervisor Person Id",
+              "type": "string"
+            },
+            "supervisor": {
+              "title": "Supervisor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "person_id",
+            "person",
+            "supervisor_person_id",
+            "supervisor"
+          ],
+          "title": "SwapSupervision",
           "type": "object"
         },
         "WeeklyRequestItem": {

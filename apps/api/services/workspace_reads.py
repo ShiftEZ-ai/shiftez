@@ -47,6 +47,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         .where(department.id == workspace.department_id)).one()
     # What is said of a rule can change with the department's day (duty_relative.rota_notices).
     validation_stamp, *parent_revisions, timezone = parent_inputs
+    parent_revisions.append(actor.support_grant_id is not None)  # it reads leave in other words
     parent_revisions.append(str(m.now().astimezone(ZoneInfo(timezone)).date()))
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.
@@ -153,7 +154,7 @@ def workspace_list_etag(db, actor, representation):
     # invalidates this ETag; scanning the full access history here was a
     # repeated 3M-row read on large departments.
     today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
-    tag = revision_etag("workspace-list-5", actor.department_id, actor.identity_id, actor.person_id,
+    tag = revision_etag("workspace-list-6", actor.department_id, actor.identity_id, actor.person_id,
                         sorted(actor.roles), representation,
                         (department.revision, department.catalogue_revision, organisation.revision,
                          organisation.input_revision, organisation.availability_revision,
@@ -277,7 +278,7 @@ def rule_map_content_stamp(db, actor, workspace):
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
     from apps.api.publication_rules import SUPPORTED
-    return revision_etag("publication-coverage-v7", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
+    return revision_etag("publication-coverage-v8", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,

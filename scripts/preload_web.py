@@ -48,15 +48,16 @@ def add_preloads(dist: Path) -> None:
     names, script = module_names(dist), page_script(dist)
     links = "".join(f'<link rel="modulepreload" fetchpriority="low" href="/assets/{name}">' for name in names)
     app = module_names(dist, entry="app.js")
+    # The Schedule's: startup.ts asks for them where the address opens it, and a coordinator's desktop while its first
+    # page waits for its reads (lazy.ts preload).
+    pages = [path.name for page in SCHEDULE for path in sorted((dist / "assets").glob(f"{page}-????????.js"))]
+    files = {name for page in pages for name in [page, *module_names(dist, entry=page)]}.difference(names, app, ["app.js"])
+    metas = f'<meta name="rota-schedule" content="{" ".join(sorted(files))}">' if files else ""
     if script != "app.js":
         # The app's own files, for a device that is signed in: startup.ts asks for them beside the page's script.
         rest = [name for name in ["app.js", *app] if name not in names]
-        html = html.replace('<script src="/assets/startup.js"', f'<meta name="rota-app" content="{" ".join(rest)}"><script src="/assets/startup.js"', 1)
-    # The Schedule's, which a coordinator's desktop fetches while its first page waits for its reads (lazy.ts preload).
-    pages = [path.name for page in SCHEDULE for path in sorted((dist / "assets").glob(f"{page}-????????.js"))]
-    files = {name for page in pages for name in [page, *module_names(dist, entry=page)]}.difference(names, app, ["app.js"])
-    if files:
-        links += f'<meta name="rota-schedule" content="{" ".join(sorted(files))}">'
+        metas += f'<meta name="rota-app" content="{" ".join(rest)}">'
+    html = html.replace('<script src="/assets/startup.js"', metas + '<script src="/assets/startup.js"', 1)
     index.write_text(html.replace('<script type="module"', links + "\n" + '<script type="module"', 1), encoding="utf-8")
     stamp_commit(dist)
     version_assets(dist)
@@ -103,10 +104,11 @@ def version_assets(dist: Path) -> None:
     index = dist / 'index.html'
     index.write_text(index.read_text(encoding='utf-8').replace('/assets/', f'/assets/{version}/'), encoding='utf-8')
     if worker_source is not None:
-        # The files tests import modules by (bundle_web.mjs --module-files) are no part of the app.
+        # The files tests import modules by (bundle_web.mjs --module-files) are no part of the app, and the licence
+        # texts are there to be read, not kept on every phone.
         code = {page_script(dist), 'startup.js', *module_names(dist, later=True)}
         shell = ['/'] + ['/' + path.relative_to(dist).as_posix() for path in files
-                         if path.suffix != '.js' or path.name in code]
+                         if path.suffix != '.txt' and (path.suffix != '.js' or path.name in code)]
         (dist / 'sw.js').write_text(worker_source.replace('__BUNDLE_VERSION__', version)
             .replace('__SHELL_FILES__', json.dumps(shell)), encoding='utf-8')
 

@@ -659,11 +659,10 @@ def test_catalogue_v2_warnings_match_post_check_across_all_five_warning_classes(
     future_short_lines = [line(who=person(a), numbers={'min': {'value': 2, 'level': 'mandatory'}}, starts_on=future_start)]
     approve(h, propose(h, 'team_leads', future_short_lines, catalogue_version=2)['record'])
 
-    # (e) number_ceases: mandatory line ends in the future, leaving a mandatory "No limit" line beside advice
+    # (e) number_ceases: mandatory line ends in the future, leaving an open-ended "No limit" exception
     ceases_lines = [
         line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, ends_on=future_end),
-        line(numbers={'max': {'value': None, 'level': 'mandatory'}}),
-        line(who=person(a), numbers={'max': {'value': 3, 'level': 'medium'}}),
+        line(who=person(a), numbers={'max': {'value': None, 'level': 'mandatory'}}),
     ]
     approve(h, propose(h, 'weekends_in_a_row', ceases_lines, catalogue_version=2)['record'])
 

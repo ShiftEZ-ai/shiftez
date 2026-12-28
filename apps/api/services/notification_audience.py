@@ -41,6 +41,7 @@ NEVER_TEST_AUTHORED = {
     "recipient_id": "The opted-in recipient, not the author of the publication.",
     "person_id": "Audience person, not the author of the source.",
     "person_ids": "Audience people, not authors of the source.",
+    "answer_identity_id": "Whoever made the open offer and confirms next, a reader; the swap supplies the source author.",
     "reporter_identity_id": "Feedback recipient; authorship comes from the feedback source record.",
     "target_id": "Polymorphic self-approval audit target; the explicit event actor authors this notice.",
     "source_outbox_id": "Transport child; parent audience and pre-send authorization enforce its source privacy.",

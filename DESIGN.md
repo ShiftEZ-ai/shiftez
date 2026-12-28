@@ -398,6 +398,9 @@ and a desktop window narrowed below it gets the same rule at once.
   with why it waits in words; it comes back beside Add while it works, and when its reason offers a way on (a save to
   retry). The toolbar folds behind one button beside the dates, **Search, view and filters** (`folds`, `table_view.ts`),
   which shows how many filters are on; a search in use keeps its box in sight.
+  **Month and Week open at today** there: the days before it are one row, "Earlier · 14 days" (`dayAgenda`,
+  `planner_week.ts`), with the open places in them and the usual mark for what must be fixed. A press opens them for the rest
+  of the day. A link to a day opens at that day; another month or week opens at its start.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.

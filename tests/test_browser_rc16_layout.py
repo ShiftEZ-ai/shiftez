@@ -113,7 +113,11 @@ def test_weights_show_their_total_and_setup_runs_in_order(browser, live_server, 
         order = ['Opening hours', 'Location types', 'Locations', 'Services', 'Ranks & skills', 'Duty types', 'People & eligibility', 'Rules',
                  'Create your first rota', 'Recurring sessions', 'Announcements']
         parts = {part.get_attribute('aria-label'): part.locator('.setup-title strong').all_inner_texts() for part in page.locator('.setup-list').all()}
-        assert list(parts) == [name for name in ('Next', 'After that', 'Optional', 'Done') if name in parts] and list(parts)[-1] == 'Done', parts
+        assert list(parts) == [name for name in ('Next', 'After that', 'Worth adding', 'Optional', 'Done') if name in parts] and list(parts)[-1] == 'Done', parts
+        # A limit worth adding is advice: the ring has only the next step and those after it as still to do.
+        assert parts['Worth adding'] == ['Rules'], parts
+        done, required = map(int, re.match(r'(\d+) of (\d+)', page.locator('.setup-ring').get_attribute('aria-label')).groups())
+        assert required - done == len(parts['Next'] + parts.get('After that', [])), (done, required, parts)
         assert all(titles == sorted(titles, key=order.index) for titles in parts.values()), parts
         assert parts['Optional'] == ['Recurring sessions', 'Announcements'], parts
         # System has its own icon, not Configuration's.

@@ -712,7 +712,8 @@ def test_coverage_receipt_retains_the_source_of_live_safety_obligations(h, oblig
         assert result['status'] == 'candidate_with_gaps', result
         gaps = [row for row in finding_observations(result['validation'])
                 if row['code'] == code and row['severity'] == 'error']
-        assert len(gaps) == (2 if captured else 1) and {gap['rule_id'] for gap in gaps} == {policy['id']}
+        # A rule read twice says one gap, while the measure below still holds both readings.
+        assert len(gaps) == 1 and gaps[0]['rule_id'] == policy['id']
         coverage, = (row for row in result['objectives'] if row['name'] == 'coverage')
         # A duty has one binding floor. Concurrent requirements each count their own group.
         assert coverage['value'] == (480 if obligation == 'captured-and-live-concurrent' else 240)

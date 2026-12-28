@@ -2083,8 +2083,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         if policy['status'] == 'active' and policy['definition']['rule']['kind'] == 'maximum_participants':
             scope = policy['definition']['scope']
             participant_limits[policy['department_id']].append((scope, session_scope(scope), policy['definition']['rule']))
-    def retain_cover_policy(finding, policy, _):
-        finding['_scoped_cover_policy'] = policy
+    def retain_cover_policy(finding, policy, key, _):
+        if key:
+            finding['_scoped_cover_policy'] = policy
 
     recheck = Recheck(data, on_scoped_cover_gap=retain_cover_policy)
     baseline = recheck.result()

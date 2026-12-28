@@ -90,8 +90,11 @@ def _required_coverage_deficit(validation):
     rows_by_base = defaultdict(list)
     for row in floor_rows.values():
         rows_by_base[_coverage_base_key(row)].append(row)
-    total = 0
-    for finding in chain(finding_observations(validation), validation.get('_scoped_cover_gaps', ())):
+    total, apart = 0, validation.get('_scoped_cover_gaps')
+    # A run holds each reading of a missing team lead apart; what the check says of them is one gap.
+    said = (row for row in finding_observations(validation)
+            if apart is None or row['code'] != 'LEAD_GAP' or row.get('severity') == 'warning')
+    for finding in chain(said, apart or ()):
         if finding['code'] == 'SCOPED_COVERAGE_GAP' and finding.get('severity') == 'warning':
             continue
         if not finding.get('start') or not finding.get('end'):
@@ -1558,7 +1561,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             coverage_floor_rows.append({'shift_id': sid, 'code': code, 'minimum': minimum, 'minutes': minutes,
                                         'start': start.isoformat(), 'end': end.isoformat(),
                                         'rule_id': reported_rule_id(policy) if policy else None,
-                                        **({'_lead_source': leadership.source(lead_requirement)} if lead_requirement else {})})
+                                        **({'_lead_source': leadership.reading(lead_requirement)} if lead_requirement else {})})
 
     for shift in shifts:
         control.check()
@@ -4289,8 +4292,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         discard_model()
     scoped_cover_gaps = []
 
-    def record_cover_gap(finding, _, key):
-        scoped_cover_gaps.append({**finding, '_scoped_cover_key': key})
+    def record_cover_gap(finding, _, key, lead):
+        scoped_cover_gaps.append({**finding, '_scoped_cover_key': key, '_lead_source': lead})
+        return True
 
     round_proof = None
     if strict_rounds:

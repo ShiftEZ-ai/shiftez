@@ -460,6 +460,7 @@ class FindingCauses:
 
     @staticmethod
     def series_defaults(policy):
+        from .conditions import absolute_values, reported_rule_id
         scope = session_prefill_scope(policy['definition']['scope']) if policy else {}
         rule = policy['definition']['rule'] if policy else {}
         result = {'assignment_type_ids': list(rule.get('assignment_type_ids') or
@@ -467,8 +468,8 @@ class FindingCauses:
                 'service_ids': list(scope.get('service_ids') or ([scope['service_id']] if scope.get('service_id') else [])),
                 'location_ids': {scope['location_id']} if scope.get('location_id') else set(), 'weekdays': scope.get('weekdays'),
                 'start_time': scope.get('start_time'), 'end_time': scope.get('end_time'),
-                'rule_id': policy['id'] if policy else None, 'scope': scope}
-        from .conditions import absolute_values
+                'rule_id': reported_rule_id(policy) if policy else None,
+                'scope': {key: value for key, value in scope.items() if key != '_current_safety_scope'}}
         def required(group):
             if group.get('match', 'all') == 'any' and len(group.get('conditions', [])) > 1:
                 return

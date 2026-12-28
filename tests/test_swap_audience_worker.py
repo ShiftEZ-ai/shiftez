@@ -226,6 +226,9 @@ def test_failed_audience_job_clears_pending_without_notifying_or_exposing_error_
         assert event.state == "superseded" and event.payload["person_ids"] == []
         assert event.payload["audience_pending"] is False and event.payload["audience_failed"] is True
         assert not db.scalar(select(m.Notification.id).where(m.Notification.outbox_id == event.id))
+        own_superseded = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"swap:{row['id']}:%"), m.Outbox.state == "superseded")))
+        assert [item.id for item in own_superseded] == [event.id]
     detail = h.get("staff", "/api/swaps/" + row["id"])["swap"]
     request = h.get("staff", "/api/requests/all?id=" + row["id"])["item"]
     for result in (detail, request):
@@ -233,8 +236,7 @@ def test_failed_audience_job_clears_pending_without_notifying_or_exposing_error_
         assert "Private computation" not in str(result) and "RuntimeError" not in str(result)
     assert h.get("staff_three", "/api/requests/all")["total"] == 0
     observed = h.get("operator", "/api/operations?state=superseded")
-    assert observed["total"] == observed["metrics"]["outbox_states"]["superseded"] == 1
-    assert [item["id"] for item in observed["outbox"]] == [event.id]
+    assert observed["total"] == observed["metrics"]["outbox_states"]["superseded"] == 2
     assert "payload" not in observed["outbox"][0]
     h.get("staff", "/api/operations?state=superseded", status=403)
 

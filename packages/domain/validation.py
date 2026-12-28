@@ -2984,11 +2984,47 @@ def pair_scope(data, policy, pid):
     return names
 
 
+def rest_required_hours(rule):
+    """Required gap in hours for a rest or travel-buffer limit, shared by `workload_gaps` and prechecks."""
+    return rule['hours'] if rule['kind'] == 'min_rest' else rule['minutes'] / 60
+
+
+def shortest_rest_hours(data, pid, mine, start, end):
+    """Shortest elapsed rest in hours between [start, end) and any other work of `pid` (institutional duties in `mine`
+    and external commitments), measured identically to `workload_gaps`. Returns `None` when `pid` has no other work."""
+    prev_end = next_start = None
+    for _, _, a, b in mine:
+        if a < start or (a == start and b <= end):
+            if prev_end is None or b > prev_end:
+                prev_end = b
+        else:
+            if next_start is None or a < next_start:
+                next_start = a
+    if data.get('availability'):
+        for r in person_rows(data, 'availability', pid):
+            if r['kind'] != 'external_commitment':
+                continue
+            a, b = aware(r['start']), aware(r['end'])
+            if a < start or (a == start and b <= end):
+                if prev_end is None or b > prev_end:
+                    prev_end = b
+            else:
+                if next_start is None or a < next_start:
+                    next_start = a
+    before = duration_hours(prev_end, start) if prev_end is not None else None
+    after = duration_hours(end, next_start) if next_start is not None else None
+    if before is None:
+        return after
+    if after is None:
+        return before
+    return before if before <= after else after
+
+
 def workload_gaps(data, rule, selected, focus, names=None):
     """Latest-end rest/travel gaps beside a focus duty, with the scope (`pair_scope`), ancestor and unknown-place gates."""
     kind = rule['kind']
     data = safety_scope_inputs(data, rule)
-    required = rule['hours'] if kind == 'min_rest' else rule['minutes'] / 60
+    required = rest_required_hours(rule)
     pairs = workload_predecessors(selected)
     if names is not None:
         pairs = chain(pairs, hidden_rest_gaps(rule, selected, names))
@@ -3093,6 +3129,11 @@ def workload_selected(data, policy, pid, entries):
 def participation_start_day(participant, zone):
     """Next-day combinations use the person's participation start, in organisation time."""
     return aware(participant["start"]).astimezone(zone_info(zone)).date()
+
+
+def forbidden_transition_concerns(rule, assignment_type_id):
+    """Whether a next-day combination limit can involve a duty of `assignment_type_id`."""
+    return assignment_type_id in rule['from_type_ids'] or assignment_type_id in rule['to_type_ids']
 
 
 def forbidden_transition_pairs(rule, rows, local, focus, names):

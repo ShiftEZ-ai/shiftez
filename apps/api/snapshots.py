@@ -1889,7 +1889,7 @@ def booked_catalogue_row(key, live, saved, *, draft_capacity):
     return saved if draft_capacity and saved and key in {"locations", "services"} else live
 
 
-def checked_policy_shapes(policies):
+def checked_policy_shapes(policies, *, department_id=None):
     """Refuse uncheckable active rules before an assembler dereferences their bodies."""
     malformed = [row for row in policies if not isinstance(row.get('definition'), dict)
                  or not isinstance(row['definition'].get('rule'), dict)]
@@ -1900,6 +1900,7 @@ def checked_policy_shapes(policies):
 
     issues = [{**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
               for row in malformed if row['status'] == 'active' and row.get('active', True)
+              and (department_id is None or row.get('department_id') in (None, department_id))
               for issue in definition_issues(row.get('definition'), historical=True)]
     require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking this rota', 422, issues)
     return [row for row in policies if row not in malformed]
@@ -2119,7 +2120,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
         if pub is not None:
             own_publication = pub
-    result['policies'] = checked_policy_shapes(result['policies'])
+    result['policies'] = checked_policy_shapes(result['policies'], department_id=workspace.department_id)
     stored_policies = {p['id']: p for p in result['policies']}
     if baseline is not None and workspace.status in ('draft', 'submitted', 'approved'):
         # Explicit rota adjustments admit only their captured approved revision, leaving other frozen rules alone.
@@ -2186,8 +2187,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         current_policies = {p['id']: p for p in ((live_inputs or {}).get('policies') or result['policies'])}
         current_catalogues = defaultdict(list)
         for policy in current_policies.values():
-            rule = policy['definition']['rule']
-            if rule['kind'] == 'catalogue':
+            definition = policy.get('definition') if isinstance(policy, dict) else None
+            rule = definition.get('rule') if isinstance(definition, dict) else None
+            if isinstance(rule, dict) and rule.get('kind') == 'catalogue':
                 current_catalogues[(policy['department_id'], rule['id'], rule.get('catalogue_version', 1))].append(policy)
         for value in policy_overrides:
             policy = value
@@ -2287,7 +2289,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                for pin in ((row.get('data') or {}).get('line', {}).get('source_bindings') or {}).values())
         if prospective_facts is None:
             result["scheduling_facts"] = _with_fact_overrides(result["scheduling_facts"], fact_overrides)
-    from packages.domain.rule_lines import bound_policies
+    from packages.domain.rule_lines import bound_policies, scope_policies_for_department
     # This rota's adjustments over the department rules (switch off, or another number). An overridden rule's are
     # dropped, unless the override is the same version coming back (a restore): its saved adjustments apply again.
     adjustments = [r for r in (workspace.rule_adjustments or [])
@@ -2320,9 +2322,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         return policies, {ref['rule_id'] for ref in found}
 
     def resolve(policies, quality, context=result):
-        policies, broken = readable(checked_policy_shapes(policies))
+        policies = checked_policy_shapes(policies, department_id=workspace.department_id)
+        policies = scope_policies_for_department(policies, workspace.department_id)
+        policies, broken = readable(policies)
         policies = bound_policies(policies, context, read_quality=quality,
-                                  match_goal_sources=mixed_draft or kept.get('captured', False), strict_goal_ids=strict_goal_ids)
+                                  match_goal_sources=mixed_draft or kept.get('captured', False),
+                                  strict_goal_ids=strict_goal_ids, department_id=workspace.department_id)
         if adjustments:
             from .services.planning import adjusted_rules
             # A changed number cannot be placed in a rule whose lines are not all there.
@@ -2373,7 +2378,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
             authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
         else:
-            authority, offers = overtime_authority(result, {**result, "policies": readable(original_policies)[0]},
+            scoped_originals = scope_policies_for_department(original_policies, workspace.department_id)
+            authority, offers = overtime_authority(result, {**result, "policies": readable(scoped_originals)[0]},
                                                   workspace.department_id, adjustments)
         result["_overtime_authority"] = authority
         result["_overtime_current_offers"] = offers

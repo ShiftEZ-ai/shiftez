@@ -25,6 +25,8 @@ from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
+# Only rest/next-day limits can apply across departments when one person works in two departments.
+CROSS_DEPARTMENT_SAFETY_KINDS = frozenset({'min_rest', 'forbidden_transition', 'rest_after_duty_run'})
 # Private resolver guards retained on expanded v2 copies for idempotency and mixed-source verification.
 V2_RESOLVED_GUARDS = frozenset({'_v2_source', '_v2_department_lines', '_v2_policy_delta'})
 # These values change how a line is applied, not the quantity it counts.  Keeping them
@@ -500,24 +502,27 @@ def _fair_share_read_quality(read_quality, findings, policies, completed, contex
     }
 
 
-def _complete_fair_share_goals(policies, read_quality, context=None):
+def _complete_fair_share_goals(policies, read_quality, context=None, *, department_id=None):
     """Complete stored Fair-share goals from their own source data, or omit them read-only."""
     # shortcut: read-time completion of balance_goal.metric for rows from maintenance's conversion; remove with the fill-only backfill
+    dept = department_id if department_id is not None else ((context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None)
     findings = []
     completed = []
 
     def goal_settings(policy, line=None):
+        own_department = dept is None or policy.get('department_id') in (None, dept)
         try:
             # Malformed stored goals are reported and omitted; raw precision stays for the solver's hard guard.
             goal = fair_share_goal_settings(policy['definition']['rule'], line, stored_goal=True)
         except ValidationError as error:
-            issue = error.errors(include_input=False, include_url=False)[0]
-            problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
-            findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
-                'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
-                'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
+            if own_department:
+                issue = error.errors(include_input=False, include_url=False)[0]
+                problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
+                findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
+                    'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
+                    'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
             return None
-        if goal is None:
+        if goal is None and own_department:
             findings.append({'code': 'FAIR_SHARE_GOAL_INCOMPLETE', 'severity': 'warning',
                              'rule_id': policy['id'],
                              'message': f"Fair-share target has no measure; open the rule ({policy['id']})",
@@ -556,20 +561,23 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
 
 
 def bound_policies(policies, context=None, *, read_quality=None, match_goal_sources=False, strict_goal_ids=frozenset(),
-                   for_solver=False):
+                   for_solver=False, department_id=None):
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
+    dept = department_id if department_id is not None else ((context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None)
     # Older fact bodies lived directly on the row. Give every binding reader the
     # same nested view, including safety classification and replacement lineage.
     facts = (context or {}).get('scheduling_facts') or ()
     if any('data' not in row for row in facts):
         context = {**context, 'scheduling_facts': [row if 'data' in row else {**row, 'data': row} for row in facts]}
     result = _bound_policies(policies, context, match_goal_sources=match_goal_sources,
-                             strict_goal_ids=strict_goal_ids, for_solver=for_solver)
+                             strict_goal_ids=strict_goal_ids, for_solver=for_solver, department_id=dept)
     if context and not context.get('_catalogue_v2_materialized'):
         present = {p['id'] for p in result}
         for fact in context.get('scheduling_facts') or ():
             if (fact.get('status') != 'active' or not fact.get('on', True)
                     or fact['kind'] != 'overtime_offer' or fact.get('request_id')):
+                continue
+            if dept is not None and fact.get('department_id') not in (None, dept):
                 continue
             cap = (fact.get('data') or {}).get('overtime_duty_cap')
             if cap is None:
@@ -584,9 +592,9 @@ def bound_policies(policies, context=None, *, read_quality=None, match_goal_sour
         return result
     from .fairness import legacy_semantics
     if context is None:
-        return _complete_fair_share_goals(result, read_quality)
+        return _complete_fair_share_goals(result, read_quality, department_id=dept)
     if not (legacy_semantics(context) or context.get('fairness_default_window')):
-        return _complete_fair_share_goals(result, read_quality, context)
+        return _complete_fair_share_goals(result, read_quality, context, department_id=dept)
     # A frozen publication may have omitted defaults. Materialize its captured or legacy defaults
     # in the read projection only; issued rows and evidence remain byte-for-byte unchanged.
     frozen = []
@@ -611,7 +619,7 @@ def bound_policies(policies, context=None, *, read_quality=None, match_goal_sour
             rule = {**rule, 'settings': {**settings, 'balance_goal': goal}}
             policy = {**policy, 'definition': {**policy['definition'], 'rule': rule}}
         frozen.append(policy)
-    return _complete_fair_share_goals(frozen, read_quality, context)
+    return _complete_fair_share_goals(frozen, read_quality, context, department_id=dept)
 
 
 def safety_display_key(policy):
@@ -1207,7 +1215,72 @@ def _check_personal_amounts(sources, amounts, *, captured=False):
             raise RuleBindingError(fact, 'data.goal_ref', 'The personal amount is missing from its approved goal.')
 
 
-def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, for_solver):
+def _binding_department(row):
+    if not isinstance(row, dict):
+        return None
+    if isinstance(row.get('department_id'), str):
+        return row['department_id']
+    body = row.get('data', row)
+    if isinstance(body, dict):
+        source = body.get('source')
+        if isinstance(source, dict) and isinstance(source.get('department_id'), str):
+            return source['department_id']
+    return None
+
+
+def _checked_bindings_for_department(rows, department_id):
+    """Fail closed on this department's bindings; keep only valid cross-department safety bindings from others."""
+    if department_id is None or not isinstance(rows, (list, tuple)):
+        return list(checked_bindings(rows))
+    own, foreign = [], []
+    for row in rows:
+        dept = _binding_department(row)
+        if dept in (None, department_id):
+            own.append(row)
+        else:
+            foreign.append(row)
+    result = list(checked_bindings(own))
+    for row in foreign:
+        try:
+            checked = list(checked_bindings([row]))
+        except RuleBindingError:
+            continue
+        for binding in checked:
+            if cross_department_policy(binding['source']):
+                result.append(binding)
+    return result
+
+
+def _facts_for_department(facts, department_id):
+    """Keep this department's scheduling facts intact; keep only event blocks and readable cross-dept safety facts from others."""
+    if department_id is None:
+        return facts
+    kept = []
+    for fact in facts:
+        if not isinstance(fact, dict) or fact.get('department_id') in (None, department_id):
+            kept.append(fact)
+            continue
+        if fact.get('kind') == 'protected_time' and fact.get('event_occurrence_id'):
+            kept.append(fact)
+            continue
+        data = fact.get('data')
+        if not isinstance(data, dict) or not isinstance(data.get('line'), dict):
+            continue
+        entry = catalogue_entry(data.get('catalogue_id'), fact_catalogue_version(data)) if isinstance(data.get('catalogue_id'), str) else None
+        if entry is None:
+            continue
+        from packages.contracts.rule_catalogue import entry_kinds
+        if not CROSS_DEPARTMENT_SAFETY_KINDS.intersection(entry_kinds(entry)):
+            continue
+        try:
+            if not unresolved_lines(fact_policy(fact)):
+                kept.append(fact)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return kept
+
+
+def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, for_solver, department_id=None):
     """Reassemble approved source partitions from their current destinations, never retired policy definitions."""
     history, readable = [], []
     for policy in policies:
@@ -1219,8 +1292,8 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
     if not context or (materialized and not for_solver):
         return list(policies)
     from .rule_catalogue_migration import source_policy
-    bindings = list(checked_bindings(context.get('source_bindings', [])))
-    facts = context.get('scheduling_facts') or []
+    bindings = _checked_bindings_for_department(context.get('source_bindings', []), department_id)
+    facts = _facts_for_department(context.get('scheduling_facts') or [], department_id)
     _check_row_ids(facts, bindings, fact=True)
     assembled = _assembled_sources(policies)
     repeated = bool(assembled or materialized)
@@ -1394,6 +1467,8 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
                         }
                 source = source_policy({**binding, **overlay}, destinations)
             except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
+                if department_id is not None and binding['source'].get('department_id') not in (None, department_id):
+                    continue
                 if isinstance(error, ValidationError) and not for_solver:
                     raise
                 raise _binding_error(binding, 'rule_shape', 'Cannot reconstruct the approved rule from its lines.') from error
@@ -2655,6 +2730,54 @@ def without_unresolved_lines(policies):
             found.extend(refused.values())
         kept.append(policy)
     return kept, found
+
+
+def cross_department_policy(policy):
+    """Whether a rule from another department can apply across departments to a shared person."""
+    definition = policy.get('definition') if isinstance(policy, dict) else None
+    rule = definition.get('rule') if isinstance(definition, dict) else None
+    if not isinstance(rule, dict):
+        return False
+    kind = rule.get('kind')
+    if kind in CROSS_DEPARTMENT_SAFETY_KINDS:
+        return True
+    if kind == 'catalogue':
+        entry = catalogue_entry(rule.get('id'), rule.get('catalogue_version', 1))
+        if entry is not None:
+            from packages.contracts.rule_catalogue import entry_kinds
+            return bool(CROSS_DEPARTMENT_SAFETY_KINDS.intersection(entry_kinds(entry)))
+    return False
+
+
+def scope_policies_for_department(policies, department_id):
+    """Keep this department's rules intact (so checks fail closed on them) and keep only readable
+    cross-department safety rules from other departments."""
+    if department_id is None:
+        return list(policies)
+    kept = []
+    for policy in policies:
+        if not isinstance(policy, dict) or policy.get('department_id') in (None, department_id):
+            kept.append(policy)
+            continue
+        if not cross_department_policy(policy):
+            continue
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if isinstance(rule, dict) and rule.get('kind') == 'catalogue':
+            try:
+                readable, _ = without_unresolved_lines([policy])
+                policy = readable[0]
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            if not (policy['definition']['rule'].get('lines') or ()):
+                continue
+        elif policy.get('status') == 'active' and policy.get('active', True):
+            try:
+                _valid(json.dumps(definition, sort_keys=True, default=str), True)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+        kept.append(policy)
+    return kept
 
 
 def named_refusal(policy, error):

@@ -243,15 +243,18 @@ def draft_covered_slots(saved, live, *, bound):
 
 
 def live_safety_input(data, live, *, review=False):
+    from .rule_lines import scope_policies_for_department
+    dept = (data.get('workspace') or {}).get('department_id')
     # Keep governance even where a stricter captured rule masks a live change.
-    policies = sorted(live.get('policies') or (), key=lambda row: (row['id'], row.get('revision', 1)))
+    policies = sorted(scope_policies_for_department(live.get('policies') or (), dept),
+                      key=lambda row: (row['id'], row.get('revision', 1)))
     bound = bound_policy_ids(data) | bound_policy_ids(live) | multiple_versions(policies)
     if review:
         # Resolve pending proposals as active but fingerprint their actual status.
         policies = [p for p in policies if p['status'] in ('active', 'proposed')]
         candidates = [p if p['status'] == 'active' and p.get('active', True)
                       else {**p, 'status': 'active', 'active': True} for p in policies]
-        copies = active_rules(candidates, overrides=False)
+        copies = active_rules(candidates, overrides=False, department_id=dept)
         mandatory = [p for p in copies if p['definition']['severity'] == 'mandatory']
         live = {**live, 'selectors': _review_selectors(copies, mandatory, {})}
         by_version = {}

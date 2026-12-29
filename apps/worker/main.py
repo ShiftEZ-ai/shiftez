@@ -4098,6 +4098,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
                 if native_cp_sat:
+                    if isinstance(result, dict) and isinstance(result.get('deterministic_build'), dict):
+                        from .generation_preparation import detect_cross_process_determinism_drift
+                        result = detect_cross_process_determinism_drift(engine, claim, result)
                     result = store_evidence(result)
                 # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
                 # one is stored in one write with this proposal: an interruption leaves both or neither. When that write

@@ -16,6 +16,7 @@ the requested organisation.  It never deletes or updates an existing row.
 from __future__ import annotations
 
 import base64
+import binascii
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -29,6 +30,7 @@ from sqlalchemy import and_, false, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql.schema import MetaData, Table
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.exceptions import InvalidTag
 from apps.api.data_crypto import configured_data_key
 
 from apps.api import models as m
@@ -219,8 +221,15 @@ def _load_bundle(payload: bytes | bytearray | str | Mapping[str, Any]) -> dict[s
             bundle = json.loads(payload.decode("utf-8") if isinstance(payload, (bytes, bytearray)) else payload)
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError) as exc:
             raise OrganisationExportError("Invalid organisation export JSON") from exc
-    if bundle.get("format") != EXPORT_FORMAT or not isinstance(bundle.get("organisation_id"), str):
+    if (bundle.get("format") != EXPORT_FORMAT or not isinstance(bundle.get("organisation_id"), str)
+            or not isinstance(bundle.get("created_at"), str)):
         raise OrganisationExportError("Unsupported organisation export format")
+    try:
+        created_at = datetime.fromisoformat(bundle["created_at"])
+    except (TypeError, ValueError):
+        raise OrganisationExportError("Organisation export has an invalid creation time") from None
+    if created_at.tzinfo is None:
+        raise OrganisationExportError("Organisation export creation time must include a timezone")
     tables = bundle.get("tables")
     if not isinstance(tables, dict) or not isinstance(bundle.get("files"), list):
         raise OrganisationExportError("Organisation export is missing its table or file inventory")
@@ -562,7 +571,7 @@ def open_export_artifact(artifact: Mapping[str, Any], settings, *, now: datetime
         bundle = _load_bundle(payload)
     except OrganisationExportError:
         raise
-    except (KeyError, ValueError, TypeError, UnicodeError) as exc:
+    except (KeyError, ValueError, TypeError, UnicodeError, binascii.Error, InvalidTag) as exc:
         raise OrganisationExportError("Invalid organisation export artifact") from exc
     if bundle["organisation_id"] != artifact.get("organisation_id") or bundle["content_sha256"] != artifact.get("content_sha256"):
         raise OrganisationExportError("Organisation export artifact metadata mismatch")

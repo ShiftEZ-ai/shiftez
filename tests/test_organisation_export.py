@@ -1,6 +1,7 @@
 """Organisation logical export and restore isolation proof."""
 
 from copy import deepcopy
+import base64
 from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, func, select, text
@@ -221,3 +222,23 @@ def test_encrypted_artifact_expires_and_drift_is_explicit():
         assert check["drift"] is False
         with pytest.raises(ValueError, match="expired"):
             open_export_artifact(artifact, settings, now=datetime.now(timezone.utc) + timedelta(days=2))
+
+
+def test_encrypted_artifact_tampering_fails_as_a_safe_export_error():
+    metadata, inventory = _schema()
+    engine = create_engine("sqlite://")
+    metadata.create_all(engine)
+    with engine.begin() as db:
+        db.execute(metadata.tables["organisations"].insert(), {"id": "org-a", "name": "A"})
+        bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
+    settings = type("Settings", (), {"fmuc_data_key": "00" * 32})()
+    artifact = seal_export_artifact(bundle, settings)
+    tampered = dict(artifact)
+    raw = bytearray(base64.urlsafe_b64decode(tampered["ciphertext"]))
+    raw[-1] ^= 1
+    tampered["ciphertext"] = base64.urlsafe_b64encode(raw).decode("ascii")
+    with pytest.raises(ValueError, match="Invalid organisation export artifact"):
+        open_export_artifact(tampered, settings)
+    truncated = dict(artifact, ciphertext=base64.urlsafe_b64encode(b"short").decode("ascii"))
+    with pytest.raises(ValueError, match="Invalid organisation export artifact"):
+        open_export_artifact(truncated, settings)

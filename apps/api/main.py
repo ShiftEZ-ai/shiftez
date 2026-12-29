@@ -5647,10 +5647,19 @@ def create_app(settings: Settings | None = None, engine=None):
     def restore_platform_organisation(organisation_id: s.ID, value: dict, request: Request):
         from .services import organisation_export as exports, platform_organisations
         def operation(db, operator):
-            payload = (exports.open_export_artifact(value, settings)
+            payload = (exports.open_export_artifact(value, settings, db=db, actor=None,
+                                                    correlation_id=request.state.correlation_id)
                        if "ciphertext" in value else value)
-            return exports.restore_organisation(db, payload, target_organisation_id=organisation_id,
-                                                correlation_id=request.state.correlation_id)
+            result = exports.restore_organisation(db, payload, target_organisation_id=organisation_id,
+                                                  correlation_id=request.state.correlation_id)
+            department = db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
+                                   .order_by(m.Department.created_at, m.Department.id).limit(1))
+            require(department is not None, "NOT_FOUND", "Organisation has no department", 404)
+            platform_organisations._audit(
+                db, operator.identity_id, department, "schedule.export", "Organisation restore",
+                request.state.correlation_id, target_id=organisation_id,
+                operation="organisation.restore", content_sha256=result["source_content_sha256"])
+            return result
         return platform_organisations._write(engine, platform_writer(request), organisation_id, operation,
                                              request.state.correlation_id)
 

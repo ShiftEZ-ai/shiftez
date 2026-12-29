@@ -437,7 +437,9 @@ class RoleBinding(Record, Base):
     starts_on: Mapped[date] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
     __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
-                     CheckConstraint("role IN (" + ",".join(f"'{r}'" for r in ROLE_NAMES) + ")"))
+                     CheckConstraint("role IN (" + ",".join(f"'{r}'" for r in ROLE_NAMES) + ")"),
+                     Index("ix_role_bindings_department_role_live",
+                           "department_id", "role", "revoked", "starts_on", "ends_on", "identity_id"))
 
 
 class Session(InsertionOrdered, Record, Base):
@@ -1191,7 +1193,8 @@ class SchedulingFact(InsertionOrdered, Record, DepartmentRecord, Base):
                      CheckConstraint("kind = 'protected_time' OR person_id IS NOT NULL"),
                      CheckConstraint("kind <> 'protected_time' OR person_id IS NOT NULL OR calendar_entry_id IS NOT NULL"),
                      CheckConstraint("ends_on IS NULL OR starts_on IS NULL OR ends_on > starts_on"),
-                     Index("ix_scheduling_facts_department_status", "department_id", "status"))
+                     Index("ix_scheduling_facts_department_status", "department_id", "status"),
+                     Index("ix_scheduling_facts_department_person_status", "department_id", "person_id", "status"))
 
 
 class RuleSourceBinding(Record, DepartmentRecord, Base):
@@ -1660,7 +1663,8 @@ class Assignment(Record, Base):
     segments: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     __table_args__ = (CheckConstraint('"end" > start'), UniqueConstraint("shift_id", "person_id"),
                      CheckConstraint("participation IN ('staff','trainee','supervisor')"),
-                     Index("ix_assignments_shift_end", "shift_id", "end"))
+                     Index("ix_assignments_shift_end", "shift_id", "end"),
+                     Index("ix_assignments_person_start", "person_id", "start", "id", "end", "shift_id"))
 
 
 class RecurringSeries(Record, Effective, DepartmentRecord, Base):
@@ -1745,7 +1749,8 @@ class RequestRecord(InsertionOrdered, Record, DepartmentRecord, Base):
     details: Mapped[dict | None] = mapped_column(JSON)
     __table_args__ = (CheckConstraint('"end" > start'),
                      CheckConstraint("status IN ('submitted','approved','rejected','withdrawn')"),
-                     Index("ix_requests_person_status_end", "person_id", "status", "end"))
+                     Index("ix_requests_person_status_end", "person_id", "status", "end"),
+                     Index("ix_requests_department_status_start", "department_id", "status", "start", "id"))
 
 
 class PublicationChangeList(Record, DepartmentRecord, Base):
@@ -1805,7 +1810,8 @@ class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     correlation_id: Mapped[str] = mapped_column(String(64))
     __table_args__ = (Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
                      Index("ix_audit_events_department_at", "department_id", text("created_at DESC"), text("id DESC")),
-                     Index("ix_audit_events_department_actor", "department_id", "actor_id"))
+                     Index("ix_audit_events_department_actor", "department_id", "actor_id"),
+                     Index("ix_audit_events_department_action_at", "department_id", "action", "created_at", "target_id"))
 
 
 class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
@@ -2449,7 +2455,8 @@ class SwapRequest(InsertionOrdered, Record, DepartmentRecord, Base):
                      CheckConstraint("recipient_person_id IS NOT NULL OR (open_offer AND status IN ('offered','withdrawn','rejected'))"),
                      CheckConstraint("kind IN (" + ",".join(f"'{kind}'" for kind in SWAP_KINDS) + ")"),
                      CheckConstraint("kind != 'give' OR second_assignment_id IS NULL"),
-                     CheckConstraint("status IN ('offered','counteroffered','accepted','reviewing','published','withdrawn','rejected')"))
+                     CheckConstraint("status IN ('offered','counteroffered','accepted','reviewing','published','withdrawn','rejected')"),
+                     Index("ix_swap_requests_department_status_expires", "department_id", "status", "expires_at", "id"))
 
 
 class SwapOfferAudience(Base):
@@ -2486,7 +2493,9 @@ class AvailabilityPattern(InsertionOrdered, Record, DepartmentRecord, Base):
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (Index("ix_availability_patterns_department_person_window",
-                             "department_id", "person_id", "starts_on", "ends_on", "status"),)
+                             "department_id", "person_id", "starts_on", "ends_on", "status"),
+                     Index("ix_availability_patterns_department_status_starts",
+                             "department_id", "status", "starts_on", "id"))
 
 
 class CalendarFeed(Record, DepartmentRecord, Base):
@@ -2637,7 +2646,10 @@ class StaffWish(InsertionOrdered, Record, DepartmentRecord, Base):
                       CheckConstraint(f"points BETWEEN 1 AND {MAX_WISH_POINTS}", name="staff_wishes_points"),
                       CheckConstraint("status IN ('open','withdrawn')"),
                       CheckConstraint("kind IN (" + ','.join(repr(kind) for kind in WISH_KINDS) + ")"),
-                      Index("ix_staff_wishes_department_days", "department_id", "first_day"))
+                      Index("ix_staff_wishes_department_days", "department_id", "first_day"),
+                      Index("ix_staff_wishes_department_status_days", "department_id", "status", "first_day", "id"),
+                      Index("ix_staff_wishes_department_person_status_days",
+                            "department_id", "person_id", "status", "first_day", "outcome", "id"))
 
 
 class WishOverride(Record, DepartmentRecord, Base):

@@ -65,10 +65,7 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
   const kept=remembered(o.key);let width=kept?clampWidth(kept,min,max()):base;
   const grip=el('div',{class:'panel-grip',role:'separator',tabindex:0,'aria-orientation':'vertical','aria-label':'Resize panel',
     'aria-valuemin':String(min),'data-tip':'Drag to resize · double-click to reset'});
-  // The panel is often built before it is connected to the shell. A logical inset resolves against the connected
-  // container's direction when it is laid out, so the initial grip placement is correct in RTL as well as LTR.
-  grip.style.setProperty('inset-inline-start','0');
-  grip.style.setProperty('inset-inline-end','auto');
+  // `.panel-grip` uses logical `inset-inline-start: 0` in app.css so it follows the content-facing edge in LTR and RTL without inline styles.
   const isRtl=()=>{
     const direction=aside.isConnected&&typeof getComputedStyle==='function'
       ?getComputedStyle(aside).direction

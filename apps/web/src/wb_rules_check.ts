@@ -1,9 +1,10 @@
 /** Which rule applies?, beside the rules: one person on one day, the number they get from each rule, and the ones it
  *  replaces. The server decides (/api/policies/applies); this only draws its answer. */
-import {el,select,field,badge,formatDate,departmentToday,readFailed,emptyLine,plural} from './dom.js';
+import {el,select,field,badge,button,formatDate,departmentToday,readFailed,emptyLine,plural} from './dom.js';
 import {get,sessionChanged} from './api.js';
 import {dateValue,lastIncludedDate,shortRange} from './date_picker.js';
 import {peopleChoices} from './forms.js';
+import {locationChoices} from './location_paths.js';
 import {pills,treeText,settingsOf,linesOf,type Entry} from './rule_catalogue.js';
 import {personName} from './person_label.js';
 import {copyNumbers,openRulesWords,partExceptionWords} from './rule_view.js';
@@ -15,6 +16,7 @@ import type {RuleLine} from './generated.js';
 
 type Applies={policy_id:string;name:string;kind:string;severity:string;applies:boolean;rule:Row;own_line:{id:string;line:number;slot:string}|null;overridden_by:unknown;why:string;
   /** An approved exception for them on this day. `whole`: it holds the whole period the rule counts, so the check lifts the rule. */exception?:{id:string;starts_on:string;ends_on:string;whole:boolean}};
+type Trace={status:string;policy_id:string;line_id?:string|null;rule_name:string;tier?:string|number;scope?:unknown;matched_predicates?:string[];rejected_reason?:string|null;source_surface?:string};
 /** Whom and which day were asked about last, while this page is used. */
 const last={person:'',day:'',name:'',lines:new Map<string,'wins'|'replaced'>()};
 export const askedNow=()=>last.person&&last.lines.size?{name:last.name,lines:last.lines}:null;
@@ -24,6 +26,13 @@ export const forgetAsked=()=>{request++;last.person='';last.day='';last.name='';
 
 export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day:string)=>void,answered:()=>void):{root:HTMLElement;start:()=>void;turned:()=>void}{
   const who=select('Person',peopleChoices(ctx),last.person),day=field('Day','date',last.day||departmentToday(),{required:true}),out=el('div',{class:'wr-applies','aria-live':'polite'});
+  const rows=(kind:string)=>(ctx.catalogues[kind]||[]) as Row[];
+  const simple=(kind:string)=>rows(kind).map(r=>({value:String(r.id),label:String(r.name||r.title||r.id)}));
+  const workspace=select('Rota / workspace',simple('workspaces'),'',false,'Any rota');
+  const service=select('Clinic',simple('services'),'',false,'Any clinic');
+  const location=select('Location',locationChoices(rows('locations')),'',false,'Any location');
+  const assignment=select('Duty type',simple('assignment_types'),'',false,'Any duty type');
+  const time=field('Time','text','',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'HH:MM'});
   who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';
   let answer:{rules:Applies[];open:string;on:string;person:string;first:string}|null=null;
   const show=()=>{const {rules,open,on,person}=answer!;answer!.first=desk.current();out.replaceChildren(open?el('p',{class:'notice warning',role:'note'},open):'',...rules.length||!open?draw(rules,on):[],linkButton('See on the Schedule',()=>schedule(person,on)));};
@@ -32,15 +41,27 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     if(!person||!on){last.lines=new Map();out.replaceChildren(emptyLine('Choose a person to see the number each rule gives them.'));answered();return;}
     out.replaceChildren(working('Finding the rules…'));
     try{
-      const {rules,incomplete}=await get<{rules:Applies[];incomplete:{name:string}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}&partial=true`);if(current!==request)return;
+      const params=new URLSearchParams({person_id:person,day:on,partial:'true',include_trace:'true'});
+      for(const [key,value] of [['workspace_id',workspace.input.value],['service_id',service.input.value],['location_id',location.input.value],['assignment_type_id',assignment.input.value],['time',time.input.value]])if(value)params.set(key,value);
+      const {rules,incomplete,trace}=await get<{rules:Applies[];incomplete:{name:string}[];trace?:Trace[]}>(`/api/policies/applies?${params}`);if(current!==request)return;
       const name=personName(person);
       last.name=name;last.lines=new Map();
       // A line that an approved exception lifts does not hold for them, and none takes its place.
       for(const r of rules)if(r.own_line&&!r.exception?.whole&&last.lines.get(r.own_line.id)!=='wins')last.lines.set(r.own_line.id,r.applies?'wins':'replaced');
       // The session decides the rest (its clinic, duty type and hours): the Schedule shows that day's.
-      answer={rules,open:openRulesWords(incomplete.map(r=>r.name)),on,person,first:''};show();answered();
+      answer={rules,open:openRulesWords(incomplete.map(r=>r.name)),on,person,first:''};show();
+      if(trace?.length)out.append(traceDrawer(trace));
+      answered();
     }catch(error){if(current===request&&!sessionChanged(error))out.replaceChildren(readFailed('the rules',error,()=>void run()));}
   }
+  const traceDrawer=(trace:Trace[])=>el('details',{class:'wr-trace'},el('summary',{},'Why · candidate trace'),el('ul',{class:'wr-trace-list'},...trace.map(candidate=>{
+    const tone=candidate.status==='winning'||candidate.status==='both_apply'?'info':candidate.status==='not_matching_context'?'neutral':'warn';
+    const status=badge(candidate.status.replaceAll('_',' '),tone);
+    const scope=typeof candidate.scope==='string'?candidate.scope:candidate.scope?JSON.stringify(candidate.scope):'';
+    const reason=candidate.rejected_reason|| (candidate.matched_predicates?.length?`Matched ${candidate.matched_predicates.join(', ')}`:'');
+    const open=candidate.policy_id?button('Open rule',()=>desk.open(candidate.policy_id,candidate.line_id||undefined),'link-button'):'';
+    return el('li',{},el('div',{class:'wr-trace-head'},el('strong',{},candidate.rule_name),status),el('small',{class:'wr-trace-meta'},[candidate.tier!=null?`Tier ${candidate.tier}`:'',candidate.source_surface||'',scope].filter(Boolean).join(' · ')),reason?el('small',{class:'wr-trace-reason'},reason):'',open);
+  })));
   function draw(rules:Applies[],on:string):Node[]{
     const list=desk.list(),byPolicy=new Map(list.all.flatMap(e=>e.rule?[[String(e.rule.id),e] as const]:[])),groups=new Map<string,{e:Entry|undefined;name:string;rows:Applies[]}>();
     for(const r of rules){const e=byPolicy.get(r.policy_id),k=e?.id||r.name,g=groups.get(k)||{e,name:e?.name||r.name,rows:[]};g.rows.push(r);groups.set(k,g);}
@@ -83,6 +104,6 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     const b=el('button',{type:'button',class:'wr-num','aria-label':`${said} ${stored.unit}: open this line`},part?el('span',{},...drawn.flatMap(x=>[x,' '])):lost?el('s',{},stored.number):stored.number,...(stored.unit?[' ',el('small',{},stored.unit)]:[]));b.addEventListener('click',()=>desk.open(e.id,l.id));
     return el('li',{},b,el('span',{class:'wr-applies-level'},...(part||lost?[]:stored.levels)),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why?el('small',{class:'wr-applies-why'},why):'');
   }
-  who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
-  return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,day.wrap),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};
+  for(const control of [who.input,day.input,workspace.input,service.input,location.input,assignment.input,time.input])control.addEventListener('change',()=>void run());
+  return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,day.wrap,el('details',{class:'wr-context'},el('summary',{},'Context'),el('div',{class:'form-grid'},workspace.wrap,service.wrap,location.wrap,assignment.wrap,time.wrap))),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};
 }

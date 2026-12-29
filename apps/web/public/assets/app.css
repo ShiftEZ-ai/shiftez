@@ -3113,6 +3113,18 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .note-pop .note-list{overflow:auto;padding:var(--space-1-5)}
 .note-pop-foot{padding:var(--space-2) var(--space-3-5);border-top:1px solid var(--line);display:flex;align-items:center;gap:var(--space-2);justify-content:flex-end}
 .note-empty{padding:var(--space-6) var(--space-3-5);text-align:center}
+
+/* The shell stays legible when the page title or an unread count grows. The title may yield space, while the bell and
+   account controls keep their touch targets and never disappear behind a clipped action row. */
+.topbar .page-title{flex:0 1 auto;max-width:min(32ch,42%)}
+.topbar .page-title h1{min-width:0}
+.topbar>.actions{flex:none}
+.note-pop-head{min-height:44px}
+@media(max-width:720px){
+  .topbar .page-title{max-width:min(15ch,38vw)}
+  .note-pop{max-height:min(70dvh,560px)}
+  .note-pop .note-list{padding:var(--space-1)}
+}
 /* Inbox: one column of notification cards */
 .inbox-panel .dt-cards{grid-template-columns:1fr}
 .dt-card .note-item{padding:0}
@@ -4756,6 +4768,26 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 .home-hero-with>span{flex:1;min-width:0;overflow-wrap:anywhere}
 .home-hero-with>.loading{flex:1;max-width:260px}
 .home-hero .actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+
+/* Home is the first read after sign-in. Keep its hierarchy calm and give long role or clinic names a safe place to wrap
+   instead of letting the action column squeeze the useful context into a narrow sliver. */
+.home-card,.home-hero{overflow-wrap:anywhere}
+.home-head h2,.home-month-head strong,.home-need-text strong{min-width:0;overflow-wrap:anywhere}
+.home-needs-list li{align-items:flex-start}
+.home-count{margin-top:var(--space-0-5)}
+.home-needs-list .home-need-text{padding-top:var(--space-0-5)}
+
+@media(max-width:720px){
+  .home-grid{gap:var(--space-3)}
+  .home-main,.home-side{gap:var(--space-3)}
+  .home-card{padding:var(--space-3) var(--space-3-5)}
+  .home-head{margin-bottom:var(--space-2)}
+  .home-head h2{font-size:var(--text-md)}
+  .home-hero{padding:var(--space-3-5)}
+  .home-hero h2{font-size:var(--text-2xl);line-height:1.2;letter-spacing:-.2px}
+  .home-needs-list li{gap:var(--space-2);padding-inline:0}
+  .home-need-items{margin-left:calc(var(--space-10) + var(--space-1))}
+}
 .home-hero p .wk-tag{margin-left:var(--space-1-5)}
 @container work (max-width:1000px){.home-grid{grid-template-columns:minmax(0,1fr)}}
 @container work (max-width:600px){

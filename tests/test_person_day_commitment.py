@@ -140,7 +140,7 @@ def test_a_commitment_is_not_shown_for_somebody_who_is_not_in_the_department_in_
 
 
 def test_somebody_who_holds_something_again_later_in_the_period_keeps_its_limits_on_the_page(h):
-    """A night duty before a break in what they hold: its hours after midnight count in a period in which they hold it again."""
+    """A night duty before a break in what they hold counts after midnight in the period starting Thursday."""
     from sqlalchemy import select
     from apps.api import models as m
     from apps.api.db import transaction

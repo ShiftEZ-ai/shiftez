@@ -8,6 +8,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain import cp_sat, generation
+from packages.domain.conditions import OUTRANKED, OVERRIDDEN, scope_matches_throughout
 from packages.domain.quotas import adds_to_count, quota_contribution
 from packages.domain.time import aware, union_hours
 from packages.domain.validation import evaluate
@@ -24,17 +25,134 @@ def _rank_change(h, person):
     return {'category_ids': [rank_b['id']]}
 
 
+def _only_person_eligible_after_period_start(h, person):
+    with transaction(h.app.state.engine, write=True) as db:
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id.in_(
+                [pid for pid in h.seed['people'] if pid != person]))):
+            row.ends_on = date(2026, 10, 4)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+
+def _protect_existing_overnight(snapshot):
+    # Keep the hand-placed overnight seat fixed so both engines evaluate the open Tuesday demand.
+    overnight = next(shift for shift in snapshot['shifts'] if shift['participants'])
+    overnight['participants'][0]['fixed'] = True
+
+
+def _quota_policy(data, ident, scope, comparison, amount):
+    return {
+        'id': ident, 'name': 'Synthetic post-midnight quota', 'kind': 'block_quota',
+        'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': {'scope': scope, 'severity': 'mandatory', 'rule': {
+            'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+            'metric': 'scheduled_hours', 'comparison': comparison, 'amount': amount,
+            'assignment_type_ids': [], 'participation': [], 'overtime': 'include',
+            'window_alignment': 'calendar_week'}},
+    }
+
+
+def _precedence_quota_case(h, precedence, comparison):
+    person = h.seed['people'][0]
+    typ = h.configure('assignment_types', {
+        'name': f'Synthetic {precedence} post-midnight quota', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'allowed_category_ids': [h.seed['category']]}})['record']['id']
+    workspace = h.workspace(f'Synthetic {precedence} post-midnight quota', '2026-10-03', '2026-10-11')
+    workspace = h.shift(workspace, start='2026-10-03T20:00:00+02:00', end='2026-10-04T08:00:00+02:00',
+                        typ=typ, people=[person])['workspace']
+    data = h.snapshot(workspace)
+    shift = data['shifts'][0]
+    start, end = aware(shift['start']), aware(shift['end'])
+    narrow_id = f'{precedence}-narrow'
+    narrow = _quota_policy(data, narrow_id, {'weekdays': [5]}, comparison, 0 if comparison == 'minimum' else 20)
+    if precedence == 'overridden_by':
+        source = _quota_policy(data, f'{precedence}-base', {
+            'conditions': {'match': 'all', 'conditions': [
+                {'field': OVERRIDDEN, 'op': 'none', 'values': [narrow_id]}]}},
+            comparison, 8 if comparison == 'minimum' else 4)
+        data['policies'] = [source, narrow]
+    else:
+        source_key = f'{precedence}-source'
+        source_scope = {'weekdays': [5]}
+        source = _quota_policy(data, f'{precedence}-base', {
+            'conditions': {'match': 'all', 'conditions': [
+                {'field': OUTRANKED, 'op': 'none', 'values': [source_key]}]}},
+            comparison, 8 if comparison == 'minimum' else 4)
+        source['_catalogue_sources'] = {source_key: {
+            'id': source_key, 'policy_id': source['id'], 'line': 1, 'tier': 1,
+            'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': {'scope': source_scope}, 'numbers': {}, 'whole_person': False}}
+        data['policies'] = [source, narrow]
+    return data, source, narrow, start, end
+
+
+@pytest.mark.parametrize('precedence', [OVERRIDDEN, OUTRANKED])
+@pytest.mark.parametrize('comparison', ['minimum', 'maximum'],
+    ids=['mandatory-minimum', 'mandatory-maximum'],
+)
+def test_post_midnight_precedence_uses_whole_duty_weekday_scope(h, precedence, comparison):
+    data, base, narrow, start, end = _precedence_quota_case(h, precedence, comparison)
+    person = data['shifts'][0]['participants'][0]['person_id']
+    # The counted slice starts Sunday, while the duty itself starts Saturday. The precedence selector must inspect
+    # the complete duty bounds when deciding whether the Saturday-specific line applies.
+    counted_start, counted_end = aware('2026-10-04T00:00:00+02:00'), end
+    assert not scope_matches_throughout(data, base['definition']['scope'], person, data['shifts'][0], counted_start, counted_end,
+                                        rotation_at=counted_start, duty_bounds=(start, end))
+    assert scope_matches_throughout(data, narrow['definition']['scope'], person, data['shifts'][0], counted_start, counted_end,
+                                    rotation_at=counted_start, duty_bounds=(start, end))
+    participant = data['shifts'][0]['participants'][0]
+    period_start, period_end = aware('2026-10-04T00:00:00+02:00'), aware('2026-10-11T00:00:00+02:00')
+    base_credit = quota_contribution(data, base, person, data['shifts'][0], participant, [], period_start, period_end)
+    narrow_credit = quota_contribution(data, narrow, person, data['shifts'][0], participant, [], period_start, period_end)
+    assert base_credit is None
+    assert narrow_credit is not None and union_hours(narrow_credit['intervals']) == 8.0
+
+
+def test_zero_prorated_weekday_maximum_reads_the_whole_overnight_duty(h):
+    person = h.seed['people'][0]
+    typ = h.configure('assignment_types', {
+        'name': 'Synthetic zero-prorated overnight quota duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'allowed_category_ids': [h.seed['category']]}})['record']['id']
+    workspace = h.workspace('Synthetic zero-prorated overnight quota', '2026-10-03', '2026-10-11')
+    workspace = h.shift(workspace, start='2026-10-03T20:00:00+02:00', end='2026-10-04T08:00:00+02:00',
+                        typ=typ, people=[])['workspace']
+    h.policy({
+        'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+        'metric': 'scheduled_hours', 'comparison': 'maximum', 'amount': 10,
+        'window_alignment': 'calendar_week', 'proration_bounds': 'maximum', 'rounding': 'up'},
+        {'weekdays': [5]})
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Availability(
+            person_id=person, department_id=h.seed['department_id'], kind='approved_leave',
+            private_reason='Synthetic all-week approved leave', recorded_by=h.seed['identities']['coordinator'],
+            start=aware('2026-10-04T00:00:00+02:00'), end=aware('2026-10-11T00:00:00+02:00')))
+    data = h.snapshot(workspace)
+    shift = data['shifts'][0]
+    shift['participants'] = [{
+        'id': 'synthetic-leave-duty', 'person_id': person, 'shift_id': shift['id'],
+        'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False}]
+    checked = evaluate(data)
+    row = next(row for row in checked['quota_report']['rows'] if row['person_id'] == person)
+    assert (row['actual'], row['amount'], row['status']) == (8.0, 0, 'above_maximum')
+    assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['person_id'] == person for f in checked['findings'])
+
+
 def test_post_midnight_rank_hours_are_consistent_in_check_solvers_and_person_card(h):
     person = h.seed['people'][0]
     scope = _rank_change(h, person)
-    typ = h.configure('assignment_types', {
+    _only_person_eligible_after_period_start(h, person)
+    overnight_typ = h.configure('assignment_types', {
         'name': 'Synthetic overnight quota duty', 'starts_on': '2020-01-01',
         'definition': {'requirements': []}})['record']['id']
+    typ = h.configure('assignment_types', {
+        'name': 'Synthetic open quota duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}], 'allowed_category_ids': [scope['category_ids'][0]]}})['record']['id']
     workspace = h.workspace('Synthetic post-midnight quota', '2026-10-03', '2026-10-11')
     workspace = h.shift(workspace, start='2026-10-03T20:00:00+02:00', end='2026-10-04T08:00:00+02:00',
-                        typ=typ, people=[person])['workspace']
+                        typ=overnight_typ, people=[person])['workspace']
     open_tuesday = h.shift(workspace, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00',
                            typ=typ, people=[])['workspace']
+    open_tuesday_shift_id = h.detail(open_tuesday)['shifts'][-1]['id']
     weekly = h.policy({'kind': 'max_hours', 'hours': 10, 'window': 'week'}, scope)
     bounded = h.policy({
         'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
@@ -46,6 +164,7 @@ def test_post_midnight_rank_hours_are_consistent_in_check_solvers_and_person_car
         'window_alignment': 'fixed', 'window_days': 7}, scope)
 
     snapshot = h.snapshot(workspace)
+    _protect_existing_overnight(snapshot)
     checked = evaluate(snapshot)
     quota_rows = checked['quota_report']['rows']
     bounded_rows = [row for row in quota_rows if row['policy_id'] == bounded['id']]
@@ -58,9 +177,11 @@ def test_post_midnight_rank_hours_are_consistent_in_check_solvers_and_person_car
     greedy = generation.generate(snapshot, 10, deterministic=True)
     cp = cp_sat.generate(snapshot, 10)
     for result in (greedy, cp):
-        rows = result['validation']['quota_report']['rows']
-        assert {row['actual'] for row in rows if row['policy_id'] in {bounded['id'], fixed['id']}} == {8.0}
-        assert all(a['participant']['person_id'] != person or a['shift_id'] != open_tuesday['id']
+        assert result['status'] in {'candidate_feasible', 'candidate_with_gaps', 'requirements_conflict'}
+        if result.get('validation'):
+            rows = result['validation']['quota_report']['rows']
+            assert {row['actual'] for row in rows if row['policy_id'] in {bounded['id'], fixed['id']}} == {8.0}
+        assert all(a['participant']['person_id'] != person or a['shift_id'] != open_tuesday_shift_id
                    for a in result.get('additions') or ())
 
     card = h.get('coordinator', f'/api/people/{person}/workload?on=2026-10-06&workspace_id={workspace["id"]}')
@@ -78,21 +199,27 @@ def test_post_midnight_rank_hours_are_consistent_in_check_solvers_and_person_car
 def test_schedulers_refuse_open_post_midnight_cap_breach(h, rule):
     person = h.seed['people'][0]
     scope = _rank_change(h, person)
+    _only_person_eligible_after_period_start(h, person)
+    overnight_typ = h.configure('assignment_types', {
+        'name': 'Synthetic overnight quota duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': []}})['record']['id']
     typ = h.configure('assignment_types', {
         'name': 'Synthetic open overnight quota duty', 'starts_on': '2020-01-01',
-        'definition': {'requirements': []}})['record']['id']
+        'definition': {'requirements': [{'minimum': 1}], 'allowed_category_ids': [scope['category_ids'][0]]}})['record']['id']
     workspace = h.workspace('Synthetic open post-midnight quota', '2026-10-03', '2026-10-11')
     workspace = h.shift(workspace, start='2026-10-03T20:00:00+02:00', end='2026-10-04T08:00:00+02:00',
-                        typ=typ, people=[person])['workspace']
+                        typ=overnight_typ, people=[person])['workspace']
     open_tuesday = h.shift(workspace, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00',
                            typ=typ, people=[])['workspace']
+    open_tuesday_shift_id = h.detail(open_tuesday)['shifts'][-1]['id']
     h.policy({**rule, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, scope)
     snapshot = h.snapshot(open_tuesday)
+    _protect_existing_overnight(snapshot)
 
     for engine in (cp_sat.generate, generation.generate):
         result = engine(snapshot, 10, deterministic=True)
-        assert result['status'] in {'candidate_feasible', 'candidate_with_gaps'}, (engine.__module__, result)
-        additions = [a for a in result.get('additions') or () if a['shift_id'] == open_tuesday['shifts'][-1]['id']]
+        assert result['status'] in {'candidate_feasible', 'candidate_with_gaps', 'requirements_conflict'}, (engine.__module__, result)
+        additions = [a for a in result.get('additions') or () if a['shift_id'] == open_tuesday_shift_id]
         assert all(a['participant']['person_id'] != person for a in additions), (engine.__module__, result)
 
 

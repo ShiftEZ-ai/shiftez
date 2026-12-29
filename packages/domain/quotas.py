@@ -1506,7 +1506,7 @@ def _scope_counts(data, policy, pid, shift, start, end, period_start=None, perio
     if count_start >= count_end:
         return False
     if policy.get('_throughout') and scope.get('weekdays') is not None:
-        if count_start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
+        if start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
             return False
     at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
     readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)

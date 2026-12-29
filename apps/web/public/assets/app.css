@@ -947,6 +947,17 @@ html:has(>body>dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .duty-rank10{--duty-bg:var(--rank10-bg);--duty:var(--rank10);--duty-ink:var(--rank10-ink)}
 .duty-rank11{--duty-bg:var(--rank11-bg);--duty:var(--rank11);--duty-ink:var(--rank11-ink)}
 .duty-rank12{--duty-bg:var(--rank12-bg);--duty:var(--rank12);--duty-ink:var(--rank12-ink)}
+/* Organisation policy blueprints (org_blueprints.ts, blueprint_drift.ts) */
+.bp-list{display:flex;flex-direction:column;gap:var(--space-2-5)}
+.bp-row{display:flex;flex-direction:column;gap:var(--space-1-5);padding:var(--space-3);border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
+.bp-row.is-focused{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-ring)}
+.bp-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}
+.bp-title{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap;min-width:0}
+.bp-actions{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
+.bp-desc{font-size:var(--text-xs)}
+.bp-preview{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2-5);border-radius:var(--r-sm);background:var(--subtle);border:1px solid var(--line)}
+.bp-preview-meta{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;font-size:var(--text-xs)}
+.bp-issues{margin:0;padding-left:var(--space-4);font-size:var(--text-xs);color:var(--err-text)}
 }
 
 @layer screens {

@@ -108341,6 +108341,115 @@
     "title": "PwaProviderResumeInput",
     "type": "object"
   },
+  "OrganisationPolicyBlueprintDrift": {
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "in_sync",
+          "update_available",
+          "locally_modified",
+          "update_available_and_locally_modified",
+          "blueprint_archived"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "blueprint_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Blueprint Id",
+        "type": "string"
+      },
+      "blueprint_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Blueprint Name"
+      },
+      "blueprint_status": {
+        "enum": [
+          "draft",
+          "published",
+          "archived"
+        ],
+        "title": "Blueprint Status",
+        "type": "string"
+      },
+      "adopted_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Adopted Revision"
+      },
+      "latest_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Revision"
+      },
+      "adopted_content_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Adopted Content Hash"
+      },
+      "current_content_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Current Content Hash"
+      },
+      "latest_content_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Content Hash"
+      }
+    },
+    "required": [
+      "status",
+      "blueprint_id",
+      "blueprint_status"
+    ],
+    "title": "OrganisationPolicyBlueprintDrift",
+    "type": "object"
+  },
   "RuleLineEffectInput": {
     "$defs": {
       "AbsoluteOperand": {

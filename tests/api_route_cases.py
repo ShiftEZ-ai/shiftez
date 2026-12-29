@@ -159,6 +159,129 @@ def _(h, method, path):
     return Send('local_installation_admin', path={'floor_id': floor_id})
 
 
+def _seed_policy_blueprint(h, *, status='published', revision=1, hours=11,
+                           grant_sibling_org_admin=False, adopt_in_departments=()):
+    from datetime import date
+    from apps.api.services.org_blueprints import content_hash
+    definition = {
+        'schema_version': 1, 'scope': {}, 'severity': 'mandatory', 'strength': 'medium',
+        'balance_between_people': True, 'exception_allowed': False,
+        'rule': {'kind': 'min_rest', 'hours': hours},
+        'overrides': [], 'per_person': [], 'listed_only': False,
+    }
+    digest = content_hash('min_rest', definition)
+    with transaction(h.app.state.engine, write=True) as db:
+        grants = [('admin', h.seed['department_id']), ('b_admin', h.seed['neighbours']['organisation']['department_id'])]
+        if grant_sibling_org_admin:
+            grants.append(('sibling_admin', h.seed['neighbours']['sibling']['department_id']))
+        for name, department in grants:
+            db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
+                                 role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+        now = m.now()
+        bp = m.OrganisationPolicyBlueprint(
+            organisation_id=h.seed['organisation_id'],
+            name='Synthetic rest blueprint',
+            description='Synthetic minimum rest template',
+            rule_kind='min_rest',
+            definition_json=definition,
+            status=status,
+            revision=revision,
+            content_hash=digest,
+            published_revision=revision if status == 'published' else None,
+            published_content_hash=digest if status == 'published' else None,
+            created_by=h.seed['identities']['admin'],
+            updated_by=h.seed['identities']['admin'],
+            published_by=h.seed['identities']['admin'] if status == 'published' else None,
+            published_at=now if status == 'published' else None,
+        )
+        db.add(bp)
+        db.flush()
+        for dept_id, adopted_rev, adopted_hours, policy_status in adopt_in_departments:
+            pol_def = {**definition, 'rule': {'kind': 'min_rest', 'hours': adopted_hours}}
+            pol_hash = content_hash('min_rest', pol_def)
+            db.add(m.Policy(
+                department_id=dept_id,
+                name='Synthetic rest blueprint',
+                kind='min_rest',
+                definition=pol_def,
+                status=policy_status,
+                owner='Department',
+                source='Adopted from synthetic blueprint',
+                starts_on=date(2026, 10, 4),
+                active=True,
+                created_by=h.seed['identities']['coordinator'],
+                approved_by=h.seed['identities']['approver'] if policy_status == 'active' else None,
+                blueprint_id=bp.id,
+                blueprint_revision=adopted_rev,
+                blueprint_content_hash=pol_hash,
+            ))
+        db.flush()
+        return bp.id
+
+
+@route('POST /api/organisation/policy-blueprints')
+def _(h, method, path):
+    from datetime import date
+    with transaction(h.app.state.engine, write=True) as db:
+        for name, department in (('admin', h.seed['department_id']),
+                                 ('sibling_admin', h.seed['neighbours']['sibling']['department_id']),
+                                 ('b_admin', h.seed['neighbours']['organisation']['department_id'])):
+            db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
+                                 role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+    return Send('admin', {
+        'name': 'Synthetic standard rest',
+        'description': 'Synthetic copy-on-adopt rest blueprint',
+        'rule_kind': 'min_rest',
+        'definition_json': {'rule': {'kind': 'min_rest', 'hours': 11}},
+        'reason': REASON,
+    })
+
+
+@route('PUT /api/organisation/policy-blueprints/{blueprint_id}')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(h, status='draft', revision=1, hours=11)
+    return Send('admin', {
+        'name': 'Synthetic standard rest v2',
+        'description': 'Revised synthetic rest blueprint',
+        'rule_kind': 'min_rest',
+        'definition_json': {'rule': {'kind': 'min_rest', 'hours': 12}},
+        'expected_revision': 1,
+        'reason': REASON,
+    }, path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/publish',
+       'POST /api/organisation/policy-blueprints/{blueprint_id}/archive')
+def _(h, method, path):
+    status = 'draft' if path.endswith('publish') else 'published'
+    bp_id = _seed_policy_blueprint(h, status=status, revision=1, hours=11)
+    return Send('admin', path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/preview-adopt')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(h, status='published', revision=1, hours=11)
+    return Send('coordinator', {}, path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/adopt')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(
+        h, status='published', revision=1, hours=11,
+        adopt_in_departments=[(h.seed['neighbours']['sibling']['department_id'], 1, 11, 'active')],
+    )
+    return Send('coordinator', {}, path={'blueprint_id': bp_id})
+
+
+@route('POST /api/organisation/policy-blueprints/{blueprint_id}/resync')
+def _(h, method, path):
+    bp_id = _seed_policy_blueprint(
+        h, status='published', revision=2, hours=12,
+        adopt_in_departments=[(h.seed['department_id'], 1, 11, 'active')],
+    )
+    return Send('coordinator', {}, path={'blueprint_id': bp_id})
+
+
 @route('PUT /api/releases/{version}')
 def _(h, method, path):
     return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],

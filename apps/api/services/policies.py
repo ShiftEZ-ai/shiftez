@@ -157,6 +157,14 @@ def policy_versions(db, actor, rows):
         inputs = {'policies': dept_policies, 'source_bindings': source_bindings}
         authority, _ = overtime_authority(inputs, inputs, actor.department_id, ())
         overtime_in_force = {pin for entry in authority for pin in entry['pins']}
+    blueprint_ids = {row['blueprint_id'] for row in rows if row.get('blueprint_id')}
+    blueprints = {}
+    compute_drift = None
+    if blueprint_ids and getattr(actor, 'organisation_id', None):
+        from .org_blueprints import compute_blueprint_drift as compute_drift
+        blueprints = {bp.id: bp for bp in db.scalars(select(m.OrganisationPolicyBlueprint).where(
+            m.OrganisationPolicyBlueprint.organisation_id == actor.organisation_id,
+            m.OrganisationPolicyBlueprint.id.in_(blueprint_ids)))}
     result = []
     for row in rows:
         at = None
@@ -178,9 +186,11 @@ def policy_versions(db, actor, rows):
                              if overtime_in_force is not None and row.get('status') == 'active'
                              and row.get('active', True) and definition['rule'].get('kind') == 'allocation_overtime'
                              else None)
+        drift = compute_drift(row, blueprints.get(row['blueprint_id'])) if compute_drift and row.get('blueprint_id') else None
         result.append({**row, 'definition': trainee_place_editor_definition(definition),
                        'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
+                       **({'blueprint_drift': drift} if drift is not None else {}),
                        **({'overtime_missing_limits': [i for i in required_overtime if i not in overtime_in_force]}
                           if required_overtime else {}),
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
@@ -908,17 +918,25 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
             'Propose v2 catalogue lines or person scheduling facts in a converted department', 409)
 
 
-def create_policy(db, actor, command, catalogue=False):
+def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None):
     require_role(actor, "coordinator", "admin")
     value = s.PolicyInput.model_validate(command.payload)
     from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision(command.payload)
     require_compatible_overtime_lines(command.payload)
+    inherited_provenance = {}
     if value.definition.replaces_id:
-        previous = scoped(db, m.Policy, value.definition.replaces_id, actor).definition
+        previous_row = scoped(db, m.Policy, value.definition.replaces_id, actor)
+        previous = previous_row.definition
         require_compatible_supervision(previous)
         require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(previous['rule']),
                 'QUOTA_READ_ONLY', s.QUOTA_PRORATION_READ_ONLY)
+        if previous_row.blueprint_id:
+            inherited_provenance = {
+                'blueprint_id': previous_row.blueprint_id,
+                'blueprint_revision': previous_row.blueprint_revision,
+                'blueprint_content_hash': previous_row.blueprint_content_hash,
+            }
     require(not s.duty_relative_dates(value.definition), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
     require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
             'Change handover overlap in Rules', 422)
@@ -939,8 +957,9 @@ def create_policy(db, actor, command, catalogue=False):
         from .scoring_defaults import seed_line_ids
         sources = value.definition.merged_ids + ([value.definition.replaces_id] if value.definition.replaces_id else [])
         values['definition']['seeded_line_ids'] = sorted(seed_line_ids(db, sources))
+    provenance = blueprint_provenance if blueprint_provenance is not None else inherited_provenance
     row = m.Policy(department_id=actor.department_id, kind=value.definition.rule.kind,
-                    status="proposed", created_by=actor.identity_id, **values)
+                    status="proposed", created_by=actor.identity_id, **provenance, **values)
     db.add(row)
     db.flush()
     history(db, actor, "policy", row, value.source)

@@ -352,6 +352,7 @@ CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
     "session:_archived_publications": scoped("publications"),
+    "session:_schedule_archived_workspaces": scoped("publications"),
     "session:swap_steps": scoped("outbox"),
     "session:plan_growth": scoped("people"),
     "session:_finding_privacy_policies": scoped("policies"),

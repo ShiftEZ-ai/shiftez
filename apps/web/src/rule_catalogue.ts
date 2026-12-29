@@ -2083,7 +2083,13 @@ export function mergeIncrementalCheck(held:Check, next:Check):Check{
     return out;
   };
   const oldLines=held.lines||[],changedLines=patch.lines.changed||[],changedIds=new Set(changedLines.map(line=>String(line.id)));
-  const lines=[...oldLines.filter(line=>!changedIds.has(String(line.id))&&!patch.lines.cleared.includes(String(line.id))),...changedLines];
+  const changedById=new Map(changedLines.map(line=>[String(line.id),line]));
+  const cleared=new Set(patch.lines.cleared.map(String));
+  const lines=oldLines.flatMap(line=>{
+    const id=String(line.id);
+    if(cleared.has(id))return [];
+    return changedById.has(id)?[changedById.get(id)!]:[line];
+  }).concat(changedLines.filter(line=>!oldLines.some(old=>String(old.id)===String(line.id))));
   const details=patch.maps.reach_details;
   let reachDetails=next.reach_details;
   if(details){
@@ -2263,7 +2269,17 @@ export const checkLines=(e:Entry,body:Body,signal?:AbortSignal,fresh=false)=>{
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
   const entry=hit;
   if(!entry.settled)entry.waiters++;
-  const raw=entry.answer.then(r=>{const merged=body.incrementalBase?mergeIncrementalCheck(body.incrementalBase,r):r;learn(body.lines,merged.line_specificity);learnDates(body.lines,merged.dated);return merged;});
+  const raw=entry.answer.then(r=>{
+    const patch=r.incremental_patch?.maps?.reach_details;
+    const normalizedPatch:Check=patch&&Array.isArray(patch.changed)?{
+      ...r,
+      incremental_patch:{...r.incremental_patch!,maps:{...r.incremental_patch!.maps,reach_details:{...patch,
+        changed:patch.changed.flatMap(row=>reachRows({ids:patch.ids||[],lines:[row as unknown as RuleCompactReach['lines'][number]]}).lines)}}},
+    } as Check:r;
+    const normalized:Check=normalizedPatch;
+    const merged=body.incrementalBase?mergeIncrementalCheck(body.incrementalBase,normalized):normalized;
+    learn(body.lines,merged.line_specificity);learnDates(body.lines,merged.dated);return merged;
+  });
   if(!signal)return raw;
   return new Promise<Check>((resolve,reject)=>{
     let done=false;

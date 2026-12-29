@@ -2465,10 +2465,10 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
     # A focused reach projection is allowed only with the server-issued base
     # metadata. Missing or stale metadata must receive the complete compact
     # reach response, while reach_preview=false still omits reach entirely.
-    stamped_base = (isinstance(incremental_base, dict) and incremental_base.get('check_revision') is not None
-                    and incremental_base.get('check_fingerprint') is not None)
-    reach_line_id = (changed_ids[0] if valid_incremental and stamped_base and want_reach else
-                     body.get('reach_line_id')
+    # Incremental requests compute the complete compact reach projection first.
+    # Revision and fingerprint validation happens after that computation, before
+    # the response is projected into changed and cleared rows.
+    reach_line_id = (body.get('reach_line_id')
                      if want_reach and isinstance(body.get('reach_line_id'), str) and body.get('reach_line_id') else None)
     result = _check(db, actor, entry, body, reach_preview=want_reach, reach_refusals=not want_reach,
                     strength_context=context, reach_line_id=reach_line_id)

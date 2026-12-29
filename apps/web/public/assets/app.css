@@ -191,7 +191,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
    measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.app-footer .version-pill,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -8136,8 +8136,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
      given to the row head under the key stuck to the window's foot, and land on the key's background. */
   :root .view-legend .lg-more>.pill-more{min-width:calc(var(--target) + 7px);height:var(--target);margin-block:0;margin-inline-start:calc(var(--space-px) - var(--space-2));padding-inline-start:calc(var(--space-2) - var(--space-px));border-radius:0}
   :root .view-legend li:first-child{max-width:calc(100% - var(--target) - 14px)}
-  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])),:root .side-panel .pchip.person-link{position:relative}  /* an absolute mark already holds its ::after */
-  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after,:root .side-panel .pchip.person-link::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
+  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),button.version-pill,.app-footer :is(button,a[href])),:root .side-panel .pchip.person-link{position:relative}  /* an absolute mark already holds its ::after */
+  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,button.version-pill,.app-footer :is(button,a[href]))::after,:root .side-panel .pchip.person-link::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
+  :root .topbar .version-pill{padding:0 var(--space-1-5);gap:var(--space-1)}
   :root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}  /* a week cell's marker sits at its end: its tap area grows inwards, never past the last day's edge into the grid's scroll */
   :root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}  /* so the first line clears that whole inward tap area, and its own marker stays tappable */
   :root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}

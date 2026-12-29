@@ -10,7 +10,7 @@ import sys
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from apps.api import models as m
+from apps.api import main as api_main, models as m
 from apps.api.db import transaction
 from apps.api.services import releases
 from apps.api.version import __version__
@@ -18,6 +18,7 @@ from packages.contracts import schemas as s
 from scripts import generate_release_notes as gen
 from .test_client_app_fragments import node
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
+from .test_postgres_roles import runtime  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / "packages/contracts/release_notes.json"
@@ -149,6 +150,8 @@ def test_me_exposes_latest_release_version_across_roles_and_organisations(tenant
 
 
 def test_lifespan_startup_and_manage_cli_sync_release_notes(h):
+    assert api_main.app.state.sync_release_notes is True
+    h.app.state.sync_release_notes = True
     with TestClient(h.app, base_url=h.settings.public_origin):
         pass
     with transaction(h.app.state.engine) as db:

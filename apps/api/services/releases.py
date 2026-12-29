@@ -48,12 +48,17 @@ def load_bundled_notes(bundle_path=None):
     return sorted(bundle.releases, key=lambda entry: _order(entry.version))
 
 
-def latest_published_version(db, *, current_version=None):
+def latest_published_version_from(versions, *, current_version=None):
     """Highest published release note version that runs here (<= current_version), or None."""
     running = _order(current_version or __version__)
-    versions = [v for v in db.scalars(select(m.ReleaseNote.version).where(m.ReleaseNote.published.is_(True)))
-                if _order(v) <= running]
-    return max(versions, key=_order, default=None)
+    eligible = [v for v in versions if _order(v) <= running]
+    return max(eligible, key=_order, default=None)
+
+
+def latest_published_version(db, *, current_version=None):
+    """Highest published release note version that runs here (<= current_version), or None."""
+    versions = db.scalars(select(m.ReleaseNote.version).where(m.ReleaseNote.published.is_(True)))
+    return latest_published_version_from(versions, current_version=current_version)
 
 
 def _entry_matches_row(row, entry, items):

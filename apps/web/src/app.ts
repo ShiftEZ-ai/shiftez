@@ -1661,7 +1661,7 @@ function feedbackButton(){
   const b=opensForm(iconButton('Send feedback','message',()=>openFeedback(),{class:'bare status-icon feedback-button','data-tip':`Send feedback · ${FEEDBACK_KEY}`}));
   return b;
 }
-/** Footer, right: always-visible release version pill with unread dot; 1 click opens What’s new (#releases). */
+/** Top bar, right: always-visible release version pill with unread dot; 1 click opens What’s new (#releases). */
 function paintVersionPill(pill:HTMLElement){
   const label=`v${APP_VERSION}`,unread=!!me&&hasUnreadRelease(me.identity_id,me.latest_release_version);
   pill.classList.toggle('has-unread',unread);
@@ -2090,14 +2090,14 @@ function shell(){
   const mobileAccount=el('button',{type:'button',class:'account-button mobile-account','aria-haspopup':'dialog','aria-expanded':'false','aria-label':accountName},avatar(me.display_name));
   mobileAccount.addEventListener('click',()=>accountMenu(mobileAccount));
   const actions=fitted(el('div',{class:'page-actions'}));
-  const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},allowed('inbox')?bell:null,mobileAccount));
+  const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},allowed('releases')?versionPill():null,allowed('inbox')?bell:null,mobileAccount));
   const content=el('main',{id:'main',class:'page',tabindex:-1});top.append(topProgress());
   // Production vs test must be unmistakable: shared deploymentBadge uses warning emphasis for test and neutral for production.
   // An explicit landmark (live check): the status footer is "Status" (contentinfo) on every page, the Fix list page too,
   // whatever it ends up nested in.
   const footer=el('footer',{class:'app-footer',role:'contentinfo','aria-label':'Status'},updatingState(),el('div',{class:'page-status'}),
     el('div',{class:'service-status'},allowed('feedback')?feedbackButton():null,saveState(),el('span',{id:'connection',role:'status'}),
-      allowed('releases')?versionPill():null,deploymentBadge(me.deployment,`Release ${me.version}`)));
+      deploymentBadge(me.deployment,`Release ${me.version}`)));
   const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},me.support?supportBar({organisation:me.organisation.name,department:me.department.name,until:me.support.expires_at,zone:zone()},movedSession):null,top,content,footer));
   const refocus=keepDock(shellRoot);root.replaceChildren(shellRoot);refocus();
   frame={key,root:shellRoot,nav,drawer,sidebar,top,actions,footer};

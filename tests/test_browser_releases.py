@@ -9,6 +9,7 @@ from sqlalchemy import delete
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import releases
 from apps.api.version import __version__
 from .conftest import TEST_PASSWORD, grant_branding_editor
 from .test_browser import browser, live_server, navigate, pick, save_dialog, sign_in  # noqa: F401
@@ -122,24 +123,26 @@ def test_a_rollout_offers_the_feature_and_the_organisation_turns_it_off(browser,
     ],
 )
 def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server, h, viewport, scheme):
-    """Startup syncs bundled release notes; the always-visible shell version pill shows an unread dot on both desktop
-    and phone in light and dark themes, opens #releases in 1 click, clears immediately, and stays cleared on reload."""
+    """Bundled release notes sync cleanly; the always-visible shell topbar version pill shows an unread dot on both
+    desktop and phone in light and dark themes, opens #releases in 1 click, clears immediately, and stays cleared on reload."""
+    releases.sync_bundled_notes_for_engine(h.app.state.engine)
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     try:
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'home')
 
-        pill = page.locator('[data-version-pill]')
+        pill = page.locator('.topbar [data-version-pill]')
         dot = pill.locator('.version-pill-dot')
+        expect(page.locator('.app-footer [data-version-pill]')).to_have_count(0)
         expect(pill).to_be_visible()
         expect(pill).to_contain_text(f'v{__version__}')
         expect(pill).to_have_attribute('data-unread', 'true')
         expect(dot).to_be_visible()
         assert (pill.get_attribute('aria-label') or '').startswith(f'v{__version__}')
-        # Strict CSP: zero inline [style] attributes on the shell footer, version pill, dot, or main view.
+        # Strict CSP: zero inline [style] attributes on the shell topbar, footer, version pill, dot, or main view.
         assert pill.get_attribute('style') is None
         assert dot.get_attribute('style') is None
-        assert page.locator('.app-footer [style], #main [style]').count() == 0
+        assert page.locator('.topbar [style], .app-footer [style], #main [style]').count() == 0
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
         # 1 click opens #releases with all bundled versions and clears the unread dot immediately.
@@ -152,7 +155,7 @@ def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server,
         expect(dot).to_be_hidden()
         assert pill.get_attribute('style') is None
         assert dot.get_attribute('style') is None
-        assert page.locator('.app-footer [style], #main [style]').count() == 0
+        assert page.locator('.topbar [style], .app-footer [style], #main [style]').count() == 0
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
         # Navigating away and reloading keeps the unread dot cleared for this account.
@@ -168,10 +171,11 @@ def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server,
 
 def test_version_pill_seen_state_is_isolated_per_account_and_clears_via_direct_route(browser, live_server, h):
     """Seen state in localStorage is scoped per identity_id, and visiting #releases directly clears the unread dot."""
+    releases.sync_bundled_notes_for_engine(h.app.state.engine)
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, 'home')
-        pill = page.locator('[data-version-pill]')
+        pill = page.locator('.topbar [data-version-pill]')
         dot = pill.locator('.version-pill-dot')
         expect(dot).to_be_visible()
         # Direct route navigation (not only clicking the pill) clears the unread dot.

@@ -232,15 +232,10 @@ def create_app(settings: Settings | None = None, engine=None):
         return accepts_schema(db)
 
     def warm_worker():
-        from .services import releases
         with transaction(engine) as db:
             if not schema_ready(db):
                 log.error("api_process_warmup_failed", extra={"error_code": "SCHEMA_UNAVAILABLE"})
                 return "failed"
-        try:
-            releases.sync_bundled_notes_for_engine(engine)
-        except Exception as exc:
-            log.warning("release_notes_sync_failed", exc_info=exc, extra={"error_code": type(exc).__name__})
         read_projection_warming.warm_process(engine)
         return "done"
 
@@ -271,6 +266,12 @@ def create_app(settings: Settings | None = None, engine=None):
             except Exception as exc:
                 app.state.process_warmed = "failed"
                 log.error("api_process_warmup_failed", exc_info=exc, extra={"error_code": type(exc).__name__})
+            if app.state.sync_release_notes and app.state.process_warmed != "failed":
+                try:
+                    from .services import releases
+                    await background_io(releases.sync_bundled_notes_for_engine, engine)
+                except Exception as exc:
+                    log.warning("release_notes_sync_failed", exc_info=exc, extra={"error_code": type(exc).__name__})
             if app.state.serves_process:
                 settle_collections()  # before the first request
             yield
@@ -284,6 +285,7 @@ def create_app(settings: Settings | None = None, engine=None):
     app.state.engine, app.state.settings = engine, settings
     app.state.process_warmed = None
     app.state.serves_process = False  # set below for the app a server process imports; any other shares its process
+    app.state.sync_release_notes = False  # set below for serving processes; read-only test harnesses stay pristine
     from .memory import MemoryReclamationMiddleware
     app.add_middleware(MemoryReclamationMiddleware, threshold_mb=settings.memory_reclaim_threshold_mb)
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
@@ -1071,11 +1073,12 @@ def create_app(settings: Settings | None = None, engine=None):
             response.headers[session_header] = actor.session_id
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
+            features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
-                    "features": feature_flags.enabled_features(db, actor.organisation_id),
+                    "features": features,
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
                     "catalogue_version": department_version(db, actor.department_id),
@@ -1100,7 +1103,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
                     "version": __version__, "release": build()["release"],
-                    "latest_release_version": releases.latest_published_version(db)}  # the web client compares its own build at start
+                    "latest_release_version": releases.latest_published_version_from(published_releases)}  # the web client compares its own build at start
 
     @app.get("/api/about")
     def about(request: Request):
@@ -6299,3 +6302,4 @@ else:
     configure_logging()
     app = create_app()
     app.state.serves_process = True  # uvicorn serves this one (apps.api.main:app), each of its processes its own
+    app.state.sync_release_notes = True

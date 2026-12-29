@@ -1159,7 +1159,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # Create the release. No other job here may write to the repository
-      pull-requests: read # Read merged PR metadata when generating notes outside the bundled release list
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

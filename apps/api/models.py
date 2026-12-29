@@ -1857,14 +1857,30 @@ class BulkStaged(InsertionOrdered, Record, DepartmentRecord, Base):
 
 class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "audit_events"
+    # Standardized envelope. These fields are nullable during the expand/contract window so legacy writers and
+    # historical rows remain readable while all new record_event() writes populate them.
+    organisation_id: Mapped[str | None] = mapped_column(ForeignKey("organisations.id"), index=True)
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    impersonator_id: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    support_grant_id: Mapped[str | None] = mapped_column(ForeignKey("support_grants.id"))
     action: Mapped[str] = mapped_column(String(80))
+    target_type: Mapped[str | None] = mapped_column(String(80))
     target_id: Mapped[str | None] = mapped_column(String(36))
+    outcome: Mapped[str | None] = mapped_column(String(16), default="success", server_default="success")
+    ip_address: Mapped[str | None] = mapped_column(String(45))
+    user_agent: Mapped[str | None] = mapped_column(String(300))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    trace_id: Mapped[str | None] = mapped_column(String(64))
+    schema_version: Mapped[int | None] = mapped_column(Integer, default=1, server_default="1")
+    before_summary: Mapped[dict | None] = mapped_column(JSON)
+    after_summary: Mapped[dict | None] = mapped_column(JSON)
     reason: Mapped[str] = mapped_column(String(500))
     # Deliberately minimised: revision links and field names, never private leave text.
     detail: Mapped[dict] = mapped_column(JSON)
     correlation_id: Mapped[str] = mapped_column(String(64))
-    __table_args__ = (Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
+    __table_args__ = (CheckConstraint("outcome IS NULL OR outcome IN ('success', 'denied', 'failure')",
+                                      name="ck_audit_events_outcome"),
+                     Index("ix_audit_events_target_action_at", "department_id", "target_id", "action", "created_at"),
                      Index("ix_audit_events_department_at", "department_id", text("created_at DESC"), text("id DESC")),
                      Index("ix_audit_events_department_actor", "department_id", "actor_id"),
                      Index("ix_audit_events_department_action_at", "department_id", "action", "created_at", "target_id"))

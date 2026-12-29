@@ -44,6 +44,7 @@ from packages.domain.reports import workload, report_csv, assignments_csv, calen
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
+from .request_context import request_context_from_request, reset_request_context, set_request_context
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
@@ -353,6 +354,7 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
+        request_context_token = set_request_context(request_context_from_request(request, correlation))
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -456,6 +458,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
+        reset_request_context(request_context_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response

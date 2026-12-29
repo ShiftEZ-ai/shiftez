@@ -150,3 +150,49 @@ def test_what_the_organisation_wide_filter_covers():
         *('organisation.compliance_floor.' + verb for verb in ('propose', 'activate', 'retire', 'restore')),
         *('organisation.policy_blueprint.' + verb for verb in ('create', 'update', 'publish', 'archive', 'adopt', 'resync')),
         *('support.' + verb for verb in ('request', 'approve', 'decline', 'end', 'open', 'leave'))}
+
+
+def test_standard_audit_envelope_uses_request_context_and_redacts_values(h):
+    from apps.api.request_context import RequestContext, reset_request_context, set_request_context
+    token = set_request_context(RequestContext(
+        request_id='req-normal', trace_id='trace-normal', ip_address='203.0.113.10', user_agent='synthetic-agent',
+    ))
+    try:
+        with transaction(h.app.state.engine, write=True) as db:
+            event = audit_log.record_event(
+                db, SimpleNamespace(department_id=h.seed['department_id'], organisation_id=h.seed['organisation_id'],
+                                    identity_id=h.seed['identities']['admin']),
+                'feature_flag.update', reason='Synthetic change', target_id=h.seed['department_id'],
+                changes={'enabled': (False, True), 'private_note': ('secret before', 'secret after')},
+                outcome='success',
+            )
+            assert event.organisation_id == h.seed['organisation_id']
+            assert event.request_id == 'req-normal' and event.trace_id == 'trace-normal'
+            assert event.before_summary == {'fields': ['enabled', 'private_note']}
+            assert event.after_summary == {'fields': ['enabled', 'private_note']}
+            assert 'secret before' not in str(event.before_summary)
+            assert event.ip_address == '203.0.113.10' and event.user_agent == 'synthetic-agent'
+    finally:
+        reset_request_context(token)
+
+
+def test_standard_audit_envelope_support_and_outcomes(h):
+    from apps.api.request_context import RequestContext, reset_request_context, set_request_context
+    token = set_request_context(RequestContext(request_id='req-support', trace_id='trace-support'))
+    try:
+        with transaction(h.app.state.engine, write=True) as db:
+            grant = m.SupportGrant(department_id=h.seed['department_id'], requested_by=h.seed['identities']['admin'],
+                                   reason='Synthetic support', hours=1)
+            db.add(grant)
+            db.flush()
+            event = audit_log.record_event(
+                db, SimpleNamespace(department_id=h.seed['department_id'], organisation_id=h.seed['organisation_id'],
+                                    identity_id=h.seed['identities']['admin'], support_grant_id=grant.id),
+                'feature_flag.update', reason='Denied synthetic action', outcome='denied', target_id='target-synthetic',
+            )
+            assert event.outcome == 'denied' and event.support_grant_id == grant.id
+            assert event.target_type == 'feature_flag'
+            with pytest.raises(ValueError, match='outcome'):
+                audit_log.record_event(db, actor(h), 'feature_flag.update', reason='bad', outcome='unknown')
+    finally:
+        reset_request_context(token)

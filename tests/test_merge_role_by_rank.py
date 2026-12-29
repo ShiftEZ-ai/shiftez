@@ -64,17 +64,23 @@ class Rota:
         """What people read on each duty: who is there, as what, and under whom."""
         return [{name: (p.get('role_on_duty') or p['participation'], p['supervisor_person_id']) for name, p in seats.items()} for seats in self.seats(which)]
 
-    def preview(self):
+    def preview(self, choices=None):
         self.rota = self.h.detail(self.rota)['workspace']
-        return self.h.command('coordinator', 'workspace.merge.preview', {'source_workspace_id': self.draft['id'], 'reason': REASON, 'background': False},
+        payload = {'source_workspace_id': self.draft['id'], 'reason': REASON, 'background': False}
+        if choices:
+            payload['choices'] = choices
+        return self.h.command('coordinator', 'workspace.merge.preview', payload,
                               self.rota['id'], self.rota['revision'])['merge']
 
     def merge(self, background=False):
         """Every change of the draft goes into the rota, also where both changed it."""
         found = self.preview()
+        wanted = {b['id']: 'yours' for b in found['bundles']}
+        if found.get('choices') != wanted:
+            found = self.preview(choices=wanted)
         reply = self.h.command('coordinator', 'workspace.merge.apply', {
             'merge_id': found['id'], 'reason': REASON, 'background': background, 'bundle_ids': [b['id'] for b in found['bundles']],
-            'choices': {b['id']: 'yours' for b in found['bundles']}}, self.rota['id'], self.rota['revision'])
+            'choices': wanted}, self.rota['id'], self.rota['revision'])
         if background:
             while (job := self.h.get('coordinator', '/api/jobs/' + reply['job']['id'])['job'])['status'] in ('queued', 'running'):
                 assert process_one(self.h.app.state.engine, settings=self.h.settings)
@@ -168,7 +174,8 @@ def test_a_role_nobody_chose_is_no_difference_whoever_placed_them(h):
     rota = Rota(h, 'S', 'SO')
     rota.auto('T')
     rota.set('rota', 0, 'ST', role='admin')
-    assert [bundle['kind'] for bundle in rota.preview()['bundles']] == ['fits']
+    found = rota.preview()
+    assert found['bundles'] == [] and found['already_in_rota'] == 1
 
 
 def test_a_chosen_role_against_one_by_rank_is_still_asked_about(h):

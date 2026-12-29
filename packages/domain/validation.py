@@ -83,7 +83,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 115: cross-rota travel limits apply when naming either duty (#4866).
 # 116: in an amendment, a finding about two duties stands on the amendment's own (#4891).
 # 117: team leads on leave do not count toward shared concurrent minima (#4904).
-ENGINE_VERSION = "manual-core-117"
+# 120: a rule keeps the rooms and pools of a published rota as they were published (#4843).
+# 122: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
+ENGINE_VERSION = "manual-core-122"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2172,6 +2174,12 @@ def duty_room(data, location_id):
     return data['locations'][location_id].get('location_type_id'), ancestor_ids(data, location_id)
 
 
+def room_areas(data, location_id):
+    """The places around a booked room, itself first, that have to be open and in use: today's for a published rota (#4843)."""
+    return (duty_room(data, location_id)[1] if (data.get('_duty_places') or {}).get('published')
+            else ancestor_ids(data, location_id))
+
+
 def duty_room_kind(data, location_id):
     """The dates of a room's kind; the draft's list does not have to know a kind that was added later."""
     kinds, today = data.get("location_types") or {}, duty_room(data, location_id)[0]
@@ -2187,7 +2195,7 @@ def duty_places(data, shifts):
         definition, room = _effective_type_definition_view(data, shift), moved['rooms'].get(shift['location_id'])
         asked = {demand['resource_pool_id'] for demand in definition.get('resources') or ()}
         pools.update({ident: moved['pools'][ident] for ident in asked & moved['pools'].keys()})
-        if room and (definition.get('allowed_location_type_ids') or any(
+        if room and (moved.get('published') or definition.get('allowed_location_type_ids') or any(
                 moved['pools'].get(ident, data.get('resource_pools', {}).get(ident, {}).get('location_id')) for ident in asked)):
             rooms[shift['location_id']] = room
     return {'rooms': rooms, 'pools': pools} if rooms or pools else {}
@@ -2204,7 +2212,7 @@ def location_authorities(data, location_id):
         places = data.get(key) or {}
         if location_id in places:
             chain = [places.get(ident, {"id": ident, "active": False})
-                     for ident in ancestor_ids({"locations": places}, location_id)]
+                     for ident in room_areas(data if key == "locations" else {"locations": places}, location_id)]
             if key == "_captured_locations":
                 states = data.get("_current_locations") or {}
                 chain = [states.get(row["id"], {"id": row["id"], "active": False})
@@ -5025,7 +5033,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if partial is not None and not complete_partial:
         if partial.get("include_resources"):
             from .resources import evaluate_resources
-            evaluate_resources(data, definitions, shifts, partial["shifts"], add, ancestor_ids, valid_dates,
+            evaluate_resources(data, definitions, shifts, partial["shifts"], add, room_areas, valid_dates,
                                may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
         subjects = partial["people"] if data.get("quota_subjects") is None else partial["people"] & set(data["quota_subjects"])
         # Own-duty prechecks request no quotas; department reports cannot decide their overlap/rest/limit errors.
@@ -5255,7 +5263,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     check()
 
     from .resources import evaluate_resources
-    evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, valid_dates,
+    evaluate_resources(data, definitions, shifts, focus, add, room_areas, valid_dates,
                        may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
     from .fill_priority import allocation_round_measurements, trainee_place_report
     focused = {sid: shifts_by_id[sid] for sid in sorted(focus & shifts_by_id.keys())}
@@ -5272,9 +5280,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if partial is None and not data.get('skip_coverage') and not data.get('_skip_staffing_quota'):
         args = focused, presence, coverage, staffing, cover_peers
         if apply_round_source is not None:
-            apply_rounds = allocation_round_measurements(data, *args, original=apply_round_source)
-        allocation_rounds = allocation_round_measurements(saved if apply_round_source is not None else data, *args,
-                                                          original=allocation_round_source)
+            apply_rounds = allocation_round_measurements(data, *args, original=apply_round_source,
+                                                         overlap_pairs=double_booked)
+        allocation_rounds = allocation_round_measurements(
+            saved if apply_round_source is not None else data, *args,
+            original=allocation_round_source,
+            overlap_pairs=None if apply_round_source is not None else double_booked,
+        )
 
     rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,

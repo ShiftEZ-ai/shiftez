@@ -174,7 +174,8 @@ def finding_actions(db, actor, validation, *, own=(), trial=None):
             updates['derived_findings'] = [project(child) for child in detail['derived_findings']]
         return {**row, 'detail': {**detail, **updates}} if updates else row
 
-    return {**validation, 'findings': [project(row) for row in findings]}
+    from .finding_privacy import redact_validation
+    return redact_validation(db, actor, {**validation, 'findings': [project(row) for row in findings]})
 
 
 def session_actions(db, actor, shifts, *, disclose=True, own_only=False):

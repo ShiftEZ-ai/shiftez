@@ -6821,13 +6821,51 @@ class RuleCompactReach(Schema):
 
 
 class RuleReply(Schema):
-    """How much of whom a rule reaches a rule check sends back. `compact`: the catalogue check sends reach_details as
-    RuleCompactReach, and the check of one definition leaves them out."""
+    """How much of whom a rule reaches a rule check sends back.
+
+    `compact` sends catalogue reach details as ``RuleCompactReach``. ``incremental``
+    is an editor-only focused reply. It is accepted only with a verified client
+    base and contains the same complete findings while limiting heavy reach rows
+    to the changed lines. A rejected or stale base falls back to a full compact
+    reply and identifies the reason in the response metadata.
+    """
+    reply: Literal['full', 'compact', 'incremental'] = 'full'
+
+
+class PolicyReply(Schema):
+    """Replies supported by the general policy checker.
+
+    Incremental catalogue patches are intentionally scoped to the catalogue
+    endpoint and are rejected here instead of silently changing policy output.
+    """
     reply: Literal['full', 'compact'] = 'full'
+
+
+class RuleCatalogueIncrementalBase(Schema):
+    # Raw line objects are already validated by the catalogue check's request
+    # boundary. Keeping this contract structural avoids embedding the complete
+    # recursive condition schema in the public reply schema.
+    lines: list[dict[str, Any]]
+    changed_line_ids: list[ID] = Field(min_length=1)
+    checked_lines: list[dict[str, Any]] | None = None
+    check_revision: dict[str, Any] | None = None
+    check_fingerprint: str | None = None
+    check_inputs: dict[str, Any] | None = None
+
+
+class RuleCatalogueIncrementalReply(Schema):
+    applied: bool
+    changed_line_ids: list[ID]
+    reason: Literal['base_mismatch'] | None
 
 
 class RuleCatalogueCheckContext(RuleReply):
     day: date | None = None
+    incremental_base: RuleCatalogueIncrementalBase | None = None
+    incremental: RuleCatalogueIncrementalReply | None = None
+    check_revision: dict[str, Any] | None = None
+    check_fingerprint: str | None = None
+    check_inputs: dict[str, Any] | None = None
 
 
 class RuleCatalogueCounts(Schema):
@@ -7853,6 +7891,8 @@ class WorkspaceSubmitInput(Decision):
 class WorkspaceMergePreviewInput(Decision):
     source_workspace_id: ID
     background: bool = True
+    # What the planner chose in an earlier preview: this one checks exactly that. Bundles it no longer has are ignored.
+    choices: dict[str, Literal['rota', 'yours', 'left_out', 'not_merged']] = Field(default_factory=dict)
 
 
 class WorkspaceMergeApplyInput(Decision):

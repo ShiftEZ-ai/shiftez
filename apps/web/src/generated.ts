@@ -6672,8 +6672,13 @@ export type RuleAttentionCounts = {
 };
 
 export type RuleCatalogueCheckContext = {
-  "reply"?: "full" | "compact";
+  "reply"?: "full" | "compact" | "incremental";
   "day"?: string | null;
+  "incremental_base"?: RuleCatalogueIncrementalBase | null;
+  "incremental"?: RuleCatalogueIncrementalReply | null;
+  "check_revision"?: Record<string, unknown> | null;
+  "check_fingerprint"?: string | null;
+  "check_inputs"?: Record<string, unknown> | null;
 };
 
 export type RuleCatalogueCounts = {
@@ -6693,6 +6698,21 @@ export type RuleCatalogueInForceEntry = {
   "also_in_force": Array<RuleInForce>;
   "line_replaces"?: Record<string, Array<RuleLineReplacement>>;
   "applied_strengths"?: Record<string, Record<string, Array<"mandatory" | "critical" | "high" | "medium" | "low" | "off"> | null>>;
+};
+
+export type RuleCatalogueIncrementalBase = {
+  "lines": Array<Record<string, unknown>>;
+  "changed_line_ids": Array<string>;
+  "checked_lines"?: Array<Record<string, unknown>> | null;
+  "check_revision"?: Record<string, unknown> | null;
+  "check_fingerprint"?: string | null;
+  "check_inputs"?: Record<string, unknown> | null;
+};
+
+export type RuleCatalogueIncrementalReply = {
+  "applied": boolean;
+  "changed_line_ids": Array<string>;
+  "reason": "base_mismatch" | null;
 };
 
 export type RuleCheckChange = {
@@ -9369,6 +9389,7 @@ export type WorkspaceMergePreviewInput = {
   "reason": string;
   "source_workspace_id": string;
   "background"?: boolean;
+  "choices"?: Record<string, "rota" | "yours" | "left_out" | "not_merged">;
 };
 
 export type WorkspacePartPage = {

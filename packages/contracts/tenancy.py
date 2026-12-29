@@ -198,6 +198,7 @@ TABLES = {
     "planning_group_versions": Table(DEPARTMENT, "definition"),
     "planning_settings_versions": Table(DEPARTMENT, "definition"),
     "policies": Table(DEPARTMENT, "definition"),
+    "policy_blueprint_adoptions": Table(DEPARTMENT),
     "policy_exceptions": Table(DEPARTMENT),
     "policy_seed_lines": Table(DEPARTMENT, "line"),
     "programme_calendar_entries": Table(DEPARTMENT),

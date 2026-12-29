@@ -169,6 +169,7 @@ class OrganisationPolicyBlueprint(Record, Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
     __table_args__ = (
+        UniqueConstraint("organisation_id", "id", name="uq_org_policy_blueprints_org_id"),
         CheckConstraint("status IN ('draft','published','archived')", name="ck_org_policy_blueprints_status"),
         CheckConstraint("revision >= 1", name="ck_org_policy_blueprints_revision"),
         Index("ix_org_policy_blueprints_org_status", "organisation_id", "status", "name"),
@@ -1129,12 +1130,36 @@ class Policy(InsertionOrdered, Record, Effective, DepartmentRecord, Base):
     source: Mapped[str] = mapped_column(String(500))
     created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     approved_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
-    blueprint_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
-    blueprint_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    blueprint_content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     __table_args__ = (
         CheckConstraint("status IN ('proposed','active','retired')"),
-        Index("ix_policies_department_blueprint", "department_id", "blueprint_id"),
+        Index("uq_policies_department_id_id", "department_id", "id", unique=True),
+    )
+
+
+class PolicyBlueprintAdoption(DepartmentRecord, Base):
+    """Immutable copy-on-adopt provenance linking a department policy to its organisation blueprint revision."""
+    __tablename__ = "policy_blueprint_adoptions"
+    policy_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    blueprint_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    blueprint_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    blueprint_content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "department_id", "policy_id",
+                         name="uq_policy_blueprint_adoptions_org_dept_policy"),
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"],
+                             name="fk_policy_blueprint_adoptions_department"),
+        ForeignKeyConstraint(["department_id", "policy_id"],
+                             ["policies.department_id", "policies.id"],
+                             ondelete="CASCADE", name="fk_policy_blueprint_adoptions_policy"),
+        ForeignKeyConstraint(["organisation_id", "blueprint_id"],
+                             ["organisation_policy_blueprints.organisation_id", "organisation_policy_blueprints.id"],
+                             ondelete="CASCADE", name="fk_policy_blueprint_adoptions_blueprint"),
+        CheckConstraint("blueprint_revision >= 1", name="ck_policy_blueprint_adoptions_revision"),
+        Index("ix_policy_blueprint_adoptions_dept_blueprint", "department_id", "blueprint_id"),
     )
 
 

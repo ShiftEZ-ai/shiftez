@@ -93,33 +93,52 @@ def _load(db, actor, blueprint_id: str) -> m.OrganisationPolicyBlueprint:
     return row
 
 
-def _department_policies_for(db, department_id: str, blueprint_ids) -> dict[str, list[m.Policy]]:
+def _policy_with_provenance(policy: m.Policy, adoption: m.PolicyBlueprintAdoption) -> dict:
+    return {
+        **record(policy),
+        'blueprint_id': adoption.blueprint_id,
+        'blueprint_revision': adoption.blueprint_revision,
+        'blueprint_content_hash': adoption.blueprint_content_hash,
+    }
+
+
+def _department_policies_for(db, department_id: str, blueprint_ids) -> dict[str, list[tuple[m.Policy, m.PolicyBlueprintAdoption]]]:
     ids = list(blueprint_ids)
     if not ids:
         return {}
-    rows = list(db.scalars(select(m.Policy).where(
-        m.Policy.department_id == department_id,
-        m.Policy.status != 'retired',
-        m.Policy.blueprint_id.in_(ids),
-    ).order_by(m.Policy.created_at.desc(), m.Policy.id.desc())))
-    grouped: dict[str, list[m.Policy]] = {}
-    for row in rows:
-        grouped.setdefault(row.blueprint_id, []).append(row)
+    rows = list(db.execute(
+        select(m.Policy, m.PolicyBlueprintAdoption)
+        .join(
+            m.PolicyBlueprintAdoption,
+            (m.PolicyBlueprintAdoption.policy_id == m.Policy.id)
+            & (m.PolicyBlueprintAdoption.department_id == m.Policy.department_id),
+        )
+        .where(
+            m.Policy.department_id == department_id,
+            m.Policy.status != 'retired',
+            m.PolicyBlueprintAdoption.blueprint_id.in_(ids),
+        )
+        .order_by(m.Policy.created_at.desc(), m.Policy.id.desc())
+    ))
+    grouped: dict[str, list[tuple[m.Policy, m.PolicyBlueprintAdoption]]] = {}
+    for policy, adoption in rows:
+        grouped.setdefault(adoption.blueprint_id, []).append((policy, adoption))
     return grouped
 
 
-def _adoption_summary(blueprint: m.OrganisationPolicyBlueprint, policies: list[m.Policy]) -> dict | None:
+def _adoption_summary(blueprint: m.OrganisationPolicyBlueprint,
+                      policies: list[tuple[m.Policy, m.PolicyBlueprintAdoption]]) -> dict | None:
     if not policies:
         return None
-    primary = next((p for p in policies if p.status == 'active'), policies[0])
-    pending = next((p for p in policies if p.status == 'proposed'), None)
-    drift = compute_blueprint_drift(record(primary), blueprint)
+    primary, adoption = next(((p, a) for p, a in policies if p.status == 'active'), policies[0])
+    pending = next((p for p, _ in policies if p.status == 'proposed'), None)
+    drift = compute_blueprint_drift(_policy_with_provenance(primary, adoption), blueprint)
     return {
         'policy_id': primary.id,
         'policy_name': primary.name,
         'policy_status': primary.status,
-        'adopted_revision': primary.blueprint_revision,
-        'adopted_content_hash': primary.blueprint_content_hash,
+        'adopted_revision': adoption.blueprint_revision,
+        'adopted_content_hash': adoption.blueprint_content_hash,
         'drift_status': drift['status'] if drift else None,
         'pending_proposal_id': pending.id if pending is not None else None,
     }
@@ -281,7 +300,8 @@ def preview_adopt(db, actor, blueprint_id: str, value=None) -> dict:
     blueprint = _load(db, actor, blueprint_id)
     require(blueprint.status == 'published', 'WORKFLOW_STATE', 'Only a published policy blueprint can be adopted', 409)
     existing = _department_policies_for(db, actor.department_id, (blueprint.id,)).get(blueprint.id, [])
-    primary = next((p for p in existing if p.status == 'active'), existing[0] if existing else None)
+    primary_pair = next(((p, a) for p, a in existing if p.status == 'active'), existing[0] if existing else None)
+    primary = primary_pair[0] if primary_pair is not None else None
     payload = _adopt_payload(db, actor, blueprint, value, existing=primary if primary and primary.status == 'active' else None)
     parsed = s.PolicyInput.model_validate(payload)
     checked = check_policy(db, actor, parsed.definition, preview=False)
@@ -292,7 +312,7 @@ def preview_adopt(db, actor, blueprint_id: str, value=None) -> dict:
         'blueprint_content_hash': blueprint.published_content_hash,
         'already_adopted': bool(existing),
         'existing_policy': _adoption_summary(blueprint, existing),
-        'drift': compute_blueprint_drift(record(primary), blueprint) if primary is not None else None,
+        'drift': compute_blueprint_drift(_policy_with_provenance(*primary_pair), blueprint) if primary_pair is not None else None,
         'preview_policy': {
             'name': parsed.name,
             'owner': parsed.owner,
@@ -351,18 +371,19 @@ def resync_blueprint(db, actor, blueprint_id: str, value=None) -> dict:
     blueprint = _load(db, actor, blueprint_id)
     require(blueprint.status == 'published', 'WORKFLOW_STATE', 'Only a published policy blueprint can be re-synced', 409)
     existing = _department_policies_for(db, actor.department_id, (blueprint.id,)).get(blueprint.id, [])
-    active = next((p for p in existing if p.status == 'active'), None)
-    require(active is not None, 'NOT_FOUND',
+    active_pair = next(((p, a) for p, a in existing if p.status == 'active'), None)
+    require(active_pair is not None, 'NOT_FOUND',
             'No active adopted policy found in this department for this blueprint', 404)
+    active, active_adoption = active_pair
     pending_same = next((
-        p for p in existing
+        p for p, a in existing
         if p.status == 'proposed'
-        and p.blueprint_revision == blueprint.published_revision
-        and p.blueprint_content_hash == blueprint.published_content_hash
+        and a.blueprint_revision == blueprint.published_revision
+        and a.blueprint_content_hash == blueprint.published_content_hash
     ), None)
     require(pending_same is None, 'ALREADY_PENDING',
             'A re-sync proposal for this blueprint revision is already waiting for approval', 409)
-    drift = compute_blueprint_drift(record(active), blueprint)
+    drift = compute_blueprint_drift(_policy_with_provenance(active, active_adoption), blueprint)
     require(drift is not None and drift['status'] != 'in_sync', 'ALREADY_IN_SYNC',
             'This department policy is already in sync with the latest published blueprint', 409)
     payload = _adopt_payload(db, actor, blueprint, value, existing=active)

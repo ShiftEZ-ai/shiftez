@@ -232,11 +232,20 @@ def test_copy_on_adopt_provenance_frozen_baseline_and_drift_transitions(h):
     dup = coord.post(f'/api/organisation/policy-blueprints/{bp_id}/adopt', headers=_headers(h, coord), json={})
     assert dup.status_code == 409 and dup.json()['error']['code'] == 'ALREADY_ADOPTED'
 
+    # Policies table remains unaltered; provenance lives in tenant-scoped policy_blueprint_adoptions.
+    assert 'blueprint_id' not in m.Policy.__table__.c
     # Sibling department remains completely untouched.
     with transaction(h.app.state.engine) as db:
-        sibling_policies = list(db.scalars(select(m.Policy).where(
-            m.Policy.department_id == sibling['id'], m.Policy.blueprint_id == bp_id)))
-        assert sibling_policies == []
+        adoption_row = db.scalar(select(m.PolicyBlueprintAdoption).where(
+            m.PolicyBlueprintAdoption.policy_id == pol_v1['id']))
+        assert adoption_row is not None
+        assert adoption_row.blueprint_id == bp_id
+        assert adoption_row.blueprint_revision == 1
+        assert adoption_row.blueprint_content_hash == h1
+        sibling_adoptions = list(db.scalars(select(m.PolicyBlueprintAdoption).where(
+            m.PolicyBlueprintAdoption.department_id == sibling['id'],
+            m.PolicyBlueprintAdoption.blueprint_id == bp_id)))
+        assert sibling_adoptions == []
 
     # 4. Independent department approver activates the adopted policy.
     activated = h.command('approver', 'policy.activate', {'reason': 'Independent department review'},

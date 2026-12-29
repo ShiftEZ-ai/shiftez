@@ -1,6 +1,7 @@
 /** Lazy panel for browsing organisation policy blueprints, previewing adoption and proposing opt-in re-syncs. */
 import {CAPABILITY,badge,bidi,button,byLabel,el,emptyLine,notify,readFailed,reportError,statusBadge} from './dom.js';
 import {get,request,sessionChanged} from './api.js';
+import {skeleton,working} from './loading.js';
 import {dockPanel} from './side_panel.js';
 import {blueprintDriftMeta,type BlueprintDrift} from './blueprint_drift.js';
 import type {Context} from './forms.js';
@@ -109,9 +110,10 @@ export function blueprintsPanel(ctx:Context,refresh:()=>Promise<void>,focusId?:s
       const container=el('div',{class:'bp-panel'});
       body.append(container);
       const load=async()=>{
-        container.replaceChildren(el('p',{class:'muted'},'Loading blueprints…'));
+        container.replaceChildren(skeleton('panel','Loading blueprints…'));
         try{
           const reply=await get<{blueprints:PolicyBlueprintRow[];can_manage:boolean}>('/api/organisation/policy-blueprints',{fresh:true});
+          if(!container.isConnected)return;
           const onAdopt=async(bp:PolicyBlueprintRow)=>{
             try{
               await request(`/api/organisation/policy-blueprints/${encodeURIComponent(bp.id)}/adopt`,{method:'POST',body:JSON.stringify({})});
@@ -133,9 +135,10 @@ export function blueprintsPanel(ctx:Context,refresh:()=>Promise<void>,focusId?:s
             }
           };
           const onPreview=async(bp:PolicyBlueprintRow,slot:HTMLElement)=>{
-            slot.replaceChildren(el('span',{class:'muted'},'Checking compatibility…'));
+            slot.replaceChildren(working('Checking compatibility…'));
             try{
               const preview=await request<PreviewAdoptReply>(`/api/organisation/policy-blueprints/${encodeURIComponent(bp.id)}/preview-adopt`,{method:'POST',body:JSON.stringify({})});
+              if(!slot.isConnected)return;
               slot.replaceChildren(el('div',{class:'bp-preview'},
                 el('div',{class:'bp-preview-meta'},
                   badge(preview.compatible?'Compatible':'Needs adjustment',preview.compatible?'ok':'err'),

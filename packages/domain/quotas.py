@@ -1475,22 +1475,28 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
     return (a, b, start, end) if overlaps(a, b, start, end) else None
 
 
+def _splits_at_period_boundary(rule, shift):
+    """Whether a quota metric attributes a duty's post-midnight part separately."""
+    metric = rule.get('metric')
+    if metric in {'scheduled_hours', 'reserved_hours', 'workload_credit', 'training_credit', 'weekends'}:
+        return True
+    return (metric == 'session_units'
+            and shift.get('type_snapshot', {}).get('definition', {}).get('session_unit_basis', 'fixed') == 'proportional')
+
+
 def _scope_counts(data, policy, pid, shift, start, end, period_start=None, period_end=None):
     """Whether the rule's scope has this person in this duty."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    # Only scheduled hours are split at a counting-period boundary. Whole-count
-    # metrics are attributed to the duty's own start and must evaluate their
-    # scope over the complete duty.
     period_start = start if period_start is None else period_start
     period_end = end if period_end is None else period_end
-    if rule.get('metric') == 'scheduled_hours':
+    if _splits_at_period_boundary(rule, shift):
         count_start, count_end = max(start, period_start), min(end, period_end)
     else:
         count_start, count_end = start, end
     if count_start >= count_end:
         return False
     if policy.get('_throughout') and scope.get('weekdays') is not None:
-        if start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
+        if count_start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
             return False
     at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
     readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)

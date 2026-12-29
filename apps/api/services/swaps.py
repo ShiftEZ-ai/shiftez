@@ -947,10 +947,17 @@ class Eligibility:
 
     def older(self, finding):
         """The rota's own problem for whoever repairs it: who, which duty, what."""
+        from .finding_privacy import generic_message, is_other_department_rest_finding
         person, shift = self.data['people'].get(finding.get('person_id')), self.shifts.get(finding.get('shift_id'))
         when = aware(shift['start']).astimezone(ZoneInfo(self.data['organisation']['timezone'])).strftime('%a %d %b %H:%M') if shift else ''
+        policies = self._policies_by_id if hasattr(self, '_policies_by_id') else None
+        if policies is None:
+            policies = self._policies_by_id = {p['id']: p for p in self.data.get('policies') or () if isinstance(p, dict) and p.get('id')}
+        message = (generic_message(finding['code'])
+                   if is_other_department_rest_finding(finding, policies, self.data['workspace']['department_id'])
+                   else finding.get('message'))
         return ' · '.join(part for part in (person and person['display_name'], shift and f"{shift['type_snapshot']['name']} {when}",
-                                            finding.get('message')) if part)
+                                            message) if part)
 
     def for_reader(self, findings, takes, public_ids):
         """Every finding in words for the reader. For a staff reader what lies with themselves or with the duty keeps its

@@ -90,7 +90,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 113: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
 # 114-117: reserved by solver work on origin/main.
 # 118: reserved engine tuple for PR #5372 after syncing origin/main.
-ENGINE_VERSION = "manual-core-118"
+ENGINE_VERSION = "manual-core-121"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

@@ -653,7 +653,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 person_id=identity.person_id if identity.id is None else None)
             if child.id not in _ACCEPTED:
                 asked.append(child.id)
-                with trace_context(child.trace_metadata or child.payload.get('_trace')):
+                with trace_context(child.payload.get('_trace')):
                     send(db, delivery, message, config, settings)
                 _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None

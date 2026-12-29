@@ -209,7 +209,7 @@ def claim_batch(db, settings, event_ids):
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
             'organisation_id': db.get(m.Department, delivery.department_id).organisation_id,
-            'trace': event.trace_metadata or event.payload.get('_trace', {}),
+            'trace': event.payload.get('_trace', {}),
             'owner': lease.owner, 'authorization': authorization,
             'timeout': config.timeout_seconds, 'origin': origin, 'key_id': subscription.vapid_key_id,
             'concurrency': policy['delivery']['concurrency']})

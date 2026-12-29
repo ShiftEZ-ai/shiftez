@@ -417,6 +417,8 @@ class Settings:
     worker_email_budget_seconds: int = 5
     monitor_events_per_minute: int = 60
     status_directory: str = "/data/status"
+    # Internal scrape token. An unset token keeps the endpoint disabled rather than exposing process telemetry.
+    metrics_token: str = field(default="", repr=False)
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
 
@@ -459,6 +461,7 @@ class Settings:
             worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
             monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
+            metrics_token=secret_from_env("METRICS_TOKEN", optional=True),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
                for name in ("session_idle_minutes", "session_hours", "rate_commands_per_minute", "rate_exports_per_minute",
@@ -620,6 +623,8 @@ class Settings:
             raise RuntimeError("ROTA_GENERATION_ENGINE must be legacy or cp_sat")
         if self.environment not in {"development", "test", "production"}:
             raise RuntimeError("ROTA_ENV must be development, test or production")
+        if self.metrics_token and len(self.metrics_token) < 32:
+            raise RuntimeError("METRICS_TOKEN must be at least 32 characters when configured")
         if self.deployment == "production" and self.publish_test_people_only:
             raise RuntimeError("FMUC_PUBLISH_TEST_PEOPLE_ONLY must be absent in production")
         refuse_test_flags(self.environment)

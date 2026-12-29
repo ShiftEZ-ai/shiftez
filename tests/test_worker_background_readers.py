@@ -75,6 +75,8 @@ def test_a_run_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F
     def generate(draft, **options):
         h.command('coordinator', 'job.create', {'workspace_id': draft, 'kind': 'generation', **options},
                   revision=h.detail(draft)['workspace']['revision'])
+    real_generate = cp_sat.generate
+    monkeypatch.setattr(cp_sat, 'generate', lambda *args, **kwargs: real_generate(*args, **{**kwargs, 'deterministic': True}))
     with watched(engine) as seen:
         queue(h, 'generation')
         work(h, engine)

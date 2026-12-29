@@ -7,7 +7,6 @@ builds of the same input within the same tenant scope.
 """
 from collections import OrderedDict
 from copy import deepcopy
-from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -17,6 +16,7 @@ from ortools import __version__ as solver_version
 
 from .solver_resume import SEMANTIC_PREPARATION_KEYS, _private_digest_value, in_memory_preparation_key
 from .solver_rules import COMPILER_VERSION
+from .time import now
 
 
 log = logging.getLogger('rota.solver')
@@ -262,7 +262,7 @@ def compare_builds(
         'input_fingerprint': input_fingerprint,
         'compiler_version': compiler_version or COMPILER_VERSION,
         'solver_version': solver_version_str or solver_version,
-        'detected_at': datetime.now(timezone.utc).isoformat(),
+        'detected_at': now().isoformat(),
         'baseline': {field: baseline.get(field) for field in fields},
         'observed': {field: observed.get(field) for field in fields},
         'variable_delta': int(observed['variables']) - int(baseline['variables']),

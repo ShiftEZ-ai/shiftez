@@ -7,6 +7,7 @@ from random import Random
 
 import pytest
 
+from packages.contracts.schemas import TypeDefinition
 from packages.domain import generation
 from packages.domain.validation import evaluate, finding_observations
 from tests.scheduler_departments import department
@@ -37,6 +38,75 @@ def _recheck_fixture(policy='needs_approval'):
             'fingerprint': 'f' * 64}
 
 
+def _lead_count_conflict_data(*, selected_participant=False, disjoint=False):
+    """Small real snapshot with a rota-wide lead-count conflict outside selection."""
+    data = _recheck_fixture()
+    data['department'] = {'id': 'department'}
+    data['people']['person']['display_name'] = 'Synthetic person'
+    data['people']['candidate'] = {'id': 'candidate', 'display_name': 'Synthetic candidate', 'active': True}
+    data['categories'] = {'rank': {'id': 'rank', 'active': True, 'starts_on': '2020-01-01'}}
+    data['memberships'] = [{'id': 'membership-candidate', 'person_id': 'candidate', 'department_id': 'department',
+                            'category_id': 'rank', 'starts_on': '2020-01-01'}]
+    data['services'] = {'service': {'id': 'service', 'name': 'Synthetic service', 'active': True, 'mode': 'physical'}}
+    data['locations'] = {'location': {'id': 'location', 'name': 'Synthetic location', 'parent_id': None,
+                                      'location_type_id': 'location-type', 'capacity': 10}}
+    data['location_types'] = {'location-type': {'id': 'location-type', 'active': True}}
+    data['closures'] = []
+    data['capabilities'] = {}
+    data['eligibilities'] = [{'id': 'eligibility-candidate', 'person_id': 'candidate', 'service_id': 'service',
+                              'starts_on': '2020-01-01', 'active': True}]
+
+    def definition(minimum, maximum):
+        return TypeDefinition(requirements=[{'minimum': minimum, 'maximum': maximum}]).model_dump(mode='json')
+
+    def assignment_type(type_id, minimum, maximum):
+        return {'id': type_id, 'department_id': 'department', 'name': f'Synthetic {type_id}', 'active': True,
+                'starts_on': '2020-01-01', 'revision': 1, 'definition': definition(minimum, maximum)}
+
+    data['types'] = {'type-conflict': assignment_type('type-conflict', 0, 3),
+                     'type-clean': assignment_type('type-clean', 1, 1)}
+    candidate = {'id': 'assignment-candidate', 'person_id': 'candidate',
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+                 'participation': 'staff', 'overtime': False}
+
+    def shift(shift_id, type_id, start, end, participants=()):
+        return {'id': shift_id, 'workspace_id': 'workspace', 'start': start, 'end': end,
+                'cancelled': False, 'closed': False, 'locked': False, 'assignment_type_id': type_id,
+                'type_revision': 1, 'attributes': {}, 'location_id': 'location', 'service_ids': ['service'],
+                'type_snapshot': {'id': type_id, 'name': f'Synthetic {type_id}', 'revision': 1,
+                                  'definition': data['types'][type_id]['definition']},
+                'participants': list(participants)}
+
+    selected_start, selected_end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    outside_start, outside_end = ('2026-10-05T10:00:00+02:00', '2026-10-05T14:00:00+02:00')
+    outside_1_start, outside_1_end = outside_start, outside_end
+    if not disjoint:
+        outside_1_start, outside_1_end = '2026-10-04T10:00:00+02:00', '2026-10-04T14:00:00+02:00'
+    data['shifts'] = [shift('s_selected', 'type-clean', selected_start, selected_end,
+                            [candidate] if selected_participant else []),
+                      shift('s_outside_1', 'type-conflict', outside_1_start, outside_1_end),
+                      shift('s_outside_2', 'type-conflict', outside_start, outside_end)]
+    data['focus_ids'] = ['s_selected', 's_outside_1', 's_outside_2']
+    data['generation_session_ids'] = ['s_selected']
+    data['policies'] = [
+        {'id': 'lead-count-rule', 'name': 'Synthetic lead count', 'kind': 'team_lead_requirement',
+         'department_id': 'department', 'status': 'active', 'active': True, 'revision': 1,
+         'starts_on': '2020-01-01', 'ends_on': None,
+         'definition': {'severity': 'mandatory', 'scope': {'conditions': {'conditions': [
+             {'field': 'assignment_type_ids', 'op': 'any', 'values': ['type-conflict']}]}},
+                        'rule': {'kind': 'team_lead_requirement', 'minimum': 2, 'maximum': None,
+                                 'continuity': 'whole_duty'}}},
+        {'id': 'lead-count-rule', 'name': 'Synthetic lead count', 'kind': 'team_lead_requirement',
+         'department_id': 'department', 'status': 'active', 'active': True, 'revision': 1,
+         'starts_on': '2020-01-01', 'ends_on': None,
+         'definition': {'severity': 'mandatory', 'scope': {'conditions': {'conditions': [
+             {'field': 'assignment_type_ids', 'op': 'any', 'values': ['type-conflict']}]}},
+                        'rule': {'kind': 'team_lead_requirement', 'minimum': 0, 'maximum': 1,
+                                 'continuity': 'whole_duty'}}},
+    ]
+    return data, candidate['person_id']
+
+
 def test_recheck_preserves_unkeyed_session_findings():
     data = _recheck_fixture()
     recheck = generation.Recheck(data)
@@ -52,6 +122,29 @@ def test_recheck_trial_and_accept_preserve_full_rota_unkeyed_findings():
     assert decisions(trial) == decisions(whole)
     recheck.accept(trial)
     assert decisions(recheck.result()) == decisions(whole)
+
+
+def test_recheck_trial_and_accept_preserve_unselected_lead_count_conflict():
+    data, pid = _lead_count_conflict_data(selected_participant=True)
+    recheck = generation.Recheck(data)
+    whole = evaluate(data)
+    codes = {finding['code'] for finding in recheck.result()['findings']}
+    assert {'LEAD_COUNT_CONFLICT', 'ROTATION_LEAVE_NEEDS_APPROVAL'} <= codes
+
+    selected = next(shift for shift in data['shifts'] if shift['id'] == 's_selected')
+    trial = recheck.trial([selected], {pid})
+    assert decisions(trial) == decisions(whole)
+    recheck.accept(trial)
+    assert decisions(recheck.result()) == decisions(whole)
+    assert 'LEAD_COUNT_CONFLICT' in {finding['code'] for finding in recheck.result()['findings']}
+
+
+def test_generate_overlapping_unselected_lead_count_conflict_matches_disjoint():
+    for disjoint in (False, True):
+        data, _ = _lead_count_conflict_data(disjoint=disjoint)
+        result = generation.generate(data, deterministic=True, time_budget_seconds=1)
+        assert len(result['additions']) == 1, result
+        assert result['additions'][0]['shift_id'] == 's_selected'
 
 
 def test_generate_completes_with_unkeyed_rotation_leave_finding():

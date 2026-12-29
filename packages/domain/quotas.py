@@ -1478,25 +1478,26 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
 def _scope_counts(data, policy, pid, shift, start, end, period_start=None, period_end=None):
     """Whether the rule's scope has this person in this duty."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    # Dated person facts are read at the start of the part of this duty inside
-    # the counting period. A duty that began in the preceding period therefore
-    # uses the new rank, skill, group, programme or rotation for its later
-    # hours. Duties wholly inside a period retain their ordinary duty-start
-    # semantics. `_throughout` remains the explicit whole-duty/share mode.
+    # Only scheduled hours are split at a counting-period boundary. Whole-count
+    # metrics are attributed to the duty's own start and must evaluate their
+    # scope over the complete duty.
     period_start = start if period_start is None else period_start
     period_end = end if period_end is None else period_end
-    count_start, count_end = max(start, period_start), min(end, period_end)
+    if rule.get('metric') == 'scheduled_hours':
+        count_start, count_end = max(start, period_start), min(end, period_end)
+    else:
+        count_start, count_end = start, end
     if count_start >= count_end:
         return False
     if policy.get('_throughout') and scope.get('weekdays') is not None:
-        if count_start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
+        if start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
             return False
-    at_start = (NOTHING if policy.get('_throughout')
-                else PERSON if count_start > start or rule.get('comparison') == 'maximum' else LINES)
+    at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
     readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
     for reading in readings:  # A loop, not any(): every person and duty comes here.
         if scope_matches_throughout(data, scope, pid, shift, count_start, count_end,
-                                    rotation_at=count_start, at_start=reading):
+                                    rotation_at=count_start, at_start=reading,
+                                    duty_bounds=(start, end)):
             return True
     return False
 

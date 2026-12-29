@@ -2417,7 +2417,8 @@ def setup_excludes(data, policy, shift):
     return entry[4] and entry[5].get(kind[1]) is False  # Not a clock that misses this duty's own time.
 
 
-def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING):
+def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING,
+                             duty_bounds=None):
     """Counting, qualification and relaxation require the scope throughout the window.
 
     Quota contributions alone read the duty's start: placement always, the rest by `at_start` (`rule_holds`).
@@ -2449,11 +2450,13 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
         _, _, _, _, dated_scope, _, pure_person = _scope_meta(scope, True, line_cache)
         if pure_person and safety_scope_inputs(data, scope) is data:
             if not dated_scope:
-                pkey = ('pure_static', id(scope), person_id)
+                pkey = ('pure_static', id(scope), person_id, at_start)
                 hit = cache.get(pkey)
                 if hit is not None and hit[0] is scope:
                     return hit[1]
-                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start))
+                result = all(matched for _, _, matched in scope_segments(
+                    data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start,
+                    duty_bounds=duty_bounds))
                 if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
@@ -2465,27 +2468,32 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
                     cache[dkey] = points
             idx_a = bisect_right(points, a)
             if idx_a == bisect_left(points, b):
-                pkey = ('pure_interval', id(scope), person_id, idx_a)
+                pkey = ('pure_interval', id(scope), person_id, idx_a, at_start)
                 hit = cache.get(pkey)
                 if hit is not None and hit[0] is scope:
                     return hit[1]
-                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start))
+                result = all(matched for _, _, matched in scope_segments(
+                    data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start,
+                    duty_bounds=duty_bounds))
                 if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
     ancestors = (tuple(_val().ancestor_ids(data, shift['location_id']))
                  if shift is not None and shift.get('location_id') and data.get('locations') else ())
-    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at, at_start
+    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at, at_start, duty_bounds
     if cache is not None and key in cache:
         return cache[key][2]
-    result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start))
+    result = all(matched for _, _, matched in scope_segments(
+        data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start,
+        duty_bounds=duty_bounds))
     if cache is not None and len(cache) < _SCOPE_CACHE_LIMIT:
         # Keep identity-keyed inputs alive; this cache belongs to one immutable evaluation only.
         cache[key] = scope, shift, result
     return result
 
 
-def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, extra_points=()):
+def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, extra_points=(),
+                   duty_bounds=None):
     """Yield (start, end, matched) using the one complete scope evaluator on each dated segment.
 
     Reach readers may add transitive rule boundaries without preparing the same scope again per segment.
@@ -2503,7 +2511,8 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
         return
     if rotation_at is not None and shift is not None:
         # Quota clock filters select the assignment once; dated qualification is checked on every segment below.
-        if clock_filtered and not scope_intervals(data, clocks, person_id, a, b):
+        clock_a, clock_b = duty_bounds or (a, b)
+        if clock_filtered and not scope_intervals(data, clocks, person_id, clock_a, clock_b):
             yield a, b, False
             return
 

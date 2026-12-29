@@ -770,7 +770,7 @@ def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_databas
     assert max(bound for _, bound in many + further) <= 20
 
 
-HISTORY_TABLES = ('definition_history', 'notification_policy_versions', 'planning_settings_versions')
+HISTORY_TABLES = ('definition_history', 'notification_policy_versions', 'planning_settings_versions', 'audit_events')
 
 
 def history_rows_read(engine, ask):
@@ -824,7 +824,8 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
         db.flush()
         homes = [h.seed['department_id'], *(row.id for row in siblings)]
     shared = {'d': homes[0], 'o': h.seed['organisation_id'], 'a': h.seed['identities']['admin'], 'r': REASON, 'homes': homes,
-              'kinds': [*settings_history.DEPARTMENT_KINDS], 'policy': json.dumps(s.NotificationPolicy().model_dump(mode='json'))}
+              'kinds': [*settings_history.DEPARTMENT_KINDS], 'sign_in': [*settings_history.SIGN_IN_ACTIONS],
+              'policy': json.dumps(s.NotificationPolicy().model_dump(mode='json'))}
     # One save a minute, turning through the kinds, and for the shared settings through the departments.
     said_by = ("timestamptz '2020-01-01' + n * interval '1 minute', CAST(:a AS text), CAST(:r AS text) "
                'FROM generate_series(CAST(:first AS int), CAST(:last AS int)) n')
@@ -849,6 +850,11 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
             for table, definition, column, value in versions:
                 db.execute(text(f'INSERT INTO {table} (id, revision, department_id, definition, {column}created_at, actor_id, reason) '
                                 f'SELECT gen_random_uuid()::text, n, CAST(:d AS text), {definition}, {value}{said_by}'), values)
+            db.execute(text("INSERT INTO audit_events (id, revision, department_id, target_id, action, detail, correlation_id, "
+                            "created_at, actor_id, reason) SELECT gen_random_uuid()::text, 1, "
+                            f"{anywhere}, 'environment', (CAST(:sign_in AS text[]))[n % 3 + 1], "
+                            "json_build_object('changed_fields', json_build_array('remember_me_days'), 'revision', n), "
+                            f"'synthetic-' || n::text, {said_by}"), values)
         with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as db:
             for table in HISTORY_TABLES:
                 db.execute(text('ANALYZE ' + table))
@@ -857,7 +863,8 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
                 kept = {kind: ident for kind, ident in db.execute(text('SELECT kind, id FROM definition_history WHERE object_revision = :n'), {'n': n})}
                 own = next(ident for kind, ident in kept.items() if kind in settings_history.DEPARTMENT_KINDS)
                 policy, planning = (db.scalar(text(f'SELECT id FROM {table} WHERE revision = :n'), {'n': n}) for table, *_ in versions)
-                return on_from({0: own, 1: kept['organisation_settings'], 2: policy, 3: planning, 4: kept['application_branding']})
+                sign_in = db.scalar(text("SELECT id FROM audit_events WHERE target_id = 'environment' AND (detail->>'revision')::int = :n"), {'n': n})
+                return on_from({0: own, 1: kept['organisation_settings'], 2: policy, 3: planning, 4: kept['application_branding'], 5: sign_in})
             places = (('first', None), ('middle', on(last // 2)), ('start', on(110)))
         for place, cursor in places:
             page, read, scans = history_rows_read(h.app.state.engine, lambda: h.get('admin', PATH + '?limit=30' + (f'&cursor={cursor}' if cursor else '')))
@@ -875,6 +882,166 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
         assert all(rows <= 1 for rows in by_id) and (place != 'first' or not by_id), (place, scans)
         assert {index for table, _, index, _ in scans if table == 'definition_history'} - {'definition_history_pkey'} == {
             'uq_definition_history_department_object_revision'}, (place, scans)
+        audit_by_id = [rows for table, _, index, rows in scans if (table, index) == ('audit_events', 'audit_events_pkey')]
+        assert all(rows <= 1 for rows in audit_by_id) and (place != 'first' or not audit_by_id), (place, scans)
+        assert {index for table, _, index, _ in scans if table == 'audit_events'} - {'audit_events_pkey'} == {
+            'ix_audit_events_target_action_at'}, (place, scans)
+
+
+def test_audited_history_matches_full_sort_across_ties_actions_targets_and_pages(on_each, monkeypatch):
+    """Equal timestamps (larger than a batch), multiple actions/targets/departments, and NULL targets all paginate in
+    the exact same `(created_at, seq, id)` descending order as a full sort."""
+    h = on_each
+    grant_branding_editor(h)
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+    start = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    tie_at = start + timedelta(minutes=10)
+    with transaction(h.app.state.engine, write=True) as db:
+        sibling = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic sibling')
+        db.add(sibling)
+        db.flush()
+        provider_a = m.AiProviderProfile(department_id=h.seed['department_id'], name='Synthetic A', kind='openai_chat',
+                                         model='synthetic-a', base_url='https://example.com/a', enabled=True,
+                                         created_by=h.seed['identities']['operator'])
+        provider_b = m.AiProviderProfile(department_id=h.seed['department_id'], name='Synthetic B', kind='openai_chat',
+                                         model='synthetic-b', base_url='https://example.com/b', enabled=True,
+                                         created_by=h.seed['identities']['operator'])
+        db.add_all([provider_a, provider_b])
+        db.flush()
+        dept_ids = (h.seed['department_id'], sibling.id)
+        provider_targets = (provider_a.id, provider_b.id, h.seed['department_id'], None)
+        actor_id = h.seed['identities']['admin']
+
+        def add_event(department_id, target_id, action, at, detail):
+            row = m.AuditEvent(
+                id=str(uuid4()), department_id=department_id, actor_id=actor_id, action=action, target_id=target_id,
+                reason=REASON, detail=detail, correlation_id=f'corr-{uuid4().hex[:8]}', created_at=at,
+            )
+            db.add(row)
+            db.flush()
+
+        # 1. Sign-in (shared across sibling departments, 3 actions, tie group of 12 > BATCH=3 plus distinct times).
+        for step in range(24):
+            at = tie_at if 6 <= step < 18 else start + timedelta(minutes=step)
+            dept = dept_ids[step % 2]
+            action = settings_history.SIGN_IN_ACTIONS[step % len(settings_history.SIGN_IN_ACTIONS)]
+            add_event(dept, 'environment', action, at, {'changed_fields': ['remember_me_days'], 'revision': step + 1})
+
+        # 2. AI provider (multiple targets including None + department_id + profiles, 5 actions, tie group > BATCH).
+        ai_actions = tuple(settings_history.AI_FIELDS)
+        for step in range(20):
+            at = tie_at if 5 <= step < 15 else start + timedelta(minutes=step)
+            add_event(h.seed['department_id'], provider_targets[step % len(provider_targets)], ai_actions[step % len(ai_actions)], at, {})
+
+        # 3. Integrations (target_id IS NULL, 2 actions, tie group > BATCH).
+        gh_actions = tuple(settings_history.GITHUB_FIELDS)
+        for step in range(16):
+            at = tie_at if 4 <= step < 12 else start + timedelta(minutes=step)
+            add_event(h.seed['department_id'], None, gh_actions[step % len(gh_actions)], at, {})
+
+    def expected_ids(actions, department_ids, targets):
+        spot = settings_history._spot(m.AuditEvent)
+        with transaction(h.app.state.engine) as db:
+            return db.scalars(
+                select(m.AuditEvent.id)
+                .where(
+                    m.AuditEvent.department_id.in_(department_ids),
+                    m.AuditEvent.action.in_(actions),
+                    settings_history._targets_match(m.AuditEvent.target_id, targets),
+                )
+                .order_by(*(column.desc() for column in spot))
+            ).all()
+
+    cases = (
+        ('admin', 'sign_in', settings_history.SIGN_IN_ACTIONS, dept_ids, ('environment',)),
+        ('operator', 'ai_provider', tuple(settings_history.AI_FIELDS), (h.seed['department_id'],), provider_targets),
+        ('operator', 'integrations', tuple(settings_history.GITHUB_FIELDS), (h.seed['department_id'],), (None,)),
+    )
+    for role, section, actions, depts, targets in cases:
+        want = expected_ids(actions, depts, targets)
+        assert len(want) >= 16
+        for limit in (1, 2, 3, 5, 30):
+            whole, cursor = [], None
+            while True:
+                page = h.get(role, f'{PATH}?section={section}&limit={limit}' + (f'&cursor={cursor}' if cursor else ''))
+                whole += page['entries']
+                cursor = page['next_cursor']
+                if not cursor:
+                    break
+            assert [entry['id'] for entry in whole] == want, (section, limit)
+
+
+def test_audited_history_reads_bounded_index_batches_at_scale(h):
+    """Hundreds vs thousands of sign-in and integration audit saves keep page 1 & page 2 bounded on
+    `ix_audit_events_target_action_at` with no full-table sort."""
+    from sqlalchemy import event
+    grant_branding_editor(h)
+    engine = h.app.state.engine
+    start = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    with transaction(engine, write=True) as db:
+        siblings = [m.Department(organisation_id=h.seed['organisation_id'], name=f'Synthetic sibling {n}') for n in range(3)]
+        db.add_all(siblings)
+        db.flush()
+        homes = [h.seed['department_id'], *(row.id for row in siblings)]
+
+    def seed_audit(first, last):
+        sign_in_rows = [
+            {
+                'id': str(uuid4()), 'revision': 1, 'department_id': homes[n % len(homes)],
+                'actor_id': h.seed['identities']['admin'], 'target_id': 'environment',
+                'action': settings_history.SIGN_IN_ACTIONS[n % len(settings_history.SIGN_IN_ACTIONS)],
+                'reason': REASON, 'detail': {'changed_fields': ['remember_me_days'], 'revision': n},
+                'correlation_id': f'synth-si-{n}', 'created_at': start + timedelta(seconds=n),
+            }
+            for n in range(first, last)
+        ]
+        gh_actions = tuple(settings_history.GITHUB_FIELDS)
+        gh_rows = [
+            {
+                'id': str(uuid4()), 'revision': 1, 'department_id': h.seed['department_id'],
+                'actor_id': h.seed['identities']['operator'], 'target_id': None,
+                'action': gh_actions[n % len(gh_actions)], 'reason': REASON, 'detail': {},
+                'correlation_id': f'synth-gh-{n}', 'created_at': start + timedelta(seconds=n),
+            }
+            for n in range(first, last)
+        ]
+        with transaction(engine, write=True) as db:
+            db.execute(insert(m.AuditEvent), sign_in_rows + gh_rows)
+
+    def inspect_pages(role, section):
+        plans = []
+
+        def listen(connection, _cursor, statement, parameters, _context, _many):
+            if statement.startswith('SELECT') and 'FROM audit_events' in statement:
+                raw = connection.connection.cursor()
+                try:
+                    plan = [row[3] for row in raw.execute('EXPLAIN QUERY PLAN ' + statement, parameters).fetchall()]
+                finally:
+                    raw.close()
+                plans.append((statement, plan))
+
+        event.listen(engine, 'before_cursor_execute', listen)
+        try:
+            page1 = h.get(role, f'{PATH}?section={section}&limit=30')
+            page2 = h.get(role, f"{PATH}?section={section}&limit=30&cursor={page1['next_cursor']}")
+        finally:
+            event.remove(engine, 'before_cursor_execute', listen)
+        assert len(page1['entries']) == 30 and len(page2['entries']) == 30
+        assert not ({e['id'] for e in page1['entries']} & {e['id'] for e in page2['entries']})
+        for statement, plan in plans:
+            joined = ' | '.join(plan)
+            assert 'ix_audit_events_target_action_at' in joined or 'sqlite_autoindex_audit_events_1' in joined, (statement, plan)
+            if 'created_at=?)' not in joined:
+                assert 'USE TEMP B-TREE FOR ORDER BY' not in joined, (statement, plan)
+        return len(plans)
+
+    seed_audit(0, 200)
+    short_si = inspect_pages('admin', 'sign_in')
+    short_gh = inspect_pages('operator', 'integrations')
+    seed_audit(200, 2000)
+    long_si = inspect_pages('admin', 'sign_in')
+    long_gh = inspect_pages('operator', 'integrations')
+    assert long_si <= short_si and long_gh <= short_gh, (short_si, long_si, short_gh, long_gh)
 
 
 def stored(h, model):

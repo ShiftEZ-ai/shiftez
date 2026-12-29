@@ -127,6 +127,13 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
 const wants=(number?:string)=>number==='target'?'prefers':'at least';
 /** "line 4", "lines 12, 40, 41"; past six "… and 27 more" (rule_conflicts.py says it the same way). */
 export const lineList=(lines:string[]):string=>lines.length<2?lines.join():`lines ${lines.slice(0,6).map(x=>x.replace('line ','')).join(', ')}${lines.length>6?` and ${lines.length-6} more`:''}`;
+/** "line 1 at least 3" or "line 1 at least 2 and line 2 at least 2 need 4" (rule_conflicts.py says it the same way). */
+export const impossibleNeeds=(f:Row,lineIds:string[],L:(id:string)=>string):string=>{
+  const needs=Array.isArray(f.needs)?f.needs as {number:string;need:number}[]:null;
+  if(!needs)return `${L(lineIds[0])} ${wants(f.number)} ${f.need}`;
+  const parts=[...needs.slice(0,6).map((m,i)=>`${L(lineIds[i])} ${wants(m.number)} ${m.need}`),...(needs.length>6?[`${needs.length-6} more`]:[])];
+  return `${parts.slice(0,-1).join(', ')} and ${parts[parts.length-1]} need ${f.need}`;
+};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
 const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
 /** The kind an issue is shown as: one whose last day has passed is no longer "ending soon". */
@@ -967,7 +974,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** "Line 1 gives way to line 3 for 12 people: they lose its min 2 → target 4" — an issue in words (one place). */
   function what(x:Issue):string{
     const L=(id:string)=>`line ${(byId.get(x.catalogue_id)?linesOf(byId.get(x.catalogue_id)!):[]).findIndex(l=>l.id===id)+1}`,f=x.facts,p=plural(x.people||0,'person','people');
-    if(x.kind==='impossible')return `Cannot be met${f.from?` from ${formatDate(f.from)}`:''}: ${L(x.line_ids[0])} ${wants(f.number)} ${f.need}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(x.line_ids.slice(1).filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;
+    if(x.kind==='impossible'){const maxIds=x.line_ids.slice(Array.isArray(f.needs)?f.needs.length:1);
+      return `Cannot be met${f.from?` from ${formatDate(f.from)}`:''}: ${impossibleNeeds(f,x.line_ids,L)}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(maxIds.filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;}
     if(x.kind==='inherits')return `${cap(L(f.line))} inherits ${Object.entries(f.inherited as Record<string,{value:number;from:string}>).map(([k,v])=>`${k} ${numberText(v)} from ${L(v.from)}`).join(' and ')}, which contradicts its own numbers`;
     if(x.kind==='both')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} both apply to ${p}: the stricter number binds`;
     if(x.kind==='weaker'){

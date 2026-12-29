@@ -792,7 +792,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
     const same=found?ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id))):0;
     const refused=found?ids(id=>issuesOf(id).some(x=>x.kind==='refused')):0,general=found?found.issues.filter(x=>lineOfIssue(x)<0):[];
-    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),impossible=count('impossible'),short=count('pool_shortfall'),over=count('already_ended'),still=count('no_effect');
+    const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),impossible=new Set(warnings.filter(w=>w.kind==='impossible').flatMap(w=>Array.isArray(w.needs)?(w.needs as {line_id:string}[]).map(x=>x.line_id):[String(w.line_id)])).size,short=count('pool_shortfall'),over=count('already_ended'),still=count('no_effect');
     const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
     const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
     // About the rule, not a line. Of a stored one it is said above, or its cause is.
@@ -2214,7 +2214,7 @@ export const issueMark=(kind:string,by=''):{text:string;tone:'warn'|'err'}=>kind
   :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='impossible'?'⚠ Cannot be met':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'||kind==='both'?'warn':'err'};
 /** Lines that both apply, or that cannot be met together, are each marked; any other warning is said at its own line. */
-export const warnedLines=(w:Row):string[]=>[w.line_id,...(w.kind==='both'?[w.other_id]:w.kind==='impossible'?(w.others as {line_id:string}[]).map(o=>o.line_id):[])];
+export const warnedLines=(w:Row):string[]=>[...(w.kind==='impossible'&&Array.isArray(w.needs)?(w.needs as {line_id:string}[]).map(n=>n.line_id):[w.line_id]),...(w.kind==='both'?[w.other_id]:w.kind==='impossible'?(w.others as {line_id:string}[]).map(o=>o.line_id):[])];
 export const warnsOf=(w:Row,id:string):boolean=>warnedLines(w).includes(id);
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
 export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');

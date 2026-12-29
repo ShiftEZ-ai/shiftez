@@ -1,10 +1,11 @@
-"""Staffing lines no session can meet together: "at least 3" beside "at most 2".
+"""Staffing lines no session can meet together: "at least 3" beside "at most 2", or disjoint minimums that together exceed
+a maximum ("rank A at least 2 and rank B at least 2 need 4; at most 3").
 
 A warning for the people who write rules: checks, precedence and schedules never read it. These lines never replace one
-another, so all their numbers hold. Said once for each line that needs people, with every line that allows fewer, and only
-when the lines themselves prove it: everyone the first line counts is counted by the second, every session of one is a
-session of the other, and both apply at the same moment of a real day. What cannot be decided (pooled or conditional
-counts, ordered groups, count each) is left unsaid.
+another, so all their numbers hold. Said once for each line or disjoint group that needs people, with every line that
+allows fewer, and only when the lines themselves prove it: everyone the minimums count is counted by the maximum, any
+grouped minimums share nobody, all of them meet on the same sessions, and all apply at the same moment of a real day.
+What cannot be decided (pooled or conditional counts, ordered groups, count each, or groups that may overlap) is left unsaid.
 """
 import json
 from datetime import date, datetime, time, timedelta
@@ -14,10 +15,14 @@ from zoneinfo import ZoneInfo
 from .conditions import absolute_values, conditions_match, effective_severity
 
 DAY_FIELDS = frozenset({'date', 'date_set_ids'})
-# How far ahead a day on which both lines apply is looked for: past every yearly date. Without dates in Where, one week.
+# Person fields of which a person holds at most one value on any day (plain named people only; never tags).
+SINGLE_WHO_FIELDS = frozenset({'category_ids', 'person_ids'})
+# How far ahead a day on which all lines apply is looked for: past every yearly date. Without dates in Where, one week.
 HORIZON_DAYS = 731
 NAMED_LINES = 6  # of one number in a sentence; the data names them all
 MAXIMUM_OF = {'minimum_cover': 'maximum_participants', 'team_lead_requirement': 'team_lead_requirement'}
+CLIQUE_SEARCH_BUDGET = 256
+MAX_MULTI_PASSES = 64
 
 
 def _choice(line):
@@ -74,6 +79,9 @@ class _Rule:
         # Its own top level: the evaluator keeps its caches there, and the caller's snapshot is only read.
         self.data, self.today, self.rule = {**data}, today, policy['definition']['rule']
         self.lines, self.memo, self.trees, self.proven = self.rule.get('lines') or [], {}, {}, {}
+        self.tag_ids = frozenset(self.data.get('tag_ids') or ())
+        self.who_group = [bool(line.get('_who_group')) for line in self.lines]
+        self.disjoint_cache, self.day_memo = {}, {}
         entry = _entry(self.rule)
         self.slots = [{key: _slot(entry, key, self.rule, line, list(line['numbers'])) for key in line.get('numbers') or {}
                        if key in entry['numbers']} for line in self.lines]
@@ -84,10 +92,12 @@ class _Rule:
         rows = [when(self.rule, line) for line in self.lines]
         self.starts = [max(filter(None, (_day(start), _day(policy.get('starts_on')))), default=None) for start, _ in rows]
         self.ends = [min(filter(None, (_day(end), _day(policy.get('ends_on')))), default=None) for _, end in rows]
+        self.time_sig = [json.dumps([self.parts[n] and self.parts[n][1], sorted(line.get('weekdays') or ()),
+                                     line.get('start_time'), line.get('end_time'), self.starts[n], self.ends[n]],
+                                    sort_keys=True, default=str) for n, line in enumerate(self.lines)]
         # Lines alike in all but their numbers: whether two lines meet is answered once for all of them.
-        self.alike, self.met = [json.dumps([id(self.who[n]), self.parts[n] and id(self.where[n]), self.parts[n] and self.parts[n][1],
-                                            sorted(line.get('weekdays') or ()), line.get('start_time'), line.get('end_time'),
-                                            self.starts[n], self.ends[n]], sort_keys=True, default=str) for n, line in enumerate(self.lines)], {}
+        self.alike, self.met = [json.dumps([id(self.who[n]), self.parts[n] and id(self.where[n]), self.time_sig[n]],
+                                           sort_keys=True, default=str) for n in range(len(self.lines))], {}
 
     def above(self, place):
         found, places = set(), self.data.get('locations') or {}
@@ -143,6 +153,53 @@ class _Rule:
             return other_op == 'none' and others <= values
         return bool(values & others) if other_op == 'any' else other_op == 'all' and others <= values
 
+    def disjoint_who(self, a, b):
+        """Whether no person can match both line `a`'s who and line `b`'s who on the same day (False: not proven)."""
+        left, right = self.who[a], self.who[b]
+        if left is None or right is None or left is right:
+            return False
+        return self._disjoint(left, right, not (self.who_group[a] or self.who_group[b]))
+
+    def _disjoint(self, left, right, allow_people):
+        if left is None or right is None or left is right:
+            return False
+        x, y = (id(left), id(right)) if id(left) < id(right) else (id(right), id(left))
+        key = x, y, allow_people
+        if key not in self.disjoint_cache:
+            self.disjoint_cache[key] = self._prove_disjoint(left, right, allow_people)
+        return self.disjoint_cache[key]
+
+    def _prove_disjoint(self, left, right, allow_people):
+        if 'conditions' in left and left.get('match', 'all') == 'any':
+            return all(self._disjoint(child, right, allow_people) for child in left['conditions'])
+        if 'conditions' in right and right.get('match', 'all') == 'any':
+            return all(self._disjoint(left, child, allow_people) for child in right['conditions'])
+        if 'conditions' in left:
+            return any(self._disjoint(child, right, allow_people) for child in left['conditions'])
+        if 'conditions' in right:
+            return any(self._disjoint(left, child, allow_people) for child in right['conditions'])
+        a, b = _choice(left), _choice(right)
+        if a is None or b is None or a[0] != b[0]:
+            return False
+        (field, op, values), (_, other_op, others) = a, b
+        if op == 'any' and other_op == 'none':
+            return values <= others
+        if op == 'none' and other_op == 'any':
+            return others <= values
+        if op == 'all' and other_op == 'none' or op == 'none' and other_op == 'all':
+            return bool(values & others)
+        if field not in SINGLE_WHO_FIELDS:
+            return False
+        if field == 'person_ids' and (not allow_people or values & self.tag_ids or others & self.tag_ids):
+            return False
+        if op == 'any' and other_op == 'any':
+            return values.isdisjoint(others)
+        if op == 'all' and len(values) == 1 and (other_op == 'any' or other_op == 'all' and len(others) == 1):
+            return values.isdisjoint(others)
+        if other_op == 'all' and len(others) == 1 and op == 'any':
+            return values.isdisjoint(others)
+        return False
+
     def on_day(self, n, day):
         """Whether a duty dated this day meets the line's day conditions, by the evaluator every check uses; None: not known."""
         lines = self.parts[n][1]
@@ -193,18 +250,36 @@ class _Rule:
             not any(op == 'any' for op, _ in chosen.get('location_ids', ())) or not places
             or any(meets(self.above(place), 'location_ids') for place in places))
 
-    def day_together(self, k, n, unknown=False):
-        """The first day from today on which a duty can be under both lines at the same moment; None: not proven. `unknown`: what
-        a day counts as when a line's own days are not known here."""
-        begins = max(filter(None, (self.starts[k], self.starts[n], self.today)))
-        ahead = HORIZON_DAYS if self.parts[k][1] or self.parts[n][1] else 8  # a week, and the night into it
-        until = min(filter(None, (self.ends[k], self.ends[n], begins + timedelta(days=ahead))))
+    def day_together(self, *at, unknown=False):
+        """The first day from today on which a duty can be under all of these lines at the same moment; None: not proven.
+        `unknown`: what a day counts as when a line's own days are not known here."""
+        begins = max(filter(None, (*(self.starts[x] for x in at), self.today)))
+        ahead = HORIZON_DAYS if any(self.parts[x][1] for x in at) else 8  # a week, and the night into it
+        until = min(filter(None, (*(self.ends[x] for x in at), begins + timedelta(days=ahead))))
         for offset in range((until - begins).days):
             day = begins + timedelta(days=offset)
-            if any(max(a, c) < min(b, d) for a, b in _hours(self.lines[k], day) for c, d in _hours(self.lines[n], day)) and (
-                    all(unknown if (held := self.on_day(at, day)) is None else held for at in (k, n))):
+            spans = _hours(self.lines[at[0]], day)
+            for x in at[1:]:
+                if not spans:
+                    break
+                spans = [(max(a, c), min(b, d)) for a, b in spans for c, d in _hours(self.lines[x], day) if max(a, c) < min(b, d)]
+            if spans and all(unknown if (held := self.on_day(x, day)) is None else held for x in at):
                 return day
         return None
+
+    def days_meet(self, *at, unknown=False):
+        """Cached `day_together` keyed by distinct time signatures."""
+        sigs = frozenset(self.time_sig[x] for x in at)
+        key = unknown, sigs
+        if key not in self.day_memo:
+            seen, reps = set(), []
+            for x in at:
+                sig = self.time_sig[x]
+                if sig not in seen:
+                    seen.add(sig)
+                    reps.append(x)
+            self.day_memo[key] = self.day_together(*(reps if len(reps) >= 2 else (reps[0], reps[0])), unknown=unknown)
+        return self.day_memo[key]
 
     def once(self, ask, k, n):
         key = ask.__name__, self.alike[k], self.alike[n]
@@ -231,26 +306,268 @@ class _Rule:
         return (not clinics or bool(frozenset.intersection(*clinics))) and self.somewhere(k, n) and (
             self.day_together(k, n, unknown=True) is not None)
 
+    def may_meet_group(self, *at):
+        """Whether a session could fall under all of these lines at the same moment (sessions of two clinics are not looked for)."""
+        if any(self.parts[x] is None for x in at):
+            return True
+        clinics = [values for op, values in self.chosen(*at).get('service_ids', ()) if op == 'any']
+        return (not clinics or bool(frozenset.intersection(*clinics))) and self.somewhere(*at) and (
+            self.days_meet(*at, unknown=True) is not None)
 
-def _choices(rule, k, key, need, others, limits):
-    """The numbers that settle it: raise every maximum in the way, or lower the one line that needs people. Each is offered
+
+def _best_clique(rule, pool, rep_n, *, forced=None, must_hit=None, threshold=0):
+    """Maximum-weight pairwise-disjoint, jointly-simultaneous subset of `pool` (`[(k, key, need), ...]`) with `rep_n`."""
+    size = len(pool)
+    compat = [set() for _ in range(size)]
+    for i in range(size):
+        ki = pool[i][0]
+        for j in range(i + 1, size):
+            kj = pool[j][0]
+            if rule.disjoint_who(ki, kj) and rule.days_meet(ki, kj, rep_n) is not None:
+                compat[i].add(j)
+                compat[j].add(i)
+    rep_sig = rule.time_sig[rep_n]
+
+    def fits_time(idx, chosen_lines, active_sigs):
+        sig = rule.time_sig[pool[idx][0]]
+        return sig in active_sigs or rule.days_meet(*chosen_lines, pool[idx][0], rep_n) is not None
+
+    best = [0, ()]
+    steps = [0]
+
+    def search(chosen, chosen_lines, chosen_sum, active_sigs, candidates, hit_anchor):
+        # Singleton peeling: any candidate compatible with every other remaining candidate and not restricting time
+        # is guaranteed to belong to the optimal extension of `chosen`.
+        while candidates:
+            rem_sigs = {rule.time_sig[pool[u][0]] for u in candidates}
+            peeled = None
+            for idx, v in enumerate(candidates):
+                if all(u in compat[v] for u in candidates if u != v):
+                    sig = rule.time_sig[pool[v][0]]
+                    if sig in active_sigs or (len(rem_sigs) == 1 and fits_time(v, chosen_lines, active_sigs)):
+                        peeled = idx
+                        break
+            if peeled is None:
+                break
+            v = candidates[peeled]
+            chosen = [*chosen, v]
+            chosen_lines = [*chosen_lines, pool[v][0]]
+            chosen_sum += pool[v][2]
+            active_sigs = active_sigs | {rule.time_sig[pool[v][0]]}
+            if must_hit is not None and v in must_hit:
+                hit_anchor = True
+            candidates = candidates[:peeled] + candidates[peeled + 1:]
+
+        if len(chosen) >= 2 and chosen_sum > best[0] and (must_hit is None or hit_anchor):
+            best[0], best[1] = chosen_sum, tuple(chosen)
+        if not candidates or chosen_sum + sum(pool[u][2] for u in candidates) <= max(best[0], threshold):
+            return
+        if must_hit is not None and not hit_anchor and not any(u in must_hit for u in candidates):
+            return
+        if steps[0] >= CLIQUE_SEARCH_BUDGET:
+            return
+        steps[0] += 1
+        v, rest = candidates[0], candidates[1:]
+        if fits_time(v, chosen_lines, active_sigs):
+            next_cands = [u for u in rest if u in compat[v]]
+            search([*chosen, v], [*chosen_lines, pool[v][0]], chosen_sum + pool[v][2],
+                   active_sigs | {rule.time_sig[pool[v][0]]}, next_cands,
+                   hit_anchor or (must_hit is not None and v in must_hit))
+        search(chosen, chosen_lines, chosen_sum, active_sigs, rest, hit_anchor)
+
+    order = sorted(range(size), key=lambda i: (-pool[i][2], pool[i][0]))
+    if forced is None:
+        search([], [], 0, {rep_sig}, order, False)
+    else:
+        cands = [i for i in order if i != forced and i in compat[forced]]
+        search([forced], [pool[forced][0]], pool[forced][2], {rep_sig, rule.time_sig[pool[forced][0]]},
+               cands, must_hit is not None and forced in must_hit)
+    return [pool[i] for i in best[1]] if best[0] > threshold else None
+
+
+def _multi_groups(rule, on, limits):
+    """Find groups of 2+ pairwise-disjoint minimums/targets that together exceed a maximum on the same sessions/days.
+    Returns {((k, key, need), ...): [(limit, n, day), ...]}."""
+    min_entries, all_entries = [], []
+    has_target = False
+    for k in on:
+        if rule.who[k] is None or rule.parts[k] is None:
+            continue
+        min_b, tgt_b = rule.bound(k, 'min'), rule.bound(k, 'target')
+        if min_b and min_b[1] > 0:
+            min_entries.append((k, 'min', min_b[0], min_b[1]))
+        if tgt_b and tgt_b[1] > 0 and (min_b is None or tgt_b[1] > min_b[1]):
+            all_entries.append((k, 'target', tgt_b[0], tgt_b[1]))
+            has_target = True
+        elif min_b and min_b[1] > 0:
+            all_entries.append((k, 'min', min_b[0], min_b[1]))
+    # Fast skip: if fewer than 2 distinct `who` conditions exist, no two lines can be disjoint.
+    if len({id(rule.who[k]) for k, *_ in all_entries}) < 2:
+        return {}
+
+    # Group maximums by (max_kind, alike) so identical maximum scopes share clique search.
+    buckets = {}
+    for limit, n, max_kind in limits:
+        buckets.setdefault((max_kind, rule.alike[n]), []).append((limit, n))
+
+    found_mandatory = {}
+    found_all = {}
+
+    def run_pass(entries, target_only, dest):
+        for (max_kind, _), bucket_limits in buckets.items():
+            min_limit, rep_n = bucket_limits[0]
+            cands = [(k, key, need) for k, key, kind, need in entries
+                     if MAXIMUM_OF.get(kind) == max_kind and rule.once(rule.meet, k, rep_n) is not None]
+            if len(cands) < 2 or len({id(rule.who[k]) for k, _, _ in cands}) < 2:
+                continue
+            rep_where = rule.where[rep_n]
+            anchors = [(rep_where, False)]
+            seen_where = {id(rep_where)}
+            for k, _, _ in cands:
+                wk = rule.where[k]
+                if id(wk) not in seen_where and not rule.implies(rep_where, wk):
+                    seen_where.add(id(wk))
+                    anchors.append((wk, True))
+            cliques = []
+            seen_cliques = set()
+            for anchor_where, strict in anchors:
+                raw = [c for c in cands if rule.implies(anchor_where, rule.where[c[0]])]
+                if len(raw) < 2:
+                    continue
+                # Deduplicate identical (who, time_sig[, is_anchor]) keeping the strongest need.
+                by_key = {}
+                for item in raw:
+                    k, key, need = item
+                    dedup = (id(rule.who[k]), rule.time_sig[k], rule.where[k] is anchor_where) if strict else (id(rule.who[k]), rule.time_sig[k])
+                    prev = by_key.get(dedup)
+                    if prev is None or (need, key == 'min', -k) > (prev[2], prev[1] == 'min', -prev[0]):
+                        by_key[dedup] = item
+                pool = sorted(by_key.values(), key=lambda x: x[0])
+                if len(pool) < 2 or len({id(rule.who[k]) for k, _, _ in pool}) < 2:
+                    continue
+                must_hit = {i for i, (k, _, _) in enumerate(pool) if rule.where[k] is anchor_where} if strict else None
+                if strict and not must_hit:
+                    continue
+                covered = set()
+                best = _best_clique(rule, pool, rep_n, must_hit=must_hit, threshold=min_limit)
+                if not best:
+                    continue
+                sig = tuple(sorted(best, key=lambda x: x[0]))
+                if sig not in seen_cliques:
+                    seen_cliques.add(sig)
+                    cliques.append(sig)
+                covered.update(x[0] for x in best)
+                passes = 0
+                for idx in sorted(range(len(pool)), key=lambda i: (-pool[i][2], pool[i][0])):
+                    if pool[idx][0] in covered:
+                        continue
+                    if passes >= MAX_MULTI_PASSES:
+                        break
+                    passes += 1
+                    alt = _best_clique(rule, pool, rep_n, forced=idx, must_hit=must_hit, threshold=min_limit)
+                    if alt:
+                        sig = tuple(sorted(alt, key=lambda x: x[0]))
+                        if sig not in seen_cliques:
+                            seen_cliques.add(sig)
+                            cliques.append(sig)
+                        covered.update(x[0] for x in alt)
+            for sig in cliques:
+                if target_only and not any(key == 'target' for _, key, _ in sig):
+                    continue
+                total = sum(need for _, _, need in sig)
+                mins_set = {k for k, _, _ in sig}
+                day = rule.days_meet(*mins_set, rep_n)
+                if day is None:
+                    continue
+                for limit, n in bucket_limits:
+                    if limit < total and n not in mins_set:
+                        dest.setdefault(sig, []).append((limit, n, day))
+
+    run_pass(min_entries, False, found_mandatory)
+    if has_target:
+        run_pass(all_entries, True, found_all)
+        # Drop target-pass hits for a maximum if those lines' mandatory minimums already exceed it.
+        mandatory_by_max = {}
+        for sig, hits in found_mandatory.items():
+            line_set = frozenset(k for k, _, _ in sig)
+            for _, n, _ in hits:
+                mandatory_by_max.setdefault(n, []).append(line_set)
+        for sig, hits in found_all.items():
+            line_set = frozenset(k for k, _, _ in sig)
+            kept = [h for h in hits if not any(m <= line_set for m in mandatory_by_max.get(h[1], ()))]
+            if kept:
+                found_mandatory[sig] = kept
+    return found_mandatory
+
+
+def _choices(rule, items, others, limits, all_needs, max_needed_on):
+    """The numbers that settle it: raise every maximum in the way, or lower one line that needs people. Each is offered
     only when nothing in the rule is left that may stand in the way of that number. Never "no maximum" or "no minimum":
     these lines all apply, so a number left out of one would hide the conflict and change nothing. A line cannot ask for
-    nobody, so it is not lowered to 0."""
+    nobody, so it is not lowered to 0 (nor a target below its line's own minimum)."""
     named, lowest = {n for _, n in others}, others[0][0]
-    left = [limit for limit, n, kind in limits if limit < need and n != k and n not in named
-            and MAXIMUM_OF[rule.slots[k][key]['kind']] == kind and rule.once(rule.may_meet, k, n)]
+    mins = {k for k, _, _ in items}
+    total = sum(need for _, _, need in items)
+    max_kind = MAXIMUM_OF[rule.slots[items[0][0]][items[0][1]]['kind']]
+
+    def blocked_by_max(need_map):
+        for limit, u, kind in limits:
+            if kind != max_kind or u in named:
+                continue
+            under = [k for k in need_map if k != u and rule.implies(rule.who[k], rule.who[u]) and rule.once(rule.may_meet, k, u)]
+            if under and sum(need_map[k] for k in under) > limit and (len(under) == 1 or rule.may_meet_group(*under, u)):
+                return True
+        return False
+
+    def blocked_by_extra_need(need_map, limit_for):
+        for limit, n in others:
+            cap = limit_for(limit)
+            for e, e_kind, e_need in all_needs:
+                if e in mins or e == n or MAXIMUM_OF.get(e_kind) != max_kind:
+                    continue
+                alone_exceeds = cap > limit and e_need > cap
+                compat_mins = [k for k in need_map if rule.disjoint_who(k, e)]
+                group_exceeds = bool(compat_mins) and sum(need_map[k] for k in compat_mins) + e_need > cap
+                if not alone_exceeds and not group_exceeds:
+                    continue
+                if not rule.implies(rule.who[e], rule.who[n]) or not rule.once(rule.may_meet, e, n):
+                    continue
+                if alone_exceeds or (group_exceeds and rule.may_meet_group(*compat_mins, e, n)):
+                    return True
+        return False
 
     def changed(at, number, by):
         numbers = rule.lines[at]['numbers']
         was = numbers[number]['value']
         return {'line': at, 'number': number, 'from': was, 'to': was + by, 'numbers': {**numbers, number: {**numbers[number], 'value': was + by}}}
+
+    current_needs = {k: need for k, _, need in items}
     out = []
-    if not left:
-        out.append({'kind': 'raise', 'lines': [changed(n, 'max', need - limit) for n, limit in sorted((n, limit) for limit, n in others)]})
-    if lowest >= 1 and not any(limit < lowest for limit in left):
-        out.append({'kind': 'lower', 'lines': [changed(k, key, lowest - need)]})
+    if (not blocked_by_max(current_needs) and not blocked_by_extra_need(current_needs, lambda _: total)
+            and not any(max_needed_on.get(n, 0) > total for _, n in others)):
+        out.append({'kind': 'raise', 'lines': [changed(n, 'max', total - limit) for n, limit in sorted((n, limit) for limit, n in others)]})
+    excess = total - lowest
+    for k, key, need in items:
+        to = need - excess
+        floor = max(1, (rule.lines[k]['numbers'].get('min') or {}).get('value') or 0) if key == 'target' else 1
+        if to < floor:
+            continue
+        lowered = {**current_needs, k: to}
+        if not blocked_by_max(lowered) and not blocked_by_extra_need(lowered, lambda limit: limit):
+            out.append({'kind': 'lower', 'lines': [changed(k, key, -excess)]})
     return out
+
+
+def _needs(items, numbers):
+    """"line 1 at least 3" or "line 1 at least 2 and line 2 at least 2 need 4"."""
+    if len(items) == 1:
+        k, key, value = items[0]
+        return f"line {numbers[k]} {'at least' if key == 'min' else 'prefers'} {value:g}"
+    parts = [f"line {numbers[k]} {'at least' if key == 'min' else 'prefers'} {value:g}" for k, key, value in items[:NAMED_LINES]]
+    if len(items) > NAMED_LINES:
+        parts.append(f'{len(items) - NAMED_LINES} more')
+    total = sum(value for _, _, value in items)
+    return f"{', '.join(parts[:-1])} and {parts[-1]} need {total:g}"
 
 
 def _at_most(others, numbers):
@@ -264,18 +581,21 @@ def _at_most(others, numbers):
 
 
 def cannot_be_met(policy, data, today, numbers=None):
-    """[{line, number, need, others: [{line, limit}], first_day, later, message, choices}] in line order: each line that needs
-    people (its `number`: min or target) once, with every line that allows fewer, the strictest first. A choice carries all
-    the lines it changes: [{line, number, from, to, numbers}]. `later`: a line has yet to begin, so it is so only from
-    `first_day` on, and the message says that day. `numbers`: how the message numbers the lines (None: 1, 2, 3 …). Reads only: `data` holds the time zone, places and date sets."""
+    """[{line, number, need, [needs], others: [{line, limit}], first_day, later, message, choices}] in line order: each
+    line or disjoint group that needs people (its `number`: min or target) once, with every line that allows fewer, the
+    strictest first. A choice carries all the lines it changes: [{line, number, from, to, numbers}]. `later`: a line has
+    yet to begin, so it is so only from `first_day` on, and the message says that day. `numbers`: how the message numbers
+    the lines (None: 1, 2, 3 …). Reads only: `data` holds the time zone, places, date sets and tags."""
     from .rule_lines import _entry
     rule, places = policy['definition']['rule'], data.get('locations') or {}
     kinds = {slot['kind'] for slots in (_entry(rule) or {'numbers': {}})['numbers'].values() for slot in slots}
     if not rule.get('on', True) or not kinds & {*MAXIMUM_OF.values()}:
         return []
     text = json.dumps(rule, sort_keys=True, default=str)
+    tags = data.get('tags') or {}
     known = {'organisation': data.get('organisation') or {}, 'locations': {ident: {'parent_id': place.get('parent_id')} for ident, place in places.items()},
-             'date_sets': data.get('date_sets') if 'date_set_ids' in text else None}
+             'date_sets': data.get('date_sets') if 'date_set_ids' in text else None,
+             'tag_ids': sorted(ident for ident in tags if ident in text) if 'person_ids' in text and tags else None}
     starts = _day(policy.get('starts_on'))  # one that is past is the same as none
     return json.loads(_answer(text, json.dumps([policy.get('department_id'), starts if starts and starts > today else None, policy.get('ends_on'), today, known, numbers],
                                                sort_keys=True, default=str)))
@@ -289,26 +609,91 @@ def _answer(text, rest):
     numbers = numbers or [n + 1 for n in range(len(rule.lines))]
     on = [n for n in range(len(rule.lines)) if rule.ends[n] is None or rule.ends[n] > rule.today]
     limits = sorted((most[1], n, most[0]) for n in on if (most := rule.bound(n, 'max')))
-    for k in on if limits else ():
+    if not limits:
+        return json.dumps(out)
+
+    # All positive lower-bound lines (highest of min/target per line) for choice-soundness guards.
+    all_needs = []
+    for k in on:
+        min_b, tgt_b = rule.bound(k, 'min'), rule.bound(k, 'target')
+        best_b = tgt_b if (tgt_b and (min_b is None or tgt_b[1] > min_b[1])) else min_b
+        if best_b and best_b[1] > 0:
+            all_needs.append((k, best_b[0], best_b[1]))
+
+    # 1. Pairwise conflicts (one minimum/target line vs maximums).
+    raw_entries = []
+    for k in on:
         for key in ('min', 'target'):
             least = rule.bound(k, key)
             found = [(limit, n, day) for limit, n, kind in limits if limit < least[1] and n != k
                      and MAXIMUM_OF.get(least[0]) == kind and (day := rule.once(rule.meet, k, n))] if least else []
             if found:
-                others, wants = [(limit, n) for limit, n, _ in found], 'at least' if key == 'min' else 'prefers'
-                first = min(day for *_, day in found)
-                later = all(any((rule.starts[x] or rule.today) > rule.today for x in (k, n)) for _, n, _ in found)
-                since = f' from {first.day} {first:%b %Y}' if later else ''
-                out.append({'line': k, 'number': key, 'need': least[1], 'others': [{'line': n, 'limit': limit} for limit, n in others],
-                            'first_day': first.isoformat(), 'later': later,
-                            'message': f'Cannot be met{since}: line {numbers[k]} {wants} {least[1]:g}; {_at_most(others, numbers)}',
-                            'choices': _choices(rule, k, key, least[1], others, limits)})
+                raw_entries.append((((k, key, least[1]),), found))
                 break
+
+    # 2. Multi-minimum conflicts (2+ pairwise-disjoint minimums/targets vs maximums).
+    multi = _multi_groups(rule, on, limits)
+    # Deduplicate hits per group and sort maximums strictly (limit, n).
+    multi_entries = []
+    for sig, hits in multi.items():
+        by_max = {}
+        for limit, n, day in hits:
+            prev = by_max.get(n)
+            if prev is None or day < prev[2]:
+                by_max[n] = (limit, n, day)
+        multi_entries.append((sig, sorted(by_max.values(), key=lambda x: (x[0], x[1]))))
+
+    # Drop any pairwise or smaller-group hit already subsumed by a same-or-earlier larger disjoint group on that maximum.
+    def is_later(items, hit):
+        _, n, _ = hit
+        return any((rule.starts[x] or rule.today) > rule.today for x in (*(k for k, _, _ in items), n))
+
+    all_raw = [*raw_entries, *multi_entries]
+    kept = []
+    for items, hits in all_raw:
+        item_set = frozenset(items)
+        remaining = []
+        for hit in hits:
+            hit_later = is_later(items, hit)
+            subsumed = any(
+                item_set < frozenset(other_items)
+                and any(oh[1] == hit[1] and (not is_later(other_items, oh) or hit_later) for oh in other_hits)
+                for other_items, other_hits in multi_entries
+            )
+            if not subsumed:
+                remaining.append(hit)
+        if remaining:
+            kept.append((items, remaining))
+
+    # Highest proven total demand on each maximum line (prevents offering a raise that still leaves another conflict broken).
+    max_needed_on = {}
+    for items, hits in kept:
+        total = sum(need for _, _, need in items)
+        for _, n, _ in hits:
+            if total > max_needed_on.get(n, 0):
+                max_needed_on[n] = total
+
+    kept.sort(key=lambda pair: (pair[0][0][0], len(pair[0]), tuple(k for k, _, _ in pair[0])))
+    for items, found in kept:
+        others = [(limit, n) for limit, n, _ in found]
+        total = sum(need for _, _, need in items)
+        first = min(day for *_, day in found)
+        later = all(is_later(items, hit) for hit in found)
+        since = f' from {first.day} {first:%b %Y}' if later else ''
+        entry = {
+            'line': items[0][0], 'number': items[0][1], 'need': total,
+            **({'needs': [{'line': k, 'number': key, 'need': need} for k, key, need in items]} if len(items) > 1 else {}),
+            'others': [{'line': n, 'limit': limit} for limit, n in others],
+            'first_day': first.isoformat(), 'later': later,
+            'message': f'Cannot be met{since}: {_needs(items, numbers)}; {_at_most(others, numbers)}',
+            'choices': _choices(rule, items, others, limits, all_needs, max_needed_on),
+        }
+        out.append(entry)
     return json.dumps(out)
 
 
 def session_meets(policy, pair, data, shift):
-    """Whether both lines hold for this session at the same moment, whoever works it."""
+    """Whether all of these lines hold for this session at the same moment, whoever works it."""
     from .rule_lines import scope_of, when
     from .time import aware, local_midnight
     from .validation import scope_intervals, session_matches, session_scope
@@ -323,4 +708,9 @@ def session_meets(policy, pair, data, shift):
         for end in filter(None, (_day(dates[1]), _day(policy.get('ends_on')))):
             b = min(b, local_midnight(end, zone))
         spans.append(scope_intervals(data, scope, None, a, b) if a < b else [])
-    return any(max(a, c) < min(b, d) for a, b in spans[0] for c, d in spans[1])
+    shared = spans[0]
+    for more in spans[1:]:
+        shared = [(max(a, c), min(b, d)) for a, b in shared for c, d in more if max(a, c) < min(b, d)]
+        if not shared:
+            return False
+    return bool(shared)

@@ -3184,6 +3184,10 @@ def prepare_why(db, actor, value: s.WhyInput):
                     event_window=cached['event_window'],
                     has_recurring_events=cached['has_recurring_events']):
                 source = _shallow_snapshot_copy(cached['source'])
+                if cached.get('base_index') is not None:
+                    # The base index is immutable after construction. ``why``
+                    # checks out fresh request caches before running trials.
+                    source['_why_base_index'] = cached['base_index']
             else:
                 with _WHY_CACHE_LOCK:
                     _WHY_SOURCE_CACHE.pop(source_key, None)
@@ -3200,10 +3204,13 @@ def prepare_why(db, actor, value: s.WhyInput):
             )
             why_entry = {
                 'source': stored,
+                # Filled lazily by ``why`` after the first request. Building an
+                # index here would move pure CPU work into the database phase.
+                'base_index': None,
                 'cached_at': cached_at,
                 'event_window': event_window,
                 'has_recurring_events': has_recurring_events,
-                'weight_bytes': _estimate_snapshot_bytes(stored, with_index=False),
+                'weight_bytes': _estimate_snapshot_bytes(stored, with_index=True),
             }
             with _WHY_CACHE_LOCK:
                 for old_key in [k for k in _WHY_SOURCE_CACHE if k[0]() is None or k[-1]() is None]:
@@ -3276,7 +3283,25 @@ def why(source, options, value: s.WhyInput) -> dict:
         validation = None
     base_score, trial_cache = None, {}  # every session's trials change seats on this one rota
     wanted = {value.person_id} if value.person_id else department_people
-    budget, work, sessions, index = WHY_SCORED, WHY_SCORE_WORK, [], people_index(source)
+    budget, work, sessions = WHY_SCORED, WHY_SCORE_WORK, []
+    # Source snapshots are already revision/event validated in ``prepare_why``.
+    # Reuse their expensive immutable people index when available, while
+    # checking out fresh mutable caches so candidate trials cannot contaminate a
+    # later request or the retained cache entry.
+    cached_base_index = source.pop('_why_base_index', None)
+    if cached_base_index is None:
+        base_index = people_index(source)
+        why_key = source.get('_why_key')
+        if why_key is not None:
+            source_key, _ = why_key
+            with _WHY_CACHE_LOCK:
+                cached_entry = _lru_get(_WHY_SOURCE_CACHE, source_key)
+                if cached_entry is not None and cached_entry.get('base_index') is None:
+                    cached_entry['base_index'] = base_index
+                    cached_entry['weight_bytes'] = _estimate_snapshot_bytes(
+                        cached_entry['source'], with_index=True)
+        cached_base_index = base_index
+    index = _checkout_staffing_index(cached_base_index)
     source = index['fast']
     cost = (len(source['shifts']) + sum(len(s['participants']) for s in source['shifts'])
             + len(source['people']) * (len(index['fast']['policies']) + 1) + len(source.get('wishes') or []))

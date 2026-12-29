@@ -32,6 +32,31 @@ def test_why_reuses_current_check_without_a_second_full_evaluation(h, monkeypatc
     assert result['sessions'][0]['shift_id'] == shift_id
 
 
+def test_why_reuses_the_cached_people_index_without_mutating_it(h, monkeypatch):
+    """A second Why click reuses the revision-bound index and checks out fresh trial caches."""
+    from apps.api.services import staffing
+
+    workspace = h.shift(h.workspace('Why index cache'), people=[h.seed['people'][0]])['workspace']
+    shift_id = h.detail(workspace)['shifts'][0]['id']
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+    calls = []
+    real = staffing.people_index
+
+    def counted(source):
+        calls.append(1)
+        return real(source)
+
+    monkeypatch.setattr(staffing, 'people_index', counted)
+    first = why(h, workspace, [shift_id])
+    second = why(h, workspace, [shift_id], person_id=h.seed['people'][1])
+    assert first['sessions'][0]['shift_id'] == second['sessions'][0]['shift_id'] == shift_id
+    assert calls == [1]
+    with staffing._WHY_CACHE_LOCK:
+        entries = list(staffing._WHY_SOURCE_CACHE.values())
+    assert len(entries) == 1 and entries[0]['base_index'] is not None
+
+
 def test_why_rejects_cached_session_findings_outside_partial_scope(h):
     from apps.api.services import staffing
     from packages.contracts.schemas import WhyInput
@@ -801,7 +826,9 @@ def test_why_stays_fast_at_department_scale(why_department_scale):
     assert len(session['rows']) == people and session['runner_up'] is None
     assert sum('effect' in row for row in session['rows']) == 12 and len(calls) == 13
     assert set(calls) == {shifts}
-    assert all(row['indexes'] == 1 for row in measurements.values())
+    # The first request builds the index.  Revision-bound source cache hits
+    # reuse it and check out fresh mutable trial state.
+    assert all(row['indexes'] <= 1 for row in measurements.values())
     assert measurements['default']['session_checks'] < 2 * shifts
     assert measurements['session']['session_checks'] < 2 * shifts
 

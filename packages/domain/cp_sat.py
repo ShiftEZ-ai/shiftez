@@ -33,7 +33,7 @@ from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_a
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
 from .conditions import (EvaluationSnapshot, counting_views, cover_trigger_ids, policy_rule_ids, reads_count_buckets, reported_rule_id,
-                         safety_scope_inputs, scope_matches_throughout, scope_tree)
+                         safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
 from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import coverage_boundaries, coverage_boundary_inputs, duty_requirements
@@ -90,8 +90,11 @@ def _required_coverage_deficit(validation):
     rows_by_base = defaultdict(list)
     for row in floor_rows.values():
         rows_by_base[_coverage_base_key(row)].append(row)
-    total = 0
-    for finding in chain(finding_observations(validation), validation.get('_scoped_cover_gaps', ())):
+    total, apart = 0, validation.get('_scoped_cover_gaps')
+    # A run holds each reading of a missing team lead apart; what the check says of them is one gap.
+    said = (row for row in finding_observations(validation)
+            if apart is None or row['code'] != 'LEAD_GAP' or row.get('severity') == 'warning')
+    for finding in chain(said, apart or ()):
         if finding['code'] == 'SCOPED_COVERAGE_GAP' and finding.get('severity') == 'warning':
             continue
         if not finding.get('start') or not finding.get('end'):
@@ -129,6 +132,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     `_prepared_cache`: a caller-owned dict that lets a later feasibility-only call with identical inputs reuse this
     call's prepared model. The caller scopes and clears it; it is never shared between tenants or rule sets.
     `release_memory`: called once the final check no longer needs the model, so its memory can go back to the system."""
+    snapshot = with_older_limits(snapshot)
     control = _control or SolverControl(progress, cancelled, search_control=search_control, close_search=close_search)
     if release_memory is not None:
         control.release_memory = release_memory
@@ -1611,7 +1615,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             coverage_floor_rows.append({'shift_id': sid, 'code': code, 'minimum': minimum, 'minutes': minutes,
                                         'start': start.isoformat(), 'end': end.isoformat(),
                                         'rule_id': reported_rule_id(policy) if policy else None,
-                                        **({'_lead_source': leadership.source(lead_requirement)} if lead_requirement else {})})
+                                        **({'_lead_source': leadership.reading(lead_requirement)} if lead_requirement else {})})
 
     for shift in shifts:
         control.check()
@@ -1659,6 +1663,33 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Distinct-person ORs keep a duplicate flag on two duties from counting twice.
     shift_lookup = {s['id']: s for s in shifts}
     shared_seen = set()
+
+    @cache
+    def staffed_flag(sid):
+        """Whether anybody is placed on this session, kept or new."""
+        staffed = model.new_bool_var('staffed:' + sid)
+        for pid in by_shift[sid]:
+            model.add(staffed >= choices[sid, pid])
+        model.add(staffed <= sum(choices[sid, pid] for pid in by_shift[sid]))
+        return staffed
+
+    @cache
+    def group_staffed_flag(sids):
+        if len(sids) == 1:
+            return staffed_flag(sids[0])
+        staffed = model.new_bool_var('lead_group_staffed')
+        model.add_max_equality(staffed, [staffed_flag(sid) for sid in sids])
+        return staffed
+
+    def lead_group_staffed(group):
+        """None when the group always needs its lead: only open extra cover that nobody is on may go without, as in the
+        validator. Otherwise a flag that is true as soon as anybody is placed on any of its sessions."""
+        for duty, _ in group['duties']:
+            if (not is_open_extra_cover(effective_type_definition(data, duty))
+                    or duty['id'] not in editable and duty['participants']):
+                return None
+        return group_staffed_flag(tuple(sorted({duty['id'] for duty, _ in group['duties']} & editable)))
+
     for shift in shifts:
         for group in leadership.concurrent_groups(data, shift, aware(shift['start']), aware(shift['end'])):
             control.check()
@@ -1671,6 +1702,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             req = group['requirement']
             leads_by_person = defaultdict(list)
             factual_flags = []
+            unqualified_kept = set()  # Kept leads who do not meet the line: never the required lead, always in the maximum.
             for duty, duty_req in group['duties']:
                 sid = duty['id']
                 if sid not in shift_lookup:
@@ -1687,13 +1719,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         factual_flags.append((pid, term))
                         if pid not in membership:
                             continue
-                    if leadership.matches(data, pid, duty, duty_req, group['start'], group['end']):
-                        if req['continuity'] == 'whole_duty' and not leadership.covers_required(data, participants[sid, pid], duty):
-                            model.add(term == 0).with_name('duty:' + sid)
-                            continue
+                    if (leadership.matches(data, pid, duty, duty_req, group['start'], group['end'])
+                            and (req['continuity'] != 'whole_duty'
+                                 or leadership.covers_required(data, participants[sid, pid], duty))):
                         leads_by_person[pid].append(term)
                     else:
                         model.add(term == 0).with_name('duty:' + sid)
+                        if isinstance(term, int):
+                            unqualified_kept.add(pid)
             distinct_terms = {}
             for pid, terms in sorted(leads_by_person.items()):
                 distinct_terms[pid] = terms[0] if len(terms) == 1 else model.new_bool_var('lead_shared_person')
@@ -1705,11 +1738,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if req['minimum']:
                 coverage_floor(expression, req['minimum'], subject,
                                max(1, int((group['end'] - group['start']).total_seconds() // 60)),
-                               code='LEAD_GAP', start=group['start'], end=group['end'],
+                               staffed=lead_group_staffed(group), code='LEAD_GAP', start=group['start'], end=group['end'],
                                lead_requirement=req)
             if req['maximum'] is not None:
-                cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else expression
-                model.add(cap_count <= req['maximum']).with_name('duty:' + subject)
+                cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else (
+                    len(unqualified_kept) + sum(term for pid, term in distinct_terms.items() if pid not in unqualified_kept))
+                cap = model.add(cap_count <= req['maximum']).with_name('duty:' + subject)
+                if subject in editable:
+                    # The validator never keeps an excess reported by a session this run may change.
+                    strict_constraints.add(cap.index)
 
     pairings = {}
     pairs_by_trainee = defaultdict(dict)
@@ -1868,10 +1905,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         definition = effective_type_definition(data, shift)
         staffed = None
         if sid in editable and is_open_extra_cover(definition):
-            staffed = model.new_bool_var('staffed:' + sid)
-            for pid in by_shift[sid]:
-                model.add(staffed >= choices[sid, pid])
-            model.add(staffed <= sum(choices[sid, pid] for pid in by_shift[sid]))
+            staffed = staffed_flag(sid)
         bounds = {start, end, *(t for lo, hi, _ in leadership.segments(data, shift, start, end) for t in (lo, hi))}
         bounds.update(t for t in shared_boundaries if start < t < end)
         bounds.update(rule_boundaries(start, end))
@@ -4345,8 +4379,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         discard_model()
     scoped_cover_gaps = []
 
-    def record_cover_gap(finding, _, key):
-        scoped_cover_gaps.append({**finding, '_scoped_cover_key': key})
+    def record_cover_gap(finding, _, key, lead):
+        scoped_cover_gaps.append({**finding, '_scoped_cover_key': key, '_lead_source': lead})
+        return True
 
     round_proof = None
     if strict_rounds:

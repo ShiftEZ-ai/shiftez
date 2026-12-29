@@ -12,10 +12,12 @@ from .test_web_css_tokens import PUBLIC
 # Every style file: some are linked by index.html, the others load with the page that needs them.
 SHEETS = {path.name: path.read_text(encoding='utf-8') for path in sorted((PUBLIC / 'assets').glob('*.css'))}
 
+# What a Schedule holds hundreds of: by tag, by an attribute (looked up by its name alone, whatever the value) or by class.
 PLENTIFUL = {
-    '', '*', 'div', 'span', 'label', 'strong', 'time', 'td',
-    '[role=tab]', '[role=columnheader]', '[aria-hidden]',
-    '.pchip', '.pchip-name', '.wk-cell', '.label', '.icon-button', '.dt-tool-label', '.rk-spot',
+    '', '*', 'div', 'span', 'b', 'small', 'strong', 'button', 'input', 'label', 'svg', 'time', 'td',
+    '[role=tab]', '[role=row]', '[role=gridcell]', '[role=columnheader]', '[aria-hidden]', '[aria-hidden=true]',
+    '.icon', '.icon-button', '.wb-icon', '.sr-only', '.label', '.dt-tool-label', '.rk-spot',
+    '.pchip', '.pchip-name', '.wk-cell', '.wk-cell-mark',
 }
 
 
@@ -102,6 +104,9 @@ def test_the_check_reads_selectors_as_the_browser_does():
         '.sheet-grid tbody tr:has(+.sheet-group-start)>td',
         ':is(.fx-verdict-words,.fx-answer):has(>[data-help])>strong',
         '.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark,.pchip.gap)>.wk-coverage-state>[aria-hidden]',
+        '.t:is(:hover,:has(.x))>.y>svg:first-child',
+        '.wk-cell:has(>.wk-check-hit)>.wk-cell-mark',
+        '.pg-chip:has(>.clash-tag)>.wb-icon',
     ):
         assert broad(selector), selector
     for selector in (
@@ -114,6 +119,8 @@ def test_the_check_reads_selectors_as_the_browser_does():
         '.page>div:has(>.y):not(:has(>.x))',
         '.toolbar .field>label:has(~input[type=search])',
         '.person-panel .page-tabs.is-crowded [role=tab]',
+        '.wk-cell>.wk-cell-mark:has(~.wk-check-hit)',
+        '.pg-chip>.wb-icon:has(~.clash-tag)',
     ):
         assert not broad(selector), selector
 

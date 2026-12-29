@@ -22,13 +22,20 @@ def department_id(data, shift):
 
 
 def source(requirement):
+    """The rule line behind a requirement, by the id that people can look up."""
     policy = requirement.get('policy')
     if policy:
         line = policy.get('template_line') or {}
-        return {'policy_id': policy['id'], 'revision': policy.get('revision', 1),
+        return {'policy_id': reported_rule_id(policy), 'revision': policy.get('revision', 1),
                 'line_id': line.get('id'), 'line_index': line.get('line'), 'slot': line.get('slot'),
                 **requirement.get('origin', {})}
     return requirement['origin']
+
+
+def reading(requirement):
+    """`source`, but apart for each reading of a rule: on the draft's lists and on today's it can count different people."""
+    policy = requirement.get('policy')
+    return {**source(requirement), **({'policy_id': policy['id']} if policy else {})}
 
 
 def requirement_key(requirement):

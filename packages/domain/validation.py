@@ -76,7 +76,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 100: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 106: a mandatory problem that a published rota had already is marked in the check of a change to it (#4952).
-ENGINE_VERSION = "manual-core-106"
+# 109: a limit the department has replaced since the draft was made is a hint, as Submit reads only today's (#4746).
+# 110: a gap that a rule finds on the draft's lists and on today's is reported once (#4744).
+ENGINE_VERSION = "manual-core-110"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2752,6 +2754,13 @@ def staffing_policy_key(policy):
             json.dumps(definition['rule'], sort_keys=True, default=str))
 
 
+def reported_staffing_key(policy):
+    """`staffing_policy_key` for what a check says: the same for a rule read on the draft's lists and on today's."""
+    definition = policy['definition']
+    plain = {key: {name: value for name, value in definition[key].items() if name != '_current_safety_scope'} for key in ('scope', 'rule')}
+    return staffing_policy_key({**policy, 'id': reported_rule_id(policy), 'definition': {**definition, **plain}})
+
+
 def _staffing_peers_index(data, source_shifts):
     cache = data.get('_line_index_cache')
     if cache is not None:
@@ -3624,6 +3633,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return True
 
     staffing_keys = {}
+    said_staffing_keys = {}
 
     def staffing_key(policy):
         key = id(policy)
@@ -3631,15 +3641,25 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             staffing_keys[key] = staffing_policy_key(policy)
         return staffing_keys[key]
 
+    def said_staffing_key(policy):
+        key = id(policy)
+        if key not in said_staffing_keys:
+            said_staffing_keys[key] = reported_staffing_key(policy)
+        return said_staffing_keys[key]
+
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
-            explanation=None, counted_trainees=None, earlier_place=None, evidence_state=None):
+            explanation=None, counted_trainees=None, earlier_place=None, evidence_state=None, lead_reading=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
+            older = bool(rule.get('_older_version')) and severity == 'error'
+            if older:
+                severity = 'warning'
             extra = {**(extra or {}), 'rule_severity': rule['definition']['severity'],
                      'rule_strength': rule['definition'].get('strength', 'medium'),
                      **{k: line[k] for k in ('line', 'slot') if k in line},
-                     **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {})}
+                     **({'count_bucket': rule['count_bucket']} if 'count_bucket' in rule else {}),
+                     **({'older_version': True} if older else {})}
         if policy:
             rule = reported_rule_id(policy)
         rule_version = None
@@ -3659,13 +3679,17 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # Keep the approved-leave duty fact on the finding itself so the
             # Fix list can group it with any related quota observations.
             extra = {**(extra or {}), **leave_classification}
+        # One gap that a rule finds on the draft's lists and on today's is said once. The schedulers get both readings.
         cover_key = staffing_key(policy) if code == 'SCOPED_COVERAGE_GAP' else None
+        said_key = said_staffing_key(policy) if code == 'SCOPED_COVERAGE_GAP' else None
         # Keep a comparable population without copying trainee identities into the finding.
         population = digest(sorted(p['person_id'] for p in counted_trainees)) if counted_trainees is not None else None
-        key = (code, shift, person, str(a), str(b), rule, str(extra), cover_key, population)
-        if key in seen:
+        key = (code, shift, person, str(a), str(b), rule, str(extra), said_key, population)
+        apart = (*key, cover_key, str(lead_reading)) if on_scoped_cover_gap is not None and (cover_key or lead_reading) else key
+        if apart in seen:
             return
-        seen.add(key)
+        said = key in seen
+        seen.update((key, apart))
         if ((data.get('operational') or shift in data.get('_issued_type_versions', ())) and shift in shifts_by_id and code in {
                 'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SUPERVISION_GAP',
                 'SUPERVISION_PAIRING', 'SUPERVISOR_CAPACITY', 'MAXIMUM_PARTICIPANTS'}
@@ -3696,8 +3720,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
                          **({"supervision_population": population} if population is not None else {}),
                          **({"window": {"start": a.isoformat(), "end": b.isoformat()}} if outside else {})})
-        if cover_key is not None and on_scoped_cover_gap is not None:
-            on_scoped_cover_gap(findings[-1], policy, cover_key)
+        if (cover_key or lead_reading) and on_scoped_cover_gap is not None:
+            # A hook that keeps its own copy answers True; without one the finding itself has to carry the second reading.
+            if on_scoped_cover_gap(findings[-1], policy, cover_key, lead_reading) and said:
+                findings.pop()
 
     if data.get('operational'):
         for shift in shifts:
@@ -3752,6 +3778,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         add('CATALOGUE_VALIDITY_CHANGED', f"{label} {change['name']} {state} since this draft was made",
             severity='warning', extra=change)
 
+    def without_replaced_older(items):
+        if not data.get('_older_rules'):
+            return items
+        # Where today's rule is broken as well, only today's is said.
+        def place(finding):
+            return tuple(finding[key] for key in ('code', 'shift_id', 'person_id', 'start', 'end'))
+        broken = {place(f) for f in items if f['severity'] == 'error'}
+        return [f for f in items if not (f['detail'] or {}).get('older_version') or place(f) not in broken]
+
     if quota_only:
         # Quota-only rule admission consumes the complete quota report, never a full-rota validity claim.
         from .quotas import evaluate_quotas
@@ -3760,7 +3795,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
-        return {'scope': 'quotas', 'findings': checked_findings(findings, data),
+        return {'scope': 'quotas', 'findings': checked_findings(without_replaced_older(findings), data),
                 'quota_report': quota_report, **rules_note}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
@@ -4510,7 +4545,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         else:
                             add('LEAD_GAP', 'This session needs a team lead' if requirement['minimum'] == 1 else
                                 f"This session needs {requirement['minimum']} team leads", sid, a=a, b=b,
-                                rule=requirement.get('policy'), extra=detail)
+                                rule=requirement.get('policy'), extra=detail, lead_reading=leadership.reading(requirement))
                     if requirement['maximum'] is not None and scheduled_count > requirement['maximum']:
                         add('LEAD_GAP', 'This session has more team leads than allowed', sid, a=a, b=b,
                             rule=requirement.get('policy'), extra={'maximum': requirement['maximum'], 'scheduled': scheduled_count, **extra})
@@ -4641,7 +4676,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if policy["status"] != "active" or kind in NOT_PERSON_RULES:
             continue  # shape rules: evaluate_shapes below
         severity = "error" if policy["definition"]["severity"] == "mandatory" else "warning"
-        if severity == 'warning' and person_shifts is not None:
+        if (severity == 'warning' or policy.get('_older_version')) and person_shifts is not None:
             continue
         defer_limit = draft_assignment_save and defer_draft_assignment_rule(policy['definition'])
         only = data.get("person_rule_subjects") if partial is None or complete_partial else partial["people"]
@@ -4917,6 +4952,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 and data.get('_balance_focus') is not None
                 and any(p['status'] == 'active'
                         and p['definition'].get('severity') == 'mandatory'
+                        and not p.get('_older_version')
                         and p['definition']['rule'].get('kind') == 'balance_goal'
                         and p['definition']['rule'].get('distribution') == 'share'
                         and p['definition']['rule'].get('share_bound') == 'maximum'
@@ -4928,8 +4964,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             evaluate_goals({**data, 'focus_ids': goal_focus, '_distribution_people': set(subjects)},
                            add, quota_report={}, mandatory_share_caps_only=True)
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
-        return {"session_findings": checked_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data),
-                "person_findings": checked_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data),
+        session_items = without_replaced_older([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"])
+        person_items = without_replaced_older([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:])
+        return {"session_findings": checked_findings(session_items, data),
+                "person_findings": checked_findings(person_items, data),
                 'coverage': coverage,
                 **({'counted_windows': counted_windows} if asked_windows else {}),
                 "quota_report": quota_report}
@@ -5160,7 +5198,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ranked = ranked_goals(data) if not quota_only else []
     ranked_turns = None if trial or skip_rounds else ranked_report(
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
-    findings = checked_findings(findings, data)
+    findings = checked_findings(without_replaced_older(findings), data)
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']

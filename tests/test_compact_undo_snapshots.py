@@ -205,6 +205,8 @@ def test_legacy_and_metadata_only_snapshots_round_trip():
 @pytest.mark.parametrize("mutator", [
     lambda snap: {**snap, SNAPSHOT_FORMAT_KEY: "delta_v99"},
     lambda snap: {**snap, SNAPSHOT_FORMAT_KEY: 123},
+    lambda snap: {**snap, SNAPSHOT_FORMAT_KEY: {"bad": 1}},
+    lambda snap: {**snap, SNAPSHOT_FORMAT_KEY: ["delta_v1"]},
     lambda snap: {**snap, BEFORE_SHIFT_COUNT_KEY: 999},
     lambda snap: {**snap, AFTER_SHIFT_COUNT_KEY: 999},
     lambda snap: {**snap, BEFORE_SHIFT_COUNT_KEY: True},
@@ -215,6 +217,14 @@ def test_legacy_and_metadata_only_snapshots_round_trip():
     lambda snap: {**snap, "shifts": [{**snap["shifts"][0], TYPE_SNAPSHOT_REF_KEY: "missing"}]},
     lambda snap: {**snap, "shifts": [{**snap["shifts"][0], SERIES_SNAPSHOT_REF_KEY: "missing"}]},
     lambda snap: {**snap, "shifts": [{"id": "s-0"}]},
+    lambda snap: {**snap, "shifts": [{"start": "2026-10-05T08:00:00+00:00"}]},
+    lambda snap: {**snap, "shifts": [{"id": 123, "start": "2026-10-05T08:00:00+00:00"}]},
+    lambda snap: {**snap, "shifts": [{"id": {}, "start": "2026-10-05T08:00:00+00:00"}]},
+    lambda snap: {**snap, "shifts": [{**snap["shifts"][0], "start": "garbage"}]},
+    lambda snap: {**snap, "shifts": [{**snap["shifts"][0], "start": None}]},
+    lambda snap: {**snap, "shifts": [{**snap["shifts"][0], "start": 123}]},
+    lambda snap: {**snap, "shifts": [{**snap["shifts"][0], "start": ""}]},
+    lambda snap: {**snap, "shifts": [{**snap["shifts"][0], "start": "9999-12-31T23:59:59-12:00"}]},
     lambda snap: {**snap, "workspace": None},
 ])
 def test_materialize_fails_closed_on_malformed_or_unknown_compact_snapshot(mutator):
@@ -232,6 +242,58 @@ def test_materialize_fails_closed_on_malformed_or_unknown_compact_snapshot(mutat
     corrupted = mutator(copy.deepcopy(compact))
     with pytest.raises(Problem) as exc_info:
         materialize_before_snapshot(corrupted, {"workspace": _sample_workspace(2, 2), "shifts": after_shifts})
+    assert exc_info.value.status == 409
+    assert exc_info.value.code == "UNDO_SNAPSHOT_INVALID"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_start", ["garbage", None, 123, ""])
+def test_materialize_fails_closed_on_malformed_start_in_full_v1_and_current(bad_start):
+    before_shifts = [
+        _sample_shift("s-0", "2026-10-05T08:00:00+00:00"),
+        _sample_shift("s-1", "2026-10-06T08:00:00+00:00"),
+    ]
+    full_snap = {
+        SNAPSHOT_FORMAT_KEY: FULL_FORMAT,
+        "workspace": _sample_workspace(),
+        "shifts": [{**before_shifts[0], "start": bad_start}, before_shifts[1]],
+    }
+    with pytest.raises(Problem) as exc_info:
+        materialize_before_snapshot(full_snap, {"workspace": _sample_workspace(2, 2), "shifts": before_shifts})
+    assert exc_info.value.status == 409
+    assert exc_info.value.code == "UNDO_SNAPSHOT_INVALID"
+
+    delta_snap = compact_before_snapshot(
+        {"workspace": _sample_workspace(), "shifts": before_shifts},
+        [{**before_shifts[0], "locked": True}, before_shifts[1]],
+    )
+    bad_current_shifts = [{**before_shifts[0], "locked": True}, {**before_shifts[1], "start": bad_start}]
+    with pytest.raises(Problem) as exc_info:
+        materialize_before_snapshot(delta_snap, {"workspace": _sample_workspace(2, 2), "shifts": bad_current_shifts})
+    assert exc_info.value.status == 409
+    assert exc_info.value.code == "UNDO_SNAPSHOT_INVALID"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_current_row", [
+    "not-a-dict",
+    {"start": "2026-10-06T08:00:00+00:00"},
+    {"id": 123, "start": "2026-10-06T08:00:00+00:00"},
+    {"id": {}, "start": "2026-10-06T08:00:00+00:00"},
+    {"id": "s-0", "start": "2026-10-06T08:00:00+00:00"},
+])
+def test_materialize_fails_closed_on_malformed_current_shift_rows(bad_current_row):
+    before_shifts = [
+        _sample_shift("s-0", "2026-10-05T08:00:00+00:00"),
+        _sample_shift("s-1", "2026-10-06T08:00:00+00:00"),
+    ]
+    delta_snap = compact_before_snapshot(
+        {"workspace": _sample_workspace(), "shifts": before_shifts},
+        [{**before_shifts[0], "locked": True}, before_shifts[1]],
+    )
+    bad_current = {"workspace": _sample_workspace(2, 2), "shifts": [{**before_shifts[0], "locked": True}, bad_current_row]}
+    with pytest.raises(Problem) as exc_info:
+        materialize_before_snapshot(delta_snap, bad_current)
     assert exc_info.value.status == 409
     assert exc_info.value.code == "UNDO_SNAPSHOT_INVALID"
 
@@ -535,7 +597,20 @@ def test_api_undo_redo_and_history_fail_closed_on_corrupted_compact_snapshot(h):
     assert err["code"] == "UNDO_SNAPSHOT_INVALID"
     assert _db_content(h, edited["id"])["shifts"] == after_edit
 
-    # 3. Restore valid snapshot, Undo cleanly, then corrupt the Undo ChangeSet and verify Redo fails closed.
+    # 3. Malformed delta_v1 shift timestamp refuses Undo with 409 UNDO_SNAPSHOT_INVALID (never 422 VALUE_INVALID).
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.ChangeSet, edited["undo_change_id"])
+        assert original[SNAPSHOT_FORMAT_KEY] == DELTA_FORMAT
+        row.before_snapshot = {
+            **original,
+            "shifts": [{**original["shifts"][0], "start": "garbage"}, *original["shifts"][1:]],
+        }
+    err = undo(h, edited, status=409)["error"]
+    assert err["code"] == "UNDO_SNAPSHOT_INVALID"
+    assert _db_content(h, edited["id"])["shifts"] == after_edit
+
+    # 4. Restore valid snapshot, Undo cleanly, then corrupt the Undo ChangeSet (both format and timestamp)
+    #    and verify Redo fails closed with 409 UNDO_SNAPSHOT_INVALID.
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.ChangeSet, edited["undo_change_id"])
         row.before_snapshot = original
@@ -546,7 +621,23 @@ def test_api_undo_redo_and_history_fail_closed_on_corrupted_compact_snapshot(h):
             select(m.ChangeSet).where(m.ChangeSet.workspace_id == undone["id"])
             .order_by(m.ChangeSet.seq.desc()).limit(1)
         ).first()
-        undo_row.before_snapshot = {**undo_row.before_snapshot, SNAPSHOT_FORMAT_KEY: "delta_v99"}
+        undo_original = copy.deepcopy(undo_row.before_snapshot)
+        assert undo_original[SNAPSHOT_FORMAT_KEY] == DELTA_FORMAT
+        undo_row.before_snapshot = {
+            **undo_original,
+            "shifts": [{**undo_original["shifts"][0], "start": "garbage"}, *undo_original["shifts"][1:]],
+        }
+    redo_err = redo(h, undone, status=409)["error"]
+    assert redo_err["code"] == "UNDO_SNAPSHOT_INVALID"
+    assert _db_content(h, undone["id"])["shifts"] == after_undo
+    assert h.detail(undone)["workspace"]["revision"] == undone["revision"]
+
+    with transaction(h.app.state.engine, write=True) as db:
+        undo_row = db.scalars(
+            select(m.ChangeSet).where(m.ChangeSet.workspace_id == undone["id"])
+            .order_by(m.ChangeSet.seq.desc()).limit(1)
+        ).first()
+        undo_row.before_snapshot = {**undo_original, SNAPSHOT_FORMAT_KEY: "delta_v99"}
     redo_err = redo(h, undone, status=409)["error"]
     assert redo_err["code"] == "UNDO_SNAPSHOT_INVALID"
     assert _db_content(h, undone["id"])["shifts"] == after_undo

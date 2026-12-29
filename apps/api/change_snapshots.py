@@ -21,7 +21,7 @@ from typing import Any
 from packages.domain.recurrence import SERIES_STATE_FIELDS
 from packages.domain.time import aware
 
-from .errors import require
+from .errors import Problem, require
 
 SNAPSHOT_FORMAT_KEY = "_snapshot_format"
 DELTA_FORMAT = "delta_v1"
@@ -54,9 +54,18 @@ def _is_non_negative_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _parse_shift_start(value: Any):
+    """Parse a shift ``start`` timestamp, failing closed with 409 on malformed values."""
+    require(isinstance(value, str) and value != "", _INVALID_CODE, _INVALID_MESSAGE, 409)
+    try:
+        return aware(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise Problem(409, _INVALID_CODE, _INVALID_MESSAGE) from exc
+
+
 def validate_snapshot_format(fmt: Any) -> None:
     """Fail closed when a stored ChangeSet carries an unknown snapshot format."""
-    require(fmt in SUPPORTED_FORMATS, _INVALID_CODE,
+    require(fmt is None or (isinstance(fmt, str) and fmt in SUPPORTED_FORMATS), _INVALID_CODE,
             "This edit history uses a newer snapshot format that this version cannot read", 409)
 
 
@@ -144,8 +153,7 @@ def _expand_shift_snapshots(
         shift_id = row.get("id")
         require(isinstance(shift_id, str) and shift_id != "" and shift_id not in seen_ids,
                 _INVALID_CODE, _INVALID_MESSAGE, 409)
-        require(isinstance(row.get("start"), str) and row["start"] != "",
-                _INVALID_CODE, _INVALID_MESSAGE, 409)
+        _parse_shift_start(row.get("start"))
         seen_ids.add(shift_id)
 
         has_type_ref = TYPE_SNAPSHOT_REF_KEY in row
@@ -315,13 +323,28 @@ def materialize_before_snapshot(stored: dict, current: dict) -> dict:
     delta_ids = {row["id"] for row in expanded}
     require(added_set.isdisjoint(delta_ids), _INVALID_CODE, _INVALID_MESSAGE, 409)
 
-    by_id = {row["id"]: row for row in current["shifts"]}
+    by_id: dict[str, dict] = {}
+    start_by_id: dict[str, Any] = {}
+    for row in current["shifts"]:
+        require(isinstance(row, dict), _INVALID_CODE, _INVALID_MESSAGE, 409)
+        shift_id = row.get("id")
+        require(isinstance(shift_id, str) and shift_id != "" and shift_id not in by_id,
+                _INVALID_CODE, _INVALID_MESSAGE, 409)
+        by_id[shift_id] = row
+        start_by_id[shift_id] = _parse_shift_start(row.get("start"))
+
     for sid in added_ids:
         require(sid in by_id, _INVALID_CODE, _INVALID_MESSAGE, 409)
         del by_id[sid]
+        del start_by_id[sid]
     for row in expanded:
-        by_id[row["id"]] = row
+        shift_id = row["id"]
+        by_id[shift_id] = row
+        start_by_id[shift_id] = _parse_shift_start(row["start"])
 
     require(len(by_id) == before_count, _INVALID_CODE, _INVALID_MESSAGE, 409)
-    restored_shifts = sorted(by_id.values(), key=lambda row: (aware(row["start"]), row["id"]))
+    restored_shifts = [
+        by_id[shift_id]
+        for shift_id in sorted(by_id, key=lambda sid: (start_by_id[sid], sid))
+    ]
     return {**meta, "workspace": stored["workspace"], "shifts": restored_shifts}

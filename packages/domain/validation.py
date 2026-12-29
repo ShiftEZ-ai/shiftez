@@ -96,8 +96,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 123: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
 # 124: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 126: submit, approve and publish check live room and area capacity (#5012).
-# 128: reserved engine tuple for PR #5372 after syncing origin/main.
-ENGINE_VERSION = "manual-core-128"
+# 130: reserved engine tuple for PR #5372 after syncing origin/main.
+ENGINE_VERSION = "manual-core-130"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

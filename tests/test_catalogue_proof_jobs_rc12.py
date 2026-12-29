@@ -2,9 +2,9 @@
 import copy
 import threading
 from datetime import timedelta
-LEGACY_VALIDATORS = tuple(f'manual-core-{n}' for n in range(1, 128))
-LEGACY_COMPILERS = tuple(f'cp-sat-{n}' for n in range(1, 124))
-LEGACY_ALGORITHMS = tuple(f'bounded-greedy-{n}' for n in range(1, 96))
+LEGACY_VALIDATORS = tuple(f'manual-core-{n}' for n in range(1, 130))
+LEGACY_COMPILERS = tuple(f'cp-sat-{n}' for n in range(1, 126))
+LEGACY_ALGORITHMS = tuple(f'bounded-greedy-{n}' for n in range(1, 98))
 
 
 import pytest

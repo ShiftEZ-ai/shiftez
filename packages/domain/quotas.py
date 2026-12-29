@@ -437,15 +437,19 @@ def membership_overlaps(row, start, end):
 
 def duty_witness(data, scope, person_id, a, b, department_id, *, budget=None, clock=None):
     """Reuse an identical subject witness during this report's proration."""
+    from .conditions import OVERRIDDEN
     if budget is not None and budget[0] <= 0:
         raise ScopeContextLimit('The report-wide quota subject context budget is exhausted')
+    if clock is not None and not has_session_lines(scope_tree(scope), {OVERRIDDEN}):
+        clock = None
+    extra = {'clock': clock} if clock is not None else {}
     cache = data.get('_quota_witness_cache')
     if cache is None:
-        return scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget, clock=clock)
+        return scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget, **extra)
     clock_key = None if clock is None else freeze_key(clock)
     key = (department_id, person_id, a, b, witness_scope_key(cache, scope), clock_key)
     if key not in cache:
-        cache[key] = scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget, clock=clock)
+        cache[key] = scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget, **extra)
     return cache[key]
 
 

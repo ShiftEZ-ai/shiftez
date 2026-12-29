@@ -313,6 +313,9 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                 + (f": “{note['reason'][:300]}”" if note.get('reason') else '') + ". Open Schedule to change it, check it and submit it again.")
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         return overtaken_changes(db, event)
+    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+        from apps.api.services import published_limit_notices
+        return published_limit_notices.describe(db, event)
     if event.kind == "review":
         workspace = review_workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
@@ -519,6 +522,10 @@ def recipients_of(db, event, publication, roles, identities=None):
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
+    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+        active = set(db.scalars(select(m.Identity.id).where(
+            m.Identity.id.in_(roles), m.Identity.disabled.is_(False)))) if identities is None else set(identities)
+        return {iid for iid, held in roles.items() if iid in active and "coordinator" in held}
 
     if event.kind == "review":
         if "step_key" not in event.payload:
@@ -3000,6 +3007,8 @@ def watch_agreed_swaps(engine):
 
 ENDED_EARLIER_SECONDS = 600  # after a worker starts: by then no process of the earlier release publishes beside it
 _ended_earlier_due = WeakKeyDictionary()  # when to look, or None once done
+PUBLISHED_LIMIT_NOTICE_SECONDS = 600  # wait until no process of an earlier release can still publish beside this worker
+_published_limit_notices_due = WeakKeyDictionary()  # when to look, or None once done
 
 
 def tell_swaps_ended_earlier(engine):
@@ -3025,6 +3034,31 @@ def tell_swaps_ended_earlier(engine):
                 return published_changes.tell_ended_earlier(db, department_id, person_id, entries)
             told += retry_write(engine, tell)
     _ended_earlier_due[engine] = None
+    return told
+
+
+def tell_published_limit_notices(engine):
+    """Once per worker start: name each still-in-force pre-#4592 published rota that broke a mandatory limit on a
+    later list change, once per publication (#4619). Never alters the rota or its stored evidence."""
+    from apps.api.services import published_limit_notices
+
+    due = _published_limit_notices_due.setdefault(engine, time.monotonic() + PUBLISHED_LIMIT_NOTICE_SECONDS)
+    if due is None or time.monotonic() < due:
+        return 0
+    _published_limit_notices_due[engine] = time.monotonic() + PUBLISHED_LIMIT_NOTICE_SECONDS
+    with transaction(engine) as db:
+        organisations = published_limit_notices.organisations_to_check(db)
+    told = 0
+    now = m.now()
+    for organisation_id in organisations:
+        with transaction(organisation_engine(engine, organisation_id)) as db:
+            found = published_limit_notices.missed_limits(db, organisation_id, now)
+        for department_id, publication_id, workspace_id, breaches in found:
+            def tell(db):
+                require_current_schema(db)
+                return published_limit_notices.tell_missed(db, department_id, publication_id, workspace_id, breaches)
+            told += retry_write(organisation_engine(engine, organisation_id), tell)
+    _published_limit_notices_due[engine] = None
     return told
 
 
@@ -3453,6 +3487,12 @@ def housekeeping(engine, settings):
         raise
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("ended_swap_notice_failed", extra={"error_code": type(exc).__name__})
+    try:
+        tell_published_limit_notices(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("published_limit_notice_failed", extra={"error_code": type(exc).__name__})
     try:
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself

@@ -17,8 +17,10 @@ def _scope(db, actor):
     event_id = m.Outbox.payload["event_id"].as_string()
     _, occurrence_id = notice_sources(m.Notification, m.Outbox)
     roles = getattr(actor, 'roles', None)
-    coordinator_only = (m.Outbox.kind.not_in(('generation_finished', published_cover_alerts.KIND)),) if (
-        roles is not None and 'coordinator' not in roles) else ()
+    coordinator_only = (
+        m.Outbox.kind.not_in(('generation_finished', published_cover_alerts.KIND)),
+        ~((m.Outbox.kind == 'review') & (m.Outbox.payload['action'].as_string() == 'published_limit_missed')),
+    ) if (roles is not None and 'coordinator' not in roles) else ()
     person = getattr(actor, 'person_id', None)
     own_reminder = (m.Outbox.payload['person_id'].as_string() == person
                     if person and roles and 'staff' in roles else False)

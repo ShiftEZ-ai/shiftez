@@ -409,6 +409,7 @@ CACHES = {
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
+             "_published_limit_notices_due "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
              platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),

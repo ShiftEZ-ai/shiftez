@@ -1,0 +1,320 @@
+"""One-time planner notices for in-force pre-#4592 published rotas with an unapplied mandatory limit (#4619)."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import copy
+from datetime import date, timedelta
+
+import pytest
+from sqlalchemy import func, select
+
+from apps.api import models as m, publication_rules, workspace_baselines
+from apps.api.db import transaction
+from apps.api.services import published_limit_notices as notices
+from apps.worker import main as worker
+from packages.domain import supervision_continuity
+from packages.domain.time import aware
+from .clock_support import freeze_clock
+from .test_blank_strength_stored import numbered
+from .test_cover_lead_alerts import reopen
+from .test_todays_lists import FRIDAY, SATURDAY, add_entry, known_entry, step, worked
+from .test_todays_lists_published import publish
+from .unit_seed import SqliteScenarioPool
+
+IN_FORCE_NOW = aware('2026-10-06T09:00:00Z')  # rota covers 2026-10-04..2026-10-18
+PAST_NOW = aware('2026-10-19T09:00:00Z')
+
+
+@pytest.fixture(scope='module')
+def _limit_notices_pool(tmp_path_factory, database_template):
+    template_path, seed = database_template
+    pool = SqliteScenarioPool(tmp_path_factory.mktemp('published-limit-notices'), template_path, seed)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
+@pytest.fixture
+def h(_limit_notices_pool):
+    yield _limit_notices_pool.prepare_test()
+
+
+@contextmanager
+def pre_4592(monkeypatch):
+    """Simulate a build before #4592 (manual-core-77, without bind_todays_lists or checked_lists)."""
+    with numbered(monkeypatch, 'manual-core-77', 'cp-sat-77', 'bounded-greedy-55') as older:
+        older.setattr(workspace_baselines, 'bind_todays_lists', lambda data, lists: None)
+        older.setattr(supervision_continuity, '_trainee_ranks', lambda data, policy: data)
+        older.setattr(publication_rules, 'moved_lists', lambda *args: None)
+        older.setattr(publication_rules, 'bind_checked_lists', lambda *args, **more: None)
+        yield older
+
+
+def make_limit(h, scope, *, rule=None, severity='mandatory'):
+    return h.policy(rule or {'kind': 'max_consecutive_days', 'maximum': 1}, scope, severity=severity)
+
+
+def stored_evidence(h, workspace_id):
+    """Complete stored rota and publication evidence: must remain identical before and after."""
+    with transaction(h.app.state.engine) as db:
+        pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace_id))
+        ws = db.get(m.Workspace, workspace_id)
+        shifts = [(s.id, s.start, s.end, s.location_id, s.cancelled, s.revision)
+                  for s in db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace_id).order_by(m.Shift.id))]
+        assignments = [(a.id, a.shift_id, a.person_id, a.start, a.end, a.revision)
+                       for a in db.scalars(select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id)
+                                           .where(m.Shift.workspace_id == workspace_id).order_by(m.Assignment.id))]
+        return {
+            'pub_id': pub.id, 'pub_rev': pub.revision, 'pub_current': pub.current,
+            'pub_until': pub.effective_until, 'pub_fp': pub.fingerprint,
+            'pub_snapshot': copy.deepcopy(pub.snapshot), 'pub_validation': copy.deepcopy(pub.validation),
+            'ws_status': ws.status, 'ws_rev': ws.revision, 'ws_content_rev': ws.content_revision,
+            'ws_validation': copy.deepcopy(ws.validation),
+            'shifts': shifts, 'assignments': assignments,
+        }
+
+
+def run_check(h):
+    """Trigger the one-time worker check and dispatch resulting inbox notices."""
+    worker._published_limit_notices_due[h.app.state.engine] = 0
+    told = worker.tell_published_limit_notices(h.app.state.engine)
+    with transaction(h.app.state.engine, write=True) as db:
+        worker.dispatch_batch(db)
+    return told
+
+
+def planner_notes(h, role='coordinator'):
+    return [item for item in h.get(role, '/api/notifications')['notifications']
+            if 'mandatory limit was not applied' in item['title']]
+
+
+def publish_broken(h, monkeypatch, kind, *, days=(FRIDAY, SATURDAY), severity='mandatory',
+                   rota_name='Synthetic published rota', rule_body=None):
+    """Create a draft, apply a later list change of `kind`, and publish under the pre-#4592 build."""
+    with pre_4592(monkeypatch):
+        if kind in ('date set', 'clinic tag', 'area', 'reopened rank'):
+            scope, enter, _ = known_entry(h, kind)
+            rule = make_limit(h, scope, rule=rule_body, severity=severity)
+            draft = worked(h, days=days, rota=h.workspace(rota_name))
+            enter()
+        elif kind in ('new rank', 'skill'):
+            draft = worked(h, days=days, rota=h.workspace(rota_name))
+            scope = add_entry(h, 'rank' if kind == 'new rank' else 'skill')
+            rule = make_limit(h, scope, rule=rule_body, severity=severity)
+        else:
+            raise ValueError(kind)
+        published = publish(h, draft)
+    return published, rule
+
+
+@pytest.mark.parametrize('kind', ['date set', 'clinic tag', 'area', 'new rank', 'reopened rank', 'skill'])
+def test_each_list_kind_is_named_once_without_changing_evidence(h, monkeypatch, kind):
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    published, rule = publish_broken(h, monkeypatch, kind)
+    before = stored_evidence(h, published['id'])
+    person_name = next(row['display_name'] for row in h.get('admin', '/api/catalogues?include=people')['people']
+                       if row['id'] == h.seed['people'][0])
+
+    assert run_check(h) == 1
+    # A restart or second pass never sends it again.
+    assert run_check(h) == 0
+
+    [note] = planner_notes(h, 'coordinator')
+    assert 'Synthetic published rota' in note['title']
+    assert rule['name'] in note['message']
+    assert person_name in note['message']
+    assert 'Fri 09 Oct 2026–Sat 10 Oct 2026' in note['message']
+    assert 'Published duties have not changed.' in note['message']
+    assert note['link']['publication_id'] == before['pub_id']
+    assert note['link']['workspace_id'] == published['id']
+
+    # Non-planners never see it.
+    assert planner_notes(h, 'staff') == []
+    assert planner_notes(h, 'approver') == []
+
+    # Even after acknowledging/reading the notice, another worker pass never repeats it.
+    h.command('coordinator', 'notification.ack', {'reason': 'Reviewed'}, note['id'], note['revision'])
+    assert run_check(h) == 0
+    assert len(planner_notes(h, 'coordinator')) == 1
+
+    # Stored rota and publication evidence are untouched.
+    assert stored_evidence(h, published['id']) == before
+
+
+@pytest.mark.parametrize('kind', ['date set', 'clinic tag', 'area', 'new rank'])
+def test_a_published_rota_that_breaks_nothing_is_not_named(h, monkeypatch, kind):
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    published, _ = publish_broken(h, monkeypatch, kind, days=(FRIDAY,))  # 1 day only -> limit of 1 not broken
+    before = stored_evidence(h, published['id'])
+
+    assert run_check(h) == 0
+    assert planner_notes(h, 'coordinator') == []
+    assert stored_evidence(h, published['id']) == before
+
+
+@pytest.mark.parametrize('how', ['ended', 'trimmed'])
+def test_past_published_rota_is_not_named(h, monkeypatch, how):
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    published, _ = publish_broken(h, monkeypatch, 'new rank')
+    if how == 'ended':
+        freeze_clock(monkeypatch, lambda: PAST_NOW)
+        reopen(h, 'coordinator')
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == published['id']))
+            pub.effective_until = date(2026, 10, 6)  # equal to IN_FORCE_NOW local date -> no longer in force
+    before = stored_evidence(h, published['id'])
+
+    assert run_check(h) == 0
+    assert planner_notes(h, 'coordinator') == []
+    assert stored_evidence(h, published['id']) == before
+
+
+def test_weekly_workload_limit_names_rota_limit_person_and_worked_days(h, monkeypatch):
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    published, rule = publish_broken(h, monkeypatch, 'date set',
+                                     rule_body={'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
+    person_name = next(row['display_name'] for row in h.get('admin', '/api/catalogues?include=people')['people']
+                       if row['id'] == h.seed['people'][0])
+    before = stored_evidence(h, published['id'])
+
+    assert run_check(h) == 1
+    assert run_check(h) == 0
+    [note] = planner_notes(h, 'coordinator')
+    assert 'Synthetic published rota' in note['title']
+    assert rule['name'] in note['message']
+    assert person_name in note['message']
+    assert 'Fri 09 Oct 2026–Sat 10 Oct 2026' in note['message']
+    assert stored_evidence(h, published['id']) == before
+
+
+def test_post_4592_published_rota_is_not_named_after_later_list_change(h, monkeypatch):
+    """A rota published on the repaired build is not retroactively flagged when a list changes after publishing."""
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    scope, enter, _ = known_entry(h, 'date set')
+    make_limit(h, scope)
+    published = publish(h, worked(h))  # published on current manual-core-127 with no holiday yet
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW + timedelta(hours=1))
+    enter()  # holiday added AFTER publication
+
+    assert run_check(h) == 0
+    assert planner_notes(h, 'coordinator') == []
+
+
+def test_pre_4592_rota_with_only_post_publication_list_change_is_not_named(h, monkeypatch):
+    """If the list only changed AFTER publication, it was not an unapplied change when the rota was published."""
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    with pre_4592(monkeypatch):
+        scope, enter, _ = known_entry(h, 'area')
+        make_limit(h, scope)
+        published = publish(h, worked(h))  # room was NOT in the area yet at publish time
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW + timedelta(hours=2))
+    enter()  # room moved into the area AFTER publication
+    before = stored_evidence(h, published['id'])
+
+    assert run_check(h) == 0
+    assert planner_notes(h, 'coordinator') == []
+    assert stored_evidence(h, published['id']) == before
+
+
+def test_advisory_limit_is_not_named(h, monkeypatch):
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    publish_broken(h, monkeypatch, 'date set', severity='advisory')
+
+    assert run_check(h) == 0
+    assert planner_notes(h, 'coordinator') == []
+
+
+def test_already_acknowledged_mandatory_breach_is_not_named(h, monkeypatch):
+    """A mandatory breach that was already known and acknowledged on the draft's own lists is not reported again."""
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    with pre_4592(monkeypatch):
+        scope, _, _ = known_entry(h, 'date set', joined=True)
+        make_limit(h, scope)
+        # Also make an unrelated list change so _changed_lists is non-empty.
+        other_scope, other_enter, _ = known_entry(h, 'clinic tag')
+        draft = worked(h)
+        other_enter()
+        causes = h.get('coordinator', f"/api/workspaces/{draft['id']}/fix-list")['causes']
+        must = [cause for cause in causes if cause['level'] == 'must']
+        assert len(must) == 1
+        draft = h.command('coordinator', 'workspace.submit', {
+            'reason': 'Reviewed', 'acknowledgements': [{'cause_id': must[0]['id'], 'reason': 'Accepted gap'}]},
+            draft['id'], h.detail(draft)['workspace']['revision'])['workspace']
+        draft = h.command('approver', 'workspace.approve', {
+            'reason': 'Approved gap', 'decisions': [{'item_id': must[0]['id'], 'kind': 'gap', 'accept': True, 'reason': 'Accepted'}]},
+            draft['id'], h.detail(draft)['workspace']['revision'])['workspace']
+        assert step(h, draft, 'publish') == 'accepted'
+
+    assert run_check(h) == 0
+    assert planner_notes(h, 'coordinator') == []
+
+
+def test_notice_waits_after_worker_start(h, monkeypatch):
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    publish_broken(h, monkeypatch, 'clinic tag')
+    engine = h.app.state.engine
+    worker._published_limit_notices_due.pop(engine, None)
+    assert worker.tell_published_limit_notices(engine) == 0
+    now = worker.time.monotonic()
+    monkeypatch.setattr(worker.time, 'monotonic', lambda: now + worker.PUBLISHED_LIMIT_NOTICE_SECONDS + 1)
+    assert worker.tell_published_limit_notices(engine) == 1
+    assert worker._published_limit_notices_due[engine] is None
+
+
+def test_multi_tenant_isolation(h, monkeypatch):
+    """Org B's coordinator never sees Org A's published-limit notice."""
+    from apps.api.auth import PASSWORDS
+    from .conftest import TEST_PASSWORD
+    from .test_organisation_isolation import second_organisation
+
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    publish_broken(h, monkeypatch, 'new rank')
+    with transaction(h.app.state.engine, write=True) as db:
+        second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
+
+    assert run_check(h) == 1
+    # Dispatch Org B as well to be sure nothing was queued for it.
+    with transaction(h.app.state.engine, write=True) as db:
+        worker.dispatch_batch(db)
+    assert len(planner_notes(h, 'coordinator')) == 1
+    assert planner_notes(h, 'b_coordinator') == []
+
+
+def test_former_staff_privacy_anonymises_named_person(h, monkeypatch):
+    from .test_current_label_in_answers import leave
+
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    publish_broken(h, monkeypatch, 'new rank')
+    person_id = h.seed['people'][0]
+    original_name = next(row['display_name'] for row in h.get('admin', '/api/catalogues?include=people')['people']
+                         if row['id'] == person_id)
+    assert run_check(h) == 1
+    [before] = planner_notes(h, 'coordinator')
+    assert original_name in before['message']
+
+    label = leave(h, person_id)
+    [after] = planner_notes(h, 'coordinator')
+    assert original_name not in after['message']
+    assert label in after['message']
+
+
+@pytest.mark.postgres
+def test_two_workers_name_a_broken_rota_once(pg, monkeypatch):
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    published, _ = publish_broken(pg, monkeypatch, 'date set')
+    engine = pg.app.state.engine
+    with transaction(engine) as db:
+        found = notices.missed_limits(db, pg.seed['organisation_id'], IN_FORCE_NOW)
+    assert len(found) == 1
+
+    def tell(_):
+        with transaction(engine, write=True) as db:
+            return sum(notices.tell_missed(db, *entry) for entry in found)
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(tell, range(2))) == [0, 1]
+    with transaction(engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Outbox).where(
+            m.Outbox.event_key == notices.event_key(
+                db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == published['id']))))) == 1

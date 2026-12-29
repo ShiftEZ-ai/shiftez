@@ -19,7 +19,8 @@ from apps.api import models as m
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / 'apps/worker'
 SERVICES = [ROOT / 'apps/api/services' / name for name in ('generation_sequence.py', 'read_projection_warming.py')]
-PATHS = [*WORKER.glob('*.py'), *SERVICES, *(ROOT / 'apps/api/services' / name for name in ('swaps.py', 'published_changes.py'))]
+PATHS = [*WORKER.glob('*.py'), *SERVICES,
+         *(ROOT / 'apps/api/services' / name for name in ('swaps.py', 'published_changes.py', 'published_limit_notices.py'))]
 
 READERS = {
     'main.process_one': 'main loop',
@@ -71,6 +72,7 @@ READERS = {
     'main.resume_refused_offers': 'refused offers',
     'main.watch_agreed_swaps': 'agreed swaps',
     'main.tell_swaps_ended_earlier': 'swaps ended earlier',
+    'main.tell_published_limit_notices': 'published limit notices',
     'score_check.score_check_pending': 'file reading',
     'score_check.process_one': 'file reading',
     'score_check._run': 'file reading',
@@ -108,6 +110,9 @@ WITHIN = {
     'published_changes.organisations_with_ended_earlier': 'swaps ended earlier',
     'published_changes.ended_earlier': 'swaps ended earlier',
     'published_changes.tell_ended_earlier': 'swaps ended earlier',
+    'published_limit_notices.organisations_to_check': 'published limit notices',
+    'published_limit_notices.missed_limits': 'published limit notices',
+    'published_limit_notices.tell_missed': 'published limit notices',
     'catalogue_proof.run': 'catalogue_proof',
     'workspace_merge.execute': 'merge_apply',
     'score_check.claim_job': 'file reading',

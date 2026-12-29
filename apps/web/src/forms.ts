@@ -12,6 +12,7 @@ import {readOutcome,command,get,plainWords,request,rotaMeta,sessionChanged} from
 import {fillOptions} from './candidates.js';
 import {type OverlapValue,type Overlaps} from './schedule.js';
 import {overlapChoice} from './schedule_data.js';
+import {archivedHolds,restoreRefused} from './rota_lifecycle.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
@@ -21,7 +22,7 @@ import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
 import {dockPanel,rowMark} from './side_panel.js';
-import {attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
+import {everOpen,attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 import {untilLoaded} from './needed_read.js';
@@ -29,7 +30,7 @@ import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
-import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
+import {SPREAD_GAP_LIMITS,TAG_LIMITS,DEPARTMENT_MEMBER_ROLES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
 import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import {BULK_COLLECTIONS} from './generated_tables.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
@@ -37,11 +38,12 @@ import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
+import {DUTY_RUN_HELP} from './counting_window.js';
 import {addDays,needsClinic,findingsNow,outOfDate,checkWords} from './planner_logic.js';
 import {dateSetEntries} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
 import {clockRange,seriesClockEditor,type ClockCorrections} from './clock_choice.js';
-import {BASELINE_SOURCES,GAPS_SHOWN,nearestGaps} from './draft_baseline.js';
+import {BASELINE_SOURCES,GAPS_SHOWN,nearestGaps,withoutDays} from './draft_baseline.js';
 import {issueList,findingIssue} from './issue_marker.js';
 import {leadContext,leadFailureText,leadState,leadNeed,type LeadState} from './planner_teams.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -50,6 +52,12 @@ import {programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,safetyRul
 import {lookup} from './leave_forms.js';
 export {leaveTypePicker,availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
 export {programmePeople,REQUEST_FORM_KINDS,SETTING_LABELS,placesOf,staffNeeded,allowsException,safetyRule,catalogueEntryOf,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,unrestrictedEdits,sessionsHeld,colourSwatches,peopleChoices,activeOn,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,settingLabel,isOrder,lineWho,lineLabel,RULE_NUMBER_FIELD,lineField,ruleTopic,RULE_TOPICS,RULE_KINDS} from './form_facts.js';  // the one search box in a panel (UX › controls S10)
+
+const preserveStoredRoleChoices=(choices:Choice[],values:unknown):Choice[]=>{
+  const known=new Set(choices.map(choice=>choice.value));
+  const stored=Array.isArray(values)?values.map(String).filter(value=>value&&!known.has(value)):[];
+  return [...choices,...stored.map(value=>({value,label:roleLabel(value),hint:'Stored value'}))];
+};
 
 /** `ready` resolves once the deferred catalogue lists are loaded (app.ts ensureCatalogues): await it before reading them. */
 export interface Context {me:Me;catalogues:Catalogues;ready:()=>Promise<void>;refresh:()=>Promise<void>;navigate:(view:string)=>void;setWorkspace:(id:string)=>void;permits:(...keys:string[])=>boolean;
@@ -391,7 +399,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }else if(kind==='contact_types'){
       // D68: what each contact is, who sees it, who edits it and how it dials; the card reads only these rows.
       const mode=select('Who can see it',Object.entries(CONTACT_VISIBILITY).map(([value,label])=>({value,label})),row?.visibility?.mode||'self_and_admins');
-      const roles=multi('Roles that see it',ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)})),row?.visibility?.mode==='roles'?row.visibility.roles||[]:[]);
+      const storedRoles=row?.visibility?.mode==='roles'?row.visibility.roles||[]:[];
+      const roles=multi('Roles that see it',preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),storedRoles),storedRoles);
       const type=select('Kind',Object.entries(CONTACT_KINDS).map(([value,label])=>({value,label})),row?.kind||'phone');
       const order=field('Order on the card','number',row?.sort_order??Math.max(-1,...all(ctx,'contact_types').map(t=>Number(t.sort_order)||0))+10,{required:true,min:0,max:100000,step:1});
       const oneTap=check('One-tap call',!!row?.one_tap,'Call and Message dial it in one tap. Pagers and extensions also need the switchboard line.');
@@ -513,7 +522,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const hoursDesc=el('small',{class:'sr-only',id:defaultEnd.input.id+'-help'},hoursTip);
         attachHelp(defaultEnd.wrap.querySelector('label'),helpButton('About Session ends',hoursTip,'field-help'));
         defaultEnd.wrap.append(hoursDesc);defaultEnd.input.setAttribute('aria-describedby',hoursDesc.id);
-        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank');
+        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank'),noRanks=missingSetup(ctx,'categories');if(noRanks)allowedCategories.wrap.append(noRanks);
         const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');
         const shared=check('Support several services as one reviewed common duty',d.allow_shared_services||false);
         const sharedReason=area('Common-duty explanation',d.shared_duty_reason||'',2);
@@ -669,6 +678,9 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       :configurationImpact(form,one,{previous:row,series:clashes??undefined,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
     return async()=>{
       if(people&&!people.values().length)throw new Error('Choose at least one person.');
+      // Hours that never open would close every clinic that uses them, without a word.
+      const hours=kind==='operating_calendars'?value():null;
+      if(hours&&hours.active!==false&&!everOpen(hours.definition as Parameters<typeof everOpen>[0]))throw new Error('Add opening hours on at least one day.');
       await clashes?.ready();
       const {count:n,staffingMessage}=await save();
       if(staffingMessage){notify(staffingMessage);await ctx.refresh();return;}
@@ -801,8 +813,9 @@ export function defaultNewRotaDates(
 /** New draft (or, with `base`, an amendment of a published rota). `preset`: a name and dates to start from, as Home's
  *  "Start" for one month or Schedule's viewed period (`fromView`) gives them (`ends_on` is the day after the last). */
 export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset){
-  const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
+  const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],archived_days:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];archived_days?:{starts_on:string;ends_on:string}[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=[...list.workspaces];  // an older rota is added below: never to the kept reply (api.ts `kept`)
+  let checkAgain=()=>{};
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
     // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
     const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
@@ -900,26 +913,33 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
     const submit=()=>form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
     // F-N1: with auto-schedule after setup ticked the button says so, so Create never starts a whole-month run unseen.
     const verb=()=>!automate.wrap.hidden&&automate.input.checked?'Create and auto-schedule':'Create draft';
-    const label=()=>{const b=submit();if(b)b.textContent=choice?choice.verb(verb()):verb();};
+    // Days an archived published rota keeps: Create waits until it is restored or the dates (or the choice) leave them.
+    let archived:Row[]=[],waits=false;const held=el('div',{class:'span-2',id:'new-rota-archived-days'});
+    const label=()=>{const b=submit(),from=choice?.value()?.starts_on||dateValue(start.input);if(!b)return;
+      b.textContent=choice?choice.verb(verb()):verb();
+      const taken=choice?.value()?.choice!=='amend'&&archived.some(r=>r.overlap.ends_on>from);
+      held.hidden=!taken;if(taken===waits)return;  // only a change: a save on its way keeps its own hold on the button
+      waits=b.disabled=taken;if(taken)b.setAttribute('aria-describedby',held.id);else b.removeAttribute('aria-describedby');};
     for(const x of [automate.input,setup.input])x.addEventListener('change',label);
     let dateVersion=0,kept:OverlapValue|null=null;
     const checkDates=()=>void loadDates().catch(reportError);
+    checkAgain=()=>{asked='';checkDates();};  // a restored rota is published again: the dates now offer how to fit beside it
     async function loadDates(){
       // Dates not yet whole or in order: an answer still on its way for the earlier dates no longer names this rota.
       const s=dateValue(start.input),e=dateValue(end.input);
       const key=!base&&s&&e&&e>=s?s+'|'+e:'';
       if(key===asked)return;
       asked=key;const version=++dateVersion;
-      if(!key){if(choice)kept=choice.kept();choice=null;fit.replaceChildren();label();return;}
+      if(!key){if(choice)kept=choice.kept();choice=null;archived=[];fit.replaceChildren();label();return;}
       // While the check for the new dates runs, the choice on screen stays and can still be changed; the answer then
       // redraws it from what it holds at that moment.
       const result=await readOutcome(()=>get<Overlaps>(`/api/schedule/overlaps?starts_on=${s}&ends_on=${shift(e,1)}`),
-        o=>!o.publications.length&&!o.drafts.length);
+        o=>!o.publications.length&&!o.drafts.length&&!o.archived?.length);
       if(version!==dateVersion||!alive(form)||s!==dateValue(start.input)||e!==dateValue(end.input))return;
       const prev=choice?choice.kept():kept;
       fit.replaceChildren();
       if(result.status==='unavailable'){
-        kept=prev;choice=null;
+        kept=prev;choice=null;archived=[];
         fit.append(unavailableNote('the rota overlap check',result.error,{what:'the rota overlap check',
           retry:()=>{asked='';checkDates();},compact:true}));
       }else{
@@ -928,6 +948,8 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
         choice=o.publications.length?overlapChoice(o,ctx.me.organisation.timezone,label,undefined,prev):null;
         kept=null;
         suggest((o as {suggested_name?:string}).suggested_name);
+        archived=o.archived||[];
+        if(archived.length){held.replaceChildren(archivedHolds(archived,()=>checkAgain()));fit.append(held);}
         if(choice)fit.append(choice.root);
         else if(o.drafts.length)fit.append(note(`Also being planned for these days: ${o.drafts.map(d=>d.name).join(', ')}. You can compare them side by side once this one is created.`,'info'));
       }
@@ -940,10 +962,11 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       const covered=(x:string,y:string)=>previous.some(r=>r.starts_on<y&&r.ends_on>x);
       const before=previous.filter(r=>r.ends_on<=a).sort((x,y)=>y.ends_on.localeCompare(x.ends_on))[0];
       const after=previous.filter(r=>r.starts_on>=b).sort((x,y)=>x.starts_on.localeCompare(y.starts_on))[0];
-      const gaps:{starts_on:string;ends_on:string;suggested_name?:string}[]=[
+      // Never days an archived published rota keeps: a rota for them would be refused (archivedHolds).
+      const gaps=withoutDays<{starts_on:string;ends_on:string;suggested_name?:string}>([
         ...(before&&before.ends_on<a&&!covered(before.ends_on,a)?[{starts_on:before.ends_on,ends_on:a}]:[]),
         ...(after&&after.starts_on>b&&!covered(b,after.starts_on)?[{starts_on:b,ends_on:after.starts_on}]:[]),
-        ...list.coverage_gaps.filter(g=>g.ends_on>now&&!(g.starts_on<b&&g.ends_on>a))];
+        ...list.coverage_gaps.filter(g=>g.ends_on>now&&!(g.starts_on<b&&g.ends_on>a))],list.archived_days||[]);
       const notes=nearestGaps(gaps.filter((g,i)=>gaps.findIndex(x=>x.starts_on===g.starts_on&&x.ends_on===g.ends_on)===i),a,b).map(g=>{
         const n=note(`${dates(g.starts_on,g.ends_on)} ${Date.parse(g.ends_on)-Date.parse(g.starts_on)>864e5?'are':'is'} in no rota. `,'warning');
         n.append(button('Use these dates',()=>{setDateValue(start.input,g.starts_on);setDateValue(end.input,lastIncludedDate(g.ends_on));suggest(g.suggested_name);
@@ -969,8 +992,8 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       const urgent=Boolean(base&&urgency.input.value==='urgent');const result=await command('workspace.create',{name:name.input.value,starts_on:fits?fits.starts_on:dateValue(start.input),
         ...(fits?.choice==='replace_from'?{replaces_publication_id:fits.publication_id}:{}),ends_on:base?base.ends_on:shift(dateValue(end.input),1),base_publication_id:base?.id||null,context_draft_id:context?.input.value||null,urgency:urgent?'urgent':'routine',urgency_reason:urgent?urgentReason.input.value:'',baseline:custom?{mode:'custom',sources}:{mode:'department'},source_workspace_id:!base&&setup.input.value==='previous'?source.input.value:null,source_revision:!base&&setup.input.value==='previous'?previous.find(r=>r.id===source.input.value)?.revision:null,copy_people:people.input.checked,series_ids:!base&&setup.input.value==='patterns'?templateIds():[],generate_assignments:!base&&setup.input.value!=='empty'&&automate.input.checked});
       if(!base&&setup.input.value!=='empty'&&automate.input.checked)window.dispatchEvent(new CustomEvent('rota-auto-schedule',{detail:{workspace:result.workspace.id}}));
-      ctx.setWorkspace(result.workspace.id);ctx.navigate('schedule');notifyAdded(ctx,base?'Amendment draft saved. Nothing published.':['Draft saved',result.setup?.created?plural(result.setup.created,'session')+' created':!base&&setup.input.value==='previous'&&!result.setup?.skipped?'0 sessions copied (the previous rota has none)':'',result.setup?.skipped?plural(result.setup.skipped,'date')+' skipped':'',result.template_skipped?.length?plural(result.template_skipped.length,'template place')+' left open (on leave, away or already booked)':''].filter(Boolean).join(' · ')+'. Nothing published.',result.left_out);await ctx.refresh();};
-  },'Create draft');
+      ctx.setWorkspace(result.workspace.id);ctx.navigate('schedule');notifyAdded(ctx,base?'Amendment draft saved. Nothing published.':['Draft saved',result.setup?.created?plural(result.setup.created,'session')+' created':!base&&setup.input.value==='previous'&&!result.setup?.skipped&&!result.setup?.closed?'0 sessions copied (the previous rota has none)':'',result.setup?.skipped?plural(result.setup.skipped,'date')+' skipped':'',result.setup?.closed?plural(result.setup.closed,'closed session')+' not copied':'',result.template_skipped?.length?plural(result.template_skipped.length,'template place')+' left open (on leave, away or already booked)':''].filter(Boolean).join(' · ')+'. Nothing published.',result.left_out,result.repeated_times);await ctx.refresh();};
+  },'Create draft',e=>restoreRefused(e,()=>checkAgain()));
 }
 
 /** Session editor tabs: Session (the form), Suggested staff, Checks and History. Only the form saves. */
@@ -1241,6 +1264,19 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
         supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
       };
+      // Another person never takes over what was decided for the one before: role, overtime and Keep assigned start anew
+      // (on extra cover the overtime stays with the place), and choosing the first person again brings theirs back.
+      const first=[participation.input.value,overtime.input.checked,fixed.input.checked] as const;let seated=person.input.value;
+      person.input.addEventListener('change',()=>{
+        const was=seated,back=!!prior&&person.input.value===prior.person_id;
+        if(person.input.value===was)return;
+        seated=person.input.value;
+        if(!was&&!back)return;  // what was chosen before anybody was there is for whoever comes
+        participation.input.value=back?first[0]:'staff';
+        if(back)overtime.input.checked=first[1];
+        else if(!lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)overtime.input.checked=false;
+        fixed.input.checked=back&&first[2];
+      });
       person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
       const inspect=button('Check supervisors',()=>{
         if(!decision.canReuse()){
@@ -1385,10 +1421,11 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       if(started!==proposal||!form.isConnected)throw new Error('The session changed. Check the participants again.');
       return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
         payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
-    },true,undefined,people=>{
-        // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
+    },true,undefined,(people,byReason)=>{
+        // Save without the people the server named; the first is then one step from the fill panel's reasoned assign, if a
+        // reason can admit them at all.
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
-        assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
+        assignNext=byReason?people[0]:'';form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
         :'Check supervisors again, then choose an eligible supervisor or clear the link.',
@@ -2123,7 +2160,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const roleDef=CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles');
         const triggerFields:ConditionField[]=[
           ...personFields.filter(f=>f.key==='category_ids'||f.key==='tags'),
-          ...(roleDef?[{key:'roles',label:roleDef.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:ROLE_LABELS[r]||roleLabel(r)}))}]:[]),
+          ...(roleDef?[{key:'roles',label:roleDef.label,group:'Who · people',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:ROLE_LABELS[r]||roleLabel(r)}))}]:[]),
         ];
         const triggerConditions=conditionBuilder(triggerFields,given.when_conditions||null,{allOf:true,startEmpty:true,context:'rule'});
         const triggerConditionsField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Who triggers cover (optional)'),triggerConditions.root);
@@ -2237,7 +2274,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const rest=value==='rest_after_duty_run';
         const days=field(rest?'Minimum days in the run':'Maximum days in a row','number',rest?given?.run_days:given?.maximum,
           {min:1,max:DUTY_RUN_MAX_DAYS,required:true,step:1});
-        config.append(types.wrap,days.wrap);
+        config.append(types.wrap,days.wrap,...(rest?[el('small',{class:'hint span-2'},DUTY_RUN_HELP)]:[]));
         if(rest){
           const hours=field('Minimum rest hours','number',given?.hours,{min:0,max:DUTY_RUN_MAX_REST_HOURS,required:true,step:'any'});
           config.append(hours.wrap);
@@ -2328,7 +2365,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
       const version=++checkVersion,definition=readPolicy().definition;
       compatibility.replaceChildren(working('Checking rule…'));
       try{
-        const result=await request<{compatible:boolean;issues:Array<{message:string}>;people_now?:number}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition})});
+        const result=await request<{compatible:boolean;issues:Array<{message:string}>;people_now?:number}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition,reply:'compact'})});
         if(version!==checkVersion||!form.isConnected)return false;
         // Live preview from the same evaluator the checks use.
         matching.textContent=result.people_now===undefined?'':`Matches ${result.people_now} ${result.people_now===1?'person':'people'} now.`;
@@ -2395,10 +2432,20 @@ function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day
  *  joined by and / or, with groups). Older notices saved in the flat form open as the same conditions. */
 export function audienceFields(ctx:Context,given?:Row){
   const a:Record<string,any>=given||{everyone:true};
+  const storedRoles=new Set<string>();
+  const collectStoredRoles=(node:unknown):void=>{
+    if(!node||typeof node!=='object')return;
+    const value=node as Record<string,unknown>;
+    if(Array.isArray(value.conditions))value.conditions.forEach(collectStoredRoles);
+    else if(value.field==='roles'&&Array.isArray(value.values))value.values.forEach(item=>storedRoles.add(String(item)));
+  };
+  collectStoredRoles(a.where);
+  if(Array.isArray(a.roles))a.roles.forEach((item:unknown)=>storedRoles.add(String(item)));
   const who=select('For',[{value:'everyone',label:'Everyone in the department'},{value:'some',label:'People matching conditions'}],a.everyone?'everyone':'some');
+  const roleChoices=preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),[...storedRoles]);
   const fields:ConditionField[]=[
     {key:'category_ids',label:'Rank',choices:rankOptions(ctx)},
-    {key:'roles',label:'Role',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))},
+    {key:'roles',label:'Role',choices:roleChoices},
     {key:'service_ids',label:'Clinic they can work',choices:[...options(all(ctx,'services')),...tagChoices(ctx,'service_ids')]},
     {key:'programme_ids',label:'Programme',choices:[...options(all(ctx,'programmes')),...tagChoices(ctx,'programme_ids')]},
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},

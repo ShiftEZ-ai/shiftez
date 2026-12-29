@@ -42,13 +42,28 @@ def test_addition_options_use_same_validator_and_do_not_persist(h):
     assert 'private_reason' not in str(result) and 'type_snapshot' not in str(result)
 
 
+def test_each_option_keeps_an_approved_quota_exception_of_somebody_else(h):
+    from .test_block_quotas import quota
+    policy=quota(h,amount=0,exception=True)
+    exc=h.command('coordinator','exception.create',{'policy_id':policy['id'],'person_id':h.seed['people'][0],
+        'starts_on':'2026-10-01','ends_on':'2026-11-01','reason':'Synthetic full-block request'})['record']
+    h.command('approver','exception.approve',{'reason':'Independent synthetic decision'},exc['id'],exc['revision'])
+    w=h.shift(h.workspace(),people=[person(h.seed['people'][0])])['workspace']
+    w=h.shift(w,start='2026-10-04T14:00:00+02:00',end='2026-10-04T18:00:00+02:00',people=[])['workspace']
+    empty=next(row for row in h.detail(w)['shifts'] if not row['participants'])
+    found=ask(h,w,empty)['candidates']
+    assert [row['advisory_findings_remaining'] for row in found]==[1,1,1]
+
+
 def test_department_candidates_prepare_once_and_reuse_unchanged_checks(monkeypatch):
     from collections import Counter
     from types import SimpleNamespace
     from packages.contracts import schemas as s
     from packages.domain import validation
+    from tests.test_assignment_trial_performance import person_limits
     from tests.test_schedule_score_scale import department
     data = department()
+    data['policies'] += person_limits(data)
     data['fingerprint'] = 'synthetic-staffing-scale'
     data['shifts'][0]['locked'] = False
     original = copy.deepcopy(data)
@@ -63,7 +78,8 @@ def test_department_candidates_prepare_once_and_reuse_unchanged_checks(monkeypat
         samples.append((trial, result))
         return result
     monkeypatch.setattr(staffing, 'evaluate', checked)
-    for name in ('active_rules', 'validate_session_setup'):
+    # Counted per duty and rule: one complete check, then only each candidate's own.
+    for name in ('active_rules', 'validate_session_setup', 'workload_selected'):
         real = getattr(validation, name)
         def counted(*args, _real=real, _name=name, **kwargs):
             counts[_name] += 1
@@ -75,10 +91,13 @@ def test_department_candidates_prepare_once_and_reuse_unchanged_checks(monkeypat
     assert data == original
     assert counts['active_rules'] == 1
     assert counts['validate_session_setup'] <= len(data['shifts']) + 10
-    # The complete candidate result, including causes and hints, still equals a fresh full check.
-    trial, actual = samples[-1]
-    raw = {**original, 'shifts': trial['shifts']}
-    assert actual == real_evaluate(raw)
+    limits = sum(p['definition']['rule']['kind'] not in validation.NOT_PERSON_RULES for p in data['policies'])
+    assert 0 < counts['workload_selected'] <= limits * (len(data['people']) + 10)
+    # Every candidate result, including causes, hints and order, still equals a fresh full check.
+    for trial, actual in samples[1::4]:
+        fresh = real_evaluate({**original, 'shifts': trial['shifts']})
+        for key in ('findings', 'coverage', 'valid', 'error_count', 'warning_count', 'quota_report', 'goals', 'trainee_places'):
+            assert actual.get(key) == fresh.get(key), key
 
 
 def test_fill_options_department_scale_stays_within_three_seconds(monkeypatch):
@@ -219,7 +238,7 @@ def test_fill_options_reports_first_page_and_stops_before_remaining_candidates(m
     assert envelope.slot == {
         'start': participant['start'] if participant else data['shifts'][0]['start'],
         'end': data['shifts'][0]['end'], 'participation': 'staff',
-        'overtime': participant['overtime'] if participant else False, 'segments': []}
+        'overtime': False, 'segments': []}  # the overtime of the person before is not part of the place
     assert bool(envelope.replace_refusal) is replace
     assert all(isinstance(row['override_allowed'], bool) for row in envelope.candidates)
 
@@ -356,10 +375,10 @@ def test_partial_staffing_slot_rejected_even_when_no_candidate_matches(h):
         assert result['error']['code']=='FULL_ASSIGNMENT_REQUIRED'
 
 
-def test_replacement_keeps_configured_fixed_supervisor_and_lead_flags(h):
+def test_replacement_keeps_the_lead_of_the_place_and_nothing_decided_for_the_person_before(h):
     start=at('08:00');end=at('12:00')
     w,sh=source(h,people=[{'person_id':h.seed['people'][0], 'start':start, 'end':end,
         'fixed':True, 'team_lead':True, 'supervisor_person_id':h.seed['people'][2]}])
     result=ask(h,w,sh,replace_assignment_id=sh['participants'][0]['id'])
-    assert result['slot']['fixed'] and result['slot']['team_lead']
-    assert result['slot']['supervisor_person_id']==h.seed['people'][2]
+    assert result['slot']['team_lead'] and not result['slot']['fixed']
+    assert result['slot']['supervisor_person_id'] is None

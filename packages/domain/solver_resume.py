@@ -11,6 +11,7 @@ import threading
 from ortools import __version__ as solver_version
 from ortools.sat.python import cp_model
 
+from .conditions import with_older_limits
 from .solver_rules import COMPILER_VERSION, compatibility_issues
 from .input_manifest import duty_authority_changes, live_safety_scope_inputs, quota_advice_inputs
 
@@ -22,9 +23,9 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
     '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
-    '_scoped_cover_key', '_series_write_types',
+    '_scoped_cover_key', '_series_write_types', '_todays_lists',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
-    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_fact_person_id', '_fact_source',
+    '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_duty_programmes', '_duty_places', '_fact_person_id', '_fact_source',
     '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',
     '_live_mandatory_recheck',
     '_legacy_shadow_rows', '_legacy_own_lines',
@@ -36,6 +37,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_v2_source', '_v2_department_lines', '_v2_policy_delta', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
     '_v2_row_templates', '_v2_changed_scope', '_v2_changed_dates', '_v2_setting_edits',
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions', '_v2_rule_numbers',
+    '_who_group',
 })
 # Cover compiler and validator compatibility composes with the general format version.
 _PREPARATION_SEMANTICS = {'scoped_cover_format': 2}
@@ -157,7 +159,7 @@ def resume_key(snapshot, options, feasibility_only, diagnostic_proposal, *, lega
     if (snapshot.get('workspace') or {}).get('starts_on') and compatibility_issues({'policies': [], **snapshot}):
         return None
     return _checked_resume_key(snapshot, options, feasibility_only, diagnostic_proposal,
-                               advice=quota_advice_inputs(snapshot), legacy=legacy)
+                               advice=quota_advice_inputs(with_older_limits(snapshot)), legacy=legacy)
 
 
 def raw_personal_conversion(snapshot):

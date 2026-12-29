@@ -64,7 +64,17 @@ def test_the_compiled_client_carries_no_comments_but_the_icons_attribution(clien
     settings = json.loads((ROOT / "apps/web/tsconfig.json").read_text(encoding="utf-8"))
     assert settings["compilerOptions"]["removeComments"] is True
     first = (client_modules / "wb_icons.js").read_text(encoding="utf-8").splitlines()[0]
-    assert first.startswith("/*!") and "Lucide (LICENSE-lucide)" in first
+    assert first.startswith("/*!") and "Lucide (LICENSE-lucide.txt)" in first
+
+
+def test_the_licence_texts_the_notices_ask_for_travel_with_the_web_app():
+    """Everything under apps/web/public is copied into every build, so into the image too."""
+    assets = ROOT / "apps/web/public/assets"
+    icons = (assets / "LICENSE-lucide.txt").read_text(encoding="utf-8")
+    assert "Lucide Icons and Contributors" in icons and "Cole Bemis" in icons  # ISC, and MIT for those from Feather
+    notices = (ROOT / "THIRD-PARTY-NOTICES").read_text(encoding="utf-8")
+    for name in ("LICENSE-lucide.txt", "fonts/OFL-Geist.txt"):
+        assert (assets / name).is_file() and f"apps/web/public/assets/{name}" in notices
 
 
 def test_build_web_refuses_unknown_options(tmp_path):

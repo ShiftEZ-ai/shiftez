@@ -6,15 +6,21 @@ tags; session fields (clinic, place with everything inside it, duty type, frozen
 """
 from bisect import bisect_left, bisect_right
 from calendar import month_abbr, month_name, monthrange
+from copy import copy
+
+shallow_copy = copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
 import math
 import re
 from functools import lru_cache
-from itertools import combinations, product
+from itertools import combinations, product, tee
 from urllib.parse import quote, unquote
 from weakref import ref
+
+from pydantic import ValidationError
+
 from packages.contracts.condition_limits import check_count_bucket_budget
 from packages.contracts.rule_catalogue import PRIMITIVE_CONDITION_FIELDS
 from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELD_DEFINITIONS, GENERATION_SCOPE_FIELDS,
@@ -33,7 +39,7 @@ _SNAPSHOT_FACT_KEYS = (
     'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
     'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
-    '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
+    '_duty_categories', '_duty_capabilities', '_duty_programmes', '_duty_places', '_current_safety_scope_inputs',
     'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
 )
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
@@ -55,6 +61,10 @@ class EvaluationSnapshot(dict):
     def __init__(self, facts):
         super().__init__(facts)
         self.fact_token = _fact_token(self)
+        self.forget_answers()
+
+    def forget_answers(self):
+        """Start again without the session answers and the safety view; the facts and their token stay."""
         self.session_selectors, self.scope_answers, self.session_kinds = {}, {}, {}
         self.safety_view = None
 
@@ -125,8 +135,9 @@ def freeze_key(value):
     return ('other', str(value))
 
 
-COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
+COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities', '_duty_programmes')
 COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
+DRAFT_PROOF_AUTHORITY_KEYS = (*COVER_AUTHORITY_KEYS, '_draft_type_safety')
 
 
 @dataclass
@@ -370,6 +381,8 @@ OWN_LINE = 'own_line_of'
 OUTRANKED = 'outranked_by'
 INHERITED_LEVEL = 'inherited_level'
 COUNT_BUCKET = 'count_bucket'
+# The part of a duty that one calendar week counts: (first day of that part, whole start, whole end). See `week_parts`.
+COUNTED = '_counted_part'
 INTERNAL = frozenset({OVERRIDDEN, OWN_LINE, OUTRANKED, INHERITED_LEVEL, COUNT_BUCKET})
 DATED_PERSON_FIELDS = (PERSON_FIELDS - {'person_ids', 'tags'}) | INTERNAL
 SCOPE_CONTEXT_BUDGET = 65536
@@ -387,7 +400,8 @@ SAFETY_SCOPE_DEFINITIONS = {
 FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
             'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
 _LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
-    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids'}
+    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids',
+    'from_location_id': 'location_ids', 'to_location_id': 'location_ids'}
 
 
 def safety_scope_uses_changes(definition, changes, *, tag_views=()):
@@ -454,12 +468,31 @@ def safety_scope_inputs(data, selector):
             return held[1]
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
-                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+                                   '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache',
+                                   '_participation_cache')}}
+    if days := current.get('_working_days'):
+        # A quota in a part of its period is sized by today's working days.
+        services = data.get('services') or {}
+        view.update(department={**(data.get('department') or {}), **days['department']},
+                    operating_calendars={**(data.get('operating_calendars') or {}), **days['department_calendar'], **days['clinic_calendars']},
+                    services={**services, **{ident: {**services[ident], 'calendar_id': calendar}
+                                             for ident, calendar in days['clinics'].items() if ident in services}})
+    if (lines := data.get('_line_index_cache')) is not None:
+        # Kept strengths are named by person, not by the lists they were read with: each set of lists keeps its own.
+        view['_line_index_cache'] = lines.setdefault(('today', id(current)), (current, {}))[1]
     if owned:
         view = data.safety_view = EvaluationSnapshot(view)  # Its own facts, so its own answers.
     elif cache is not None:
         cache['_current_safety_scope_view'] = data, view
     return view
+
+
+def published_places(data, places):
+    """Read a publication's duties in the places it was issued with, also where a limit reads today's lists."""
+    if places is None:
+        return {'locations': data.get('locations', {})}
+    current = data.get('_current_safety_scope_inputs')
+    return {'locations': places, **({'_current_safety_scope_inputs': {**current, 'locations': places}} if current else {})}
 
 
 def with_tags(data, *, explain=False):
@@ -495,7 +528,14 @@ def with_tags(data, *, explain=False):
         status = p.get('status', 'active')
         if status != 'proposed' and (status != 'active' or not p.get('active', True)):
             return p
-        binding = live if p.get('_current_safety_scope') and 'tags' in live else data
+        if p.get('_todays_lists') is True:
+            # Its mandatory limits name today's members, the rest of the rule the draft's.
+            today = tagged(p, live if 'tags' in live else data)
+            fields = ('definition', '_authored_scope', '_v2_source_lines', '_v2_base_variants')
+            return {**tagged(p, data), '_todays_lists': {key: today[key] for key in fields if key in today}}
+        return tagged(p, live if p.get('_current_safety_scope') and 'tags' in live else data)
+
+    def tagged(p, binding):
         tags = binding.get('tags') or {}
         d = p['definition']
         if (d.get('rule') or {}).get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
@@ -520,7 +560,7 @@ def with_tags(data, *, explain=False):
 
 def _tagged_line(data, line, *, explain=False):
     """A catalogue line with the tags its who and where name read as their members. A who naming people by a tag is a
-    group (`who_group`), not a person: a person's own line is more specific than it."""
+    group (`_who_group`), not a person: a person's own line is more specific than it."""
     tags = data.get('tags') or {}
     out = dict(line)
     for side in ('who', 'where'):
@@ -536,7 +576,7 @@ def _tagged_line(data, line, *, explain=False):
     if line.get('source_default'):
         out['source_default'] = _tagged_line(data, line['source_default'], explain=explain)
     if any(v in tags for values in necessary_person_values(line.get('who')) for v in values):
-        out['who_group'] = True
+        out['_who_group'] = True
     return out
 
 
@@ -1104,6 +1144,11 @@ def absolute_values(line):
     return literals(operand)
 
 
+def reads_count_buckets(tree):
+    return bool(tree) and any(reads_count_buckets(c) if 'conditions' in c else c['field'] == COUNT_BUCKET
+                              for c in tree.get('conditions') or ())
+
+
 def has_dated_person_lines(tree):
     return bool(tree) and any(has_dated_person_lines(c) if 'conditions' in c else
                               any(has_dated_person_lines(_bucket_descriptor(v)[0]) for v in absolute_values(c) or []) if c['field'] == COUNT_BUCKET else
@@ -1194,7 +1239,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
                     and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if at_start else None)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
-            return {value for value in values if _inherited_level(data, value, person_id, a, b, shift=shift)}
+            return {value for value in values if _inherited_level(
+                data, value, person_id, a, b, shift=shift, day=shift[COUNTED][0] if shift and COUNTED in shift else None)}
         if field == OVERRIDDEN:
             return {o['id'] for o in selector_policies(data, values) if valid_dates(o, a, b, zone)
                     and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)}
@@ -1346,6 +1392,314 @@ _CHOICE = '|choice='
 def _choice_scope(where):
     """The duties a strength is asked for, as a scope: one object for equal text, for the caches by identity."""
     return {'conditions': json.loads(unquote(where))}
+
+
+def _setup_asked(node):
+    """Clinics, duty types and places of which a duty must have one for this tree to hold: ((field, values), ...)."""
+    if 'conditions' in node:
+        children = node['conditions']
+        return () if node.get('match', 'all') != 'all' and len(children) != 1 else tuple(
+            asked for child in children for asked in _setup_asked(child))
+    values = absolute_values(node)
+    if values is None or node.get('op', 'any') not in {'any', 'is'}:
+        return ()
+    if node['field'] == COUNT_BUCKET:
+        return _setup_asked(_bound_bucket_tree(*_bucket_descriptor(values[0]))) if len(values) == 1 else ()
+    return ((node['field'], frozenset(map(str, values))),) if node['field'] in _CHOICE_SETUP else ()
+
+
+def _setup_excludes(data, asked, shift):
+    """Whether the clinics, type or place of this duty alone prove that a tree asking for `_setup_asked` cannot hold."""
+    def held(field):
+        if field == 'service_ids':
+            return shift['service_ids']
+        if field == 'assignment_type_ids':
+            return (shift['assignment_type_id'],)
+        return _val().ancestor_ids(data, shift['location_id']) if shift.get('location_id') else ()
+    return not shift.get('_date_projection') and any(values.isdisjoint(map(str, held(field))) for field, values in asked)
+
+
+def _strength_reads(scope):
+    """What a scope asks through internal selectors, the same for every choice of "Count: Each"."""
+    found = set()
+
+    def visit(node):
+        if 'conditions' in node:
+            for child in node['conditions']:
+                visit(child)
+        elif node['field'] == COUNT_BUCKET:
+            for value in absolute_values(node) or []:
+                visit(_bucket_descriptor(value)[0])
+        elif node['field'] in INTERNAL:
+            found.update((node['field'], str(value).partition(_CHOICE)[0]) for value in absolute_values(node) or [])
+    visit(scope.get('conditions') or {'conditions': []})
+    return freeze_key({k: v for k, v in scope.items() if k != 'conditions'}), frozenset(found)
+
+
+@lru_cache(maxsize=2048)
+def _choice_tokens(where):
+    """How one choice of 'Count: Each' tells duty types, locations and clinics apart: value -> predicate tokens."""
+    named = {'assignment_type_ids': {}, 'location_ids': {}, 'service_ids': {}}
+    tokens = {}
+
+    def name(field, values):
+        if not values:
+            return
+        token = tokens.setdefault((field, frozenset(values)), len(tokens))
+        for value in values:
+            named[field].setdefault(value, set()).add(token)
+
+    def visit(node):
+        if 'conditions' in node:
+            for child in node.get('conditions') or ():
+                visit(child)
+            return
+        field = node.get('field')
+        if field not in named:
+            return
+        values = absolute_values(node) or ()
+        # "All of" needs each listed value; every other operator only asks whether at least one of them is held.
+        for part in ((value,) for value in values) if node.get('op') == 'all' else (values,):
+            name(field, part)
+
+    visit(_choice_scope(where)['conditions'])
+    return tuple({k: frozenset(v) for k, v in named[field].items()}
+                 for field in ('assignment_type_ids', 'location_ids', 'service_ids'))
+
+
+def _simplify_choice(node, base_holds):
+    """Evaluate non-setup leaves on one dated segment, leaving only session setup predicates (or a bool)."""
+    if 'conditions' not in node:
+        return node if node['field'] in SESSION_SETUP_FIELDS else _line_values(node, base_holds)[0]
+    children = node.get('conditions') or ()
+    if not children:
+        return False
+    is_all = node.get('match', 'all') == 'all'
+    kept = []
+    for child in children:
+        reduced = _simplify_choice(child, base_holds)
+        if reduced is (False if is_all else True):
+            return reduced
+        if reduced is not (True if is_all else False):
+            kept.append(reduced)
+    if not kept:
+        return is_all
+    return kept[0] if len(kept) == 1 else {'match': 'all' if is_all else 'any', 'conditions': kept}
+
+
+def _node_setup_fields(node):
+    if 'conditions' not in node:
+        return frozenset((node['field'],))
+    return frozenset().union(*(_node_setup_fields(c) for c in node['conditions']))
+
+
+def _eval_setup_node(node, tid, lid, sids, anc_of):
+    if 'conditions' not in node:
+        field = node['field']
+        held = {tid} if field == 'assignment_type_ids' else anc_of(lid) if field == 'location_ids' else set(sids)
+        return _line_values(node, lambda f, values=(): held)[0]
+    children = node['conditions']
+    if node.get('match', 'all') == 'all':
+        return all(_eval_setup_node(c, tid, lid, sids, anc_of) for c in children)
+    return any(_eval_setup_node(c, tid, lid, sids, anc_of) for c in children)
+
+
+def _find_setup_witness(node, get_t, get_l, get_s, default_t, default_l, default_s, anc_of, consume):
+    if 'conditions' not in node:
+        field = node['field']
+        if field == 'assignment_type_ids':
+            for tid in get_t():
+                consume()
+                if _eval_setup_node(node, tid, default_l, default_s, anc_of):
+                    return tid, default_l, default_s
+            return None
+        if field == 'location_ids':
+            for lid in get_l():
+                consume()
+                if _eval_setup_node(node, default_t, lid, default_s, anc_of):
+                    return default_t, lid, default_s
+            return None
+        for sids in get_s():
+            consume()
+            if _eval_setup_node(node, default_t, default_l, sids, anc_of):
+                return default_t, default_l, sids
+        return None
+    if node.get('match', 'all') != 'all':
+        for child in node['conditions']:
+            found = _find_setup_witness(child, get_t, get_l, get_s, default_t, default_l, default_s, anc_of, consume)
+            if found is not None:
+                return found
+        return None
+    by_field = {'assignment_type_ids': [], 'location_ids': [], 'service_ids': []}
+    mixed, mixed_fields = [], set()
+    for child in node['conditions']:
+        fields = _node_setup_fields(child)
+        if len(fields) == 1:
+            by_field[next(iter(fields))].append(child)
+        else:
+            mixed.append(child)
+            mixed_fields.update(fields)
+
+    def select(field, getter, default, test):
+        rules = by_field[field]
+        if not rules:
+            return getter() if field in mixed_fields else [default]
+        need_all = field in mixed_fields
+        matched = []
+        for item in getter():
+            consume()
+            if all(test(c, item) for c in rules):
+                matched.append(item)
+                if not need_all:
+                    break
+        return matched
+
+    t_ok = select('assignment_type_ids', get_t, default_t, lambda c, t: _eval_setup_node(c, t, default_l, default_s, anc_of))
+    if not t_ok:
+        return None
+    l_ok = select('location_ids', get_l, default_l, lambda c, l: _eval_setup_node(c, default_t, l, default_s, anc_of))
+    if not l_ok:
+        return None
+    s_ok = select('service_ids', get_s, default_s, lambda c, s: _eval_setup_node(c, default_t, default_l, s, anc_of))
+    if not s_ok:
+        return None
+    if not mixed:
+        return t_ok[0], l_ok[0], s_ok[0]
+    if len(mixed) == 1:
+        return _find_setup_witness(mixed[0], lambda: t_ok, lambda: l_ok, lambda: s_ok,
+                                   t_ok[0], l_ok[0], s_ok[0], anc_of, consume)
+    for tid, lid, sids in product(t_ok, l_ok, s_ok):
+        consume()
+        if all(_eval_setup_node(c, tid, lid, sids, anc_of) for c in mixed):
+            return tid, lid, sids
+    return None
+
+
+def _choice_matches_part(data, choice, person, start, end, duty, classes, *, budget=None, asked=None):
+    """Whether any concrete duty represented by `(duty, classes)` belongs to this choice of 'Count: Each'."""
+    scope = _choice_scope(choice)
+    if duty is None or duty.get('_date_projection'):
+        return scope_applies(data, scope, person, {'_date_projection': True, 'start': start, 'end': end}, start, end)
+    asked = _setup_asked(scope['conditions']) if asked is None else asked
+    if not _setup_excludes(data, asked, duty) and scope_applies(data, scope, person, duty, start, end):
+        return True
+    if classes is None:
+        return False
+    type_class, loc_class, clinic_classes, shared, max_services = classes
+    if len(type_class) <= 1 and len(loc_class) <= 1 and all(len(group) <= 1 for group in clinic_classes):
+        return False
+    tok_t, tok_l, tok_s = _choice_tokens(choice)
+    if not (tok_t or tok_l or tok_s):
+        return False
+    if start is not None and end is not None and start >= end:
+        return False
+    if budget is None:
+        budget = data.get('_quota_subject_context_budget')
+    if budget is None:
+        budget = [SCOPE_CONTEXT_BUDGET]
+
+    def consume():
+        if budget[0] <= 0:
+            raise SubjectContextBudgetExhausted(
+                'These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
+        budget[0] -= 1
+
+    _, tree, _, _, dated_scope, raw_conditions, _ = _scope_meta(scope, False, data.get('_line_index_cache'))
+    points = _condition_points(data, raw_conditions, person, start, end) if person is not None and dated_scope else [start]
+    anc_cache = {}
+
+    def anc_of(lid):
+        if lid not in anc_cache:
+            anc_cache[lid] = set(_val().ancestor_ids(data, lid)) if lid else set()
+        return anc_cache[lid]
+
+    t_cands = l_cands = s_sets = None
+
+    def get_t():
+        nonlocal t_cands
+        if t_cands is None:
+            if tok_t and len(type_class) > 1:
+                by_t = {}
+                for tid in type_class:
+                    by_t.setdefault(tok_t.get(tid, frozenset()), tid)
+                t_cands = list(by_t.values())
+            else:
+                t_cands = [duty['assignment_type_id']]
+        return t_cands
+
+    def get_l():
+        nonlocal l_cands
+        if l_cands is None:
+            if tok_l and len(loc_class) > 1:
+                by_l = {}
+                for lid in loc_class:
+                    sig = frozenset().union(*(tok_l.get(aid, ()) for aid in anc_of(lid)))
+                    by_l.setdefault(sig, lid)
+                l_cands = list(by_l.values())
+            else:
+                l_cands = [duty['location_id']]
+        return l_cands
+
+    def get_s():
+        nonlocal s_sets
+        if s_sets is None:
+            if tok_s and clinic_classes:
+                per_slot = []
+                for group in clinic_classes:
+                    by_tok = {}
+                    for sid in group:
+                        by_tok.setdefault(tok_s.get(sid, frozenset()), sid)
+                    per_slot.append(list(by_tok.items()))
+                states = {frozenset(): ()}
+                for slot in per_slot:
+                    next_states = {}
+                    for union, sids in states.items():
+                        for tok, sid in slot:
+                            consume()
+                            new_union = union | tok
+                            if new_union not in next_states:
+                                next_states[new_union] = (*sids, sid)
+                    states = next_states
+                if shared and len(clinic_classes) < max_services:
+                    extras = {}
+                    for slot in per_slot:
+                        for tok, sid in slot:
+                            if tok:
+                                extras.setdefault(tok, sid)
+                    if extras:
+                        extra_items = list(extras.items())
+                        frontier = list(states.items())
+                        for _ in range(max_services - len(clinic_classes)):
+                            next_frontier = []
+                            for union, sids in frontier:
+                                for tok, sid in extra_items:
+                                    consume()
+                                    new_union = union | tok
+                                    if new_union not in states:
+                                        merged = tuple(sorted((*sids, sid)))
+                                        states[new_union] = merged
+                                        next_frontier.append((new_union, merged))
+                            if not next_frontier:
+                                break
+                            frontier = next_frontier
+                s_sets = [tuple(sorted(sids)) for sids in states.values()]
+            else:
+                s_sets = [duty['service_ids']]
+        return s_sets
+
+    default_t, default_l, default_s = duty['assignment_type_id'], duty['location_id'], duty['service_ids']
+    for lo, hi in zip(points, points[1:] + [end]):
+        reduced = _simplify_choice(tree, rule_holds(data, person, duty, lo, hi))
+        if reduced is False:
+            continue
+        if reduced is True:
+            return True
+        witness = _find_setup_witness(reduced, get_t, get_l, get_s, default_t, default_l, default_s, anc_of, consume)
+        if witness is not None:
+            tid, lid, sids = witness
+            if scope_applies(data, scope, person, {**duty, 'assignment_type_id': tid, 'location_id': lid, 'service_ids': sids}, start, end):
+                return True
+    return False
 
 
 def _windowed(value, start, end):
@@ -1510,12 +1864,20 @@ def _number_of(source, number):
 def _counted_from(data, line, level, shift):
     """The days that name the weeks a duty is counted in: its own (None) and, for hours, the first day of a week it runs on into.
     A narrower must replaces a broader one for that duty only as a must in both: otherwise its hours in one week would be missing."""
+    if shift and COUNTED in shift:
+        return (shift[COUNTED][0],)  # one week's part of it: asked for that week alone
     if not shift or not shift.get('end') or not line.get('inherit', {}).get(level_selector(level)[1], {}).get('hours'):
         return (None,)
     tz = zone_info(data['organisation']['timezone'])
     last = (aware(shift['end']) - timedelta(microseconds=1)).astimezone(tz).date()
     edge = last - timedelta(days=(last.weekday() - data['organisation'].get('week_start', 0)) % 7)
     return (None, edge) if aware(shift['start']).astimezone(tz).date() < edge else (None,)
+
+
+def _possible_duties(data):
+    """A private view to ask about duties that exist for one question only: tables that name a duty by its address are left
+    out, as nothing could find such an answer again. The facts are the caller's and are not compared for each question."""
+    return EvaluationSnapshot({**data, '_bucket_keys_cache': None, '_scope_matches_cache': None})
 
 
 def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotation_at=None):
@@ -1552,6 +1914,13 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
     cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b, rotation_at), choice)
     if cache_key in cache:
         return wanted == cache[cache_key]
+    # Every duty of one kind in a week takes the same strength. Only a week in which the line holds on no day is read
+    # from each duty itself: its kept answer is None. A choice, or a quota's own start, is asked for each duty.
+    week_key = ('week', person, context, bool(context_shift.get('_date_projection')),
+                bool(context_shift.get('_quota_subject_context')), week, key, number) if week is not None and not choice and rotation_at is None else None
+    if week_key is not None and cache.get(week_key) is not None:
+        resolved = cache[cache_key] = cache[week_key]
+        return wanted == resolved
     sources = [index[k] for k in setting['sources'] if k in index]
     timeline_key = (person, context, tuple(setting['sources']), number, setting['fallback'])
     timelines = data['_line_index_cache'].setdefault('timelines', {}) if '_line_index_cache' in data else entry[6]
@@ -1586,17 +1955,21 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
-    def chosen(start, end, duty=None):  # Whether the choice asked for counts such a duty on this part of the window.
-        duty = duty if duty and not duty.get('_date_projection') else {'_date_projection': True, 'start': start, 'end': end}
-        return not choice or scope_applies(data, _choice_scope(choice), person, duty, start, end)
+    asked = _setup_asked(_choice_scope(choice)['conditions']) if choice else ()
+
+    def chosen(start, end, duty=None, classes=None, budget=None):  # Whether the choice asked for counts such a duty on this part of the window.
+        return not choice or _choice_matches_part(data, choice, person, start, end, duty, classes, budget=budget, asked=asked)
 
     # A changing level does not create extra quota budgets: one obligation per person, window and choice, at the strongest
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
     if block:
-        data = {**data, '_bucket_keys_cache': None}
+        data = _possible_duties(data)
         a, b = (local_midnight(str(day), zone) for day in block)
         points = sorted(set(change_points(data, person, a, b)) | _source_points([mine, *sources], a, b, zone))
-        department = next(p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id'])
+        department = next(
+            (p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id']),
+            (data.get('department') or {}).get('id') or (data['policies'][0]['department_id'] if data['policies'] else None),
+        )
         scopes = [mine['definition']['scope'], *(s['definition']['scope'] for s in sources)]
         budget = data.get('_quota_subject_context_budget')
         if budget is None:
@@ -1611,12 +1984,13 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
             parts, purse = [], [budget[0]] if choice else budget
             try:
                 for lo, hi in zip(points, points[1:] + [b]):
-                    for part_start, part_end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=purse):
+                    for item in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=purse, with_classes=bool(choice)):
+                        part_start, part_end, duty, classes = item if choice else (*item, None)
                         if (valid_dates(mine, part_start, part_end, zone)
                             and scope_matches_throughout(data, mine['definition']['scope'], person, duty, part_start, part_end)):
                             level = at(part_start, part_end, duty)
                             speaks = not timed or bool(_val().scope_intervals(data, clocks, person, part_start, part_end))
-                            parts.append((part_start, part_end, duty, level, speaks))
+                            parts.append((part_start, part_end, duty, classes, level, speaks))
                             if speaks and level == LEVELS[-1]:
                                 if not choice:  # One exact mandatory witness already establishes the strongest level.
                                     cache[cache_key] = level
@@ -1628,21 +2002,23 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
                     budget[0] = purse[0]
             if choice:
                 cache[('parts', *cache_key[:-1])] = parts
-        spoken = sorted((part for part in parts if part[4]), key=lambda part: -LEVELS.index(part[3])) or parts
+        spoken = sorted((part for part in parts if part[5]), key=lambda part: -LEVELS.index(part[4])) or parts
         levels = [level for *_, level, _ in spoken]
-        if len(set(levels)) > 1 and spoken[0][4]:  # the strongest of the choice; of the window where the choice has no part of it
-            levels = next(([level] for start, end, duty, level, _ in spoken if chosen(start, end, duty)), levels)
-    elif week is not None:
+        if len(set(levels)) > 1 and spoken[0][5]:  # the strongest of the choice; of the window where the choice has no part of it
+            levels = next(([level] for start, end, duty, classes, level, _ in spoken if chosen(start, end, duty, classes, budget)), levels)
+    elif week is not None and week_key not in cache:
         points = set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone)
         dated = has_session_lines(scope_tree(mine['definition']['scope']), {'date', 'date_set_ids'})
         if dated:  # The line counts a duty by its date: ask for one like this on each day of the week.
-            data = {**data, '_bucket_keys_cache': None}
+            data = _possible_duties(data)
             points |= {local_midnight(str(first + timedelta(days=n)), zone) for n in range(7)}
         levels = []
         for lo, hi in zip(points := sorted(points), points[1:] + [week[1]]):
             duty = {**context_shift, 'start': lo, 'end': hi} if dated else context_shift
             if chosen(lo, hi, duty) and valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
                 levels.append(at(lo, hi, duty))
+        if week_key is not None:
+            cache[week_key] = max(levels, key=LEVELS.index, default=None)
         levels = levels or [at(a, b)]
     else:
         levels = [at(a, b)]
@@ -1894,6 +2270,24 @@ def _own_bucket(text):
     return text if own is tree else json.dumps([own, key], sort_keys=True)
 
 
+def duty_date_possible(data, tree, day):
+    """Whether a duty starting on `day` can meet this tree's date lines; every other line counts as met."""
+    zone = data['organisation']['timezone']
+    a, b = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+    holds = rule_holds(data, None, {'_date_projection': True, '_quota_subject_context': True, 'start': a, 'end': b,
+                                    'assignment_type_id': None, 'service_ids': (), 'location_id': None}, a, b)
+
+    def possible(node):
+        if 'conditions' in node:
+            children = [possible(child) for child in node['conditions'] or []]
+            return not children or (all if node.get('match', 'all') == 'all' else any)(children)
+        if node['field'] == COUNT_BUCKET:
+            return any(possible(_bound_bucket_tree(*_bucket_descriptor(value))) for value in absolute_values(node) or [])
+        return node['field'] not in {'date', 'date_set_ids'} or evaluate(node, holds)
+
+    return possible(tree)
+
+
 def quota_target_scope(scope):
     """Counting scope for target acceptance. Eligibility and line precedence are checked live."""
     def project(node):
@@ -1972,7 +2366,7 @@ def _session_answer(data, scope, shift, a, b):
     """What a scope says about part of a session and no person: True, False, or None when only the full check knows.
 
     Dates, date sets and usual people come from the session itself, so only a clock makes the answer differ between
-    parts of one session. The rest of a clock scope is still asked once: when that fails, no part can match.
+    parts of one session. The rest of a clock scope is asked once, and its clock for each part.
     Scopes that read setup alone share one answer between sessions with the same setup.
     """
     entry = data.scope_answers.get(id(scope))
@@ -1998,7 +2392,29 @@ def _session_answer(data, scope, shift, a, b):
     answer = answers.get(key)
     if answer is None:
         answer = answers[key] = all(matched for _, _, matched in scope_segments(data, any_time, None, shift, a, b))
-    return None if answer and timed else answer
+    # The clock is all that is left to ask: a scope with no programme or rotation reads its windows from the time alone.
+    return bool(_val().scope_intervals(data, scope, None, a, b)) if answer and timed else answer
+
+
+def setup_excludes(data, policy, shift):
+    """Whether the duty's clinics, place and type alone rule this rule out: then every duty with the same setup is out,
+    at any time and for anyone. False also means unknown, so callers still ask the complete question."""
+    if type(data) is not EvaluationSnapshot or shift.get('_date_projection'):
+        return False
+    v = _val()
+    scope = v.policy_session_scope(data, policy)  # Without the people it names, who would each need their own answer.
+    type_id = scope.get('assignment_type_id')
+    if type_id and type_id != shift['assignment_type_id'] or not v.service_scope_matches(scope, shift):
+        return True
+    entry, kind = data.scope_answers.get(id(scope)), data.session_kinds.get(id(shift))
+    if entry is None or kind is None or entry[4] and kind[1] not in entry[5]:
+        if is_universal_scope(scope) or not shift.get('start') or not shift.get('end'):
+            return False
+        a, b = aware(shift['start']), aware(shift['end'])
+        if a >= b or _session_answer(data, scope, shift, a, b) is not False:
+            return False
+        entry, kind = data.scope_answers[id(scope)], data.session_kinds[id(shift)]
+    return entry[4] and entry[5].get(kind[1]) is False  # Not a clock that misses this duty's own time.
 
 
 def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING):
@@ -2211,59 +2627,234 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
     Retained catalogue records describe scope contexts even after retirement. Whether a new duty is currently
     eligible/available is a separate check; it must not erase an empty rota's minimum obligation.
     """
-    from .validation import session_matches, session_scope
     requirements = _requirements(scope)
     # Unknown duty/dynamic fields count as met. False therefore proves that this static person selection
     # cannot match any duty, including the negative selections generated when another line replaces it.
     if requirements and not evaluate({'conditions': requirements},
                                     lambda field, values=(): {person_id} if field == 'person_ids' and person_id is not None else None):
         return False
+    cache = data.get('_quota_witness_cache')
+    profile = None if cache is None else _witness_profile(data, cache, scope, person_id, a, b, department_id)
+    if profile is not None and profile in cache:
+        return cache[profile]
+    found = _find_duty_witness(data, scope, person_id, a, b, department_id, limit=limit, budget=budget)
+    if profile is not None:
+        cache[profile] = found
+    return found
+
+
+def _find_duty_witness(data, scope, person_id, a, b, department_id, *, limit, budget):
+    from .validation import session_matches, session_scope
     view = {**data, '_bucket_keys_cache': None}  # virtual duties must not retain an unbounded identity cache
     setup = session_scope(scope)
     calendar_possible = not has_session_lines(scope_tree(setup), {'date', 'date_set_ids'})
     opportunity = False
+    # The choices of "Count: Each" walk the same duties, and nearly all are of another clinic, type or place. Such a duty is
+    # judged once: the strengths it asks for are then known and take nothing more from the budget. The walk itself is charged
+    # as ever. The first duty of each stretch is always judged: it alone tells what depends on the dates.
+    shared, judged, asked, stretch = data.get('_quota_witness_cache'), None, (), None
+    if shared is not None and data.get('_line_index_cache') is not None:
+        asked = _setup_asked(scope.get('conditions') or {'conditions': []})
+        judged = shared.setdefault(('judged', person_id, _strength_reads(scope)), set()) if asked else None
+    facts = view if judged is None else safety_scope_inputs(view, scope)
     for lo, hi, shift in _scope_duty_contexts(view, [scope], person_id, a, b, department_id, limit=limit, budget=budget):
         if shift is None:
             return scope_applies(view, scope, person_id, None, lo, hi)
+        if (judged is not None and stretch == (lo, hi) and id(shift) in judged
+                and _setup_excludes(facts, asked, shift)):
+            continue
+        stretch = lo, hi
         calendar_possible = calendar_possible or scope_applies(
             view, setup, None, {**shift, '_date_projection': True}, lo, hi)
         opportunity = opportunity or bool(shift.get('_date_projection')) or session_matches(view, setup, shift)
-        if scope_applies(view, scope, person_id, shift, lo, hi):
+        applies = scope_applies(view, scope, person_id, shift, lo, hi)
+        if judged is not None and not shift.get('_date_projection'):
+            judged.add(id(shift))  # `shared` keeps this duty, so its id stays its own
+        if applies:
             return True
     if not opportunity and calendar_possible:
         raise ScopeContextLimit('Duty setup does not resolve these clinic-scoped quotas; reconcile their clinics, types and places')
     return False
 
 
-def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
-    from .validation import ancestor_ids, person_rows, within_dates
-    scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'), person_id=person_id)
-    named = {field: set() for field in ('capability_ids', 'service_ids', 'assignment_type_ids', 'location_ids')}
-    date_selections, date_conditions, skill_presence = set(), [], False
+def witness_scope_key(cache, scope):
+    """A small number for one meaning of a scope, so a long list of clinics is read once and not once per person."""
+    from .validation import every_day_all_day
+    entry = cache.get(('scope', id(scope)))
+    if entry is None or entry[0] is not scope:
+        canonical = {k: v for k, v in scope.items() if v is not None and (v != [] or k == 'weekdays')}
+        clocks = ('weekdays', 'start_time', 'end_time')
+        if every_day_all_day({k: canonical[k] for k in clocks if k in canonical}):
+            canonical = {k: v for k, v in canonical.items() if k not in clocks}
+        # Entries are never removed, so the size of the cache is a number that no other scope has.
+        entry = cache['scope', id(scope)] = scope, cache.setdefault(('scope_key', freeze_key(canonical)), len(cache))
+    return entry[1]
+
+
+# The dated rows, and their fields, that answer a person line. Other person lines can depend on who is asked.
+_WITNESS_ROWS = {'category_ids': ('memberships', ('category_id',)), 'programme_ids': ('programme_memberships', ('programme_id',)),
+                 'eligible_service_ids': ('eligibilities', ('service_id',)),
+                 'rotation_type_ids': ('rotations', ('rotation_type_id', 'cohort_id')),
+                 'cohort_ids': ('rotations', ('rotation_type_id', 'cohort_id'))}
+
+
+def _duty_reading(data, scopes, department_id):
+    """What these scopes ask of a duty and of a person: the same for everybody, so read once per report."""
+    cache = data.get('_quota_witness_cache')
+    key = None if cache is None else ('duty_reading', department_id, *(witness_scope_key(cache, scope) for scope in scopes))
+    if key is not None and key in cache:
+        return cache[key]
+    scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'))
+    named, tokens = {field: {} for field in SESSION_SETUP_FIELDS}, {}
+    capabilities, people, fields, date_selections, date_conditions = set(), set(), set(), set(), []
+    skill_presence = relative = False
+
+    def name(field, values):
+        token = tokens.setdefault((field, frozenset(values)), len(tokens))
+        for value in values:
+            named[field].setdefault(value, set()).add(token)
 
     def visit(node):
-        nonlocal skill_presence
+        nonlocal skill_presence, relative
         if 'conditions' in node:
             for child in node.get('conditions') or []:
                 visit(child)
-        elif node.get('field') == COUNT_BUCKET:
-            for value in absolute_values(node) or []:
-                visit(_bucket_descriptor(value)[0])
-        elif node.get('field') == 'date_set_ids':
-            date_selections.add((tuple(sorted(set(absolute_values(node) or []))), tuple(sorted(set(node.get('entry_names') or [])))))
-        elif node.get('field') == 'date':
+            return
+        field, op, literal = node.get('field'), node.get('op'), absolute_values(node)
+        values = literal or []
+        if field == COUNT_BUCKET:
+            for value in values:
+                tree, bucket = _bucket_descriptor(value)
+                visit(tree)
+                for atom, chosen in bucket:  # a bucket for one clinic tells it from the others in the same list
+                    if (each := atom.rpartition(':')[2]) in named:
+                        name(each, [chosen])
+        elif field == 'date_set_ids':
+            date_selections.add((tuple(sorted(set(values))), tuple(sorted(set(node.get('entry_names') or [])))))
+        elif field == 'date':
             date_conditions.append(node)
-        elif node.get('field') in named:
-            named[node['field']].update(absolute_values(node) or [])
-            skill_presence |= node['field'] == 'capability_ids' and node.get('op') in {'empty', 'not_empty'}
+        elif field in named:
+            # "All of" needs each value; every other operator only asks whether one of them is there.
+            for part in ([value] for value in values) if op == 'all' else (values,):
+                name(field, part)
+        elif field not in SESSION_FIELDS:
+            fields.add(field)
+            relative = relative or literal is None
+            if field == 'person_ids':
+                people.update(values)
+            elif field == 'capability_ids':
+                capabilities.update(values)
+                skill_presence |= op in {'empty', 'not_empty'}
+
     for item in scopes:
         visit({'conditions': _requirements(item)})
+    reading = {'scopes': scopes, 'named': named, 'capabilities': capabilities, 'skill_presence': skill_presence,
+               'date_selections': date_selections, 'date_conditions': date_conditions, 'people': people, 'fields': fields,
+               # Precedence between lines, roles and live safety records are looked up for the person who is asked about.
+               'shared': (not relative and fields <= _WITNESS_ROWS.keys() | {'person_ids', 'tags', 'capability_ids'}
+                          and not any(item.get('_current_safety_scope') for item in scopes)),
+               'choices': None}
+    if key is not None:
+        cache[key] = reading
+    return reading
+
+
+def _duty_choices(data, reading, department_id):
+    """The duty types, places and clinics that the scopes can tell apart: by the lines that name them, never by their
+    own ids, so a line naming 400 clinics asks about one kind of clinic."""
+    from .validation import ancestor_ids, duty_room
+    if reading['choices'] is None:
+        def told(field, held):
+            return frozenset().union(*(reading['named'][field].get(ident, ()) for ident in held))
+        type_groups = {}
+        for tid, typ in sorted(data.get('types', {}).items()):
+            if typ.get('department_id') != department_id:
+                continue
+            definition = typ.get('definition') or {}
+            key = (told('assignment_type_ids', (tid,)), definition.get('purpose', 'staffed'),
+                   bool(definition.get('allow_shared_services')), tuple(sorted(definition.get('allowed_location_type_ids') or [])))
+            type_groups.setdefault(key, []).append(tid)
+        types = {key: ids[0] for key, ids in type_groups.items()}
+        type_classes = {ids[0]: tuple(ids) for ids in type_groups.values()}
+        allowed, location_groups = sorted({key[3] for key in types}), {}
+        for lid, location in sorted(data.get('locations', {}).items()):
+            if location.get('department_id') == department_id:
+                key = (told('location_ids', ancestor_ids(data, lid)),
+                       tuple(not kinds or duty_room(data, lid)[0] in kinds for kinds in allowed))
+                location_groups.setdefault(key, []).append(lid)
+        locations = [ids[0] for ids in location_groups.values()]
+        location_classes = {ids[0]: tuple(ids) for ids in location_groups.values()}
+        clinics = {sid: told('service_ids', (sid,)) for sid, service in sorted(data.get('services', {}).items())
+                   if service.get('department_id') == department_id}
+        alike = {}
+        for sid, lines in clinics.items():
+            alike.setdefault(lines, []).append(sid)
+        reading['choices'] = types, locations, clinics, alike, type_classes, location_classes
+    return reading['choices']
+
+
+def _witness_grants(data, reading, person_id, a, b, department_id):
+    """The person's skills in this department that these scopes read in [a, b), and whether a clinic search is needed.
+
+    The first answer takes the grants that `capabilities_for` can count for a duty here: not revoked, of exactly this
+    department and valid at some time. A grant of another department, or of none, only asks for the search."""
+    from .validation import person_rows, within_dates
     zone = data['organisation']['timezone']
-    relevant = [g for g in person_rows(data, 'grants', person_id) if not g.get('revoked')
-                and (skill_presence or g['capability_id'] in named['capability_ids']) and within_dates(g, a, b, zone)]
-    clinic_context = any(g.get('service_id') or g['department_id'] != department_id for g in relevant)
+    grants = [g for g in person_rows(data, 'grants', person_id) if not g.get('revoked')
+              and (reading['skill_presence'] or g['capability_id'] in reading['capabilities']) and within_dates(g, a, b, zone)]
+    here = [g for g in grants if g['department_id'] == department_id]
+    return here, len(here) < len(grants) or any(g.get('service_id') is not None for g in here)
+
+
+def _witness_profile(data, cache, scope, person_id, a, b, department_id):
+    """Everything a clinic search reads about the person, or None when it cannot be shared or needs no search.
+
+    A skill at a clinic counts by the lines naming that clinic: people who hold it at different clinics of one list
+    are alike. Skills held at the same clinic stay together, because one duty can need them all."""
+    from .validation import person_rows, within_dates
+    reading = _duty_reading(data, [scope], department_id)
+    if person_id is None or not reading['shared']:
+        return None
+    grants, clinic_context = _witness_grants(data, reading, person_id, a, b, department_id)
+    if not clinic_context:
+        return None
+    zone = data['organisation']['timezone']
+
+    def span(row):
+        first, last = (local_midnight(str(row[f]), zone) if row.get(f) else None for f in ('starts_on', 'ends_on'))
+        return (first if first is not None and first > a else None, last if last is not None and last < b else None)
+
+    _, _, clinics, alike, *_ = _duty_choices(data, reading, department_id)
+    anywhere, at = set(), {}
+    for grant in grants:
+        sid = grant.get('service_id')
+        # As in `capabilities_for`: only a grant without a clinic counts at every clinic.
+        (anywhere if sid is None else at.setdefault(sid, set())).add((grant['capability_id'], *span(grant)))
+    facts = [person_id if person_id in reading['people'] else None, frozenset(anywhere),
+             frozenset((clinics[sid], frozenset(held)) for sid, held in at.items() if sid in clinics),
+             frozenset(lines for lines, ids in alike.items() if any(sid not in at for sid in ids))]
+    for field in sorted(reading['fields']):
+        if field == 'tags':
+            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
+            facts.append(frozenset(tag.lower() for tag in person.get('tags') or []))
+        elif field in _WITNESS_ROWS:
+            table, columns = _WITNESS_ROWS[field]
+            facts.append(frozenset((*(row.get(column) for column in columns), *span(row))
+                                   for row in person_rows(data, table, person_id) if within_dates(row, a, b, zone)))
+    return ('witness', department_id, a, b, witness_scope_key(cache, scope), *facts)
+
+
+def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None, with_classes=False):
+    from .validation import duty_room, valid_dates
+    data = safety_scope_inputs(data, next((scope for scope in scopes if scope.get('_current_safety_scope')), {}))
+    reading = _duty_reading(data, scopes, department_id)
+    scopes = (reading['scopes'] if reading['shared'] else
+              selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'), person_id=person_id))
+    date_selections, date_conditions = reading['date_selections'], reading['date_conditions']
+    zone = data['organisation']['timezone']
+    grants, clinic_context = _witness_grants(data, reading, person_id, a, b, department_id)
     if not clinic_context and not date_conditions and not date_selections:
-        yield a, b, None
+        yield (a, b, None, None) if with_classes else (a, b, None)
         return
     points = {point for item in scopes for point in _condition_points(data, item.get('conditions'), person_id, a, b)}
     points |= _date_predicate_points(date_conditions, a, b, zone)
@@ -2288,65 +2879,95 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
                 raise error('These date-scoped quota conditions need a narrower scope or separate reconciliation')
             if budget is not None:
                 budget[0] -= 1
-            yield lo, hi, {'_date_projection': True, '_quota_subject_context': True, 'start': lo, 'end': hi,
-                           'assignment_type_id': None, 'service_ids': (), 'location_id': None}
+            duty = {'_date_projection': True, '_quota_subject_context': True, 'start': lo, 'end': hi,
+                    'assignment_type_id': None, 'service_ids': (), 'location_id': None}
+            yield (lo, hi, duty, None) if with_classes else (lo, hi, duty)
         return
-    grants = [g for g in relevant if g['department_id'] == department_id]
     from packages.contracts.schemas import ShiftInput
     max_services = next(bound.max_length for bound in ShiftInput.model_fields['service_ids'].metadata
                         if getattr(bound, 'max_length', None) is not None)
-
-    # Equal unnamed clinics have identical scope membership and dated skill grants. Selecting more than one from
-    # such a class changes neither membership nor the shared-duty skill intersection, so one representative suffices.
-    services = {}
-    for sid, service in sorted(data.get('services', {}).items()):
-        if service.get('department_id') != department_id:
-            continue
-        key = (sid if sid in named['service_ids'] else None,
-               tuple(sorted({(g['capability_id'], str(g.get('starts_on') or ''), str(g.get('ends_on') or ''))
-                             for g in grants if g.get('service_id') == sid})))
-        services.setdefault(key, sid)
-    types = {}
-    for tid, typ in sorted(data.get('types', {}).items()):
-        if typ.get('department_id') != department_id:
-            continue
-        definition = typ.get('definition') or {}
-        key = (tid if tid in named['assignment_type_ids'] else None, definition.get('purpose', 'staffed'),
-               bool(definition.get('allow_shared_services')), tuple(sorted(definition.get('allowed_location_type_ids') or [])))
-        types.setdefault(key, tid)
-    allowed = sorted({key[3] for key in types})
-    locations = {}
-    for lid, location in sorted(data.get('locations', {}).items()):
-        if location.get('department_id') != department_id:
-            continue
-        key = (tuple(sorted(named['location_ids'] & set(ancestor_ids(data, lid)))),
-               tuple(not kinds or location.get('location_type_id') in kinds for kinds in allowed))
-        locations.setdefault(key, lid)
+    types, locations, clinics, alike, type_classes, location_classes = _duty_choices(data, reading, department_id)
     if not types or not locations:
         raise ScopeContextLimit('Duty types and locations are required to resolve clinic-scoped quota subjects')
-    examined = 0
+    at = {}
+    for grant in grants:
+        if grant.get('service_id') in clinics:
+            at.setdefault(grant['service_id'], []).append(grant)
+    # Clinics without a skill of this person differ only by the lines that name them.
+    plain_groups = {lines: [sid for sid in ids if sid not in at] for lines, ids in alike.items()}
+    plain = [ids[0] for ids in plain_groups.values() if ids]
+    stretches = []
     for lo, hi in zip(points, points[1:] + [b]):
-        available_services = list(services.values())
-        for key, tid in types.items():
-            _, purpose, shared, permitted = key
-            for lid in locations.values():
-                if permitted and data['locations'][lid].get('location_type_id') not in permitted:
-                    continue
-                for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared else 1, len(available_services)) + 1):
-                    for clinics in combinations(available_services, size):
-                        examined += 1
-                        spent = budget is not None and budget[0] <= 0
-                        if examined > limit or spent:
-                            error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
-                            raise error('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
-                        if budget is not None:
-                            budget[0] -= 1
-                        # A future quota duty has no frozen usual providers yet.
-                        shift = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': tid,
-                                 'location_id': lid, 'service_ids': clinics, 'start': lo, 'end': hi}
-                        yield lo, hi, shift
+        # Every date of a grant is one of the points, so a skill is held for all of [lo, hi) or for none of it. Clinics
+        # with the same lines and skills give the same answer, and a second one adds nothing to a shared duty.
+        if with_classes:
+            groups = {(clinics[sid], frozenset()): list(plain_groups[clinics[sid]]) for sid in plain}
+            for sid, held in sorted(at.items()):
+                groups.setdefault((clinics[sid], frozenset(g['capability_id'] for g in held if valid_dates(g, lo, hi, zone))), []).append(sid)
+            kinds = {key: ids[0] for key, ids in groups.items()}
+            clinic_classes = {ids[0]: tuple(ids) for ids in groups.values()}
+            available_services = tuple(sorted(kinds.values()))
+            stretches.append((lo, hi, available_services, tuple((s, clinic_classes[s]) for s in available_services)))
+        else:
+            kinds = {(clinics[sid], frozenset()): sid for sid in plain}
+            for sid, held in sorted(at.items()):
+                kinds.setdefault((clinics[sid], frozenset(g['capability_id'] for g in held if valid_dates(g, lo, hi, zone))), sid)
+            stretches.append((lo, hi, tuple(sorted(kinds.values())), None))
+    stretches = tuple(stretches)
+    shared = data.get('_quota_witness_cache')
+    classes_key = (tuple((tid, type_classes[tid]) for tid in types.values()),
+                   tuple((lid, location_classes[lid]) for lid in locations)) if with_classes else None
+    key = ('duties', stretches, tuple(types.items()), tuple(locations), classes_key)
+    duties = shared.get(key) if shared is not None else None
+    if duties is None:
+        duties = _duty_contexts_iter(data, stretches, types, locations, max_services,
+                                     type_classes if with_classes else None,
+                                     location_classes if with_classes else None,
+                                     shared)
+        if shared is not None:
+            [duties] = tee(duties, 1)
+            shared[key] = duties
+    examined = 0
+    for duty in duties if shared is None else copy(duties):  # a copy starts at the first duty and works out only new ones
+        examined += 1
+        spent = budget is not None and budget[0] <= 0
+        if examined > limit or spent:
+            error = SubjectContextBudgetExhausted if spent else ScopeContextLimit
+            raise error('These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
+        if budget is not None:
+            budget[0] -= 1
+        yield duty
     if not examined:
         raise ScopeContextLimit('No supported duty context is available to resolve clinic-scoped quota subjects')
+
+
+def _duty_contexts_iter(data, stretches, types, locations, max_services, type_classes=None, location_classes=None, shared=None):
+    from .validation import duty_room
+    for lo, hi, available_services, clinic_classes_items in stretches:
+        clinic_classes = dict(clinic_classes_items) if clinic_classes_items is not None else None
+        for (_, purpose, shared_type, permitted), tid in types.items():
+            for lid in locations:
+                if permitted and duty_room(data, lid)[0] not in permitted:
+                    continue
+                for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared_type else 1, len(available_services)) + 1):
+                    for chosen_clinics in combinations(available_services, size):
+                        # A future quota duty has no frozen usual providers yet.
+                        if shared is not None:
+                            duty_key = ('duty', lo, hi, tid, lid, chosen_clinics)
+                            shift = shared.get(duty_key)
+                            if shift is None:
+                                shift = shared[duty_key] = {
+                                    'id': 'quota-subject-context', '_quota_subject_context': True,
+                                    'assignment_type_id': tid, 'location_id': lid,
+                                    'service_ids': chosen_clinics, 'start': lo, 'end': hi}
+                        else:
+                            shift = {'id': 'quota-subject-context', '_quota_subject_context': True, 'assignment_type_id': tid,
+                                     'location_id': lid, 'service_ids': chosen_clinics, 'start': lo, 'end': hi}
+                        if clinic_classes is not None:
+                            yield lo, hi, shift, (type_classes[tid], location_classes[lid],
+                                                  tuple(clinic_classes[s] for s in chosen_clinics), shared_type, max_services)
+                        else:
+                            yield lo, hi, shift
 
 
 def and_scope_conditions(scope, lines):
@@ -2417,16 +3038,26 @@ def obligation_slot(policy):
     return f"{line.get('id', line.get('line', ''))}:{rule['kind']}:{line.get('slot', rule.get('comparison', ''))}"
 
 
-def active_rules(policies, overrides=True, context=None, *, read_quality=None):
+def with_older_limits(snapshot):
+    """The rota as Auto-schedule reads it: until the draft is refreshed, limits the department has replaced still bind."""
+    if '_older_rules' not in snapshot:
+        return snapshot
+    snapshot = shallow_copy(snapshot)
+    del snapshot['_older_rules']
+    return snapshot
+
+
+def active_rules(policies, overrides=True, context=None, *, read_quality=None, catalogue_ids=None):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
     A rule with lines becomes one copy per line (that person or programme, its clinics, duty types, days, hours and
     dates, its number) plus the rule's own number for everyone else it matches — unless the rule is for its lines only;
     a nonsafety rule another active rule overrides stops applying to that rule's people while it is in force.
     Safety rules keep every matching default and person-line obligation, and cannot be overridden. Every copy keeps
-    the rule's id. Idempotent: the copies carry no lines or overrides of their own."""
+    the rule's id. Idempotent: the copies carry no lines or overrides of their own.
+    `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
     from packages.contracts.schemas import line_field, line_rule, safety_rule
-    from .rule_lines import bound_policies, expand, read_quality_for, source_edits
+    from .rule_lines import bound_policies, expand, named_refusal, read_quality_for, source_edits
     if isinstance(policies, dict):
         context, policies = policies, policies.get('policies') or []
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
@@ -2444,12 +3075,19 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 replaced_by.setdefault(target, []).extend([p['id']] * (2 if _is_range(p['definition']['rule']) else 1))
     out = []
     versioned = multiple_versions(live)
-    for p in live:
+    split = any(p.get('_todays_lists') for p in live)
+    for p in _on_both_lists(live, versioned) if split else live:
         if context and (check := context.get('_check_budget')):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            out.extend(expand(catalogue_source_policy(p, versioned)))
+            if catalogue_ids is not None and p['definition']['rule'].get('id') not in catalogue_ids:
+                continue
+            try:
+                source = p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)
+                out.extend(expand(source))
+            except ValidationError as error:
+                raise named_refusal(p, error) from error
             continue
         for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
             definition = copy['definition']
@@ -2459,7 +3097,10 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
             out.append(copy)
-    if not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions') for p in live):
+    # The captured rules the department has replaced since, with the slots in which each still speaks for today's rule.
+    older = {(ident, revision): slots for ident, revision, slots in (context or {}).get('_older_rules') or ()}
+    if not split and not older and not any(
+            p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions') for p in live):
         return out
     resolved = []
     for policy in out:
@@ -2472,14 +3113,40 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 continue
             policy = {k: v for k, v in policy.items() if k != '_draft_exclusions'}
         safety = safety_rule(definition) and not policy.get('_advisory_catalogue_slot')
-        if safety and policy.get('_skip_safety_scope'):
+        ordinary = not safety and definition['severity'] == 'mandatory'
+        # True marks the safety limits of a rule, 'mandatory' its other mandatory limits (`_on_both_lists`).
+        skipped, current = policy.get('_skip_safety_scope'), policy.get('_current_safety_scope')
+        if (safety and skipped in (True, 'all') or ordinary and skipped in ('mandatory', 'all')
+                or current == 'mandatory' and not ordinary):
             continue
-        if safety and policy.get('_current_safety_scope'):
+        if safety and current or ordinary and current == 'mandatory':
+            rule = definition['rule']
             policy = {**policy, 'definition': {**definition,
                 'scope': {**definition['scope'], '_current_safety_scope': True},
-                'rule': {**definition['rule'], '_current_safety_scope': True}}}
+                # Every read checks a goal's fields and leaves one with an unknown field out.
+                'rule': rule if rule['kind'] == 'balance_goal' else {**rule, '_current_safety_scope': True}}}
+        replaced = older.get((policy['id'], policy.get('revision', 1))) if ordinary else None
+        if replaced is not None and obligation_slot(policy) not in replaced:
+            # Submit reads today's rule only, so validation notes the older limit as a warning and stops nothing;
+            # its stored mandatory severity stays intact for scoring, overtime authority, and rule-projection readers.
+            policy = {**{key: value for key, value in policy.items() if key != '_current_safety_scope'}, '_older_version': True}
         resolved.append(policy)
     return resolved
+
+
+def _on_both_lists(policies, versioned):
+    """A rule that names an entry changed since the draft was made, read twice under its one id: its ordinary mandatory
+    limits on today's lists, everything else on the draft's. Its lines keep apart what each reading finds."""
+    for p in policies:
+        if not (today := p.get('_todays_lists')):
+            yield p
+            continue
+        p = {key: value for key, value in p.items() if key != '_todays_lists'}
+        yield {**p, '_skip_safety_scope': 'all' if p.get('_skip_safety_scope') else 'mandatory'}
+        source = catalogue_source_policy(p, versioned).get('_catalogue_source_id', p['id'])
+        yield {**{key: value for key, value in p.items() if key != '_skip_safety_scope'},
+               **(today if isinstance(today, dict) else {}),
+               '_current_safety_scope': 'mandatory', '_catalogue_source_id': f'{source}:today'}
 
 
 def _is_range(rule):

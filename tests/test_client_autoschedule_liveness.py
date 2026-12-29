@@ -171,7 +171,7 @@ def test_a_run_keeps_its_workers_answer_while_asking_again_and_a_check_never_doe
     out = run(f"const {{generationLiveness}} = await import({json.dumps((client_modules / 'generation_options.js').as_uri())});" + r"""
 let me = {}, active = true, workerBusy = false, wasRunning, jobsKey = '', queuedPolls = 0, loads = 0, checkJob = null;
 const w = {id:'w'}, panel = {}, live = {live:'run'}, st = () => live, gone = () => false, alive = () => true, data = {};
-const liveHooks = () => ({}), liveView = async () => ({liveRun:() => ({update() {}})}), ours = p => p;
+const liveHooks = () => ({}), liveCode = {load:async () => ({liveRun:() => ({update() {}})})}, ours = p => p;
 const load = async () => {loads++;}, failed = () => {}, reportError = () => {}, sessionChanged = () => false;
 const noteSummaryRevision = () => {}, proofLost = () => {}, workerSummary = s => s, rotaWorkerTimers = new Map();
 let reply;

@@ -70,10 +70,12 @@ def test_mid_solve_stop_wall_grace(h, request):
 
     def progress(row):
         if row['stage'] == 'improving' and not update:
-            update.update(stop=True, at=time.monotonic())
+            update['stop'] = True
 
-    cp_sat.generate(data, 5, progress=progress, search_control=lambda: update)
-    elapsed = time.monotonic() - update['at']
+    control = solver_control.SolverControl(progress, search_control=lambda: update)
+    cp_sat.generate(data, 5, _control=control)
+    stop_started = control.stop_deadline - grace
+    elapsed = time.monotonic() - stop_started
     request.node.user_properties.append(('solver_stop_wall_seconds', elapsed))
     assert elapsed <= grace
 

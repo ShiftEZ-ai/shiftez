@@ -97,6 +97,14 @@ class Stream:
         return seen
 
 
+@pytest.fixture(autouse=True)
+def no_fault_of_another_test():
+    """A fault is kept as long as its engine, which outlives its test until Python frees it. `lasting` asks about every engine."""
+    organisation_faults._DATABASE_FAULTS.clear()
+    yield
+    organisation_faults._DATABASE_FAULTS.clear()
+
+
 @pytest.fixture
 def both(h, request):
     """The seeded organisation, a second one, and its coordinator sign-in holding that role in both."""
@@ -544,6 +552,8 @@ def test_a_long_look_for_cover_alerts_makes_way_and_goes_on_in_the_next_pass(ten
     h, owner, other, _ = tenants
     looks = []
     monkeypatch.setattr(cover_alerts, "due_checks", lambda db, organisation_id, now, limit: looks.append(organisation_id) or [])
+    touches = []
+    monkeypatch.setattr(worker, "_touch_alive_file", lambda: touches.append(len(looks)))
     clock = iter(range(0, 10_000, 20))
     monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: next(clock)))  # every look takes 20 seconds
     with transaction(owner) as db:
@@ -552,12 +562,179 @@ def test_a_long_look_for_cover_alerts_makes_way_and_goes_on_in_the_next_pass(ten
     assert worker.due_cover_checks(owner, now, 10) == {} and looks == [first]
     assert owner not in worker._cover_checked, "the minute is not over with before everybody was looked at"
     assert worker.due_cover_checks(owner, now, 10) == {} and looks == [first, second]
+    assert touches == [0, 1], "the health check hears of each look"
+
+
+@pytest.mark.parametrize("work", ["cover alerts", "notices", "pushes"])
+def test_one_organisation_served_ends_a_fault_of_the_whole_database(tenants, monkeypatch, work):
+    """Although the pass never reaches its end: the writer is busy for the second organisation."""
+    h, owner, other, _ = tenants
+    monkeypatch.setattr(organisation_faults, "LASTING_SECONDS", 0)
+    served = []
+
+    def once(*args, **kwargs):
+        if served:
+            raise DatabaseWriteDeferred()
+        served.append(True)
+        return []
+
+    with transaction(owner, write=True) as db:
+        availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"])
+        availability_event(db, other["department_id"], other["identities"][OTHER + "admin"])
+    if work == "cover alerts":
+        monkeypatch.setattr(cover_alerts, "due_checks", once)
+    elif work == "notices":
+        monkeypatch.setattr(worker, "dispatch_batch", lambda *args, **kwargs: set(once()))
+    else:
+        monkeypatch.setattr(push, "next_batch", lambda db, resting: {h.seed["organisation_id"]: ["first"], other["organisation_id"]: ["second"]})
+        monkeypatch.setattr(push, "claim_batch", lambda *args: once() or [{"department_id": "first"}])
+    assert organisation_faults.failed(owner, work, None, refused("53100"), "synthetic") and organisation_faults.lasting()
+    if work == "pushes":
+        assert len(push.claim_pending(owner, h.settings)) == 1
+    else:
+        with pytest.raises(DatabaseWriteDeferred):
+            worker.dispatch_due(owner)
+    assert served and not organisation_faults.lasting()
 
 
 def refused(code, kind=OperationalError, cut=False):
     fault = Exception("synthetic fault")
     fault.sqlstate = code
     return kind("SELECT 1", {}, fault, connection_invalidated=cut)
+
+
+def test_a_disk_full_for_one_organisation_is_logged_once_a_minute_with_its_name(tenants, monkeypatch, caplog):
+    """The others are served in between, which ends the fault each time."""
+    h, owner, _, _ = tenants
+    clock = [0.0]
+    monkeypatch.setattr(organisation_faults, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    for clock[0] in range(0, 120, 2):
+        assert organisation_faults.failed(owner, "cover alerts", h.seed["organisation_id"], refused("53100"), "synthetic")
+        organisation_faults.passed(owner, "cover alerts")
+    assert [(row.message, row.organisation_id) for row in caplog.records if row.name == "rota.worker"] == [
+        ("worker_database_refuses_work", h.seed["organisation_id"])] * 2
+
+
+def test_a_full_disk_never_uses_up_the_tries_of_a_notice(tenants, monkeypatch):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        made = [availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"]) for _ in range(2)]
+    deliver, calls = worker.deliver_notifications, []
+
+    def full(db, event, **kwargs):
+        calls.append(event.id)
+        if len(calls) % 2 == 0:
+            raise refused("53100")
+        return deliver(db, event, **kwargs)
+
+    with monkeypatch.context() as during:
+        during.setattr(worker, "deliver_notifications", full)
+        for _ in range(6):  # five tries of its own would have ended it
+            assert dispatch_pending(owner) == set()
+            organisation_faults._RESTING.clear()  # some seconds later
+    assert len(calls) == 12
+    with transaction(owner) as db:
+        rows = [db.get(m.Outbox, ident) for ident in made]
+        assert [(row.state, row.attempts, row.last_error) for row in rows] == [("queued", 0, None)] * 2
+        assert not db.scalar(select(m.Notification.id).where(m.Notification.outbox_id.in_(made)).limit(1))
+    assert dispatch_pending(owner) == {h.seed["department_id"]}  # at once after the fault, and each once
+    with transaction(owner) as db:
+        assert [db.get(m.Outbox, ident).attempts for ident in made] == [1, 1]
+
+
+@pytest.mark.parametrize("work", ["notices", "pushes"])
+def test_one_organisation_that_always_fills_the_disk_rests_and_stops_nobody(tenants, monkeypatch, work):
+    h, owner, other, _ = tenants
+    mine, theirs, clock, tries = h.seed["organisation_id"], other["organisation_id"], [0.0], []
+    monkeypatch.setattr(organisation_faults, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    full = {mine}
+
+    def attempt(organisation_id, result):
+        tries.append(organisation_id)
+        if organisation_id in full:
+            raise refused("53100")
+        return result
+
+    if work == "notices":
+        monkeypatch.setattr(worker, "organisations_to_notify", lambda db: [mine, theirs])
+        monkeypatch.setattr(worker, "dispatch_batch", lambda db, *args, **kwargs: attempt(db.info["rota_organisation_id"], set()))
+        turn = lambda: worker.dispatch_due(owner)
+    else:
+        monkeypatch.setattr(push, "next_batch", lambda db, resting: {key: [key] for key in (mine, theirs) if key not in resting})
+        monkeypatch.setattr(push, "claim_batch", lambda db, settings, event_ids: attempt(event_ids[0], []))
+        turn = lambda: push.claim_pending(owner, h.settings)
+    for clock[0] in range(0, 30, 2):
+        turn()
+    assert (tries.count(mine), tries.count(theirs)) == (2, 15), "tried again after 15 seconds; the other in every pass"
+
+    # The disk is full for the second one too: the pass ends there, and once it is over nobody waits.
+    full.add(theirs)
+    clock[0], tries[:] = 100, []
+    turn()
+    full.clear()
+    turn()
+    assert tries == [mine, theirs, mine, theirs]
+
+    # Two that meet it one after the other, longer apart than such a rest, are each the first: the pass goes on.
+    full.add(mine)
+    clock[0], tries[:] = 200, []
+    turn()
+    full.clear()
+    full.add(theirs)
+    clock[0] = 220
+    turn()
+    assert tries == [mine, theirs] * 2
+    assert organisation_faults.resting(owner, work) == [theirs]
+
+
+@pytest.mark.parametrize("code", ["25006", "53300"], ids=["read-only", "no connection left"])
+def test_only_a_full_disk_can_be_one_organisations_own(tenants, code):
+    h, owner, _, _ = tenants
+    assert organisation_faults.failed(owner, "pushes", h.seed["organisation_id"], refused(code), "synthetic",
+                                      one_may_fill_the_disk=True)
+    assert not organisation_faults.resting(owner, "pushes")
+
+
+def test_a_pass_that_a_second_organisation_ends_serves_nobody_after_it(tenants, monkeypatch):
+    h, owner, other, _ = tenants
+    mine, theirs, tries = h.seed["organisation_id"], other["organisation_id"], []
+
+    def full(db, settings, event_ids):
+        tries.append(event_ids[0])
+        raise refused("53100")
+
+    monkeypatch.setattr(push, "next_batch", lambda db, resting: {key: [key] for key in (mine, theirs, "third")})
+    monkeypatch.setattr(push, "claim_batch", full)
+    assert push.claim_pending(owner, h.settings) == []
+    assert tries == [mine, theirs] and not organisation_faults.resting(owner, "pushes")
+
+
+@pytest.mark.parametrize("work", ["notices", "pushes"])
+def test_a_full_disk_met_by_a_single_organisation_shows_once_it_lasts(tenants, monkeypatch, work):
+    """Counted from its start, however often it is met. A pass in which that organisation rests does not end it."""
+    h, owner, _, _ = tenants
+    mine, clock = h.seed["organisation_id"], [0.0]
+    monkeypatch.setattr(organisation_faults, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(worker, "organisations_to_notify", lambda db: [mine])
+    monkeypatch.setattr(push, "next_batch", lambda db, resting: {} if mine in resting else {mine: [mine]})
+
+    def full(*args, **kwargs):
+        raise refused("53100")
+
+    turn = (lambda: worker.dispatch_due(owner)) if work == "notices" else (lambda: push.claim_pending(owner, h.settings))
+    with monkeypatch.context() as during:
+        during.setattr(worker, "dispatch_batch", full)
+        during.setattr(push, "claim_batch", full)
+        shown = []
+        for clock[0] in range(0, 70, 2):
+            turn()
+            shown.append(organisation_faults.lasting())
+        assert shown == [False] * 30 + [True] * 5
+    monkeypatch.setattr(worker, "dispatch_batch", lambda *args, **kwargs: set())
+    monkeypatch.setattr(push, "claim_batch", lambda *args: [])
+    clock[0] = 80
+    turn()
+    assert not organisation_faults.lasting()
 
 
 def test_an_error_without_a_code_is_the_organisations_own(tenants):
@@ -600,6 +777,7 @@ def test_a_fault_of_the_whole_database_makes_nobody_wait(tenants, monkeypatch, c
         assert not alive.exists()
     [line] = [row for row in caplog.records if row.name == "rota.worker"]
     assert (line.message, line.error_code) == ("worker_database_refuses_work", failure)
+    assert line.organisation_id in {h.seed["organisation_id"], other["organisation_id"]}
     assert dispatch_pending(owner) == departments  # at once when the database is back
     push.dispatch_pending(owner, h.settings)
     monkeypatch.setattr(organisation_faults, "LASTING_SECONDS", 0)

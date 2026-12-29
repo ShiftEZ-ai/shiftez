@@ -63,11 +63,12 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
     setters = {key: [n for n, line in enumerate(lines) if (line.get('numbers') or {}).get(key, {}).get('value') is not None] for key in ('min', 'max')}
     if not any(len(found) > 1 for found in setters.values()):
         return {}
+    from .validation import named_people
     winners, spans, out, parents = outranking_by_number(policy), _spans(rule, lines, policy), {}, parents or {}
     wheres, whos = ([Selector(line.get(side)) for line in lines] for side in ('where', 'who'))
     measures, theirs, times = {}, {}, [(_days(line), _hours(line)) for line in lines]
     # Only lines that count the same thing at a clinic they share are ever compared, the tightest first: many lines stay quick.
-    alike = defaultdict(list)
+    alike, holding, names = defaultdict(_Alike), _holding(spans), [named_people({'conditions': line.get('who')}) for line in lines]
     for key, found in setters.items():
         for n in found:
             kind = _slot(entry, key, rule, lines[n], list(lines[n]['numbers']))['kind']
@@ -77,7 +78,7 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
             # A blank strength is a broader line's: a must for one person or day and advice for the next, so it covers nothing.
             if lines[n]['numbers'][key].get('level') == 'mandatory' or kind in ALWAYS_MANDATORY_KINDS:
                 for place in wheres[n].clinics:
-                    alike[key, kind, measures[n, key][2], place].append((lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), n))
+                    alike[key, kind, measures[n, key][2], place].add((lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), n), names[n], spans[n])
     for found in alike.values():
         found.sort()
 
@@ -124,7 +125,8 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
         kind, _, body = measures[n, key]
         own, everyone, usable = lines[n]['numbers'][key]['value'] * (-1 if key == 'min' else 1), None, []
         # A wider line names all clinics of this one, or none.
-        for amount, k in merge(*(alike.get((key, kind, body, place), ()) for place in dict.fromkeys((None, wheres[n].clinics[0])))):
+        places = [alike[at] for place in dict.fromkeys((None, wheres[n].clinics[0])) if (at := (key, kind, body, place)) in alike]
+        for amount, k in merge(*(rows for found in places for rows in found.beside(names[n], holding[spans[n]]))):
             if amount > own:
                 break
             if k == n or not around(n, k, key):
@@ -152,6 +154,43 @@ def without_effect(policy, would, parents=None, same_groups=None, only=None):
                 found[key] = behind
             else:
                 out[n] = found
+    return out
+
+
+class _Alike:
+    """Lines that count the same thing at one place, as (amount, line), found by whom they name or by their dates."""
+    __slots__ = ('size', 'people', 'dates')
+
+    def __init__(self):
+        self.size, self.people, self.dates = 0, defaultdict(list), defaultdict(list)
+
+    def add(self, row, named, span):
+        self.size += 1
+        self.dates[span].append(row)
+        for person in (None,) if named is None else named:  # under None: a line that may reach anybody
+            self.people[person].append(row)
+
+    def sort(self):
+        for rows in (*self.people.values(), *self.dates.values()):
+            rows.sort()
+
+    def beside(self, named, holding):
+        """Sorted lists with every line that could cover one that names these people (None: anybody) and whose dates lie in
+        `holding`. Lines that name only other people share nobody with it. A line may be in more than one list."""
+        if named is not None:
+            found = [self.people[person] for person in (None, *named) if person in self.people]
+            if sum(map(len, found)) <= self.size:
+                return found
+        return [self.dates[span] for span in holding if span in self.dates]
+
+
+def _holding(spans):
+    """{dates: all the dates that hold on each of their days}, in one pass by first day: dates that are over are not looked at again."""
+    out, running, every = {}, [], sorted(sorted(set(spans), key=lambda span: span[1], reverse=True), key=lambda span: span[0])
+    for span in every:
+        running = [*(other for other in running if other[1] > span[0]), span]
+        # Dates without a day in them may lie in some that are over.
+        out[span] = [other for other in (running if span[0] < span[1] else every) if other[0] <= span[0] and other[1] >= span[1]]
     return out
 
 

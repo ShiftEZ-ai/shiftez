@@ -29,6 +29,7 @@ from packages.domain.input_manifest import digest
 from packages.domain.time import aware
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from scripts import manage
+from . import once_a_minute
 from .clock_support import freeze_clock
 from .conftest import postgres_database
 from .test_autosched_reuse_p0 import followup
@@ -601,7 +602,7 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
         assert db.execute(stored).all() == reference
         raise RuntimeError('forced completion failure')
 
-    event.listen(engine, 'before_cursor_execute', observe_insert)
+    once_a_minute.listen(engine, observe_insert)
     try:
         with pytest.raises(RuntimeError, match='forced completion failure'):
             retry_write(engine, fail_after_finish)
@@ -621,7 +622,7 @@ def test_worker_evidence_matches_insert_and_rolls_back(request, backend):
             assert job.result[CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
             assert job.input_snapshot['generation_manifest']['result'][CANDIDATE_EVIDENCE_REF]['digest'] == expected_digest
     finally:
-        event.remove(engine, 'before_cursor_execute', observe_insert)
+        once_a_minute.remove(engine, observe_insert)
     assert len(evidence_inserts) == (2 if backend == 'h' else 0)
 
 
@@ -811,7 +812,7 @@ def department_generation_finish(scale_harness, monkeypatch):
     count_work(worker, 'review_allocation_quality')
     count_work(generation_evidence, 'job_result_projection')
     count_work(serialization, 'refresh_job_result_projection')
-    event.listen(engine, 'before_cursor_execute', reads)
+    once_a_minute.listen(engine, reads)
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             run = pool.submit(worker.process_one, engine, settings=replace(pg.settings, generation_engine='cp_sat'))
@@ -831,7 +832,7 @@ def department_generation_finish(scale_harness, monkeypatch):
                 resume_finish.set()
             assert run.result(timeout=60)
     finally:
-        event.remove(engine, 'before_cursor_execute', reads)
+        once_a_minute.remove(engine, reads)
 
     print('Shared writer hold seconds by phase:', {phase: max(seconds for name, shared, seconds in timings
           if name == phase and shared) for phase, shared, _ in timings if shared},
@@ -920,11 +921,11 @@ def test_scoped_candidate_writers_do_not_read_frozen_input(cp_sat_engine, backen
     inactive_monitor = SimpleNamespace(start=lambda: None, join=lambda: None)
     monkeypatch.setattr(worker, 'threading', SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
     monkeypatch.setattr(cp_sat, 'generate', solve)
-    event.listen(engine, 'before_cursor_execute', observe)
+    once_a_minute.listen(engine, observe)
     try:
         assert worker.process_one(engine, settings=h.settings)
     finally:
-        event.remove(engine, 'before_cursor_execute', observe)
+        once_a_minute.remove(engine, observe)
 
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
@@ -973,12 +974,12 @@ def test_unscoped_candidate_writers_are_stamped_and_do_not_read_frozen_input(req
         monkeypatch.setattr(worker, 'threading',
                             SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
         monkeypatch.setattr(cp_sat, 'generate', solve)
-    event.listen(engine, 'before_cursor_execute', observe)
+    once_a_minute.listen(engine, observe)
     try:
         assert worker.process_one(engine, settings=h.settings,
                                   scheduler=None if native else lambda snapshot, **_: proposal(snapshot))
     finally:
-        event.remove(engine, 'before_cursor_execute', observe)
+        once_a_minute.remove(engine, observe)
 
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)

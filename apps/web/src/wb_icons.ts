@@ -1,4 +1,4 @@
-/*! The icons of the new Schedule and Rules: Lucide (LICENSE-lucide), each as one path. dom.ts `icon` keeps today's set. */
+/*! The icons of the new Schedule and Rules: Lucide (LICENSE-lucide.txt), each as one path. dom.ts `icon` keeps today's set. */
 
 const PATHS={
   'accessibility':'M13.76 17.5a5 5 0 0 0-6.88-6M18 19v-5.78a1 1 0 0 0-1.196-.98L13 13M4.24 14.5a5 5 0 0 0 6.88 6M5 8l2.527-2.527a1 1 0 0 1 1.091-.215l4.802 2a.5.5 0 0 1 .215.753L11.14 11.5M15 4a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',

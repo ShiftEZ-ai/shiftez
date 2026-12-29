@@ -42,6 +42,44 @@ AXE_RUN = """async rules => (await axe.run(document, {resultTypes: ['violations'
 # WCAG 2.2 A and AA, contrast and the 24 px target included. Only contrast can differ between the themes.
 AXE_RULES = {"runOnly": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"], "rules": {"target-size": {"enabled": True}}}
 AXE_CONTRAST = {"runOnly": {"type": "rule", "values": ["color-contrast"]}}
+# axe measures a control where it stands: a row that lies half behind the fixed footer at this scroll position counts as a
+# small target, and one hidden completely is not named at all. So each is brought to the middle of its scrollers and
+# measured there. What no scrolling brings out from under a fixed or sticky bar is a fault of its own: "covered".
+IN_THE_FREE = """async found => {
+    const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    const modal = [...document.querySelectorAll('dialog')].filter(d => d.matches(':modal')).at(-1);
+    // The bar that lies over the middle of a control, if one does.
+    const bar = node => {
+        const box = node.getBoundingClientRect(), x = box.x + box.width / 2, y = box.y + box.height / 2;
+        const top = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight ? document.elementFromPoint(x, y) : null;
+        if (!top || node.contains(top) || top.contains(node) || top.closest('label')?.control === node) return null;
+        for (let over = top; over; over = over.parentElement)
+            if (/fixed|sticky/.test(getComputedStyle(over).position)) return over.contains(node) ? null : over;
+        return null; };
+    const middle = async (node, measure) => {
+        const scrolled = [];
+        for (let at = node.parentElement; at; at = at.parentElement) scrolled.push([at, at.scrollLeft, at.scrollTop]);
+        node.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+        await frame();
+        const said = await measure();
+        for (const [at, left, down] of scrolled) at.scrollTo({left, top: down, behavior: 'instant'});
+        await frame();
+        return said; };
+    const name = node => {
+        const parts = [];
+        for (let at = node; at && at !== document.body && parts.length < 4; at = at.parentElement)
+            parts.unshift(at.tagName.toLowerCase() + (at.id && !/\\d/.test(at.id) ? '#' + at.id : '') + [...at.classList].slice(0, 2).map(c => '.' + c).join(''));
+        return parts.join(' > '); };
+    const kept = [];
+    for (const fault of found) {
+        const node = fault.kind === 'axe target-size' && document.querySelector(fault.where);
+        if (!node || await middle(node, async () => (await axe.run(node, {runOnly: {type: 'rule', values: ['target-size']}})).violations.length > 0)) kept.push(fault); }
+    for (const node of document.querySelectorAll('button, a[href], input, select, textarea, [tabindex="0"]')) {
+        if (node.disabled || node.closest('[inert]') || modal && !modal.contains(node)
+            || !node.checkVisibility({visibilityProperty: true, opacityProperty: true}) || !bar(node)) continue;
+        const over = await middle(node, () => bar(node));
+        if (over) kept.push({kind: 'covered', where: name(node), detail: node.outerHTML.slice(0, 160) + ' behind ' + name(over)}); }
+    return kept; }"""
 # What each block of the page, or of the dialog over it, says to the eye (DESIGN.md, Quiet screens).
 TEXTS = """() => {
     const root = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body, said = new Map();
@@ -436,9 +474,15 @@ class Studio:
             found += [{"kind": "no-name", "detail": html} for html in unnamed_controls(page)]
             if viewport == "phone":
                 found += page.evaluate(PHONE_TARGETS)
-        page.evaluate(self.axe)
-        found += page.evaluate(AXE_RUN, AXE_RULES if theme == THEMES[0] else AXE_CONTRAST)
-        return found
+        return found + axe_faults(page, self.axe, theme)
+
+
+def axe_faults(page, axe, theme=THEMES[0]):
+    """What axe-core finds, controls measured where nothing lies over them, and the controls no scrolling brings there."""
+    page.evaluate(axe)
+    if theme != THEMES[0]:
+        return page.evaluate(AXE_RUN, AXE_CONTRAST)
+    return page.evaluate(IN_THE_FREE, page.evaluate(AXE_RUN, AXE_RULES))
 
 
 def shown_view(page):

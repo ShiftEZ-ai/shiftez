@@ -1,9 +1,9 @@
 """A handover needs a real, uninterrupted meeting between two qualified people."""
 from copy import deepcopy
 from datetime import timedelta
-LEGACY_VALIDATORS = tuple(f'manual-core-{n}' for n in range(1, 121))
-LEGACY_COMPILERS = tuple(f'cp-sat-{n}' for n in range(1, 119))
-LEGACY_ALGORITHMS = tuple(f'bounded-greedy-{n}' for n in range(1, 91))
+LEGACY_VALIDATORS = tuple(f'manual-core-{n}' for n in range(1, 125))
+LEGACY_COMPILERS = tuple(f'cp-sat-{n}' for n in range(1, 122))
+LEGACY_ALGORITHMS = tuple(f'bounded-greedy-{n}' for n in range(1, 94))
 
 
 import pytest

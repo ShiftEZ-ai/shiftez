@@ -3285,7 +3285,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
         live = [{**p, 'definition': {**p['definition'], 'overrides': []}}
                 if p.get('org_floor') else p for p in live]
         targets = {target for p in live for target in p['definition'].get('overrides') or []}
-        protected = {p['id'] for p in live if p['id'] in targets and safety_rule(p['definition'])}
+        protected = {p['id'] for p in live if p['id'] in targets and (p.get('org_floor') or safety_rule(p['definition']))}
         for p in live:
             for target in p['definition'].get('overrides') or []:
                 if target in protected:

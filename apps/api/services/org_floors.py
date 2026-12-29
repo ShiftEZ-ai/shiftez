@@ -28,18 +28,28 @@ def _floor_definition(value: s.OrganisationComplianceFloorInput) -> dict:
 
 def projected(row, *, as_of: date | None = None):
     """Project one active floor into the immutable policy shape consumed by domain code."""
-    if row.status != 'active' or (as_of is not None and (row.starts_on > as_of or row.ends_on is not None and row.ends_on <= as_of)):
+    data = row if isinstance(row, dict) else record(row)
+    if data.get('status') != 'active':
         return None
-    return {**record(row), 'department_id': None, 'organisation_id': row.organisation_id, 'active': True,
+    if as_of is not None:
+        starts_on = date.fromisoformat(data['starts_on']) if isinstance(data['starts_on'], str) else data['starts_on']
+        ends_on = date.fromisoformat(data['ends_on']) if isinstance(data['ends_on'], str) else data['ends_on']
+        if starts_on > as_of or (ends_on is not None and ends_on <= as_of):
+            return None
+    return {**data, 'department_id': None, 'organisation_id': data['organisation_id'], 'active': True,
             'org_floor': True, 'scope_level': 'organisation', 'mandatory': True, 'never_overridden': True,
-            'definition': {**row.definition, 'severity': 'mandatory', 'exception_allowed': False, 'overrides': [], 'org_floor': True}}
+            'definition': {**data['definition'], 'severity': 'mandatory', 'exception_allowed': False, 'overrides': [], 'org_floor': True}}
+
+
+def projected_rows(rows, *, as_of: date | None = None):
+    return [item for row in rows if (item := projected(row, as_of=as_of)) is not None]
 
 
 def active_rows(db, organisation_id, *, as_of: date | None = None):
-    return [item for row in db.scalars(select(m.OrganisationComplianceFloor).where(
+    return projected_rows(db.scalars(select(m.OrganisationComplianceFloor).where(
         m.OrganisationComplianceFloor.organisation_id == organisation_id,
-        m.OrganisationComplianceFloor.status == 'active').order_by(m.OrganisationComplianceFloor.starts_on, m.OrganisationComplianceFloor.id))
-            if (item := projected(row, as_of=as_of)) is not None]
+        m.OrganisationComplianceFloor.status == 'active').order_by(
+            m.OrganisationComplianceFloor.starts_on, m.OrganisationComplianceFloor.id)), as_of=as_of)
 
 
 def list_floors(db, actor):
@@ -57,7 +67,7 @@ def propose(db, actor, value):
         proposed_by=actor.identity_id)
     db.add(row)
     db.flush()
-    record_event(db, actor, 'organisation.compliance_floor_propose', reason=value.reason or 'Compliance floor proposed',
+    record_event(db, actor, 'organisation.compliance_floor.propose', reason=value.reason or 'Compliance floor proposed',
                  target_id=row.id, changes={'status': (None, row.status), 'definition': (None, row.definition)})
     return record(row)
 
@@ -82,7 +92,7 @@ def activate(db, actor, floor_id, reason='Compliance floor activated'):
     _independent(db, actor, row)
     row.status, row.approved_by, row.revision = 'active', actor.identity_id, row.revision + 1
     row.updated_at = m.now()
-    record_event(db, actor, 'organisation.compliance_floor_activate', reason=reason, target_id=row.id,
+    record_event(db, actor, 'organisation.compliance_floor.activate', reason=reason, target_id=row.id,
                  changes={'status': ('proposed', 'active'), 'approved_by': (None, actor.identity_id)})
     return record(row)
 
@@ -94,7 +104,7 @@ def retire(db, actor, floor_id, reason='Compliance floor retired'):
     _independent(db, actor, row)
     row.status, row.retired_at, row.revision = 'retired', m.now(), row.revision + 1
     row.updated_at = m.now()
-    record_event(db, actor, 'organisation.compliance_floor_retire', reason=reason, target_id=row.id,
+    record_event(db, actor, 'organisation.compliance_floor.retire', reason=reason, target_id=row.id,
                  changes={'status': ('active', 'retired')})
     return record(row)
 
@@ -106,6 +116,6 @@ def restore(db, actor, floor_id, reason='Compliance floor restored'):
     _independent(db, actor, row)
     row.status, row.retired_at, row.revision = 'active', None, row.revision + 1
     row.updated_at = m.now()
-    record_event(db, actor, 'organisation.compliance_floor_restore', reason=reason, target_id=row.id,
+    record_event(db, actor, 'organisation.compliance_floor.restore', reason=reason, target_id=row.id,
                  changes={'status': ('retired', 'active')})
     return record(row)

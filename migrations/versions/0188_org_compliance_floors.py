@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0188_organisation_compliance_floors'
+revision = '0188_org_compliance_floors'
 down_revision = '0187_agent_consent_scope'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'

@@ -4385,6 +4385,30 @@ PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, 
                     WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
+# One canonical combining class per primitive rule kind. Consumers must use this
+# mapping instead of maintaining parallel precedence tables.
+CombiningOperator = Literal['strictest_binds', 'partitioned_subject_override',
+                            'nearest_scope_setting', 'objective_pool']
+COMBINING_OPERATOR_BY_KIND: dict[PrimitiveKind, CombiningOperator] = {
+    **{kind: 'strictest_binds' for kind in (
+        'restriction', 'max_hours', 'max_duties', 'min_rest', 'handover_overlap',
+        'forbidden_transition', 'max_consecutive_days', 'max_consecutive_duty_days',
+        'rest_after_duty_run', 'max_consecutive_weekends', 'travel_buffer',
+        'block_quota', 'minimum_cover', 'maximum_participants', 'supervision_limit',
+        'team_lead_requirement', 'run_length', 'days_off_run', 'weekend_shape',
+        'shift_succession', 'together_apart', 'duty_alternation',
+    )},
+    **{kind: 'partitioned_subject_override' for kind in (
+        'staffing_combinations', 'allocation_overtime',
+    )},
+    'absence_closure': 'nearest_scope_setting',
+    **{kind: 'objective_pool' for kind in (
+        'allocation_preference', 'balance_goal', 'spread_evenly', 'supervision_continuity',
+    )},
+}
+if set(COMBINING_OPERATOR_BY_KIND) != set(get_args(PrimitiveKind)):
+    raise RuntimeError('COMBINING_OPERATOR_BY_KIND must cover every PrimitiveKind exactly once')
+
 
 class WorkloadPeriod(Schema):
     kind: Literal['day', 'calendar_week', 'calendar_month', 'rolling', 'fixed', 'block']

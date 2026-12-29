@@ -9,7 +9,7 @@ import re
 from collections import defaultdict
 from datetime import date, timedelta
 from pydantic import ValidationError
-from packages.contracts.schemas import CONDITION_FIELDS, CONDITION_OPERATORS, safety_rule
+from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, CONDITION_FIELDS, CONDITION_OPERATORS, safety_rule
 from packages.contracts.rule_catalogue import (PRIMITIVE_CONDITION_FIELDS, QUESTION_GROUPS, line_comparison,
                                                 question_group_entry, question_group_for_effective_kind)
 
@@ -20,7 +20,7 @@ from .input_manifest import digest
 from .rank_words import rank_parts
 from .rule_map import rule_number
 from .time import dated_span, local_midnight
-from .validation import exception_for, index_person_rows, person_active_end, within_dates
+from .validation import ancestor_ids, exception_for, index_person_rows, person_active_end, within_dates
 
 logger = logging.getLogger(__name__)
 
@@ -1201,6 +1201,41 @@ def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, 
     return bindings
 
 
+def _allocation_priority_explanations(data, policies):
+    """Trace additive ancestor-location allocation preferences for the explainer."""
+    preferences = [p for p in policies
+                   if ((p.get('definition') or {}).get('rule') or {}).get('kind') == 'allocation_preference']
+    by_id = {}
+    for policy in preferences:
+        scope = (policy.get('definition') or {}).get('scope') or {}
+        selected = tuple(scope.get('location_ids') or ((scope['location_id'],) if scope.get('location_id') else ()))
+        if not selected:
+            continue
+        by_id[policy.get('id')] = (policy, selected)
+    related = {}
+    for left_id, (left, left_locations) in by_id.items():
+        for right_id, (right, right_locations) in by_id.items():
+            if left_id == right_id or left.get('department_id') != right.get('department_id'):
+                continue
+            if not any(parent in ancestor_ids(data, child) and parent != child
+                       for parent in left_locations for child in right_locations):
+                continue
+            for policy in (left, right):
+                rid = policy.get('id')
+                rule = (policy.get('definition') or {}).get('rule') or {}
+                scope = (policy.get('definition') or {}).get('scope') or {}
+                locations_for_policy = tuple(scope.get('location_ids') or ((scope['location_id'],) if scope.get('location_id') else ()))
+                related.setdefault(rid, {})[rid] = {
+                    'policy_id': rid,
+                    'priority': rule.get('priority', 0),
+                    'location_ids': locations_for_policy,
+                }
+            related[left_id].update(related.get(right_id, {}))
+            related[right_id].update(related.get(left_id, {}))
+    return {rid: sorted(values.values(), key=lambda item: (item['location_ids'], item['policy_id'] or ''))
+            for rid, values in related.items() if len(values) > 1}
+
+
 def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=None):
     """Return the API's explained-rule contract for a snapshot.
 
@@ -1384,6 +1419,19 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
                 runtime, original, rendered_copies[row['rule_id']], dept_people, first, last, zone)
         else:
             row['person_bindings'] = {}
+    priority_explanations = _allocation_priority_explanations(runtime, runtime['policies'])
+    for row in rows:
+        contributions = priority_explanations.get(row['rule_id'])
+        if not contributions:
+            continue
+        total = sum(item['priority'] for item in contributions)
+        row['priority_contributions'] = contributions
+        row['priority_sum'] = total
+        row['combining_operator'] = COMBINING_OPERATOR_BY_KIND['allocation_preference']
+        detail = ' + '.join(str(item['priority']) for item in contributions)
+        explanation = f'Combined ancestor-location priority: {detail} = {total}.'
+        row['summary_sentence'] = f'{row["summary_sentence"]} {explanation}' if row.get('summary_sentence') else explanation
+
     # Safety obligations are easiest to audit first, followed by other Must rules and
     # finally Prefer rules.  This is presentation ordering only; active_rules remains
     # the authority for precedence and applicability.

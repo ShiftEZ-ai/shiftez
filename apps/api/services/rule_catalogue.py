@@ -1096,7 +1096,7 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
 
     columns = []
     column_values = {}
-    from packages.domain.rule_lines import tier
+    from packages.domain.rule_lines import specificity_rank
     for rule in workload:
         policy = originals.get(rule['rule_id']) or {}
         lines = policy.get('definition', {}).get('rule', {}).get('lines') or []
@@ -1110,9 +1110,9 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
                 column['rule_ids'].append(rule['rule_id'])
             scope = line_scope(line)
             # Keep catalogue display precedence identical to the resolver.  The
-            # canonical tier includes every supported audience predicate, including
-            # rotations, programmes, cohorts, skills and tags.
-            specificity = (tier(line), line.get('id', ''))
+            # canonical specificity rank includes every supported audience predicate
+            # and strict same-tier logical subsets (e.g. Rank ∧ Rotation > Rank).
+            specificity = (specificity_rank(line), line.get('id', ''))
             column['values'][line['id']] = (specificity, sentence, line, rule['rule_id'])
             if key not in columns:
                 columns.append(key)
@@ -3044,7 +3044,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # That a line is there twice is said of both; not how each stands besides.
         twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}
-        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
+        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would, _include_subsumption=True).items()
                      if line not in twice} if not issues else {}
         if relations_only:
             return {'relations': relations}

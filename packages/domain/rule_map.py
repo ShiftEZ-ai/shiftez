@@ -403,16 +403,13 @@ def _listed(scope):
 
 
 def _ranges(mask):
-    out, i = [], 0
-    while mask >> i:
-        if mask >> i & 1:
-            j = i
-            while mask >> j & 1:
-                j += 1
-            out.append([i, j])
-            i = j
-        else:
-            i += 1
+    out = []
+    while mask:
+        start = (mask & -mask).bit_length() - 1
+        shifted = mask >> start
+        length = ((shifted ^ (shifted + 1)) >> 1).bit_length()
+        out.append([start, start + length])
+        mask &= ~(((1 << length) - 1) << start)
     return out
 
 
@@ -654,10 +651,26 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for i, signature in enumerate(session_signatures):
         setups[signature].append(i)
     day_of = lambda t: (t.astimezone(tz).date() - first).days
+    shift_days = [day_of(start) for start in starts]
+    span_cache = {}
+    range_cache = {}
+
+    def ranges(mask):
+        """Reuse the immutable bit-range decomposition while returning fresh response rows."""
+        cached = range_cache.get(mask)
+        if cached is None:
+            cached = range_cache[mask] = tuple(map(tuple, _ranges(mask)))
+        return [list(pair) for pair in cached]
 
     def span(lo, hi):  # the rota days that [lo, hi) touches
+        key = (lo, hi)
+        cached = span_cache.get(key)
+        if cached is not None:
+            return cached
         a, b = max(day_of(lo), 0), min(day_of(hi - timedelta(microseconds=1)) + 1, n)
-        return ((1 << b) - 1) ^ ((1 << a) - 1) if a < b else 0
+        result = ((1 << b) - 1) ^ ((1 << a) - 1) if a < b else 0
+        span_cache[key] = result
+        return result
 
     def dated(item):  # rota days inside an item's dates
         a = (date.fromisoformat(item['starts_on']) - first).days if item.get('starts_on') else 0
@@ -708,8 +721,12 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         'lines': display_lines[p['definition']['rule']['id']]}}}
                 if p['definition']['rule'].get('kind') == 'catalogue' and p['definition']['rule'].get('id') in display_lines
                 else p for p in own_rows]
+    # Rule-map reach asks the same immutable person/session scope repeatedly while walking rule copies.
+    # Keep these caches on the private snapshot view so callers never observe mutation, while avoiding
+    # rebuilding clock windows, membership intersections, and scope answers for every copy.
     data = {**data, 'policies': copies, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
-            '_line_index_cache': {}, '_staffing_selection_cache': {}}
+            '_line_index_cache': {}, '_scope_interval_cache': {},
+            '_staffing_selection_cache': {}}
     from .date_sets import prepare_date_sets
     data['_date_set_cache'] = prepare_date_sets(data)
     duty_end = max(B, max(ends, default=B))
@@ -764,8 +781,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     def person_masks(copy, pool):
         """Per person: rota days where the person side of this rule copy holds (its own dates not yet applied)."""
         scope = copy['definition']['scope']
-        listed = _listed(scope)
-        skey = (json.dumps({k: v for k, v in scope.items() if k not in SESSION_KEYS + CLOCK_KEYS}, sort_keys=True), pools[id(pool)])
+        who = person_side_scope(scope)
+        listed = _listed(who)
+        skey = (json.dumps(who, sort_keys=True), pools[id(pool)])
         view, cuts = sub(scope, pool)
         _, project = skill_context(scope, pool)
         if project:
@@ -778,7 +796,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         for pid in (people if listed is None else [p for p in people if p in listed]):
             if (skey, pid) not in person_cache:
                 person_cache[(skey, pid)] = sum(span(lo, hi) for lo, hi, matched in
-                    scope_segments(view, scope, pid, None, A, min(B, active_ends[pid]), extra_points=cuts) if matched)
+                    scope_segments(view, who, pid, None, A, min(B, active_ends[pid]), extra_points=cuts) if matched)
             out[pid] = person_cache[(skey, pid)]
         return out, view
 
@@ -898,7 +916,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                         continue  # nobody works it within their buffer
                     sessions.add(i)
                     mine.append(i)
-                    day = day_of(starts[i])
+                    day = shift_days[i]
                     if 0 <= day < n:
                         day_mask |= 1 << day
                 pairs = ((pid, i, a, b) for i in mine for pid, a, b, touched in crew.get(i, ()) if held.get(pid, 0) & touched)
@@ -956,14 +974,15 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         window = dated(copy)
         for pid, mask in held.items():
             if mask & window:
-                line_people.setdefault(copy['id'], {}).setdefault(pid, []).extend((a, b, line['line']) for a, b in _ranges(mask & window))
+                line_people.setdefault(copy['id'], {}).setdefault(pid, []).extend((a, b, line['line']) for a, b in ranges(mask & window))
     replaced_by = {}
     for p in policies:
         for target in p['definition'].get('overrides') or []:
             replaced_by.setdefault(target, []).append(p['id'])
     unreplaced = [c for c in active_rules(raw, overrides=False, context=data) if within_dates(c, A, B, zone)]
     pools[id(unreplaced)] = 'unreplaced'
-    plain = mapped(unreplaced, set(replaced_by) & live)
+    replaced_ids = set(replaced_by) & live
+    plain = mapped(unreplaced, replaced_ids) if replaced_ids else {}
     sources = {p['id']: p for p in raw} | originals
     stored_adjustments = {r['policy_id']: r for r in ws.get('rule_adjustments') or [] if not r.get('line_id')}
     refused = {pid: reason for pid, r in stored_adjustments.items()
@@ -1017,8 +1036,8 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             'overrides': list(definition.get('overrides') or []), 'overridden_by': replaced_by.get(p['id'], []),
             'named': {**named(data, definition), 'dated': bool(dated(p) != full)},
             'person_side': person_side(definition), 'session_side': session_side(definition),
-            'sessions': sorted(sessions), 'people': {pid: _ranges(m) for pid, m in masks.items()},
-            'replaced': {pid: _ranges(m) for pid, m in gone.items() if m}, 'days': _days(day_mask), 'not_here': not_here or {},
+            'sessions': sorted(sessions), 'people': {pid: ranges(m) for pid, m in masks.items()},
+            'replaced': {pid: ranges(m) for pid, m in gone.items() if m}, 'days': _days(day_mask), 'not_here': not_here or {},
             'lines': [r for r in definition.get('per_person') or [] if dated(r)]}
         shown = {i: k for k, i in enumerate(i for i, r in enumerate(definition.get('per_person') or []) if dated(r))}
         entry['line_people'] = {pid: [[a, b, shown[n]] for a, b, n in spans if n in shown] for pid, spans in line_people.get(p['id'], {}).items()}

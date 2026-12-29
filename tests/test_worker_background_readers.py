@@ -242,3 +242,17 @@ def test_swaps_that_ended_earlier_are_told_in_their_organisation(h, runtime, mon
         worker._ended_earlier_due[engine] = 0
         assert worker.tell_swaps_ended_earlier(engine) == 2
     seen.check('swaps ended earlier')
+
+
+@pytest.mark.postgres
+def test_published_limit_notices_are_checked_in_their_organisation(h, runtime, monkeypatch):  # noqa: F811
+    from .test_published_limit_notices import IN_FORCE_NOW, publish_broken
+
+    engine = runtime.worker_engine
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    publish_broken(h, monkeypatch, 'new rank')
+    guard_published_rotas(h.app.state.engine)
+    with watched(engine) as seen:
+        worker._published_limit_notices_due[engine] = 0
+        assert worker.tell_published_limit_notices(engine) == 1
+    seen.check('published limit notices')

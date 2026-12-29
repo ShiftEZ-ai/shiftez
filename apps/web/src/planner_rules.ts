@@ -251,7 +251,7 @@ function numberFor(r:MapRule,t:Target):{number:Num|null;own?:Row}{
 /** Several rules of one kind: the strictest wins; the others still count but ask less. */
 function stack(items:Item[]){
   const groups=new Map<string,Item[]>();
-  for(const i of items)if(i.number?.stricter&&!i.replacedBy?.length){const k=i.rule.kind+'|'+i.number.field+'|'+i.number.unit;groups.set(k,[...(groups.get(k)||[]),i]);}
+  for(const i of items)if(i.number?.stricter&&!i.replacedBy?.length){const k=i.rule.kind+'|'+i.number.field+'|'+i.number.unit,l=groups.get(k);if(l)l.push(i);else groups.set(k,[i]);}
   for(const list of groups.values()){
     if(list.length<2)continue;
     const best=list.reduce((a,b)=>(a.number!.stricter==='lower'?b.number!.value<a.number!.value:b.number!.value>a.number!.value)?b:a);
@@ -455,6 +455,7 @@ function holdRow(){
   const at=row?.getBoundingClientRect().top;
   return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
 }
+const decoratedState=new WeakMap<HTMLElement,{map:RuleMap|null;rk:string;quiet:boolean}>();
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -462,8 +463,15 @@ function decorate(){
   const started=performance.now();
   try{
     const nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
-    const ok=ready(),hold=ok?holdRow():null;
+    const ok=ready(),curMap=ok?map:null;
+    const dirty:HTMLElement[]=[];
     for(const n of nodes){
+      const rk=n.dataset.rk||'',quiet=!!n.dataset.rkQuiet,prev=decoratedState.get(n);
+      if(prev&&prev.map===curMap&&prev.rk===rk&&prev.quiet===quiet)continue;
+      dirty.push(n);
+    }
+    const hold=ok&&dirty.length?holdRow():null;
+    for(const n of dirty){
       wirePin(n);
       // Markers: something here deviates from the general rule. Drawn where the old one was (a list row's first cell).
       const slot=n.matches('button')?n:n.querySelector<HTMLElement>(':scope>.rk-mark-slot')||n;
@@ -483,6 +491,7 @@ function decorate(){
         }
       }
       n.classList.remove('rk-hit');
+      decoratedState.set(n,{map:curMap,rk:n.dataset.rk||'',quiet:!!n.dataset.rkQuiet});
     }
     applyHighlight(nodes);
     markSelection();
@@ -494,10 +503,10 @@ function decorate(){
 function activeRule(){const id=preview||(lock&&lock.workspace===dataNow?.workspace.id?lock.rule:'');return id&&ready()?map!.rules.find(r=>r.id===id)||null:null;}
 function applyHighlight(nodes=[...(main?.querySelectorAll<HTMLElement>('[data-rk]')||[])]){
   if(!main)return;
-  const r=activeRule();
+  const r=activeRule(),wasDim=main.classList.contains('rk-dim');
   main.classList.toggle('rk-dim',!!r);
   if(r)for(const n of nodes)n.classList.toggle('rk-hit',!n.dataset.rkQuiet&&lit(r,targetOf(n)));
-  else for(const n of nodes)n.classList.remove('rk-hit');
+  else if(wasDim)for(const n of nodes)n.classList.remove('rk-hit');
   drawSpot();
 }
 function counts(r:MapRule){return {people:Object.keys(r.people).length,sessions:r.sessions.length,days:r.days.length};}

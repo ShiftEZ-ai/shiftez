@@ -5,6 +5,7 @@ The event, or the record it points to, says who is meant; the sentence says wher
 (an announcement, an event, a reason) is passed on as it is."""
 from functools import partial
 import re
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
@@ -112,10 +113,16 @@ def _one_name(note, kind, payload, name):
 def current_labels(db, rows, reader):
     """notification id -> its changed words, for the rows of notifications._rows. One query for all of them, and a second
     one only where somebody in a swap has left."""
+    from . import published_limit_notices
+
     meant = {}
     for note, kind, payload, _, _, _, _, proposer, recipient, swap_kind, event_key, requested_for, acted in rows:
         payload = payload or {}
         if kind in ("announcement", "event"):
+            continue
+        if kind == "review" and payload.get("action") == published_limit_notices.ACTION:
+            if ids := {row.get("person_id") for row in payload.get("breaches") or ()} - {None}:
+                meant[note.id] = (ids, note, kind, payload, (), None, "", None)
             continue
         pair = (proposer, recipient) if swap_kind else ()
         one = None if pair else acted if kind in ("self_approval", "returned") else requested_for or payload.get("person_id")
@@ -128,5 +135,10 @@ def current_labels(db, rows, reader):
     def of_pair(note, kind, payload, pair, swap_kind, step):
         shown = _swap(note.message, swap_kind, step, pair, names, gone, reader)
         return shown or (_one_name(note, kind, payload, gone[pair[1]]) if pair[1] in gone else {})
-    return {ident: of_pair(note, kind, payload, pair, swap_kind, step) if pair else _one_name(note, kind, payload, gone[one])
+    def of_row(note, kind, payload, pair, swap_kind, step, one):
+        if kind == "review" and payload.get("action") == published_limit_notices.ACTION:
+            return {"message": published_limit_notices.describe(
+                db, SimpleNamespace(department_id=None, payload=payload), names=names)[1]}
+        return of_pair(note, kind, payload, pair, swap_kind, step) if pair else _one_name(note, kind, payload, gone[one])
+    return {ident: of_row(note, kind, payload, pair, swap_kind, step, one)
             for ident, (_, note, kind, payload, pair, swap_kind, step, one) in meant.items()}

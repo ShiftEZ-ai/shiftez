@@ -137,7 +137,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       el('span',{class:'wg-pn'},describePerson(el('strong',{class:'truncate',tabindex:-1},name),pid,name),typeof o.sub==='string'?el('small',{class:'truncate'},o.sub):o.sub),
       o.act||loadNode(pid,work));
     const line=el('div',{class:'wg-pr'+(options.follow&&pid===followed?' followed':''),role:'row','data-bench-person':pid},head),by=new Map<string,Row[]>();
-    for(const d of mine(pid)){const day=h.dayOf(d.s);if(shown.has(day))by.set(day,[...(by.get(day)||[]),d.s]);}
+    for(const d of mine(pid)){const day=h.dayOf(d.s);if(shown.has(day)){const l=by.get(day);if(l)l.push(d.s);else by.set(day,[d.s]);}}
     for(const day of days){
       const here=!!o.at&&h.dayOf(o.at)===day,cell=el('div',{class:'wg-pc'+(here?' here':''),role:'gridcell'},...(by.get(day)||[]).map(s=>{
         const clash=here&&!!o.at&&s.id!==o.at.id&&Date.parse(s.start)<Date.parse(o.at.end)&&Date.parse(s.end)>Date.parse(o.at.start);
@@ -154,36 +154,37 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
 
   let more:(()=>void)|null=null,/** Draws the next part of a list whatever the scroll; null: all of it is drawn. */whole:(()=>void)|null=null;
   /** Draws a list as far as it is scrolled, so a department of any size opens as fast; the scrollbar is the whole list's. */
-  function list(rows:(()=>HTMLElement)[],after?:HTMLElement|null){
+  function list(rows:(()=>HTMLElement)[],after?:HTMLElement|null,scrollTop=top||0){
     let at=0;grid.replaceChildren();grid.setAttribute('aria-rowcount',String(rows.length));
     const part=(n:number)=>{const next=rows.slice(at,at+=n).map(make=>make());grid.append(...next);
       const left=Math.max(0,rows.length-at);grid.style.setProperty('--wg-left',left*ROW+'px');
       if(!left){more=whole=null;if(after)grid.append(after);}};
     more=()=>{const need=Math.ceil((scroller.scrollTop+2*scroller.clientHeight)/ROW)-at;if(need>0)part(Math.max(PART,need));};
-    whole=()=>part(PART);part(PART+Math.ceil((top||0)/ROW));
+    whole=()=>part(PART);part(PART+Math.ceil(scrollTop/ROW));
   }
   scroller.addEventListener('scroll',()=>more?.(),{passive:true});
   const wanted=(id:string,name:string)=>{const q=find.trim().toLocaleLowerCase(),p=people.get(id);return !q||`${name} ${p?hooks.code(p):''}`.toLocaleLowerCase().includes(q);};
   const nobody=()=>grid.replaceChildren(el('div',{class:'wg-wait',role:'status'},'No people match this search.'));
   /** The list again, for what is typed; the box keeps its focus and place. */
   let search=()=>{};
-  function everyone(){
+  function everyone(scrollTop=top||0){
     search=everyone;
     const at=days[0],loads=new Map<string,Load>(),of=(id:string)=>{let l=loads.get(id);if(!l)loads.set(id,l=load(id));return l;};
-    const ranks=new Map<string,Row[]>(),grouped=options.group==='rank';
-    for(const p of ctx.catalogues.people)if(p.active!==false&&!p.archived_at&&wanted(p.id,fullNameOf(p))){const r=grouped?rankOn(ctx.catalogues,p.id,at):'';ranks.set(r,[...(ranks.get(r)||[]),p]);}
-    const order=(ctx.catalogues.categories||[]).map(c=>String(c.short_code||labelOf(c))),place=(r:string)=>{const i=order.indexOf(r);return i<0?order.length:i;};
+    const ranks=new Map<string,Row[]>(),grouped=options.group==='rank',rankCache=new Map<string,string>();
+    const rankOf=(id:string)=>{let r=rankCache.get(id);if(r===undefined){r=rankOn(ctx.catalogues,id,at);rankCache.set(id,r);}return r;};
+    for(const p of ctx.catalogues.people)if(p.active!==false&&!p.archived_at&&wanted(p.id,fullNameOf(p))){const r=grouped?rankOf(p.id):'';const l=ranks.get(r);if(l)l.push(p);else ranks.set(r,[p]);}
+    const order=(ctx.catalogues.categories||[]).map(c=>String(c.short_code||labelOf(c))),placeIndex=new Map(order.map((r,i)=>[r,i])),place=(r:string)=>placeIndex.get(r)??order.length;
     const full=new Map((ctx.catalogues.categories||[]).map(c=>[String(c.short_code||labelOf(c)),labelOf(c)]));
     const gone=new Map([...away()].filter(([id])=>wanted(id,fullNameOf(people.get(id)!))));
     if(!ranks.size&&!gone.size)return nobody();
     list([...(gone.size?[()=>heading('Away but on duty',gone.size),...[...gone].map(([id,n])=>()=>{const name=fullNameOf(people.get(id)!);
       return row(id,name,{sub:`Away · ${plural(n,'duty','duties')} to cover`,stopped:true,act:coverButton(id,name,n)});})]:[]),...[...ranks].sort((a,b)=>place(a[0])-place(b[0])).flatMap(([rank,members])=>[...(grouped?[()=>heading(full.get(rank)||'No rank',members.length)]:[]),
-      ...members.sort((a,b)=>(options.sort==='few'?of(a.id).duties-of(b.id).duties:options.sort==='rank'?place(rankOn(ctx.catalogues,a.id,at))-place(rankOn(ctx.catalogues,b.id,at)):0)||fullNameOf(a).localeCompare(fullNameOf(b))).map(p=>()=>row(p.id,fullNameOf(p),{sub:hooks.code(p)}))])]);
+      ...members.sort((a,b)=>(options.sort==='few'?of(a.id).duties-of(b.id).duties:options.sort==='rank'?place(rankOf(a.id))-place(rankOf(b.id)):0)||fullNameOf(a).localeCompare(fullNameOf(b))).map(p=>()=>row(p.id,fullNameOf(p),{sub:hooks.code(p)}))])],null,scrollTop);
   }
   /** Who is away from a duty they still hold on these days, and how many. */
   function away():Map<string,number>{
     const out=new Map<string,number>(),d=live(),found=new Map<string,Row[]>();
-    for(const f of findingsNow(d.workspace))if(f.shift_id)found.set(f.shift_id,[...(found.get(f.shift_id)||[]),f]);
+    for(const f of findingsNow(d.workspace))if(f.shift_id){const l=found.get(f.shift_id);if(l)l.push(f);else found.set(f.shift_id,[f]);}
     for(const s of rota)if(!s.context&&!isClosed(s)&&!s.locked&&shown.has(h.dayOf(s)))for(const id of absentFrom(s,String(d.workspace.status),found.get(s.id)||[]))if(people.has(id))out.set(id,(out.get(id)||0)+1);
     return out;
   }
@@ -248,7 +249,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       const takes=new Map<string,Row[]>(),names=new Map<string,string>(),left:HTMLElement[]=[],hidden=new Map<string,number>();
       for(const r of plan.rows){const s=session(r.shift_id);
         if(!r.replacement_id){left.push(row(id,name,{sub:r.why||'No one free',stopped:true,at:s,put:s&&r.assignment_id?choice(s,r,'Choose'):null}));continue;}
-        names.set(r.replacement_id,r.replacement_name||'');takes.set(r.replacement_id,[...(takes.get(r.replacement_id)||[]),...(s?[s]:[])]);
+        names.set(r.replacement_id,r.replacement_name||'');const tl=takes.get(r.replacement_id);if(s){if(tl)tl.push(s);else takes.set(r.replacement_id,[s]);}else if(!tl)takes.set(r.replacement_id,[]);
         if(!s||!shown.has(h.dayOf(s)))hidden.set(r.replacement_id,(hidden.get(r.replacement_id)||0)+1);}
       const seat=new Map(plan.rows.map(r=>[r.shift_id,r]));
       const line=([pid,list]:[string,Row[]])=>{const n=plan.rows.filter(r=>r.replacement_id===pid).length,off=hidden.get(pid)||0,left=[...new Set(plan.rows.filter(r=>r.replacement_id===pid).flatMap(leftToChoose))];
@@ -363,17 +364,58 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     indexData(nextHost);
     const nextAway=away();
     const sameAway=prevAway.size===nextAway.size&&[...prevAway].every(([k,v])=>nextAway.get(k)===v);
-    const sameOrder=!prevDutyCounts||[...prevDutyCounts].every(([pid,n])=>load(pid).duties===n);
+    const changedOrder=prevDutyCounts?[...prevDutyCounts].filter(([pid,n])=>load(pid).duties!==n).map(([pid])=>pid):[];
     if(root.hidden&&options.on==='auto'&&!place&&!cover)return root;
-    if(!place&&!cover&&!folded&&!done&&search===everyone&&sameAway&&sameOrder&&affectedPeople){
-      for(const pid of affectedPeople){
-        const p=people.get(pid);
-        if(!p)continue;
-        for(const oldRow of [...grid.querySelectorAll<HTMLElement>(`[data-bench-person="${CSS.escape(pid)}"]`)]){
-          const nextRow=row(pid,fullNameOf(p),{sub:hooks.code(p)});
-          keepFocus(oldRow,()=>oldRow.replaceWith(nextRow));
+    if(!place&&!cover&&!folded&&!done&&search===everyone&&sameAway&&affectedPeople&&[...affectedPeople].every(pid=>!nextAway.has(pid))){
+      const canReorderInPlace=()=>{
+        if(!changedOrder.length)return true;
+        if(!more)return true;
+        // Under virtualization, a person's group can be reordered in place only when every row in their group is rendered
+        // (i.e. a following group heading is already in the DOM).
+        return changedOrder.every(pid=>{
+          const rows=[...grid.querySelectorAll<HTMLElement>(`[data-bench-person="${CSS.escape(pid)}"]`)];
+          if(!rows.length)return false;
+          return rows.every(r=>{let cur=r.nextElementSibling;while(cur){if(cur.classList.contains('wg-pg'))return true;cur=cur.nextElementSibling;}return false;});
+        });
+      };
+      if(canReorderInPlace()){
+        const loadCache=new Map<string,number>(),dutiesOf=(id:string)=>{let n=loadCache.get(id);if(n===undefined){n=load(id).duties;loadCache.set(id,n);}return n;};
+        const changedSet=new Set(changedOrder);
+        for(const pid of affectedPeople){
+          const p=people.get(pid);
+          if(!p)continue;
+          const myName=fullNameOf(p);
+          for(const oldRow of [...grid.querySelectorAll<HTMLElement>(`[data-bench-person="${CSS.escape(pid)}"]`)]){
+            const nextRow=row(pid,myName,{sub:hooks.code(p)});
+            keepFocus(oldRow,()=>oldRow.replaceWith(nextRow));
+            if(changedSet.has(pid)){
+              const myDuties=dutiesOf(pid);
+              // Find the boundaries of this row's group (between .wg-pg headings).
+              let start:Element|null=nextRow.previousElementSibling;
+              while(start&&!start.classList.contains('wg-pg'))start=start.previousElementSibling;
+              let cur:Element|null=start?start.nextElementSibling:grid.firstElementChild;
+              let before:Element|null=null,endHeading:Element|null=null;
+              while(cur&&!cur.classList.contains('wg-pg')){
+                if(cur!==nextRow){
+                  const sibId=(cur as HTMLElement).dataset.benchPerson||'';
+                  const sibP=people.get(sibId);
+                  if(sibP&&((dutiesOf(sibId)-myDuties)||fullNameOf(sibP).localeCompare(myName))>0){before=cur;break;}
+                }
+                cur=cur.nextElementSibling;
+              }
+              if(!before){endHeading=cur;while(endHeading&&!endHeading.classList.contains('wg-pg'))endHeading=endHeading.nextElementSibling;}
+              const target=before||endHeading;
+              if(target!==nextRow.nextElementSibling)keepFocus(nextRow,()=>{if(target)grid.insertBefore(nextRow,target);else grid.append(nextRow);});
+            }
+          }
         }
+        return root;
       }
+      // Virtualized tail needs re-sorting: redraw the list in place without tearing down the bench shell, ResizeObserver,
+      // scroll sync, or resolveQueue.
+      const was=scroller.scrollTop;
+      keepFocus(grid,()=>everyone(was));
+      scroller.scrollTop=was;
       return root;
     }
     dispose();

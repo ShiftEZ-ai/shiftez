@@ -969,7 +969,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                  for sid in (f.get('detail') or {}).get('affected_shift_ids', ())))]
     # A limit's excuse reads the duty that reports an overlap; cover reads both overlapping bookings, as the check does.
     data['_kept_double_booked'] = DoubleBooked([s for s in protected['shifts'] if not inactive(s)])
-    data['_kept_overlap_pairs'] = {(f['shift_id'], f['person_id']) for f in kept_findings if f['code'] == 'TIME_OVERLAP'}
+    from .overlap import overlap_pair_keys
+    data['_kept_overlap_pairs'] = set().union(
+        *(overlap_pair_keys(f) for f in kept_findings if f['code'] == 'TIME_OVERLAP'))
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
                              for p in s['participants'] if not (assignment_fixed(s, p) or protects_existing(data, s, p))}
     locked_ids = {s['id'] for s in shifts if s['locked'] and s['id'] in selected}
@@ -1157,12 +1159,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     mandatory_restrictions = [(policy, session_scope(policy['definition']['scope'])) for policy in data['policies']
                               if policy['definition']['rule']['kind'] == 'restriction'
                               and policy['definition']['severity'] == 'mandatory']
+    # Resolve each duty type once for the whole model build.  The effective
+    # definition is immutable while _prepare runs, and every downstream reader
+    # already treats it as a value.  Re-resolving it for every candidate and
+    # every later constraint pass was a large multiplier on department-sized
+    # snapshots.
+    effective_definitions = {shift['id']: effective_type_definition(data, shift) for shift in shifts}
     for done, shift in enumerate(shifts):
         control.stage('preparing', prepared_sessions=done, total_sessions=len(shifts))
         sid = shift['id']
         original = {p['person_id']: p for p in shift['participants']}
         a, b = aware(shift['start']), aware(shift['end'])
         definition = shift['type_snapshot']['definition']
+        effective_definition = effective_definitions[sid]
         lead = leadership.summary(data, shift)
         if lead and lead['minimum']:
             lead_demand.add(sid)
@@ -1182,7 +1191,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         or not series_placement_allowed(data, shift, pid, existing_people=original))):
                 continue
             if _for_reconciliation and (pid in fixed_people or not qualified(
-                    data, pid, shift, effective_type_definition(data, shift), a, b)):
+                    data, pid, shift, effective_definition, a, b)):
                 # These checks need no exclusion detail. Fixed work enters
                 # below as booked, and failure of qualification is decisive.
                 continue
@@ -1229,7 +1238,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 report = reports[pid]
                 if not report['eligible_and_available']:
                     continue
-                role = participation_for(data, pid, shift, a, b)
+                role = 'staff' if not effective_definition.get('supervision') else participation_for(data, pid, shift, a, b)
                 participant = {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, snapshot['fingerprint'] + sid + pid)),
                     'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
                     'participation': role, 'overtime': definition.get('extra_cover', False), 'revision': 1,
@@ -1751,7 +1760,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         """None when the group always needs its lead: only open extra cover that nobody is on may go without, as in the
         validator. Otherwise a flag that is true as soon as anybody is placed on any of its sessions."""
         for duty, _ in group['duties']:
-            if (not is_open_extra_cover(effective_type_definition(data, duty))
+            if (not is_open_extra_cover(effective_definitions[duty['id']])
                     or duty['id'] not in editable and duty['participants']):
                 return None
         return group_staffed_flag(tuple(sorted({duty['id'] for duty, _ in group['duties']} & editable)))
@@ -1930,7 +1939,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return None
         if key not in tiered_trainee_flags:
             shift = shifts_by_id[sid]
-            definition = effective_type_definition(data, shift)
+            definition = effective_definitions[sid]
             if not definition.get('supervision') or not trainee_intervals(data, shift, participants[key]):
                 tiered_trainee_flags[key] = None
             else:
@@ -1975,7 +1984,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if sid not in focus and sid not in editable:
             continue
         start, end = aware(shift['start']), aware(shift['end'])
-        definition = effective_type_definition(data, shift)
+        definition = effective_definitions[sid]
         staffed = None
         if sid in editable and is_open_extra_cover(definition):
             staffed = staffed_flag(sid)
@@ -2726,7 +2735,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if (sid, pid) in decisions and (sid, supervisor) in decisions:
                 continue
             duty = place_shifts[sid]
-            if not eligible_trainee_pair(data, duty, effective_type_definition(data, duty), pid,
+            if not eligible_trainee_pair(data, duty, effective_definitions[duty['id']], pid,
                     trainee_intervals(data, duty, participants[sid, pid]), participants[sid, supervisor],
                     presence(sid, supervisor)):
                 del credit_pairs[sid, pid, supervisor]

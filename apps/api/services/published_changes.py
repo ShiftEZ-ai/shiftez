@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, and_, cast, func, or_, select
+from sqlalchemy import Text, and_, cast, func, inspect, or_, select
 from sqlalchemy.orm import aliased, object_session
 
 from apps.api import input_changes
@@ -53,16 +53,6 @@ from .workspace_access import access_record
 
 PUBLISHED_CHECK_VERSION = 10
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement', 'handover_overlap'}
-
-
-def _transaction_cache(db, name):
-    """Return a cache tied to the current SQLAlchemy transaction."""
-    transaction = db.get_transaction()
-    state = getattr(db, '_published_change_cache_state', None)
-    if state is None or state[0] is not transaction:
-        state = (transaction, {})
-        db._published_change_cache_state = state
-    return state[1].setdefault(name, {})
 
 
 def slot(row):
@@ -134,12 +124,7 @@ def publication_swap(workspace_id, publication_id):
 
 
 def department_older_problems_stop(db, department_id):
-    cache = _transaction_cache(db, 'department_settings')
-    settings = cache.get(department_id)
-    if settings is None:
-        settings = db.get(m.Department, department_id).display_settings
-        cache[department_id] = settings
-    return published_change_settings(settings)['older_problems_stop']
+    return published_change_settings(db.get(m.Department, department_id).display_settings)['older_problems_stop']
 
 
 def older_problems_stop(workspace, db=None):
@@ -729,12 +714,18 @@ def change_list(db, publication_id):
     single edit.  We deliberately do not cache misses because a cold command creates
     the row later in the same transaction.
     """
-    cache = _transaction_cache(db, 'change_lists')
-    if publication_id in cache:
-        return cache[publication_id]
+    if isinstance(publication_id, str):
+        cache = db.info.get('_published_change_cache')
+        if cache is not None and publication_id in cache:
+            cached = cache[publication_id]
+            state = inspect(cached)
+            if (state.session is db and state.persistent and cached not in db.deleted
+                    and not state.expired and cached.publication_id == publication_id):
+                return cached
+            cache.pop(publication_id, None)
     row = db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == publication_id))
-    if row is not None:
-        cache[publication_id] = row
+    if row is not None and isinstance(row.publication_id, str):
+        db.info.setdefault('_published_change_cache', {})[row.publication_id] = row
     return row
 
 
@@ -1240,7 +1231,7 @@ def command(db, actor, command, settings):
                                      workspace_id=workspace.id, changes=[])
         db.add(row)
         db.flush()
-        _transaction_cache(db, 'change_lists')[publication.id] = row
+        db.info.setdefault('_published_change_cache', {})[publication.id] = row
     else:
         require(schedule.is_current(db, publication), 'WORKFLOW_STATE', 'This rota is archived; restore it before changing it', 409)
         workspace = planning.draft(db, actor, row.workspace_id, command.expected_revision)

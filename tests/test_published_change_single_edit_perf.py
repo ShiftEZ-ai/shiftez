@@ -5,7 +5,8 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select, update
+from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api import snapshots
@@ -127,7 +128,7 @@ def test_same_semantic_shift_matches_semantic_content_across_edge_cases():
 
 
 def test_change_list_is_loaded_once_per_command_transaction(h):
-    """Response helpers share one immutable ORM row instead of issuing duplicate SELECTs."""
+    """Response helpers share one mutable ORM row instead of issuing duplicate SELECTs."""
     pub, shifts = _seed_published_rota(h, n_days=1)
     h.command('coordinator', 'publication.change', {
         'kind': 'cancel', 'shift_id': shifts[0]['id'], 'reason': 'Seed change list',
@@ -144,10 +145,198 @@ def test_change_list_is_loaded_once_per_command_transaction(h):
             first = published_changes.change_list(db, pub)
             second = published_changes.change_list(db, pub)
             assert first is second
-            assert published_changes._transaction_cache(db, 'change_lists')[pub] is first
+            assert db.info['_published_change_cache'][pub] is first
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', counted)
-    assert len(calls) <= 2
+    assert len(calls) == 1
+
+    # ScalarSelect subqueries (used by taken_back) must never pollute the cache keys.
+    with transaction(h.app.state.engine) as db:
+        subquery = select(m.Publication.id).where(m.Publication.id == pub).scalar_subquery()
+        found = published_changes.change_list(db, subquery)
+        assert found is not None and found.publication_id == pub
+        assert list(db.info['_published_change_cache'].keys()) == [pub]
+        assert all(isinstance(key, str) for key in db.info['_published_change_cache'])
+
+
+def test_change_list_cache_invalidates_on_savepoint_rollback(h):
+    """Rolling back a savepoint discards cached change-list rows created or removed inside it."""
+    pub, _shifts = _seed_published_rota(h, n_days=1)
+    department_id = h.seed['department_id']
+    coordinator_id = h.seed['identities']['coordinator']
+
+    with transaction(h.app.state.engine, write=True) as db:
+        publication = db.get(m.Publication, pub)
+        assert published_changes.change_list(db, pub) is None
+
+        # Cold creation inside a savepoint that rolls back must not leave a ghost row in cache.
+        savepoint = db.begin_nested()
+        hidden = m.Workspace(
+            department_id=department_id,
+            created_by=coordinator_id,
+            last_edited_by=coordinator_id,
+            name='Savepoint change workspace',
+            starts_on=publication.starts_on,
+            ends_on=publication.ends_on,
+            status='draft',
+            base_publication_id=pub,
+        )
+        db.add(hidden)
+        db.flush()
+        row = m.PublicationChangeList(
+            department_id=department_id,
+            publication_id=pub,
+            workspace_id=hidden.id,
+            changes=[],
+        )
+        db.add(row)
+        db.flush()
+        db.info.setdefault('_published_change_cache', {})[pub] = row
+        assert published_changes.change_list(db, pub) is row
+        savepoint.rollback()
+
+        assert '_published_change_cache' not in db.info
+        assert published_changes.change_list(db, pub) is None
+
+        # Deleting a persisted change list inside a rolled-back savepoint restores it cleanly.
+        live_ws = m.Workspace(
+            department_id=department_id,
+            created_by=coordinator_id,
+            last_edited_by=coordinator_id,
+            name='Outer change workspace',
+            starts_on=publication.starts_on,
+            ends_on=publication.ends_on,
+            status='draft',
+            base_publication_id=pub,
+        )
+        db.add(live_ws)
+        db.flush()
+        persisted = m.PublicationChangeList(
+            department_id=department_id,
+            publication_id=pub,
+            workspace_id=live_ws.id,
+            changes=[],
+        )
+        db.add(persisted)
+        db.flush()
+        assert published_changes.change_list(db, pub) is persisted
+
+        delete_sp = db.begin_nested()
+        db.execute(delete(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == pub))
+        assert published_changes.change_list(db, pub) is None
+        delete_sp.rollback()
+
+        restored = published_changes.change_list(db, pub)
+        assert restored is not None and restored.id == persisted.id
+
+
+def test_department_older_problems_stop_reflects_same_transaction_toggle(h):
+    """Toggling older_problems_stop in the same transaction or savepoint takes effect immediately."""
+    department_id = h.seed['department_id']
+    dept_table = m.Department.__table__
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.info['_request_parents'] = {}
+        assert published_changes.department_older_problems_stop(db, department_id) is False
+
+        department = db.get(m.Department, department_id)
+        department.display_settings = {**(department.display_settings or {}), 'older_problems_stop': True}
+        assert published_changes.department_older_problems_stop(db, department_id) is True
+        db.flush()
+        assert published_changes.department_older_problems_stop(db, department_id) is True
+
+        db.execute(update(dept_table).where(dept_table.c.id == department_id).values(
+            display_settings={**(department.display_settings or {}), 'older_problems_stop': False}))
+        assert published_changes.department_older_problems_stop(db, department_id) is False
+
+        savepoint = db.begin_nested()
+        db.execute(update(dept_table).where(dept_table.c.id == department_id).values(
+            display_settings={**(department.display_settings or {}), 'older_problems_stop': True}))
+        assert published_changes.department_older_problems_stop(db, department_id) is True
+        savepoint.rollback()
+        assert published_changes.department_older_problems_stop(db, department_id) is False
+
+
+def test_change_list_cache_invalidates_on_dml_and_orm_delete(h):
+    """Core DML and ORM deletes invalidate the transaction-local change-list cache."""
+    pub, shifts = _seed_published_rota(h, n_days=1)
+    h.command('coordinator', 'publication.change', {
+        'kind': 'cancel', 'shift_id': shifts[0]['id'], 'reason': 'Seed change list',
+    }, target=pub, hydrate_validation=False)
+    table = m.PublicationChangeList.__table__
+
+    with transaction(h.app.state.engine, write=True) as db:
+        loaded = published_changes.change_list(db, pub)
+        assert loaded is not None
+        department_id, workspace_id = loaded.department_id, loaded.workspace_id
+        initial_revision = loaded.revision
+
+        # Core UPDATE invalidates the cache and expires the loaded row's updated column.
+        db.execute(update(table).where(table.c.publication_id == pub).values(revision=initial_revision + 5))
+        updated = published_changes.change_list(db, pub)
+        assert updated is not None and updated.revision == initial_revision + 5
+
+        # ORM delete() statement (as used by planning._delete_draft_data) invalidates the cache.
+        db.execute(delete(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == pub))
+        assert published_changes.change_list(db, pub) is None
+
+        # Re-insert and verify Core table delete() invalidation.
+        recreated = m.PublicationChangeList(
+            department_id=department_id, publication_id=pub, workspace_id=workspace_id, changes=[])
+        db.add(recreated)
+        db.flush()
+        assert published_changes.change_list(db, pub) is recreated
+        db.execute(delete(table).where(table.c.publication_id == pub))
+        assert published_changes.change_list(db, pub) is None
+
+        # Re-insert and verify ORM session.delete() invalidates both pre-flush and post-flush.
+        orm_row = m.PublicationChangeList(
+            department_id=department_id, publication_id=pub, workspace_id=workspace_id, changes=[])
+        db.add(orm_row)
+        db.flush()
+        assert published_changes.change_list(db, pub) is orm_row
+        db.delete(orm_row)
+        assert published_changes.change_list(db, pub) is None
+        db.flush()
+        assert published_changes.change_list(db, pub) is None
+
+
+def test_published_change_caches_clear_across_reused_session_commit_and_rollback(h):
+    """A reused Session clears its change-list cache on commit() and rollback()."""
+    pub, shifts = _seed_published_rota(h, n_days=2)
+    department_id = h.seed['department_id']
+    r1 = h.command('coordinator', 'publication.change', {
+        'kind': 'cancel', 'shift_id': shifts[0]['id'], 'reason': 'First change',
+    }, target=pub, hydrate_validation=False)
+
+    with Session(h.app.state.engine, expire_on_commit=False) as session:
+        assert len(published_changes.change_list(session, pub).changes) == 1
+        assert published_changes.department_older_problems_stop(session, department_id) is False
+        assert pub in session.info['_published_change_cache']
+        session.commit()
+        assert '_published_change_cache' not in session.info
+
+        # Another writer updates both the change list and department older_problems_stop.
+        h.command('coordinator', 'publication.change', {
+            'kind': 'cancel', 'shift_id': shifts[1]['id'], 'reason': 'Second change',
+        }, target=pub, revision=r1['workspace']['revision'], hydrate_validation=False)
+        with transaction(h.app.state.engine, write=True) as writer:
+            dept = writer.get(m.Department, department_id)
+            dept.display_settings = {**(dept.display_settings or {}), 'older_problems_stop': True}
+
+        assert len(published_changes.change_list(session, pub).changes) == 2
+        assert published_changes.department_older_problems_stop(session, department_id) is True
+        session.rollback()
+        assert '_published_change_cache' not in session.info
+
+        # Another writer deletes the change list and disables older_problems_stop.
+        with transaction(h.app.state.engine, write=True) as writer:
+            writer.execute(delete(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == pub))
+            dept = writer.get(m.Department, department_id)
+            dept.display_settings = {**(dept.display_settings or {}), 'older_problems_stop': False}
+
+        assert published_changes.change_list(session, pub) is None
+        assert published_changes.department_older_problems_stop(session, department_id) is False
 
 
 def _seed_published_rota(h, *, n_days=4):

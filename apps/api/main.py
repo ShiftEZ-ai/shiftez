@@ -5537,12 +5537,18 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return releases.listing(db, actor_for(request, db))
 
-    def save_release(request, operation):
+    def save_release(request, operation, *, sensitive=False):
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
         admit_before_writer(request, csrf=True)
-        return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
+        def save(db):
+            actor = actor_for(request, db, write=True)
+            if sensitive:
+                from .services.auth_assurance import require_recent_phishing_resistant_step_up
+                require_recent_phishing_resistant_step_up(actor, settings)
+            return operation(db, actor)
+        return retry_write(engine, save)
 
     @app.put("/api/releases/{version}", response_model=s.ReleaseNoteEntry)
     def save_release_note(version: s.ReleaseVersion, data: s.ReleaseNoteInput, request: Request):
@@ -5560,13 +5566,13 @@ def create_app(settings: Settings | None = None, engine=None):
     def save_feature_rollout(flag_key: s.FeatureFlagKey, data: s.FeatureRolloutInput, request: Request):
         from .services import releases
         return save_release(request, lambda db, actor: releases.save_rollout(
-            db, actor, flag_key, data, request.state.correlation_id))
+            db, actor, flag_key, data, request.state.correlation_id), sensitive=True)
 
     @app.delete("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
     def remove_feature_rollout(flag_key: s.FeatureFlagKey, request: Request, rollout_id: s.ID, expected_revision: int = Query(ge=1)):
         from .services import releases
         return save_release(request, lambda db, actor: releases.remove_rollout(
-            db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
+            db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id), sensitive=True)
 
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
     def platform_organisation_list(request: Request):
@@ -5583,13 +5589,20 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_writer(request):
         """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""
         from .services import platform_organisations
+        from .services.auth_assurance import require_recent_phishing_resistant_step_up
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
         with transaction(engine) as db:
-            require_permission(actor_for(request, db, write=True), platform_organisations.PERMISSION)
+            actor = actor_for(request, db, write=True)
+            require_permission(actor, platform_organisations.PERMISSION)
+            require_recent_phishing_resistant_step_up(actor, settings)
         token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
-        return lambda db: session_actor(db, token, csrf, settings)
+        def authorise(db):
+            actor = session_actor(db, token, csrf, settings)
+            require_recent_phishing_resistant_step_up(actor, settings)
+            return actor
+        return authorise
 
     @app.post("/api/platform/organisations", response_model=s.PlatformOrganisationChanged)
     def create_platform_organisation(data: s.PlatformOrganisationCreate, request: Request):

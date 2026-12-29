@@ -21,6 +21,7 @@ import jwt
 from sqlalchemy import delete, select
 from . import models as m
 from .auth import allowed_departments, digest, issue_session, revoke_session, session_event
+from .services.auth_assurance import claim_from_oidc_claims
 from .errors import require, Problem
 from packages.contracts.schemas import valid_oidc_host
 from packages.domain.time import aware
@@ -434,8 +435,10 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
         if len(allowed) > 1:
             # Exchange remains consumed; only this browser can redeem its verified result.
             return {"department_required": True}
+    assurance, assurance_at = claim_from_oidc_claims(claims, now=m.now())
     values = issue_session(db, identity, None, settings, user_agent=user_agent, peer=peer,
                            correlation_id=correlation_id, id_token=id_token,
+                           assurance=assurance, assurance_at=assurance_at,
                            remember_me=getattr(flow, "remember_me", False) if flow is not None else False)
     if flow is not None:
         flow.completed_session_id = values["session_id"]

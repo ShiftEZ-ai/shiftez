@@ -316,6 +316,7 @@ function scoreCard(ctx:Context,p:Row,rota:PersonScoreRota):HTMLElement{
 function openPlaces(ctx:Context,p:Row,rota:PersonScoreRota,offset=0,from=''):HTMLElement{
   let pager:HTMLElement|null=null,said='',focusTarget:HTMLElement|null=null;
   const box:HTMLElement=loadingSection('Open places',async t=>{
+    pager=null;said='';focusTarget=null;
     const params={open_limit:'20',open_offset:String(offset),...(!rota.publication_id?{workspace_id:rota.workspace_id}:{})};
     const result=await get<PersonScore>(personPath(p,'score',params)).catch(e=>{if(draftEnded(e))return null;throw e;});
     const current=result&&[result.draft,result.published].find(r=>r?.workspace_id===rota.workspace_id&&r.publication_id===rota.publication_id);
@@ -327,31 +328,35 @@ function openPlaces(ctx:Context,p:Row,rota:PersonScoreRota,offset=0,from=''):HTM
       return;
     }
     if(!from&&!current.open_places.length&&!current.open_has_more)return;
-    const {open_limit,open_offset}=current,turn=(to:number,by:string)=>box.replaceWith(openPlaces(ctx,p,rota,to,by));
-    const page=`Page ${Math.floor(open_offset/open_limit)+1}`,count=current.open_places.length;
+    const limit=current.open_limit||20,open_offset=current.open_offset,turn=(to:number,by:string)=>box.replaceWith(openPlaces(ctx,p,rota,to,by));
+    const page=`Page ${Math.floor(open_offset/limit)+1}`,count=current.open_places.length;
     said=`Open places. ${page}: ${count||'none'} on this page.`;
     pager=renderPager(el('div',{class:'dt-pager'}),{style:'button',prevLabel:'Earlier',nextLabel:'Later',status:page,
       hasPrevious:open_offset>0,hasNext:!!current.open_has_more,
-      onPrevious:()=>turn(Math.max(0,open_offset-open_limit),'Earlier'),onNext:()=>turn(open_offset+open_limit,'Later')});
+      onPrevious:()=>turn(Math.max(0,open_offset-limit),'Earlier'),onNext:()=>turn(open_offset+limit,'Later')});
     t.append(opportunityPlaces(ctx,p,current),pager);
   },()=>{
     if(!from)return;
     announce(said,true);
+    const active=document.activeElement;
+    if(active&&active!==document.body&&active!==document.documentElement&&active.isConnected&&!box.contains(active))return;
     if(focusTarget){focusTarget.focus({preventScroll:true});return;}
-    if(!pager||document.activeElement&&document.activeElement!==document.body)return;
-    const buttons=[...pager.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-    (buttons.find(b=>b.textContent===from)||buttons[0])?.focus({preventScroll:true});
+    const buttons=pager?[...pager.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]:[];
+    const next=buttons.find(b=>b.textContent===from)||buttons[0]||box.querySelector<HTMLElement>('button:not(:disabled)');
+    if(next){next.focus({preventScroll:true});return;}
+    const section=box.querySelector<HTMLElement>('section');
+    if(section){section.tabIndex=-1;section.focus({preventScroll:true});}
   });
   return box;
 }
 
 function opportunityPlaces(ctx:Context,p:Row,rota:PersonScoreRota):HTMLElement{
   return profileSection(`Open places ${fullNameOf(p)} could fill`, '',
-    el('ul',{class:'ph-rows'},...rota.open_places.map(o=>profileRow([o.session_label,...o.service_names,o.location_name].filter(Boolean).join(' · '),
+    rota.open_places.length?el('ul',{class:'ph-rows'},...rota.open_places.map(o=>profileRow([o.session_label,...o.service_names,o.location_name].filter(Boolean).join(' · '),
       `${formatDate(o.start,zoneOf(ctx))} ${formatTime(o.start,zoneOf(ctx))}–${formatTime(o.end,zoneOf(ctx))}${o.team_lead?' · team lead':''}`,
       el('span',{class:'mono'},signed(o.score_delta)),o.status==='warn'?badge('With a warning','warn'):'',
       // The session itself, in this rota, unfiltered (an open place has nobody on it to filter by).
-      button('Show in Schedule',()=>ctx.navigate(`schedule/week/${dayOf(ctx,o.start)}?edit=${encodeURIComponent(rota.workspace_id)}&shift=${encodeURIComponent(o.shift_id)}`),'ghost small'))))):emptyLine('None on this page.'));
+      button('Show in Schedule',()=>ctx.navigate(`schedule/week/${dayOf(ctx,o.start)}?edit=${encodeURIComponent(rota.workspace_id)}&shift=${encodeURIComponent(o.shift_id)}`),'ghost small')))):emptyLine('None on this page.'));
 }
 
 /** Leave and weekly unavailability, past six months to six months ahead; the department's leave-reason setting decides

@@ -1997,3 +1997,146 @@ def test_prepare_why_cold_select_count_avoids_redundant_shift_and_event_queries(
 
     assert len(warm_selects) < len(cold_selects), (len(warm_selects), len(cold_selects))
     assert warm == cold
+
+
+def test_fill_options_warm_sql_budget_and_balance_quota_parity(h, monkeypatch):
+    """Warm fill-options runs <= 4 service SQL, reuses RO caches, and preserves 100% parity with balance_goal + quotas."""
+    from sqlalchemy import event as sa_event
+
+    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=8, n_days=16)
+    h.policy({'kind': 'balance_goal', 'metric': 'hours', 'aim': 'equal_share', 'period': 'rota'}, severity='advisory')
+    # Tight maximum quota (1 duty) so some candidates breach the cap while others stay safely below it.
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+              'starts_on': w['starts_on'], 'ends_on': w['ends_on']}, severity='mandatory')
+    w = h.refresh_draft_baseline(h.detail(w)['workspace'])
+    w = h.lifecycle(w, 'validate')['workspace']
+    shifts = h.detail(w)['shifts']
+    plain_shifts = [sh for sh in shifts if sh['id'] != sup_shift_id]
+    actor = _actor(h)
+
+    def run_fill(sid):
+        sqls = []
+        def rec(conn, cursor, stmt, params, ctx, executemany):
+            sqls.append(' '.join(stmt.split()))
+        sa_event.listen(h.app.state.engine, 'before_cursor_execute', rec)
+        try:
+            with transaction(h.app.state.engine) as db:
+                out = staffing.fill_options(db, actor, s.FillOptionsInput(
+                    workspace_id=w['id'], expected_revision=w['revision'], shift_id=sid))
+        finally:
+            sa_event.remove(h.app.state.engine, 'before_cursor_execute', rec)
+        out.pop('evaluated_at', None)
+        return out, sqls
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_plain, cold_sqls = run_fill(plain_shifts[0]['id'])
+    warm_plain, warm_sqls = run_fill(plain_shifts[1]['id'])
+    warm_sup, warm_sup_sqls = run_fill(sup_shift_id)
+    assert len(warm_sqls) <= 4, (len(warm_sqls), warm_sqls)
+    assert len(warm_sup_sqls) <= 4, (len(warm_sup_sqls), warm_sup_sqls)
+    assert len(warm_sqls) < len(cold_sqls)
+
+    # 1. Warm cached results must match fresh uncached cold results byte-for-byte (plain & supervised).
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_plain1, _ = run_fill(plain_shifts[1]['id'])
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_sup, _ = run_fill(sup_shift_id)
+    assert warm_plain == cold_plain1
+    assert warm_sup == cold_sup
+
+    # 2. Compare against unoptimized fallback (no incremental balance goals).
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_prepare_incremental_balance_goals', lambda *a, **k: None)
+        staffing._STAFFING_INDEX_CACHE.clear()
+        ref_plain0, _ = run_fill(plain_shifts[0]['id'])
+        staffing._STAFFING_INDEX_CACHE.clear()
+        ref_plain1, _ = run_fill(plain_shifts[1]['id'])
+        staffing._STAFFING_INDEX_CACHE.clear()
+        ref_sup, _ = run_fill(sup_shift_id)
+
+    assert cold_plain == ref_plain0
+    assert warm_plain == ref_plain1
+    # Single-pass strict_session_safety emits session checks before quota checks (matching non-balance drafts),
+    # while the 2-pass fallback appends session checks after quotas; verify identical candidate verdicts & finding sets.
+    assert [c['person_id'] for c in warm_sup['candidates']] == [c['person_id'] for c in ref_sup['candidates']]
+    for wc, rc in zip(warm_sup['candidates'], ref_sup['candidates'], strict=True):
+        for k in ('status', 'fills', 'override_allowed', 'supervision', 'week_hours', 'rota_hours'):
+            assert wc.get(k) == rc.get(k), (wc['person_id'], k, wc.get(k), rc.get(k))
+        assert sorted(wc['findings'], key=lambda f: json.dumps(f, sort_keys=True)) == sorted(
+            rc['findings'], key=lambda f: json.dumps(f, sort_keys=True))
+    # Mandatory block_quota breach must still block candidates who would exceed 1 duty.
+    assert any(c['status'] == 'blocked' and any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' for f in c['findings'])
+               for c in warm_plain['candidates'])
+
+
+def test_supervisor_options_warm_sql_budget_and_parity(h):
+    """Warm supervisor-options avoids redundant currency/baseline queries and matches uncached output."""
+    from sqlalchemy import event as sa_event
+
+    w, sup_shift_id, _, _, _, trainees = _seed_rich_draft(h, n_extra=4, n_days=16)
+    sup_shift = next(sh for sh in h.detail(w)['shifts'] if sh['id'] == sup_shift_id)
+    actor = _actor(h)
+    val = s.SupervisorOptionsInput.model_validate({
+        'workspace_id': w['id'], 'expected_revision': w['revision'],
+        'shift_id': sup_shift_id, 'trainee_person_id': trainees[0],
+        'shift': {
+            'assignment_type_id': sup_shift['assignment_type_id'],
+            'location_id': sup_shift['location_id'], 'service_ids': sup_shift['service_ids'],
+            'start': sup_shift['start'], 'end': sup_shift['end'], 'attributes': sup_shift.get('attributes', {}),
+            'participants': [
+                {'person_id': p['person_id'], 'start': p['start'], 'end': p['end'],
+                 'participation': p['participation'], 'supervisor_person_id': p.get('supervisor_person_id'),
+                 'fixed': p.get('fixed', False), 'team_lead': p.get('team_lead', False),
+                 'overtime': p.get('overtime', False), 'segments': p.get('segments', [])}
+                for p in sup_shift['participants']
+            ],
+        },
+    })
+
+    def run_sup():
+        sqls = []
+        def rec(conn, cursor, stmt, params, ctx, executemany):
+            sqls.append(' '.join(stmt.split()))
+        sa_event.listen(h.app.state.engine, 'before_cursor_execute', rec)
+        try:
+            with transaction(h.app.state.engine) as db:
+                return supervisor_options.evaluate_options(db, actor, val), sqls
+        finally:
+            sa_event.remove(h.app.state.engine, 'before_cursor_execute', rec)
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_res, cold_sqls = run_sup()
+    warm_res, warm_sqls = run_sup()
+    assert warm_res == cold_res
+    assert len(warm_sqls) <= 14, (len(warm_sqls), warm_sqls)
+    assert len(warm_sqls) < len(cold_sqls)
+
+
+def test_candidate_eligible_parity_and_cold_people_index_no_duplicate_active_rules(h, monkeypatch):
+    """`candidate_eligible` matches `candidate_evidence['eligible_and_available']` and `people_index` stays single-pass."""
+    import copy
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain import candidate_evidence as ce, conditions as cond
+
+    w, sup_shift_id, plain_shift_id, _, _, _ = _seed_rich_draft(h, n_extra=4, n_days=10)
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        snap = domain_snapshot(db, ws)
+    snap_before = copy.deepcopy(snap)
+
+    calls = [0]
+    orig_active = cond.active_rules
+    def counted_active(*a, **k):
+        calls[0] += 1
+        return orig_active(*a, **k)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(cond, 'active_rules', counted_active)
+        idx = staffing.people_index(snap)
+    assert calls[0] <= 1, f'people_index called active_rules {calls[0]} times'
+    assert snap == snap_before, 'people_index mutated caller snapshot'
+
+    fast = idx['fast']
+    for sh in fast['shifts'][:6]:
+        for pid in fast['people']:
+            assert ce.candidate_eligible(fast, pid, sh) == ce.candidate_evidence(fast, pid, sh)['eligible_and_available']

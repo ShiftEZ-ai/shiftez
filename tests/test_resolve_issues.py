@@ -628,3 +628,42 @@ def test_replacement_apply_reports_resolved_keys_for_the_seven_issue_browser_fix
                        workspace['id'], result['workspace']['revision'])
     assert set(keys) <= {issue_key(f) for f in undone['issues']['added']}
     assert {issue_key(f) for f in issues(h, undone['workspace'])} == before
+
+
+def test_replace_preview_warm_plan_cache_sql_budget_and_invalidation(h):
+    """Warm replace-preview hits currency-keyed PLANS with low SQL and invalidates on availability/rota edits."""
+    from sqlalchemy import event as sa_event
+    from apps.api.services import issues as issues_svc, staffing
+
+    w = leave_rota(h)
+    keys = [issue_key(f) for f in issues(h, w, 'UNAVAILABLE')]
+    assert len(keys) == 2
+
+    def timed_preview():
+        sqls = []
+        def rec(conn, cursor, stmt, params, ctx, executemany):
+            sqls.append(' '.join(stmt.split()))
+        sa_event.listen(h.app.state.engine, 'before_cursor_execute', rec)
+        try:
+            res = preview(h, w, keys)
+        finally:
+            sa_event.remove(h.app.state.engine, 'before_cursor_execute', rec)
+        return res, sqls
+
+    issues_svc.PLANS.clear()
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_res, cold_sqls = timed_preview()
+    warm_res, warm_sqls = timed_preview()
+    assert warm_res == cold_res
+    assert len(warm_sqls) <= 14, (len(warm_sqls), warm_sqls)
+    assert len(warm_sqls) < len(cold_sqls)
+
+    # Recording leave on the chosen replacement must invalidate the warm plan immediately.
+    chosen_id = cold_res['plan'][0]['replacement_id']
+    assert chosen_id is not None
+    h.command('coordinator', 'availability.record', {'person_id': chosen_id, 'kind': 'recorded_leave',
+        'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00',
+        'end': '2026-10-06T00:00:00+02:00', 'private_reason': 'Cache invalidation test'}, hydrate_validation=False)
+    after_leave = preview(h, w, keys)
+    assert after_leave['plan'][0]['replacement_id'] != chosen_id
+    assert after_leave['plan_hash'] != cold_res['plan_hash']

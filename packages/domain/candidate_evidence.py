@@ -4,7 +4,8 @@ from copy import deepcopy
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
-from .validation import (_effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
+from .validation import (_effective_type_definition_view, _qualification_key, available_for_coverage,
+                          qualification_failures, qualified, within_dates, blocking_restrictions,
                           capabilities_for, is_trainee, person_rows, is_open_extra_cover,
                           coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people)
 from datetime import date, timedelta
@@ -180,10 +181,29 @@ def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
     if not series_placement_allowed(data, shift, person_id):
         return False
-    definition = effective_type_definition(data, shift)
-    return (qualified(data, person_id, shift, definition,
-                      aware(shift['start']), aware(shift['end']))
-            and candidate_evidence(data, person_id, shift)['eligible_and_available'])
+    a, b = aware(shift['start']), aware(shift['end'])
+    if candidate_evidence is not _CANDIDATE_EVIDENCE_IMPL:
+        definition = _effective_type_definition_view(data, shift)
+        return (qualified(data, person_id, shift, definition, a, b)
+                and candidate_evidence(data, person_id, shift)['eligible_and_available'])
+    evidence_cache = (data.get('_candidate_evidence_cache')
+                      if '_candidate_evidence_policy_source' in data else None)
+    if evidence_cache is not None:
+        cache_key = (id(data.get('_candidate_evidence_policy_source', data.get('policies'))),
+                     shift['id'], person_id, a, b)
+        known = evidence_cache.get(cache_key)
+        if known is not None:
+            return bool(known['eligible_and_available'])
+    definition = _effective_type_definition_view(data, shift)
+    if not qualified(data, person_id, shift, definition, a, b):
+        return False
+    if definition.get('extra_cover', False):
+        from .generation import allocation_overtime_allowed
+        if not allocation_overtime_allowed(data, shift, person_id):
+            return False
+    if not available_for_coverage(data, person_id, a, b):
+        return False
+    return next(blocking_restrictions(data, person_id, shift, a, b), None) is None
 
 
 def _absence_exclusions(data, person_id, a, b):
@@ -263,3 +283,6 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     if evidence_cache is not None:
         evidence_cache[cache_key] = {**result, 'exclusions': tuple(reasons)}
     return result
+
+
+_CANDIDATE_EVIDENCE_IMPL = candidate_evidence

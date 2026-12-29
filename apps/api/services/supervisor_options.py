@@ -22,8 +22,8 @@ from packages.domain.serialization import json_default
 from packages.domain.time import aware
 from packages.domain.validation import _effective_type_definition_view, stored_role, trainee_intervals
 from .planner_tools import PLANNER_ROLES
-from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, blocker_text, cached_supervisor_context, people_index,
-                       supervision_plan, supervision_pool_context)
+from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, _ephemeral_snapshot, blocker_text,
+                       cached_supervisor_context, people_index, supervision_plan, supervision_pool_context)
 
 # Safe, private-free wording. Attendance and restriction causes reuse the fill panel's sentences.
 MESSAGES = {
@@ -146,12 +146,22 @@ def _issued(db, actor, workspace, rows, *, organisation=None, live_types=None):
     """`_configured`'s type resolution for these session records: (the types and draft safety the validator reads,
     each record with the type snapshot it resolves: its own issued one when it matches its type, else the live type
     as the save issues it, which a captured baseline tightens)."""
-    from apps.api.workspace_baselines import CAPTURED_GENERATION_STATES, _draft_catalogue_limits, captured_type, latest
+    from apps.api.snapshots import remember_baseline_hint
+    from apps.api.workspace_baselines import CAPTURED_GENERATION_STATES, _draft_catalogue_limits, baseline_rows, captured_type, latest
     from packages.domain.validation import prepare_draft_type_safety
     from .common import scoped
     organisation = organisation or db.get(m.Organisation, actor.organisation_id)
-    baseline = (latest(db, workspace.id, include_payload=False)
-                if workspace.status in CAPTURED_GENERATION_STATES else None)
+    baseline = None
+    if workspace.status in CAPTURED_GENERATION_STATES:
+        b_key = (workspace.id, workspace.revision)
+        b_memo = baseline_rows(db)
+        if b_key in b_memo:
+            baseline = b_memo[b_key]
+        else:
+            baseline = latest(db, workspace.id, include_payload=False)
+            b_memo[b_key] = baseline
+            remember_baseline_hint(db, workspace, baseline.id if baseline else None,
+                                   baseline.payload_hash if baseline else None)
     types, records = {}, []
     for row in rows:
         type_id = row['assignment_type_id']
@@ -426,6 +436,11 @@ def pick_order(data, shift, trainee, supervisors):
 def _choices(source, shift_id, trainee_person_id, visible, disclosure, *, index=None):
     """The pure trial for `supervisor_choices` on its prepared snapshot: no database and no actor."""
     index = people_index(source) if index is None else index
+    with _ephemeral_snapshot(index):
+        return _choices_body(index, shift_id, trainee_person_id, visible, disclosure)
+
+
+def _choices_body(index, shift_id, trainee_person_id, visible, disclosure):
     data = index['fast']
     shift = next(row for row in data['shifts'] if row['id'] == shift_id)
     trainee = next(p for p in shift['participants'] if p['person_id'] == trainee_person_id)
@@ -645,14 +660,14 @@ def _build_editor_proposal(db, actor, value: s.SupervisorOptionsInput, *, worksp
 
     updated = _in_memory_shift(actor, workspace, proposal, existing, previous, carried, typ, type_snapshot)
     shift_id = updated['id']
-    currency = _currency(db, actor, workspace, organisation=organisation)
 
     # Unrestricted editors (admins, private drafts, Rota Coordinators) need not load every shift for group authority.
     access = access if access is not None else require_edit(db, actor, workspace)
     if lazy_content and unrestricted(db, actor, access):
         return {'before': None, 'proposed': None, 'target': updated, 'shift_id': shift_id,
-                'is_new': existing is None, 'saved': saved, 'currency': currency,
+                'is_new': existing is None, 'saved': saved, 'currency': None,
                 'live_types': {typ.id: type_snapshot}, 'actor': (actor.identity_id, actor.department_id)}
+    currency = _currency(db, actor, workspace, organisation=organisation)
 
     before = workspace_content(db, workspace)
     if existing is not None:

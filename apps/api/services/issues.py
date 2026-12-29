@@ -22,9 +22,11 @@ from packages.domain.validation import evaluate
 from packages.domain.feasibility import compare_findings
 from packages.domain.rota_summary import acceptance, accepted_by_key, normalized_check, issue_key
 from .common import scoped, expected
-from .staffing import _ephemeral_snapshot, check_people, move_seat, people_index, MAX_SCOPE_SHIFTS
+from .staffing import (_cached_events_current, _ephemeral_snapshot, _get_staffing_bundle,
+                       _staffing_index_key, check_people, move_seat, people_index, MAX_SCOPE_SHIFTS)
 from . import planning
-from .planning_groups import require_change_authority
+from .planning_groups import require_change_authority, unrestricted
+from .workspace_access import require_edit
 
 def stored_findings(workspace):
     check = normalized_check(workspace.validation)
@@ -32,11 +34,18 @@ def stored_findings(workspace):
     return {issue_key(f): f for f in check.get('findings', [])}
 
 
-def chosen(db, workspace, keys):
+def chosen(db, workspace, keys, *, source=None):
     found = stored_findings(workspace)
-    if workspace.validation.get('fingerprint') != fingerprint(db, workspace):
+    current_fp = source['fingerprint'] if source is not None else None
+    if current_fp is None and db is not None and hasattr(workspace, 'id'):
+        from apps.api.snapshots import cheap_fingerprints
+        current_fp = cheap_fingerprints(db, [workspace], checks={workspace.id: workspace.validation}).get(workspace.id)
+    if current_fp is None:
+        current_fp = fingerprint(db, workspace)
+    if workspace.validation.get('fingerprint') != current_fp:
         # Organisation revisions include unrelated edits; only a changed full check invalidates these issues.
-        fresh = evaluate({**domain_snapshot(db, workspace), '_skip_rounds': True})['findings']
+        snap = source if source is not None else domain_snapshot(db, workspace)
+        fresh = evaluate({**snap, '_skip_rounds': True})['findings']
         stored = normalized_check(workspace.validation)['findings']
         def evidence(value):
             # Candidate explanations may change while the checked breach stays the same. The key and evidence
@@ -70,30 +79,91 @@ def seats(findings):
 PLANS = {}
 
 
-def plan_replacements(db, actor, workspace, keys, findings=None):
+def _prune_dead_plan_keys():
+    for key in [k for k in PLANS if isinstance(k, tuple) and k and k[0] == 'fast'
+                and (k[1][0]() is None or k[1][-1]() is None)]:
+        PLANS.pop(key, None)
+
+
+def plan_replacements(db, actor, workspace, keys, findings=None, *, read_only_preview=False):
     """Who would take each selected person's place (see `best_replacements`) and the plan's hash."""
-    before = workspace_content(db, workspace)
     stored = stored_findings(workspace)
     selected = seats([stored[k] for k in keys if k in stored] if findings is None else findings)
-    require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
-        {**row, 'participants': [p for p in row['participants'] if (row['id'], p['person_id']) not in selected]}
-        for row in before['shifts']]})
-    targets = seats(chosen(db, workspace, keys) if findings is None else findings)
-    source = domain_snapshot(db, workspace)
+    access = require_edit(db, actor, workspace)
+    is_unrestricted = unrestricted(db, actor, access)
+    before = None
+    if not is_unrestricted:
+        before = workspace_content(db, workspace)
+        require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
+            {**row, 'participants': [p for p in row['participants'] if (row['id'], p['person_id']) not in selected]}
+            for row in before['shifts']]})
+
+    fast_key = None
+    cache_key = event_meta = None
+    if read_only_preview and findings is None:
+        cache_key, event_meta = _staffing_index_key(db, actor, workspace, allow_read_only_in_write_tx=True)
+        if cache_key is not None:
+            dedup_keys = tuple(dict.fromkeys(keys))
+            fast_key = ('fast', cache_key, dedup_keys, (workspace.validation or {}).get('fingerprint'))
+            cached = PLANS.get(fast_key)
+            if cached is not None:
+                c_rows, _c_inputs, c_starts, c_cached_at, c_event_window, c_has_recurring = cached
+                if _cached_events_current(
+                        db, workspace,
+                        cached_at=c_cached_at,
+                        event_window=c_event_window,
+                        has_recurring_events=c_has_recurring):
+                    rows = copy.deepcopy(c_rows)
+                    from .supervisor_options import require_destination_people_by_day
+                    require_destination_people_by_day(db, actor, [({'start': c_starts[r['shift_id']]}, ids)
+                                                                  for r in rows if r.get('replacement_id') and (ids := {
+                                                                      *filter(None, [r.get('supervisor_person_id')]),
+                                                                      *([r['replacement_id']] if r.get('trainee_ids') else [])})])
+                    return rows, snapshot_hash({'workspace_id': workspace.id,
+                                                'content_revision': workspace.content_revision, 'plan': rows})
+                PLANS.pop(fast_key, None)
+
+    bundle = None
+    if read_only_preview and cache_key is not None:
+        bundle = _get_staffing_bundle(db, actor, workspace, precomputed_key=(cache_key, event_meta),
+                                      allow_read_only_in_write_tx=True)
+        source = bundle['source']
+    else:
+        source = domain_snapshot(db, workspace)
+
+    targets = seats(chosen(db, workspace, keys, source=source) if findings is None else findings)
     require(len(source['shifts']) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to replace people.', 409)
-    people = {row['person_id'] for row in source['memberships'] if row['department_id'] == actor.department_id}
-    inputs = snapshot_hash({'source': source, 'people': sorted(people), 'targets': sorted([*k, v] for k, v in targets.items())})
+    people = (set(bundle['department_people']) if bundle is not None
+              else {row['person_id'] for row in source['memberships'] if row['department_id'] == actor.department_id})
+    inputs = snapshot_hash({'organisation_id': actor.organisation_id, 'department_id': actor.department_id,
+                            'workspace_id': workspace.id, 'fingerprint': source['fingerprint'],
+                            'people': sorted(people), 'targets': sorted([*k, v] for k, v in targets.items())})
     rows = PLANS.get(inputs)
+    if rows is None:
+        rows = next((v[0] for k, v in PLANS.items()
+                     if isinstance(k, tuple) and k and k[0] == 'fast' and v[1] == inputs), None)
     if rows is None:
         rows = best_replacements(source, targets, people)
         if len(PLANS) >= 16:
             PLANS.clear()
-        PLANS[inputs] = rows
+        else:
+            _prune_dead_plan_keys()
+        if fast_key is None or bundle is None:
+            PLANS[inputs] = rows
+    if before is not None:
+        starts = {row['id']: row['start'] for row in before['shifts']}
+    elif bundle is not None:
+        starts = {sid: row['start'] for sid, row in bundle['shifts_by_id'].items()}
+    else:
+        starts = {row['id']: row['start'] for row in source['shifts'] if row.get('workspace_id') == workspace.id}
+    if fast_key is not None and bundle is not None:
+        used_starts = {r['shift_id']: starts[r['shift_id']] for r in rows if r['shift_id'] in starts}
+        PLANS[fast_key] = (rows, inputs, used_starts, bundle['cached_at'], bundle['event_window'],
+                           bundle['has_recurring_events'])
     rows = copy.deepcopy(rows)  # the kept plan never changes with a reply
     # Each proposed supervisor needs strict authority on its session's local day now, on every call: a kept plan
     # cannot outlive a sharing or membership change, and preview refuses exactly what Apply would.
     from .supervisor_options import require_destination_people_by_day
-    starts = {row['id']: row['start'] for row in before['shifts']}
     require_destination_people_by_day(db, actor, [({'start': starts[r['shift_id']]}, ids)
                                                   for r in rows if r.get('replacement_id') and (ids := {
                                                       *filter(None, [r.get('supervisor_person_id')]),
@@ -141,6 +211,7 @@ def best_replacements(source, targets, people):
     # Only calendar clocks survive candidate changes; membership intersections belong to each evaluation.
     work.pop('_scope_interval_cache', None)
     index = people_index(work)  # worked out once; each pick keeps it current
+    index['_batch_targets'] = len(targets)
     rows = []
     with _ephemeral_snapshot(index):
         for shift_id, person_id in sorted(targets, key=lambda t: (shifts[t[0]]['start'] if t[0] in shifts else '', *t)):
@@ -200,7 +271,7 @@ def preview(db, actor, value: s.IssuePreviewInput) -> dict:
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     expected(workspace, value.expected_revision)
     require(workspace.status == 'draft' and workspace.archived_at is None, 'WORKFLOW_STATE', 'Only a draft can be changed', 409)
-    plan, plan_hash = plan_replacements(db, actor, workspace, value.keys)
+    plan, plan_hash = plan_replacements(db, actor, workspace, value.keys, read_only_preview=True)
     found = sum(r['replacement_id'] is not None for r in plan)
     return {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'plan': plan, 'plan_hash': plan_hash,
             'replaceable': found, 'open': len(plan) - found,

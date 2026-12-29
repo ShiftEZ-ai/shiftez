@@ -73,7 +73,9 @@ from .rule_serialization import stored_definition
 # 107: CP-SAT counts shared team-lead bounds and open extra-cover triggers exactly as the validator (#5052).
 # 108: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 110: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
-COMPILER_VERSION = 'cp-sat-113'
+# 113: cross-rota travel limits apply when naming either duty (#4866).
+# 114: team leads on leave do not count toward shared concurrent minima (#4904).
+COMPILER_VERSION = 'cp-sat-114'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

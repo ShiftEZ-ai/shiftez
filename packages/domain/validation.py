@@ -80,7 +80,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 110: a gap that a rule finds on the draft's lists and on today's is reported once (#4744).
 # 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 113: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
-ENGINE_VERSION = "manual-core-115"
+# 115: cross-rota travel limits apply when naming either duty (#4866).
+# 117: team leads on leave do not count toward shared concurrent minima (#4904).
+ENGINE_VERSION = "manual-core-117"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

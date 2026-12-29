@@ -224,3 +224,42 @@ def test_selection_order_skips_overlapped_leave_tier_without_false_lead_gap(h):
     assert result['status'] != 'translation_error', result
     assert result['solver_status'] in {'INFEASIBLE', 'FEASIBLE', 'OPTIMAL'}, result
     assert not result.get('translation_error'), result
+
+
+def test_two_sided_overlap_override_excludes_both_lead_bookings(h, monkeypatch):
+    data, _, _, lead, _ = _overlap_override_snapshot(h)
+    lead_shifts = [shift for shift in data['shifts']
+                   if any(p['person_id'] == lead for p in shift['participants'])]
+    assert len(lead_shifts) == 2
+    # Keep both protected lead bookings on the same shared-minimum interval.
+    anchor_start, anchor_end = lead_shifts[0]['start'], lead_shifts[0]['end']
+    lead_shifts[1]['start'], lead_shifts[1]['end'] = anchor_start, anchor_end
+    lead_shifts[1]['participants'][0]['start'], lead_shifts[1]['participants'][0]['end'] = anchor_start, anchor_end
+    findings = _lead_findings(data)
+    assert findings and all(f['detail']['available'] == 0 for f in findings)
+    for shift in lead_shifts:
+        counted = leadership.counts(data, shift, shift['start'], shift['end'])
+        assert counted['_groups'] and all(group['available'] == 0 for group in counted['_groups'])
+
+    seen_overlap_sets = []
+    from packages.domain import validation
+    original_rule_coverage_people = validation.rule_coverage_people
+
+    def record_overlap_set(*args, **kwargs):
+        seen_overlap_sets.append(kwargs.get('overlap_pairs'))
+        return original_rule_coverage_people(*args, **kwargs)
+
+    monkeypatch.setattr(validation, 'rule_coverage_people', record_overlap_set)
+    decisions = leadership.lead_decision_rationale(data, shifts=lead_shifts)
+    assert decisions
+    assert any((shift['id'], lead) in overlap_pairs for overlap_pairs in seen_overlap_sets
+               for shift in lead_shifts)
+    assert all((shift['id'], lead) in overlap_pairs for overlap_pairs in seen_overlap_sets
+               if overlap_pairs is not None for shift in lead_shifts)
+
+    result = cp_sat_generate(copy.deepcopy(data), 10, workers=1, feasibility_only=True)
+    assert result['status'] != 'translation_error', result
+    lead_evidence = [row for row in result.get('candidate_evidence', [])
+                     if row['person_id'] == lead and row['shift_id'] in {shift['id'] for shift in lead_shifts}]
+    assert len(lead_evidence) == 2
+    assert all(not row['eligible_and_available'] for row in lead_evidence)

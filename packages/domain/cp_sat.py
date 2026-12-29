@@ -1732,7 +1732,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     # one sub-interval stays eligible for other intervals of the same shift.
                     if not leadership.available_lead(data, duty, participants[sid, pid],
                                                      group['start'], group['end'],
-                                                     overlap_pairs=data['_kept_overlap_pairs']):
+                                                     overlap_pairs=data['_kept_double_booked']):
                         continue
                     if membership is not None and pid not in membership:
                         continue

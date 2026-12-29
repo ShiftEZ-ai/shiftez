@@ -1697,9 +1697,9 @@ class Recheck:
             for sid in sessions:
                 self.order_peers[sid].append(live)
         people = set(data['people']) | {p['person_id'] for s in data['shifts'] for p in s['participants']}
-        self.parts = self._check(self.live_ids, people)
+        self.parts = self._check(self.live_ids, people, include_unkeyed=True)
 
-    def _check(self, shift_ids, people, changed=frozenset()):
+    def _check(self, shift_ids, people, changed=frozenset(), *, include_unkeyed=False):
         def person_shifts(pid):
             ids = self.person_duties.get(pid, set()) | changed
             return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
@@ -1707,9 +1707,12 @@ class Recheck:
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
                      'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
                      'mandatory_order_groups': self.order_groups}}, explain_findings=False)
-        sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
+        sessions = {i: [] for i in [*shift_ids, None] if include_unkeyed or i is not None}
+        persons, rows = {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
-            sessions[f['shift_id']].append(f)
+            shift_id = f.get('shift_id')
+            if shift_id is not None or include_unkeyed:
+                sessions.setdefault(shift_id, []).append(f)
         for f in r['person_findings']:
             persons.setdefault(f['person_id'], []).append(f)
         for row in (r['quota_report'] or {}).get('rows', []):

@@ -397,3 +397,58 @@ def test_selector_edge_cases_or_negation_tags_and_blank_inheritance():
         if conditions_match(data, scope_tree(c['definition']['scope']), p1, None, a, b)
     ]
     assert matched_levels == [('advisory', 'high')], matched_levels
+
+
+def test_line_relations_compares_same_tier_and_lower_tier_candidates_uniformly():
+    """Regression: line_relations(_include_subsumption=True) must compare cross-tier and same-tier
+    broader candidates without raising TypeError when reason/where/settings tie."""
+    res, icu, p_a, p_b = (str(uuid.uuid4()) for _ in range(4))
+
+    def made(*lines, entry='duties_per_week'):
+        return {
+            'id': 'rule', 'name': entry, 'kind': 'catalogue', 'status': 'active', 'active': True,
+            'department_id': 'd', 'revision': 1, 'starts_on': '2026-01-01', 'ends_on': None,
+            'definition': {'rule': {'kind': 'catalogue', 'id': entry, 'settings': {}, 'lines': list(lines)}},
+        }
+
+    # Exact shape from test_only_this_hint_reads_every_day_and_only_when_two_lines_could_cover:
+    # tier-2 category line + tier-3 shared person line vs tier-3 narrower person line with different weekdays.
+    by_rank = line(who=_who_all(_cond('category_ids', res)), numbers={'max': {'value': 2, 'level': 'mandatory'}})
+    both_people = line(who=_who_all(_cond('person_ids', p_a, p_b)), numbers={'max': {'value': 4, 'level': 'mandatory'}})
+    one_person = line(who=_who_all(_cond('person_ids', p_b)), weekdays=[0, 1], numbers={'max': {'value': 5, 'level': 'mandatory'}})
+    would = {by_rank['id']: {p_a, p_b}, both_people['id']: {p_a, p_b}, one_person['id']: {p_b}}
+
+    for ordered, expected_line_no in (
+        ([by_rank, both_people, one_person], 2),
+        ([both_people, by_rank, one_person], 1),
+    ):
+        policy = made(*ordered)
+        rel = rule_lines.line_relations(policy, would, _include_subsumption=True)[one_person['id']]
+        assert rel['line_id'] == both_people['id']
+        assert rel['line_no'] == expected_line_no
+        assert rel['reason'] == 'where_differs'
+        assert rel['overrides'] is False
+
+        # Default (without _include_subsumption) keeps cross-tier-only parity with pairwise_relations.
+        cross_only = rule_lines.line_relations(policy, would)[one_person['id']]
+        assert cross_only['line_id'] == by_rank['id']
+        assert cross_only['reason'] == 'where_differs'
+
+    # Same-tier chain alongside an everyone line: nearest superset wins with _include_subsumption=True.
+    everyone = line(numbers={'max': {'value': 2, 'level': 'mandatory'}})
+    resident = line(who=_who_all(_cond('category_ids', res)), numbers={'max': {'value': 4, 'level': 'mandatory'}})
+    res_icu = line(who=_who_all(_cond('category_ids', res), _cond('rotation_type_ids', icu)),
+                   numbers={'max': {'value': 6, 'level': 'mandatory'}})
+    res_icu_night = line(
+        who=_who_all(_cond('category_ids', res), _cond('rotation_type_ids', icu), _cond('tags', 'night')),
+        numbers={'max': {'value': 7, 'level': 'mandatory'}},
+    )
+    chain_policy = made(everyone, resident, res_icu, res_icu_night)
+    chain_would = {row['id']: {p_a} for row in (everyone, resident, res_icu, res_icu_night)}
+    rel_sub = rule_lines.line_relations(chain_policy, chain_would, _include_subsumption=True)
+    assert rel_sub[res_icu_night['id']]['line_id'] == res_icu['id']
+    assert rel_sub[res_icu_night['id']]['overrides'] is True
+    assert rel_sub[res_icu['id']]['line_id'] == resident['id']
+    assert rel_sub[res_icu['id']]['overrides'] is True
+    rel_cross = rule_lines.line_relations(chain_policy, chain_would)
+    assert rel_cross[res_icu_night['id']]['line_id'] == everyone['id']

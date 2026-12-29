@@ -2360,15 +2360,17 @@ def line_relations(policy, would=None, *, only=None, _include_subsumption=False)
     tiers = [tier(line) for line in lines]
     if all(t <= 1 for t in tiers):
         return {}
-    selectors = [_who_selector(line) for line in lines]
-    ranks = [specificity_rank(line, line_tier=tiers[n], selector=selectors[n]) for n, line in enumerate(lines)]
+    use_subsumption = _include_subsumption and _same_tier_subsumption(rule)
+    selectors = [_who_selector(line) for line in lines] if use_subsumption else None
+    ranks = ([specificity_rank(line, line_tier=tiers[n], selector=selectors[n]) for n, line in enumerate(lines)]
+             if use_subsumption else None)
     takes_over = _strength_takes_over(policy, _entry(rule))
     asked = [only is None or line['id'] in only for line in lines]
     broader = [[] for _ in lines]
     pairs = _precedence_pairs(
         lines, range(len(lines)), tiers, selectors, _spans(rule, lines, policy),
-        same_tier=_include_subsumption and _same_tier_subsumption(rule),
-    ) if _include_subsumption else _cross_tier_pairs(
+        same_tier=True,
+    ) if use_subsumption else _cross_tier_pairs(
         range(len(lines)), tiers, _spans(rule, lines, policy)
     )
     for broad, narrow in pairs:
@@ -2410,7 +2412,7 @@ def line_relations(policy, would=None, *, only=None, _include_subsumption=False)
                     strictest.setdefault(key, []).extend(
                         source['numbers'][key].get('value') for source in (line, other)
                         if source['numbers'][key].get('value') is not None)
-            candidate_specificity = ranks[k] if _include_subsumption and tiers[k] == tiers[n] else tiers[k]
+            candidate_specificity = ranks[k] if use_subsumption else tiers[k]
             rank = (reason is None, same_where, same_settings, candidate_specificity, -k)
             if best is None or rank > best[0]:
                 best = rank, k, shared, reason, same_where

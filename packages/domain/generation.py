@@ -66,7 +66,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 88: cross-rota travel limits apply when naming either duty (#4866).
 # 89: team leads on leave do not count toward shared concurrent minima (#4904).
 # 90: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
-ALGORITHM_VERSION = "bounded-greedy-90"
+# 92: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
+ALGORITHM_VERSION = "bounded-greedy-92"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

@@ -4589,7 +4589,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
                     chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
-            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
+            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled,
+                                     overlap_pairs=double_booked) if has_lead_shift else None
             if lead:
                 for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):

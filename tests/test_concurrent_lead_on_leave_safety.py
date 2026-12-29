@@ -226,6 +226,16 @@ def test_selection_order_skips_overlapped_leave_tier_without_false_lead_gap(h):
     assert not result.get('translation_error'), result
 
 
+def test_whole_duty_selection_order_keeps_eligible_prospective_candidate(h):
+    data, first, _, _, alternate = _overlap_override_snapshot(h, ordered=True)
+    requirement = next(r for r in leadership.requirements(data, first, first['start'], first['end'])
+                       if r.get('selection_order'))
+    requirement = {**requirement, 'continuity': 'whole_duty'}
+    groups = leadership._candidate_groups(data, first, requirement, {alternate},
+                                          aware(first['start']), aware(first['end']))
+    assert groups and alternate in groups[1]
+
+
 def test_two_sided_overlap_override_excludes_both_lead_bookings(h, monkeypatch):
     data, _, _, lead, _ = _overlap_override_snapshot(h)
     lead_shifts = [shift for shift in data['shifts']

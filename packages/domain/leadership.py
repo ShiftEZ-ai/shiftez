@@ -472,15 +472,15 @@ def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pai
     windows = [(a, b)]
     overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
     if requirement['continuity'] == 'whole_duty':
-        from .validation import coverage_eligible, effective_type_definition
         key = requirement_key(requirement)
         windows = [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
                    if requirement_key(r) == key]
         if not windows:
             return [set() for _ in order]
         participants = {p['person_id']: p for p in shift.get('participants', ())}
-        candidates = [pid for pid in candidates if (participant := participants.get(pid)) is not None and all(
-            available_lead(data, shift, participant, lo, hi, overlap_pairs=overlap_pairs)
+        candidates = [pid for pid in candidates if all(
+            available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
+                           overlap_pairs=overlap_pairs)
             for lo, hi in windows)]
     scope_data = safety_scope_inputs(data, requirement)
     scopes = [{'conditions': conditions} for conditions in order]

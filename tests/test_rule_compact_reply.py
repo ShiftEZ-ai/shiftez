@@ -2,6 +2,7 @@
 the page, the full form stays the default, and a stored receipt answers as it was stored."""
 import json
 from collections import Counter
+from datetime import date, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -72,6 +73,50 @@ def test_a_compact_check_holds_the_same_reach_and_findings_as_the_full_one(h):
     each = union(opened(reach), 'clinics', 'service_id')
     assert all(counted for _, counted in each[lines[3]['id']].values())
     assert not any(counted for _, counted in each[lines[1]['id']].values())
+
+
+def test_incremental_check_scopes_one_changed_line_and_falls_back_on_stale_base(h):
+    """A single-line edit keeps the complete findings but sends one reach row.
+
+    The byte assertion is deliberately a payload budget rather than a timing
+    budget. CPU and wall-clock budgets belong in the marked benchmark suites.
+    """
+    first = date(2026, 10, 4)
+    base = [line(starts_on=str(first + timedelta(days=n)), ends_on=str(first + timedelta(days=n + 1)),
+                 numbers={'max': {'value': 5}}) for n in range(400)]
+    edited = [*base[:-1], {**base[-1], 'numbers': {'max': {'value': 6}}}]
+    full_response = h.client('coordinator').post(CHECK, json={'lines': edited, 'reply': 'compact'})
+    assert full_response.status_code == 200, full_response.text
+    full = full_response.json()
+    incremental_response = h.client('coordinator').post(CHECK, json={
+        'lines': edited,
+        'reply': 'incremental',
+        'incremental_base': {'lines': base, 'changed_line_ids': [base[-1]['id']]},
+    })
+    assert incremental_response.status_code == 200, incremental_response.text
+    incremental = incremental_response.json()
+    assert incremental['incremental'] == {'applied': True, 'changed_line_ids': [base[-1]['id']], 'reason': None}
+    assert [row['line_id'] for row in incremental['reach_details']['lines']] == [base[-1]['id']]
+    assert {k: v for k, v in incremental.items() if k not in (
+        'reach_details', 'incremental', 'lines', 'reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces')
+    } == {k: v for k, v in full.items() if k not in (
+        'reach_details', 'lines', 'reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces')}
+    for key in ('reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces'):
+        assert set(incremental.get(key, {})) <= {base[-1]['id']}
+    assert len(incremental_response.content) < len(full_response.content) // 10
+    assert len(incremental_response.content) < 100_000
+
+    stale = h.client('coordinator').post(CHECK, json={
+        'lines': edited,
+        'reply': 'incremental',
+        'incremental_base': {'lines': [{**base[0], 'note': 'different base'}, *base[1:]],
+                             'changed_line_ids': [base[-1]['id']]},
+    })
+    assert stale.status_code == 200
+    stale_body = stale.json()
+    assert stale_body['incremental']['applied'] is False
+    assert stale_body['incremental']['reason'] == 'base_mismatch'
+    assert len(stale_body['reach_details']['lines']) == 400
 
 
 def test_a_compact_check_is_for_the_same_readers_and_refuses_the_same_lines(h):
@@ -170,6 +215,25 @@ const full=await read();form='compact';const compact=await read();
 assert.ok(sent.every(body=>body.reply==='compact'));
 assert.ok(new Set(full.map(x=>x[1])).size>1,'the lines reach different people');
 assert.deepEqual(compact,full);
+""")
+
+
+def test_client_merges_incremental_reach_without_losing_held_lines(client_modules):
+    from .test_client_read_recovery import run
+    run(client_modules, r"""
+const {mergeIncrementalCheck}=await mod('rule_catalogue.js');
+const held={duplicates:[{line_ids:['a','b']}],overlaps:[{line_id:'a'}],warnings:[{line_id:'b'}],issues:[],
+  reach:{a:1,b:1},line_specificity:{a:1,b:2},reach_details:{ids:['p1','p2'],lines:[
+    {line_id:'a',people:[{person_id:'p1',matched_paths:['who.0']}],clinics:[],places:[]},
+    {line_id:'b',people:[{person_id:'p2',matched_paths:['who.1']}],clinics:[],places:[]}]}};
+const patch={duplicates:held.duplicates,overlaps:held.overlaps,warnings:held.warnings,issues:held.issues,
+  reach:{a:1,b:2},line_specificity:held.line_specificity,incremental:{applied:true,changed_line_ids:['b'],reason:null},
+  reach_details:{ids:['p2'],lines:[{line_id:'b',people:[{person_id:'p2',matched_paths:['who.2']}],clinics:[],places:[]}]}};
+const merged=mergeIncrementalCheck(held,patch);
+assert.deepEqual(merged.duplicates,held.duplicates);assert.deepEqual(merged.overlaps,held.overlaps);assert.deepEqual(merged.warnings,held.warnings);
+assert.deepEqual(merged.reach_details.lines.map(x=>x.line_id),['a','b']);
+assert.deepEqual(merged.reach_details.lines.find(x=>x.line_id==='a').people[0].matched_paths,['who.0']);
+assert.deepEqual(merged.reach_details.lines.find(x=>x.line_id==='b').people[0].matched_paths,['who.2']);
 """)
 
 

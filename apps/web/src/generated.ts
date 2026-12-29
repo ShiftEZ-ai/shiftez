@@ -6669,7 +6669,7 @@ export type RuleAttentionCounts = {
 };
 
 export type RuleCatalogueCheckContext = {
-  "reply"?: "full" | "compact";
+  "reply"?: "full" | "compact" | "incremental";
   "day"?: string | null;
 };
 

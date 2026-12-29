@@ -81150,7 +81150,8 @@
         "default": "full",
         "enum": [
           "full",
-          "compact"
+          "compact",
+          "incremental"
         ],
         "title": "Reply",
         "type": "string"

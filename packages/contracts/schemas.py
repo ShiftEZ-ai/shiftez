@@ -6813,9 +6813,15 @@ class RuleCompactReach(Schema):
 
 
 class RuleReply(Schema):
-    """How much of whom a rule reaches a rule check sends back. `compact`: the catalogue check sends reach_details as
-    RuleCompactReach, and the check of one definition leaves them out."""
-    reply: Literal['full', 'compact'] = 'full'
+    """How much of whom a rule reaches a rule check sends back.
+
+    `compact` sends catalogue reach details as ``RuleCompactReach``. ``incremental``
+    is an editor-only focused reply. It is accepted only with a verified client
+    base and contains the same complete findings while limiting heavy reach rows
+    to the changed lines. A rejected or stale base falls back to a full compact
+    reply and identifies the reason in the response metadata.
+    """
+    reply: Literal['full', 'compact', 'incremental'] = 'full'
 
 
 class RuleCatalogueCheckContext(RuleReply):

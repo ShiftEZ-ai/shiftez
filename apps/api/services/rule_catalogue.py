@@ -2432,13 +2432,49 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         preview = conversion_plan(db, actor, s.LegacyLeadCheckInput.model_validate(
             {'legacy_effective_on': body['legacy_effective_on']}).legacy_effective_on)
         body = {**body, 'lines': preview['lines']}
+    incremental = body.get('reply') == 'incremental'
+    # Incremental editor replies still run the complete checker. The only
+    # focused work is the heavy reach detail projection, which is independent
+    # per line. A client base is accepted only when it names the same ordered
+    # line ids and differs in exactly the requested line ids. Anything else
+    # fails closed to a normal compact reply.
+    incremental_base = body.get('incremental_base') if incremental else None
+    given_lines = body.get('lines') if isinstance(body.get('lines'), list) else []
+    base_lines = incremental_base.get('lines') if isinstance(incremental_base, dict) else None
+    changed_ids = incremental_base.get('changed_line_ids') if isinstance(incremental_base, dict) else None
+    valid_incremental = (isinstance(base_lines, list) and isinstance(changed_ids, list) and changed_ids
+                         and all(isinstance(x, str) for x in changed_ids)
+                         and [x.get('id') for x in base_lines if isinstance(x, dict)] == [x.get('id') for x in given_lines if isinstance(x, dict)]
+                         and len(changed_ids) == 1
+                         and changed_ids[0] in [x.get('id') for x in given_lines if isinstance(x, dict)]
+                         and all(isinstance(x, dict) and x.get('id') for x in base_lines)
+                         and sum(a != b for a, b in zip(base_lines, given_lines)) == 1
+                         and given_lines[[x.get('id') for x in given_lines].index(changed_ids[0])] !=
+                         base_lines[[x.get('id') for x in base_lines].index(changed_ids[0])])
+    if incremental and not valid_incremental:
+        incremental = False
     want_reach = reach_preview and (preview is not None or bool(body.get('reach_preview', True)))
-    reach_line_id = (body.get('reach_line_id')
+    reach_line_id = (changed_ids[0] if valid_incremental and want_reach else
+                     body.get('reach_line_id')
                      if want_reach and isinstance(body.get('reach_line_id'), str) and body.get('reach_line_id') else None)
     result = _check(db, actor, entry, body, reach_preview=want_reach, reach_refusals=not want_reach,
                     strength_context=context, reach_line_id=reach_line_id)
-    if context is not None and context.reply == 'compact' and 'reach_details' in result:
+    if context is not None and context.reply in ('compact', 'incremental') and 'reach_details' in result:
         result['reach_details'] = _compact_reach(result['reach_details'])
+    if body.get('reply') == 'incremental':
+        if valid_incremental:
+            # The checked, dated line bodies are useful to proposal callers but
+            # are not read by the live editor. Keep only the focused updates in
+            # this reply. All aggregate findings remain complete below.
+            result['lines'] = [line for line in result.get('lines', []) if line.get('id') in changed_ids]
+            for key in ('reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces'):
+                if isinstance(result.get(key), dict):
+                    result[key] = {line_id: value for line_id, value in result[key].items() if line_id in changed_ids}
+        result['incremental'] = {
+            'applied': bool(valid_incremental),
+            'changed_line_ids': changed_ids if valid_incremental else [],
+            'reason': None if valid_incremental else 'base_mismatch',
+        }
     if preview is not None:
         return {**result, **preview}
     if reach_preview:  # asked while somebody edits, not again at the save

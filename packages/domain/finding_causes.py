@@ -710,6 +710,16 @@ class FindingCauses:
             for shift in sessions:
                 data.get('_check_budget', lambda: None)()
                 credit = self.duty_capacity.opportunity(policy, pid, shift, a, b)
+                # The session list is built from the person-independent prefill
+                # scope. A dated line can be outranked for the current person
+                # while its explanation still needs to report every session
+                # available to that line. Keep the person's eligibility and
+                # exclusions below, but use the nominal session credit to avoid
+                # dropping an otherwise available session from the capacity
+                # evidence.
+                if credit is None and '_counted_scope' in policy:
+                    from .quotas import quota_opportunity
+                    credit = quota_opportunity(data, selector, None, shift, a, b, subject=pid)
                 if credit is None or rule['metric'] == 'weekends' and not credit['weekends']:
                     continue
                 exclusions = self.exclusions(pid, shift)

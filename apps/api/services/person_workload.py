@@ -14,7 +14,8 @@ from apps.api.serialization import record
 from apps.api.snapshots import (domain_snapshot, holds_escaped_nul, inactive_series_shift_ids, project_series_shifts,
                                 workspace_shifts)
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
-from packages.domain.conditions import active_rules, change_points, read_once, replaced_people, scope_tree, selector_sources, with_tags, scope_matches_throughout
+from packages.domain.conditions import (OWN_LINE, OVERRIDDEN, active_rules, change_points, freeze_key, read_once, replaced_people, scope_tree,
+                                        selector_sources, with_tags, scope_matches_throughout)
 from packages.domain.fairness import local_day, offered_amounts, offered_context
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
@@ -22,7 +23,7 @@ from packages.domain.reports import workload
 from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
 from packages.domain.weekends import participant_weekends, weekend_shape
 from packages.domain.validation import (
-    _counting_scope_key, ancestor_ids, counted_in, deciding, evaluate, exception_for, gives_number, index_person_rows, person_scope_ids,
+    ancestor_ids, counted_in, deciding, evaluate, exception_for, gives_number, index_person_rows, person_scope_ids,
     within_dates, workload_day_runs, workload_predecessors, workload_selected, workload_windows,
 )
 from .common import local_date_span, scoped
@@ -36,6 +37,13 @@ from apps.api.services.common import neutral_rota_name
 
 TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
 TURNAROUND_CONTEXT_DAYS = 31
+
+
+def _person_workload_scope_key(policy):
+    """Stable workload cache identity for a resolved rule and its counted scope."""
+    return (freeze_key(policy['definition']['scope']),
+            freeze_key(policy['_counted_scope']) if '_counted_scope' in policy else None,
+            tuple(map(id, policy.get('_others', ()))))
 
 
 def tight_turnaround_threshold(min_rest_hours: float | None = None) -> float:
@@ -293,9 +301,79 @@ def _weekends(data, person_id, first, last):
             for start, length in sorted(definitions)]
 
 
+def _scope_mentions_person(scope, person_id):
+    if scope.get('person_id') == person_id or person_id in (scope.get('person_ids') or ()):
+        return True
+    tree = scope_tree(scope)
+    def walk(node):
+        return any(walk(child) if 'conditions' in child else
+                   child.get('field') in {'person_id', 'person_ids'} and person_id in (child.get('values') or ())
+                   for child in node.get('conditions', ()))
+    return bool(tree and walk(tree))
+
+
+def _scope_mentions_person_dimension(scope):
+    if scope.get('person_id') or scope.get('person_ids'):
+        return True
+    return _scope_mentions_field(scope, 'person_ids') or _scope_mentions_field(scope, 'person_id')
+
+
+def _scope_mentions_session(scope):
+    """Whether a scope names work-side facts that must filter counted duties."""
+    session_fields = {'service_id', 'service_ids', 'location_id', 'location_ids',
+                      'assignment_type_id', 'assignment_type_ids'}
+    if any(scope.get(field) for field in session_fields):
+        return True
+    tree = scope_tree(scope)
+
+    def walk(node):
+        return any(
+            child.get('field') in session_fields
+            or ('conditions' in child and walk(child)
+            )
+            for child in node.get('conditions', ())
+        )
+
+    return bool(tree and walk(tree))
+
+
+def _scope_mentions_field(scope, field):
+    tree = scope_tree(scope)
+
+    def walk(node):
+        return any(
+            child.get('field') == field
+            or ('conditions' in child and walk(child))
+            for child in node.get('conditions', ())
+        )
+
+    return bool(tree and walk(tree))
+
+
+def _scope_field_values(scope, field):
+    values = set()
+    if field == 'person_id' and scope.get(field):
+        values.add(scope[field])
+    values.update(scope.get(field + 's', ()) if field.endswith('_id') else ())
+    tree = scope_tree(scope)
+
+    def walk(node):
+        for child in node.get('conditions', ()):
+            if child.get('field') == field:
+                values.update(child.get('values') or ())
+            if 'conditions' in child:
+                walk(child)
+
+    if tree:
+        walk(tree)
+    return values
+
+
 def _limit_usage(data, policy, person_id, entries, a, b):
     decide = deciding(data, policy, person_id, entries)
-    if decide is not None:  # a period without work: only another rule for the person has it, never one for a clinic
+    original_scope = policy['definition']['scope']
+    has_person_scope = _scope_mentions_person(original_scope, person_id)
+    if decide is not None and not has_person_scope:  # a period without work: only another rule for the person has it, never one for a clinic
         definition = policy['definition']
         policy = {**policy, 'definition': {**definition, 'scope': replaced_people(data, definition['scope'])}}
     if not _applies_during(data, policy, person_id, a, b):
@@ -304,6 +382,21 @@ def _limit_usage(data, policy, person_id, entries, a, b):
     zone = data['organisation']['timezone']
     week_start = data['organisation']['week_start']
     selected, _ = workload_selected(data, policy, person_id, entries)
+    # A replacement or clinic/duty-type limit may count a broader period when
+    # deciding which number applies, while the workload page must still show
+    # only duties that satisfy the policy's session-side scope. Keep
+    # person-only rank changes on the broader counting path.
+    scope = original_scope
+    tree = scope_tree(scope)
+    has_replacement_filter = bool(tree) and any(
+        (any(c.get('field') == OVERRIDDEN for c in node.get('conditions', ()))
+         if 'conditions' in node else node.get('field') == OVERRIDDEN)
+        for node in tree.get('conditions', ()))
+    if has_replacement_filter:
+        outside = [row for row in selected
+                   if scope_matches_throughout(data, scope, person_id, row[0], row[2], row[3])]
+        if not outside:
+            return
     windows = workload_windows(a, b, rule, zone, week_start) | {pair for _, _, c, d in selected
                for pair in workload_windows(c, d, rule, zone, week_start) if overlaps(a, b, *pair)}
     for start, end in sorted(windows):
@@ -337,14 +430,55 @@ def _limits(data, person_id, first, last):
                for p in s['participants'] if p['person_id'] == person_id]
     # Selector sources and rule adjustments can differ between periods.
     usage = {}
-    for policy in data['policies']:
+    # Callers that build a domain snapshot directly may provide stored rules,
+    # while the API path already supplies resolved copies. `active_rules` is
+    # idempotent for those copies and ensures replacement scopes are honored in
+    # both paths.
+    cache = data.setdefault('_person_workload_active_rules', {})
+    cache_key = (person_id, id(data['policies']))
+    resolved = cache.get(cache_key)
+    if resolved is None:
+        resolved = active_rules(data['policies'], context=data)
+        cache[cache_key] = resolved
+    # A session-side line must keep its own scope on the workload page. The
+    # broader counted scope belongs to quota accounting, while person-only
+    # dated lines retain it so their full-window limit is shown.
+    policies = []
+    person_specific_ids = {
+        policy['id'] for policy in resolved
+        if _scope_mentions_person_dimension(policy['definition']['scope'])
+        and _scope_mentions_person(policy['definition']['scope'], person_id)
+    }
+    session_replaced_line_ids = {
+        identifier
+        for policy in resolved
+        if _scope_mentions_session(policy['definition']['scope'])
+        for identifier in _scope_field_values(policy['definition']['scope'], OWN_LINE)
+    }
+    for policy in resolved:
+        scope = policy['definition']['scope']
+        if (_scope_mentions_person_dimension(scope)
+                and not _scope_mentions_person(scope, person_id)):
+            continue
+        if (_scope_mentions_person_dimension(scope)
+                and policy['id'] in session_replaced_line_ids):
+            continue
+        counted_scope = policy.get('_counted_scope')
+        if (_scope_mentions_session(scope)
+                and (counted_scope is None
+                     or _scope_mentions_session(counted_scope)
+                     or any(identifier in person_specific_ids
+                            for identifier in _scope_field_values(scope, OWN_LINE)))):
+            policy = {**policy, '_counted_scope': scope}
+        policies.append(policy)
+    for policy in policies:
         rule = policy['definition']['rule']
         if rule['kind'] not in {'max_hours', 'max_duties'}:
             continue
         people = person_scope_ids(policy['definition']['scope'])
         if people and person_id not in people:
             continue
-        key = (_counting_scope_key(data, policy), rule['kind'], rule.get('window'), rule.get('window_days'),
+        key = (_person_workload_scope_key(policy), rule['kind'], rule.get('window'), rule.get('window_days'),
                rule.get('group_by', 'all'), rule.get('include_overtime', True))
         if key not in usage:
             usage[key] = list(_limit_usage(data, policy, person_id, entries, a, b))
@@ -357,7 +491,7 @@ def _limits(data, person_id, first, last):
                            'actual': round(actual, 4), 'maximum': rule.get('hours', rule.get('maximum')),
                            'group_by': rule.get('group_by', 'all'), 'group': group,
                            'line_id': (policy.get('template_line') or {}).get('id')})
-    return read_once(data['policies'], result, lambda row: tuple(row[key] for key in ('policy_id', 'maximum', 'start', 'end', 'group')))
+    return read_once(policies, result, lambda row: tuple(row[key] for key in ('policy_id', 'maximum', 'start', 'end', 'group')))
 
 
 def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
@@ -526,6 +660,11 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
             continue
         rules = active_rules(policies, context={**data, 'policies': policies})
         resolved[name] = rules, offered_context({**data, 'policies': rules})
+    # Period snapshots are shallow copies. Seed their shared cache with the rules
+    # resolved above so each period reuses the page-level result.
+    data['_person_workload_active_rules'] = {
+        (person_id, id(rules)): rules for rules, _ in resolved.values()
+    }
     result = []
     for key, first, last in periods:
         period_data = _period_data(data, first, last)

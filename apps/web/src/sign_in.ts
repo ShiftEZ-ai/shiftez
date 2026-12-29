@@ -325,6 +325,7 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
   // The session waits for the organisation to be active again; on a shared computer its holder can end it now.
   if(reason===SIGNED_OUT.ORGANISATION_PAUSED)formWrap.append(button('Sign out',()=>host.signOut(),'secondary'));
   if(!config.institutional_login&&!passwords)formWrap.append(note('Identity integration is not configured. Contact the institutional operator.','error'));
+  if(!resume)formWrap.append(el('p',{class:'login-signup'},el('a',{href:'/signup'},'Create an organisation')));
 
   if(resume)showResumeDialog(formWrap,resume);
   else root.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},formWrap)));

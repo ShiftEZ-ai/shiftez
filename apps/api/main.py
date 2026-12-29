@@ -470,9 +470,14 @@ def create_app(settings: Settings | None = None, engine=None):
             # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
             why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
             return RedirectResponse("/?signin_error=" + why, status_code=303)
+        headers = {"Retry-After": str(retry)} if retry else {}
+        if request.url.path == "/api/v1" or request.url.path.startswith("/api/v1/"):
+            # Keep quota policy visible on refusals as well as successful replies.
+            from .public_api import quota_headers
+            headers.update(quota_headers(request))
         return JSONResponse({"error": problem_payload(exc),
                              "correlation_id": request.state.correlation_id}, status_code=exc.status,
-                            headers={"Retry-After": str(retry)} if retry else None)
+                            headers=headers or None)
 
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
@@ -6328,6 +6333,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor_for(request, db)
         return app.openapi()
+
+    # The public contract is registered separately from the browser API.  Its
+    # module owns an explicit route allowlist and a separate discovery document.
+    from .public_api import register as register_public_api
+    register_public_api(app)
 
     web = WEB
     if (web / "assets").is_dir():

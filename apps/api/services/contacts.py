@@ -2,16 +2,17 @@
 import re
 from datetime import date
 from typing import Annotated
+from types import SimpleNamespace
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from pydantic import StringConstraints, TypeAdapter, ValidationError
-from sqlalchemy import event, select
+from sqlalchemy import and_, event, select
 
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
 from apps.api.errors import require
-from apps.api.serialization import record
+from apps.api.serialization import record, records_many
 from packages.contracts import schemas as s
 from .audit_log import erased_people
 from .common import expected, history, scoped, bump_inputs
@@ -151,19 +152,47 @@ def _batch_anonymised(db, actor, person):
     return person.id in stored[actor.department_id] or person.id in db.info.get('anonymised_people', ())
 
 
-def visible_contacts(db, actor, people, *, include_empty=False):
+def visible_contacts(db, actor, people, *, include_empty=False, prefetched=None):
     """Batched reads independent of the number of people; never trust a stored contact projection."""
     people = {p['id']: p for p in people}
     result = {pid: [] for pid in people}
     if not people:
         return result
-    today = m.now().astimezone(ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)).date()
-    configured = types(db, actor)
-    scoped, legacy = contact_people(db, actor, people)
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+    person_ids = tuple(people)
+    # Batch contact types and saved contact values in one statement, and affiliation + erasure in one statement.
+    if prefetched is not None:
+        acquired = prefetched
+    else:
+        acquired = records_many(db, {
+            'types': (m.ContactType, m.ContactType.department_id == actor.department_id),
+            'rows': (m.PersonContact, and_(
+                m.PersonContact.department_id == actor.department_id,
+                m.PersonContact.person_id.in_(person_ids))),
+        }, order_by={'types': (m.ContactType.sort_order, m.ContactType.name, m.ContactType.id)})
+    require(len(acquired['types']) <= 2000, 'CATALOGUE_LIMIT', 'Page the contact type catalogue before adding more types', 409)
+    configured = [SimpleNamespace(
+        **{**row,
+           'starts_on': date.fromisoformat(row['starts_on']) if isinstance(row['starts_on'], str) else row['starts_on'],
+           'ends_on': date.fromisoformat(row['ends_on']) if isinstance(row['ends_on'], str) else row['ends_on']})
+        for row in acquired['types']]
+    other = select(m.Department.id).where(
+        m.Department.organisation_id == actor.organisation_id,
+        m.Department.id != actor.department_id,
+        department_person(actor.organisation_id, m.Department.id)).correlate(m.Person).exists()
     # Second barrier (D67): person.anonymise empties the stored values and keeps the rows and earlier evidence. A
     # removed person's contacts stay hidden here whatever a stored row holds.
-    removed = anonymised(db, actor, people.keys())
-    values = contact_rows(db, actor, scoped)
+    erased = m.Person.id.in_(erased_people(actor.organisation_id, person_ids))
+    meta_rows = db.execute(select(m.Person.id, ~other, erased).where(
+        m.Person.id.in_(person_ids), department_person(actor.organisation_id, actor.department_id))).all()
+    scoped = {pid for pid, _, _ in meta_rows}
+    if '' in people:  # Import previews use an empty person to resolve contact-type defaults.
+        scoped.add('')
+    legacy = {pid for pid, unshared, _ in meta_rows if unshared}
+    removed = {pid for pid, _, is_erased in meta_rows if is_erased} | db.info.get('anonymised_people', set()).intersection(people)
+    values = {(row['person_id'], row['contact_type_id']): SimpleNamespace(**row)
+              for row in acquired['rows'] if row['person_id'] in scoped}
     for typ in configured:
         if not typ.active or typ.starts_on > today or typ.ends_on is not None and typ.ends_on <= today:
             continue

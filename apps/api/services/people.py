@@ -7,7 +7,7 @@ from sqlalchemy import and_, func, or_, select
 from apps.api import models as m
 from apps.api.auth import department_person, person_access
 from apps.api.errors import Problem
-from apps.api.serialization import record
+from apps.api.serialization import record, records_many
 from packages.domain.people import current_people as project_people
 from packages.domain.validation import person_active_on
 
@@ -129,10 +129,17 @@ def period_records(db, department_id, first, last, whole=None):
     def wanted(cls):
         touches = (cls.starts_on < last) & (cls.ends_on.is_(None) | (cls.ends_on > first))
         return touches if whole is None else touches | (cls.person_id == whole)
-    return {name: [record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id, wanted(cls)))]
-            for name, cls in {'memberships': m.Membership, 'eligibilities': m.Eligibility,
-                              'grants': m.CapabilityGrant, 'rotations': m.Rotation,
-                              'programme_memberships': m.ProgrammeMembership}.items()}
+    tables = {'memberships': m.Membership, 'eligibilities': m.Eligibility,
+              'grants': m.CapabilityGrant, 'rotations': m.Rotation,
+              'programme_memberships': m.ProgrammeMembership}
+    result = records_many(db, {name: (cls, and_(cls.department_id == department_id, wanted(cls)))
+                               for name, cls in tables.items()})
+    if result['rotations']:
+        # Rotations resolve their mentor through the live attachment relationship.
+        rotation_ids = [row['id'] for row in result['rotations']]
+        result['rotations'] = [record(r) for r in db.scalars(select(m.Rotation).where(
+            m.Rotation.department_id == department_id, m.Rotation.id.in_(rotation_ids)))]
+    return result
 
 
 def imported_aliases(db, actor, person_ids=None):
@@ -147,29 +154,42 @@ def imported_aliases(db, actor, person_ids=None):
     return aliases
 
 
-def current_people(db, actor, day, *, person_ids=(), people=None):
+def current_people(db, actor, day, *, person_ids=(), people=None, include_catalogues=False):
     # Callers passing `people` must already have filtered those rows to the actor's organisation.
+    from .training import catalogue_scope
     org = db.get(m.Organisation, actor.organisation_id)
-    if people is None:
-        people = {p.id: record(p) for p in db.scalars(select(m.Person).where(
+    target_ids = tuple(person_ids) if people is None else tuple(people)
+    sources = {
+        name: (cls, and_(cls.department_id == actor.department_id, catalogue_scope(db, actor, name, cls)))
+        for name, cls in (('categories', m.Category), ('programmes', m.Programme),
+                          ('rotation_types', m.RotationType), ('cohorts', m.Cohort))
+    }
+    if people is None and target_ids:
+        sources['people'] = (m.Person, and_(
             department_person(actor.organisation_id, actor.department_id),
-            m.Person.id.in_(person_ids)))}
+            m.Person.id.in_(target_ids)))
+    if target_ids:
+        for name, cls in (('memberships', m.Membership), ('programme_memberships', m.ProgrammeMembership),
+                          ('rotations', m.Rotation)):
+            sources[name] = (cls, and_(cls.department_id == actor.department_id,
+                                       cls.person_id.in_(target_ids),
+                                       *current_relationship(cls, day),
+                                       catalogue_scope(db, actor, name, cls)))
+    acquired = records_many(db, sources) if (target_ids or include_catalogues) else {}
+    if people is None:
+        people = {r['id']: r for r in acquired.get('people', ())}
     data = {'organisation': {'timezone': org.timezone}, 'people': people}
-    for name, cls in (('categories', m.Category), ('programmes', m.Programme),
-                      ('rotation_types', m.RotationType), ('cohorts', m.Cohort)):
-        from .training import catalogue_scope
-        data[name] = {r.id: record(r) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id,
-            catalogue_scope(db, actor, name, cls)))}
-    for name, cls in (('memberships', m.Membership), ('programme_memberships', m.ProgrammeMembership), ('rotations', m.Rotation)):
-        data[name] = [record(r) for r in db.scalars(select(cls).where(cls.department_id == actor.department_id,
-            cls.person_id.in_(people),
-            *current_relationship(cls, day),
-            catalogue_scope(db, actor, name, cls)))]
+    for name in ('categories', 'programmes', 'rotation_types', 'cohorts'):
+        data[name] = {r['id']: r for r in acquired.get(name, ())}
+    for name in ('memberships', 'programme_memberships', 'rotations'):
+        data[name] = [r for r in acquired.get(name, ()) if r['person_id'] in people]
     result = project_people(data, day)
     members = {row['person_id'] for row in data['memberships']}
     active_members = [facts for person_id, facts in result['people'].items() if facts['active'] and person_id in members]
     result['active_people'] = len(active_members)
     result['people_without_current_rank'] = sum(not facts['current_category_ids'] for facts in active_members)
+    if include_catalogues:
+        result['catalogues'] = {name: data[name] for name in ('categories', 'programmes', 'rotation_types', 'cohorts')}
     return result
 
 
@@ -208,9 +228,9 @@ def visible_person(actor, person, contacts=()):
     return person
 
 
-def visible_people(db, actor, people, *, directory=False):
+def visible_people(db, actor, people, *, directory=False, prefetched_contacts=None):
     from .contacts import visible_contacts
-    contacts = visible_contacts(db, actor, people)
+    contacts = visible_contacts(db, actor, people, prefetched=prefetched_contacts)
     out = []
     for person in people:
         entry = visible_person(actor, person, contacts.get(person['id'], ()))

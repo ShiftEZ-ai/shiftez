@@ -17,9 +17,9 @@ from .test_planning_groups_drafts import private
 
 READS = {
     "/api/me": 17,
-    "/api/home": 60,
+    "/api/home": 30,
     "/api/workspaces?limit=50": 30,
-    "/api/requests/all?for_me=true": 55,
+    "/api/requests/all?for_me=true": 20,
 }
 
 
@@ -105,8 +105,8 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
     try:
         for path, headers, status, budget in (
                 (home, {}, 200, 13),
-                (requests, {}, 200, 13),
-                (requests, {'If-None-Match': first.headers['etag']}, 304, 11)):
+                (requests, {}, 200, 11),
+                (requests, {'If-None-Match': first.headers['etag']}, 304, 9)):
             selects = relationship_options = workspace_builds = 0
             assert client.get(path, headers=headers).status_code == status
             assert 0 < selects <= budget, (path, status, selects)
@@ -114,7 +114,7 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
             assert relationship_options == 0, (path, status, relationship_options)
     finally:
         once_a_minute.remove(engine, count_sql)
-    assert tag_queries == [4, 4]
+    assert tag_queries == [2, 2]
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])

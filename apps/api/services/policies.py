@@ -507,34 +507,52 @@ def week_for_person(db, actor, person_id, first, days=7, *, workspace_id=None, c
         **({'context': answer['context'], 'trace': answer['trace']} if 'trace' in answer else {})} for answer in answers]}
 
 
-def sessions_past_midnight(db, actor, day, zone):
+def sessions_past_midnight(db, actor, day, zone, *, publications=None, recurring_series=None, prefetched_overnight=None):
     """Sessions that begin on this day and run into the next: in published rotas and the drafts this reader may see, and
     recurring sessions, which also know the nights of a rota nobody has made yet."""
-    from packages.domain.recurrence import expand_dated, stored_series_definition
+    from packages.domain.recurrence import expand_dated, inactive, stored_series_definition
     from packages.domain.time import aware, local_midnight
-    from .schedule import LIVE, current_publications
-    from .schedule_view import published_shifts
-    from ..snapshots import shift_records
+    from .schedule import LIVE, current_publications, in_force_clause, until
+    from ..snapshots import frozen_series_states, shift_records
     a, b = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
     rows = []
     if actor.permits(*s.PERMISSIONS['schedule.read_team']):
-        publications = current_publications(db, [actor.department_id], day, day + timedelta(days=1), light=True)
-        rows += [row for row in published_shifts(db, publications, zone, a, b) if not row['cancelled']]
-        rows += shift_records(db, db.scalars(select(m.Shift).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
-            m.Workspace.department_id == actor.department_id, m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None),
-            m.Shift.cancelled.is_(False), m.Shift.start >= a, m.Shift.start < b, m.Shift.end > b)))
-    for series in db.scalars(select(m.RecurringSeries).where(
-            m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
-            or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day))):
-        definition = stored_series_definition(series.definition)
-        rows += [{'id': series.id, '_quota_subject_context': True, 'assignment_type_id': series.assignment_type_id, 'location_id': series.location_id,
-                  'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
+        pubs = (current_publications(db, [actor.department_id], day, day + timedelta(days=1), light=True)
+                if publications is None else [p for p in publications if p.starts_on < day + timedelta(days=1) and until(p) > day])
+        if prefetched_overnight is not None:
+            overnight = prefetched_overnight
+        else:
+            draft_scope = and_(m.Workspace.department_id == actor.department_id, m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None))
+            scope = or_(draft_scope, *(in_force_clause(p, zone) for p in pubs)) if pubs else draft_scope
+            overnight = list(db.scalars(select(m.Shift).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
+                scope, m.Shift.cancelled.is_(False), m.Shift.start >= a, m.Shift.start < b, m.Shift.end > b)))
+        by_pub_ws = {p.workspace_id: p for p in pubs}
+        pub_shifts = [sh for sh in overnight if sh.workspace_id in by_pub_ws]
+        draft_shifts = [sh for sh in overnight if sh.workspace_id not in by_pub_ws]
+        if pub_shifts:
+            grouped = {}
+            for row in shift_records(db, pub_shifts, include_participants=False):
+                grouped.setdefault(row['workspace_id'], []).append(row)
+            for wid, items in grouped.items():
+                pub = by_pub_ws[wid]
+                rows += [{**row, 'publication_id': pub.id} for row in frozen_series_states(items, pub) if not inactive(row)]
+        if draft_shifts:
+            rows += shift_records(db, draft_shifts, include_participants=False)
+    series_iter = recurring_series if recurring_series is not None else db.scalars(select(m.RecurringSeries).where(
+        m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
+        or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day)))
+    for series in series_iter:
+        get = series.__getitem__ if isinstance(series, dict) else lambda k: getattr(series, k)
+        definition = stored_series_definition(get('definition'))
+        rows += [{'id': get('id'), '_quota_subject_context': True, 'assignment_type_id': get('assignment_type_id'),
+                  'location_id': get('location_id'), 'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
                  for times in expand_dated(definition, day, day + timedelta(days=1), [])]
     return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
 
 
 def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, workspace_id=None,
-                     context=None, include_trace=False):
+                     context=None, include_trace=False, person=None, shared_publications=None,
+                     shared_exceptions=None, prefetched=None, prefetched_overnight=None):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
@@ -550,7 +568,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     from packages.domain.time import aware, local_midnight, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
-    person = scoped(db, m.Person, person_id, actor)
+    person = person if person is not None else scoped(db, m.Person, person_id, actor)
     workspace = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
     if workspace is not None:
         require(workspace.starts_on <= day < workspace.ends_on, 'NOT_FOUND', 'Record not found', 404)
@@ -566,8 +584,25 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                 clock_time.fromisoformat(context['time'])
             except (TypeError, ValueError):
                 require(False, 'VALUE_INVALID', 'time must be HH:MM', 422)
-    zone = db.get(m.Organisation, actor.organisation_id).timezone
-    nights = sessions_past_midnight(db, actor, day, zone)
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    zone = organisation.timezone
+    if prefetched is not None:
+        rule_rows = prefetched
+    else:
+        rule_sources = {
+            'policies': (m.Policy, m.Policy.department_id == actor.department_id),
+            'floors': (m.OrganisationComplianceFloor, and_(m.OrganisationComplianceFloor.organisation_id == actor.organisation_id, m.OrganisationComplianceFloor.status == 'active')),
+            'recurring_series': (m.RecurringSeries, and_(m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True),
+                                                         m.RecurringSeries.starts_on <= day, or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day))),
+        }
+        rule_order = {'floors': (m.OrganisationComplianceFloor.starts_on, m.OrganisationComplianceFloor.id)}
+        if shared_exceptions is None:
+            rule_sources['exceptions'] = (m.PolicyException, and_(m.PolicyException.department_id == actor.department_id,
+                                                                  m.PolicyException.person_id == person.id, m.PolicyException.status == 'approved'))
+            rule_order['exceptions'] = (m.PolicyException.starts_on, m.PolicyException.seq)
+        rule_rows = records_many(db, rule_sources, order_by=rule_order)
+    nights = sessions_past_midnight(db, actor, day, zone, publications=shared_publications,
+                                    recurring_series=rule_rows['recurring_series'], prefetched_overnight=prefetched_overnight)
     # The people are read to the end of the longest of those duties.
     last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
     if loaded is not None and last <= loaded[1]:
@@ -575,12 +610,12 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     else:
         data, a, _ = people_data(db, actor, day, last=last, whole=person.id)
     b = local_midnight(day + timedelta(days=1), zone)
-    data["people"][person.id] = record(person)
+    data["people"] = {**data["people"], person.id: record(person)}
     if not person_active_for_interval(data, person.id, a, b):
         return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
-    policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
-    from .org_floors import active_rows as active_org_floors
-    policies.extend(active_org_floors(db, actor.organisation_id, as_of=day))
+    from .org_floors import projected_rows as project_org_floors
+    policies = list(rule_rows['policies'])
+    policies.extend(project_org_floors(rule_rows['floors'], as_of=day))
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id") or
                          workspace is not None and p["definition"].get("workspace_id") == workspace.id]
     if workspace is not None and workspace.rule_adjustments:
@@ -597,9 +632,8 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
-    data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
-        m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person.id,
-        m.PolicyException.status == 'approved').order_by(m.PolicyException.starts_on, m.PolicyException.seq))]
+    data['exceptions'] = ([e for e in shared_exceptions if e['status'] == 'approved']
+                          if shared_exceptions is not None else rule_rows['exceptions'])
     plain = active_rules(policies, overrides=False, context=data)
     names = {p["id"]: p["name"] for p in policies}
     duties, until, answers, incomplete = night_duties(data, nights, day, a, b), {}, {}, []

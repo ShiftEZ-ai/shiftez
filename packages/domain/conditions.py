@@ -2550,11 +2550,17 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
             return
 
     def matches(lo, hi):
+        sub_bounds = (
+            (duty_bounds[0] if lo == a else lo, duty_bounds[1] if hi == b else hi)
+            if duty_bounds is not None else None
+        )
+        if sub_bounds == (lo, hi):
+            sub_bounds = None
         if rotation_at is not None:
             # One full tree for quota credit, including flat fields and placement-aware precedence/buckets.
             return not tree['conditions'] or evaluate(tree, rule_holds(
                 data, person_id, shift, lo, hi, rotation_at=rotation_at, at_start=at_start,
-                duty_bounds=duty_bounds))
+                duty_bounds=sub_bounds))
         if (person_scope_ids(scope) and person_id not in person_scope_ids(scope)
                 or category_scope_ids(scope) and not set(category_scope_ids(scope)) & categories_for(data, person_id, lo, hi)
                 or not conditions_match(data, tree, person_id, shift, lo, hi)):

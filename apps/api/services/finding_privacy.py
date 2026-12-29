@@ -844,10 +844,21 @@ def _project_cause_summary_with_hidden(summary, hidden):
         raw_code = row.get("code")
         code = _str(raw_code)
         if rid in hidden and (raw_code is None or code in CROSS_DEPARTMENT_CODES):
-            projected = _project_finding(row, hidden) if code in CROSS_DEPARTMENT_CODES else {**row, "rule_id": None}
-            if projected is row:
-                projected = dict(row)
-            projected["rule_id"] = None
+            projected = {**row, "rule_id": None}
+            if code in CROSS_DEPARTMENT_CODES:
+                generic = generic_message(code)
+                label = _generic_label(code, hidden[rid][2])
+                if "message" in projected:
+                    projected["message"] = generic
+                if "reason" in projected:
+                    projected["reason"] = generic
+                for field in ("rule_name", "policy_name"):
+                    if field in projected:
+                        projected[field] = label
+                if isinstance(projected.get("detail"), dict):
+                    projected["detail"] = {
+                        k: v for k, v in projected["detail"].items() if k not in _REDACTED_DETAIL_KEYS
+                    }
             for field in ("rule_version", "line", "line_id", "slot"):
                 if field in projected:
                     projected[field] = None

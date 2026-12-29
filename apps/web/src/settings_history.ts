@@ -215,7 +215,21 @@ export async function openAuditDetail(events:Row[],summary:string,group?:string)
   if(e.detail?.input_changes_truncated===true){
     const query=group==='organisation'?'?group=organisation':'';
     try{e={...e,...await get<Row>(`/api/audit/${encodeURIComponent(String(e.id))}${query}`,{fresh:true})};}
-    catch(error){if(sessionChanged(error))return;readFailed('the audit entry',error,()=>void openAuditDetail(events,summary,group));}
+    catch(error){
+      if(request!==auditDetailRequest||sessionChanged(error))return;
+      const zone=departmentTimeZone();
+      const at=(x:Row)=>`${formatDay(toLocal(x.created_at,zone).slice(0,10),undefined,true)}, ${formatTime(x.created_at,zone)}`;
+      const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];
+      dockPanel({key:'audit-entry:'+e.id,title:'Audit entry',width:460,build:({body})=>{
+        body.append(el('p',{class:'audit-said'},summary),
+          readFailed('the audit entry',error,()=>void openAuditDetail(events,summary,group)),
+          el('dl',{class:'sh-list'},...line(events.length>1?`When (${events.length})`:'When',...events.map(x=>el('div',{},at(x)))),
+            ...(e.department?line('Department',e.department):[]),...(e.reason?line('Reason',e.reason):[]),
+            ...line('Reference',el('span',{class:'mono'},e.correlation_id))),
+          button('Copy reference',()=>void copyAuditReference(e),'secondary small'));
+      }});
+      return;
+    }
   }
   if(request!==auditDetailRequest)return;
   const zone=departmentTimeZone(),said=auditValues(e);

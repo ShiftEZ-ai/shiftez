@@ -116,7 +116,9 @@ def changed(before, after, ignored=frozenset(), owners=None):
     return sorted(table for table in before if table not in ignored and rows(before[table]) != rows(after[table]))
 
 
-@pytest.fixture(scope='module', params=['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
+# The command sweep is split across modules, but each `world()` call still restores a fresh database copy.
+# Keep the expensive seeded world shared across those modules without sharing mutable test state.
+@pytest.fixture(scope='session', params=['sqlite', pytest.param('postgres', marks=pytest.mark.postgres)])
 def worlds(request, tmp_path_factory):
     if request.param == 'sqlite':
         made = sqlite_worlds(tmp_path_factory.mktemp('worlds'), *request.getfixturevalue('database_template'))

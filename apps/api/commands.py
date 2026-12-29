@@ -998,7 +998,8 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
+             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None,
+             row_first_cancel=False):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1006,11 +1007,6 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     activation_command = (command.kind in {'policy.activate', 'policy.activate_many'}
                           and not duty_staffing.handles(command.kind, command.payload))
     fresh_activation = False
-    row_first_cancel = False
-    if command.kind == "job.cancel":
-        with transaction(engine, deadline=deadline) as db:
-            row_first_cancel = (db.scalar(select(m.Job.kind).where(m.Job.id == command.target_id)) == "generation")
-
     def existing_receipt(db, actor):
         existing = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == actor.identity_id,
                                                             m.CommandReceipt.key == idempotency_key))
@@ -1646,6 +1642,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
     from .services import planning_preparation
     actor = None
+    row_first_cancel = False
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
@@ -1658,6 +1655,11 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
+            if command.kind == "job.cancel":
+                row_first_cancel = (db.scalar(select(m.Job.kind).where(
+                    m.Job.id == command.target_id,
+                    m.Job.department_id == actor.department_id,
+                )) == "generation")
             if command.kind == 'workspace.baseline.refresh.preview':
                 from .workspace_baselines import refresh_preview
                 return refresh_preview(db, actor, command)
@@ -1693,7 +1695,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
                         assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
-                        deadline=deadline)
+                        deadline=deadline, row_first_cancel=row_first_cancel)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

@@ -643,4 +643,3 @@ def restore_organisation_worker(db, payload, target_organisation_id: str, *, act
     if dedupe_key:
         db.info.setdefault("organisation_restore_jobs", set()).add(dedupe_key)
     return result
-

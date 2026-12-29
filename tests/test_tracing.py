@@ -5,6 +5,7 @@ from apps.api.logging_setup import JsonFormatter
 from apps.api.tracing import (
     bind_trace,
     current_trace,
+    extract_trace_refs,
     parse_traceparent,
     parse_tracestate,
     reset_trace,
@@ -62,3 +63,13 @@ def test_trace_metadata_context_is_scoped():
                        "span_id": "b" * 16}):
         assert current_trace()["request_id"] == "req"
     assert current_trace() == {}
+
+
+def test_durable_trace_metadata_is_validated_before_worker_use():
+    parent = "00-" + "a" * 32 + "-" + "b" * 16 + "-01"
+    valid = {"traceparent": parent, "trace_id": "a" * 32,
+             "span_id": "b" * 16, "organisation_id": "org-1"}
+    assert extract_trace_refs({"_trace": valid})["trace_id"] == "a" * 32
+    assert extract_trace_refs({"_trace": {"traceparent": parent,
+                                           "trace_id": "c" * 32}}) == {}
+    assert extract_trace_refs({"_trace": {"request_id": "contains spaces"}}) == {}

@@ -1727,6 +1727,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         # assignment remains factual for maximum limits and is handled by the
                         # separate ``factual_flags`` population above.
                         model.add(term == 0).with_name('duty:' + sid)
+                    else:
+                        unqualified_kept.add(pid)
             distinct_terms = {}
             for pid, terms in sorted(leads_by_person.items()):
                 distinct_terms[pid] = terms[0] if len(terms) == 1 else model.new_bool_var('lead_shared_person')
@@ -1741,9 +1743,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                staffed=lead_group_staffed(group), code='LEAD_GAP', start=group['start'], end=group['end'],
                                lead_requirement=req)
             if req['maximum'] is not None:
-                cap_count = sum(distinct(factual_flags).values())
+                cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else (
+                    len(unqualified_kept) + sum(term for pid, term in distinct_terms.items() if pid not in unqualified_kept))
                 cap = model.add(cap_count <= req['maximum']).with_name('duty:' + subject)
                 if subject in editable:
+                    # The validator never keeps an excess reported by a session this run may change.
                     strict_constraints.add(cap.index)
 
     pairings = {}

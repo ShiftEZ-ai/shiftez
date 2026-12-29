@@ -120,8 +120,7 @@ def test_shared_minimum_splits_overnight_and_partial_leave_intervals(
     data['availability'][-1]['end'] = (aware(second_start) + timedelta(hours=1)).isoformat()
     gaps = _lead_findings(data)
     assert gaps
-    assert any(row['detail']['available'] == 0 for row in gaps)
-    assert all(row['detail']['available'] == 0 for row in gaps), gaps
+    assert gaps and all(row['detail']['available'] == 0 for row in gaps), gaps
     assert any(f['code'] == 'UNAVAILABLE' and f['person_id'] == lead
                for f in finding_observations(evaluate(data)))
 

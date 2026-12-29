@@ -440,8 +440,6 @@ def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap
     kept assignment carries a valid typed override. This predicate is deliberately pure and
     leaves factual named-lead counting for maximum limits to its callers.
     """
-    if not participant.get('team_lead'):
-        return False
     a, b = aware(a), aware(b)
     try:
         present = any(lo <= a and b <= hi for lo, hi in presence_intervals(participant))

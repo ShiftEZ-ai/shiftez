@@ -1434,12 +1434,11 @@ class QualifiedPeople:
         return self.found[key] | asked(inact) if inact else self.found[key]
 
 
-def _cached_qualification_failures(data, person_id, shift, definition, a, b, *, compute=None):
+def _cached_qualification_failures(data, person_id, shift, definition, a, b):
     """Canonical qualification failures, reusing the per-evaluation interval-indexed failures cache when present."""
-    fn = qualification_failures if compute is None else compute
     failures_cache = data.get('_qualification_failures_cache')
     if failures_cache is None:
-        return fn(data, person_id, shift, definition, a, b)
+        return qualification_failures(data, person_id, shift, definition, a, b)
     dates_cache = data.get('_person_dates_cache')
     person = data.get('people', {}).get(person_id) if dates_cache is not None else None
     if person is not None and person.get('active', True) and a < b:
@@ -1449,13 +1448,13 @@ def _cached_qualification_failures(data, person_id, shift, definition, a, b, *, 
             ikey = ('q_interval', person_id, *_qualification_setup(data, shift, definition), idx_a)
             failures = failures_cache.get(ikey)
             if failures is None:
-                failures = tuple(fn(data, person_id, shift, definition, a, b))
+                failures = tuple(qualification_failures(data, person_id, shift, definition, a, b))
                 failures_cache[ikey] = failures
             return failures
     key = _qualification_key(data, person_id, shift, definition, a, b)
     failures = failures_cache.get(key)
     if failures is None:
-        failures = tuple(fn(data, person_id, shift, definition, a, b))
+        failures = tuple(qualification_failures(data, person_id, shift, definition, a, b))
         failures_cache[key] = failures
     return failures
 
@@ -2930,25 +2929,12 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None, restri
             cpts = set()
             zone = data['organisation']['timezone']
             tz = zone_info(zone)
-            a_day = a.astimezone(tz).date()
-            same_day = (a_day == (b - timedelta(microseconds=1)).astimezone(tz).date()) if a < b else True
-            a_wd = a_day.weekday()
+            same_day = (a.astimezone(tz).date() == (b - timedelta(microseconds=1)).astimezone(tz).date()) if a < b else True
             for weekdays, start_time, end_time in clocks:
                 if len(weekdays) == 7 and start_time == '00:00' and end_time == '24:00':
                     if not same_day:
                         for lo, hi in authority_intervals(data, a, b):
                             cpts.add(lo)
-                            cpts.add(hi)
-                    continue
-                if same_day and (end_time == '24:00' or start_time < end_time):
-                    if a_wd not in weekdays:
-                        continue
-                    lo = local_clock(a_day, start_time, zone)
-                    hi = local_clock(a_day, end_time, zone, end=True)
-                    if lo < hi and lo < b and a < hi:
-                        if a < lo:
-                            cpts.add(lo)
-                        if hi < b:
                             cpts.add(hi)
                     continue
                 for lo, hi in scope_intervals(data, {'weekdays': weekdays, 'start_time': start_time, 'end_time': end_time}, None, a, b):
@@ -2958,7 +2944,7 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None, restri
                 clock_cache[ckey] = (clocks, tuple(cpts))
             points.update(cpts)
     if '_leadership_policies' not in data or data['_leadership_policies'] or definition.get('lead'):
-        for req in leadership.requirements(data, shift, a, b, definition=definition):
+        for req in leadership.requirements(data, shift, a, b):
             points.add(req['start'])
             points.add(req['end'])
     return points
@@ -2992,6 +2978,58 @@ def duty_requirements(definition, start, end, a, b):
 
 
 def staffing_applies(data, policy, shift, a, b, *, scope=None):
+    if scope is None and type(data) is EvaluationSnapshot and a < b:
+        if (policy['status'] != 'active'
+                or policy['department_id'] != data['types'][shift['assignment_type_id']]['department_id']):
+            return False
+        smeta = data.policy_meta.get(('staffing', id(policy)))
+        if smeta is None or smeta[0] is not policy:
+            zone = data['organisation']['timezone']
+            sel = policy_session_scope(data, policy)
+            p_act = policy.get('active', True)
+            ps = _midnight(policy['starts_on'], zone) if policy.get('starts_on') else None
+            pe = _midnight(policy['ends_on'], zone) if policy.get('ends_on') else None
+            st = sel.get('start_time', '00:00')
+            et = sel.get('end_time', '24:00')
+            wds = sel.get('weekdays')
+            if wds is not None and (et == '24:00' or st < et):
+                wd_mask = 0
+                for wd in wds:
+                    wd_mask |= 1 << wd
+            else:
+                wd_mask = 0x7F
+            smeta = (policy, sel, p_act, ps, pe, wd_mask)
+            if len(data.policy_meta) < _EVAL_CACHE_LIMIT:
+                data.policy_meta[('staffing', id(policy))] = smeta
+        _, sel, p_act, ps, pe, wd_mask = smeta
+        if not p_act or (ps is not None and not (ps < b)) or (pe is not None and not (a < pe)):
+            return False
+        if wd_mask != 0x7F:
+            wkey = ('seg_wd', a, b)
+            seg_wd_mask = data.policy_meta.get(wkey)
+            if seg_wd_mask is None:
+                tz = zone_info(data['organisation']['timezone'])
+                seg_d0 = a.astimezone(tz).date()
+                seg_d1 = (b - timedelta(microseconds=1)).astimezone(tz).date()
+                if seg_d0 == seg_d1:
+                    seg_wd_mask = 1 << seg_d0.weekday()
+                else:
+                    span_days = (seg_d1 - seg_d0).days
+                    if span_days >= 6:
+                        seg_wd_mask = 0x7F
+                    else:
+                        seg_wd_mask = 0
+                        w0 = seg_d0.weekday()
+                        for off in range(span_days + 1):
+                            seg_wd_mask |= 1 << ((w0 + off) % 7)
+                if len(data.policy_meta) < _EVAL_CACHE_LIMIT:
+                    data.policy_meta[wkey] = seg_wd_mask
+            if not (wd_mask & seg_wd_mask):
+                return False
+        ans = _session_answer(data, sel, shift, a, b)
+        if ans is not None:
+            return ans
+        return scope_matches_throughout(data, sel, None, shift, a, b)
     selector = policy_session_scope(data, policy) if scope is None else scope
     return (policy['status'] == 'active'
             and policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
@@ -3026,14 +3064,18 @@ class SetupPolicies:
     """The rules whose clinics, place, duty type and department can fit a duty, in rule order, worked out once for the
     duties sharing that setup. It only drops rules that can never apply there: each reader still asks `staffing_applies`."""
 
-    def __init__(self, data, policies):
+    def __init__(self, data, policies, *, department_of=None):
         self.data, self.found = data, {}
+        self.department_of = department_of
         self.by_dept_service = defaultdict(lambda: defaultdict(list))
         self.by_dept_any = defaultdict(list)
+        self.has_org_wide = False
         for idx, policy in enumerate(policies):
             if policy['status'] != 'active':
                 continue
-            dept = policy['department_id']
+            dept = policy.get('department_id') or None
+            if dept is None:
+                self.has_org_wide = True
             scope = policy['definition']['scope']
             req_type = scope.get('assignment_type_id')
             req_services = _required_setup_services(scope)
@@ -3044,41 +3086,53 @@ class SetupPolicies:
                 for sid in req_services:
                     self.by_dept_service[dept][sid].append(entry)
 
+    def _collect(self, dept, s_services):
+        any_rows = self.by_dept_any.get(dept)
+        by_srv = self.by_dept_service.get(dept)
+        if not by_srv or not s_services:
+            return any_rows or ()
+        if len(s_services) == 1:
+            srv_rows = by_srv.get(s_services[0])
+            if not srv_rows:
+                return any_rows or ()
+            if not any_rows:
+                return srv_rows
+            return sorted(any_rows + srv_rows, key=lambda row: row[0])
+        seen_idx = set()
+        merged = []
+        if any_rows:
+            for row in any_rows:
+                seen_idx.add(row[0])
+                merged.append(row)
+        for sid in s_services:
+            for row in by_srv.get(sid, ()):
+                if row[0] not in seen_idx:
+                    seen_idx.add(row[0])
+                    merged.append(row)
+        merged.sort(key=lambda row: row[0])
+        return merged
+
     def __call__(self, shift, data=None):
         s_type = shift['assignment_type_id']
         s_services = tuple(shift['service_ids'])
-        key = s_type, s_services, shift.get('location_id')
+        ctx = self.data if data is None else data
+        projected = bool(shift.get('_date_projection'))
+        if self.department_of is not None:
+            department = self.department_of(ctx, shift)
+            key = s_type, s_services, shift.get('location_id'), department, projected
+        else:
+            key = s_type, s_services, shift.get('location_id'), projected
+            department = None
         cached = self.found.get(key)
         if cached is not None:
             return cached
-        ctx = self.data if data is None else data
-        department = ctx['types'][s_type]['department_id']
-        any_rows = self.by_dept_any.get(department)
-        by_srv = self.by_dept_service.get(department)
-        if not by_srv or not s_services:
-            candidates = any_rows or ()
-        elif len(s_services) == 1:
-            srv_rows = by_srv.get(s_services[0])
-            if not srv_rows:
-                candidates = any_rows or ()
-            elif not any_rows:
-                candidates = srv_rows
-            else:
-                candidates = sorted(any_rows + srv_rows, key=lambda row: row[0])
-        else:
-            seen_idx = set()
-            merged = []
-            if any_rows:
-                for row in any_rows:
-                    seen_idx.add(row[0])
-                    merged.append(row)
-            for sid in s_services:
-                for row in by_srv.get(sid, ()):
-                    if row[0] not in seen_idx:
-                        seen_idx.add(row[0])
-                        merged.append(row)
-            merged.sort(key=lambda row: row[0])
-            candidates = merged
+        if self.department_of is None:
+            department = ctx['types'][s_type]['department_id']
+        candidates = self._collect(department, s_services)
+        if self.has_org_wide and department is not None:
+            org_rows = self._collect(None, s_services)
+            if org_rows:
+                candidates = sorted(list(candidates) + list(org_rows), key=lambda row: row[0]) if candidates else org_rows
         result = [policy for _, req_type, policy in candidates
                   if (not req_type or req_type == s_type) and not setup_excludes(ctx, policy, shift)]
         self.found[key] = result
@@ -4904,9 +4958,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     restriction_named_by_id = {id(p): named for p, named in restrictions}
     staffing = eval_pidx['staffing']
     staffing_for = SetupPolicies(data, staffing)
-    staffing_meta = {}
+    staffing_pf = {}
     is_eval_snap = type(data) is EvaluationSnapshot
-    eval_tz = zone_info(zone)
     spread_policies = eval_pidx['spread_policies']
 
     def cover_peers(policy, a, b):
@@ -5125,19 +5178,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         requirement_windows = [(r, requirement_window(shift, r)) for r in definition['requirements']]
         single_span = len(bounds) == 2
         for a, b in zip(bounds, bounds[1:]):
-            seg_d0 = a.astimezone(eval_tz).date()
-            seg_d1 = (b - timedelta(microseconds=1)).astimezone(eval_tz).date()
-            if seg_d0 == seg_d1:
-                seg_wd_mask = 1 << seg_d0.weekday()
-            else:
-                seg_wd_mask = 0
-                span_days = (seg_d1 - seg_d0).days
-                if span_days >= 6:
-                    seg_wd_mask = 0x7F
-                else:
-                    w0 = seg_d0.weekday()
-                    for off in range(span_days + 1):
-                        seg_wd_mask |= 1 << ((w0 + off) % 7)
             if not shift_participants:
                 scheduled = available = []
             else:
@@ -5157,37 +5197,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             place_requirements = []
             found_before = len(findings)  # findings only grow: this segment's are the ones after
             for policy in staffing_for(shift):
+                if not staffing_applies(data, policy, shift, a, b):
+                    continue
                 rule = policy["definition"]["rule"]
                 scope = policy["definition"]["scope"]
-                is_pf = None
-                if is_eval_snap:
-                    smeta = staffing_meta.get(id(policy))
-                    if smeta is None:
-                        sel = policy_session_scope(data, policy)
-                        p_act = policy.get('active', True)
-                        ps = _midnight(policy['starts_on'], zone) if policy.get('starts_on') else None
-                        pe = _midnight(policy['ends_on'], zone) if policy.get('ends_on') else None
-                        st = sel.get('start_time', '00:00')
-                        et = sel.get('end_time', '24:00')
-                        wds = sel.get('weekdays')
-                        if wds is not None and (et == '24:00' or st < et):
-                            wd_mask = 0
-                            for wd in wds:
-                                wd_mask |= 1 << wd
-                        else:
-                            wd_mask = 0x7F
-                        is_pf_val = person_free(scope)
-                        smeta = staffing_meta[id(policy)] = (sel, p_act, ps, pe, wd_mask, is_pf_val)
-                    sel, p_act, ps, pe, wd_mask, is_pf = smeta
-                    if not (wd_mask & seg_wd_mask):
-                        continue
-                    if not p_act or (ps is not None and not (ps < b)) or (pe is not None and not (a < pe)):
-                        continue
-                    ans = _session_answer(data, sel, shift, a, b)
-                    if ans is False or (ans is None and not scope_matches_throughout(data, sel, None, shift, a, b)):
-                        continue
-                elif not staffing_applies(data, policy, shift, a, b):
-                    continue
+                is_pf = staffing_pf.get(id(policy))
+                if is_pf is None:
+                    is_pf = staffing_pf[id(policy)] = person_free(scope)
                 if rule['kind'] == 'maximum_participants':
                     peers = [shift]
                     if rule.get('aggregation', 'assignment') == 'service':
@@ -5657,13 +5673,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             )
         p_scope = policy['definition']['scope']
         p_req_people = _required_committed_people(p_scope) if policy_setups is not None else None
-        p_active = policy.get('active', True)
-        p_start = _midnight(policy['starts_on'], zone) if policy.get('starts_on') else None
-        p_end = _midnight(policy['ends_on'], zone) if policy.get('ends_on') else None
-        p_fast_focal = (policy_setups is not None and not policy.get('_outrank_whole_window')
-                        and not cross_department_workload_policy(data, policy)
-                        and not (kind == 'max_hours' and rule['window'] == 'week'
-                                 and has_session_lines(scope_tree(p_scope), {OUTRANKED, INHERITED_LEVEL})))
 
         def check_person(pid, entries, add):
             if kind in DUTY_RUN_CODES:
@@ -5677,24 +5686,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 focal = ()  # Its scope is read for each pair below.
             elif observed is not None:
                 focal = observed[0]
-            elif p_fast_focal:
-                if not p_active:
-                    focal = []
-                else:
-                    focal = []
-                    for row in entries:
-                        s, part, ra, rb = row
-                        if (s['id'] not in focus or (not p_include_ot and part['overtime'])
-                                or shift_setup_by_id.get(s['id']) not in policy_setups):
-                            continue
-                        if p_start is not None and not (p_start < rb):
-                            continue
-                        if p_end is not None and not (ra < p_end):
-                            continue
-                        lo = p_start if p_start is not None and p_start > ra else ra
-                        hi = p_end if p_end is not None and p_end < rb else rb
-                        if scope_applies(data, p_scope, pid, s, lo, hi):
-                            focal.append(row)
             else:
                 focal_candidates = (entries if policy_setups is None
                                     else [row for row in entries if shift_setup_by_id.get(row[0]['id']) in policy_setups])

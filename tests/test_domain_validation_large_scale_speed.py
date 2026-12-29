@@ -524,3 +524,107 @@ def test_evaluation_snapshot_gc_has_no_reference_cycles():
         assert not leaked
     finally:
         gc.enable()
+
+
+def test_org_wide_mandatory_team_lead_policy_applies_identically_to_reference(monkeypatch):
+    """Org-wide (department_id=None) mandatory team_lead_requirement policies are never dropped by SetupPolicies."""
+    data, clinics, clinic_people = _multi_clinic_department(n_clinics=3, people_per_clinic=4, n_days=3)
+    consultant_cat = next(cid for cid, c in data['categories'].items() if c['name'] == 'Consultant')
+    day_type_id = next(tid for tid, t in data['types'].items() if t['name'] == 'Day Clinic')
+
+    # Replace department-scoped lead policies with organisation-wide (department_id=None) mandatory lead policies:
+    # unrestricted by service, service-scoped, and concurrent_duties.
+    data['policies'] = [p for p in data['policies'] if p['kind'] != 'team_lead_requirement']
+    org_any = _policy(
+        'Org-wide mandatory lead (all clinics)', None,
+        {'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 1, 'continuity': 'whole_duty',
+         'count_scope': 'duty'},
+        scope={'assignment_type_id': day_type_id, 'category_ids': [consultant_cat]},
+        severity='mandatory',
+    )
+    org_srv = _policy(
+        'Org-wide mandatory lead (clinic 0)', None,
+        {'kind': 'team_lead_requirement', 'minimum': 2, 'maximum': 2, 'continuity': 'continuous',
+         'count_scope': 'duty'},
+        scope={'service_ids': [clinics[0]], 'assignment_type_id': day_type_id, 'category_ids': [consultant_cat]},
+        severity='mandatory',
+    )
+    org_concurrent = _policy(
+        'Org-wide concurrent lead (clinics 0-1)', None,
+        {'kind': 'team_lead_requirement', 'minimum': 1, 'maximum': 2, 'continuity': 'continuous',
+         'count_scope': 'concurrent_duties'},
+        scope={'service_ids': clinics[:2], 'assignment_type_id': day_type_id, 'category_ids': [consultant_cat]},
+        severity='mandatory',
+    )
+    data['policies'].extend([org_any, org_srv, org_concurrent])
+
+    # Flag a trainee (non-consultant) as team_lead on one day shift so LEAD_NOT_QUALIFIED also fires.
+    flagged_shift = next(
+        s for s in data['shifts']
+        if s['assignment_type_id'] == day_type_id and s['participants'] and s['service_ids'] == [clinics[2]]
+    )
+    trainee_part = next(p for p in flagged_shift['participants'] if p['participation'] == 'trainee')
+    trainee_part['team_lead'] = True
+
+    # Direct SetupPolicies + leadership.requirements + concurrent_groups verification.
+    snap = EvaluationSnapshot(data)
+    leadership.prepare(snap)
+    c0_shift = next(s for s in data['shifts'] if s['assignment_type_id'] == day_type_id and s['service_ids'] == [clinics[0]])
+    c2_shift = flagged_shift
+    c0_reqs = leadership.requirements(snap, c0_shift, c0_shift['start'], c0_shift['end'])
+    c2_reqs = leadership.requirements(snap, c2_shift, c2_shift['start'], c2_shift['end'])
+    assert {r['policy']['id'] for r in c0_reqs} == {org_any['id'], org_srv['id'], org_concurrent['id']}
+    assert {r['policy']['id'] for r in c2_reqs} == {org_any['id']}
+    assert any(g['requirement']['policy']['id'] == org_concurrent['id']
+               for g in leadership.concurrent_groups(snap, c0_shift))
+
+    # Full evaluate() parity against uncached plain-dict reference (which bypasses EvaluationSnapshot & _leadership_cache).
+    before = copy.deepcopy(data)
+    checked = validation.evaluate(data, explain_findings=True)
+    assert data == before
+    with monkeypatch.context() as patch:
+        patch.setattr(validation, 'EvaluationSnapshot', lambda facts: facts)
+        for mod in (conditions, validation):
+            patch.setattr(mod, 'bound_fact_cache', lambda cache, d: None)
+        orig_prepare = leadership.prepare
+
+        def uncached_prepare(d):
+            orig_prepare(d)
+            d.pop('_leadership_cache', None)
+
+        patch.setattr(leadership, 'prepare', uncached_prepare)
+        reference = validation.evaluate(data, explain_findings=True)
+
+    assert repr(checked) == repr(reference)
+    assert score.schedule_score(data, checked) == score.schedule_score(data, reference)
+    lead_codes = {f['code'] for f in checked['findings']}
+    assert {'LEAD_GAP', 'LEAD_NOT_QUALIFIED'} <= lead_codes
+    cited_policy_ids = {
+        src.get('policy_id')
+        for f in checked['findings']
+        if f['code'] in {'LEAD_GAP', 'LEAD_NOT_QUALIFIED'}
+        for src in (f.get('detail') or {}).get('lead_sources') or ()
+    } | {f.get('rule_id') for f in checked['findings'] if f['code'] in {'LEAD_GAP', 'LEAD_NOT_QUALIFIED'}}
+    assert {org_any['id'], org_srv['id']} <= cited_policy_ids
+
+
+def test_public_finding_key_respects_issue_key_monkeypatch_after_first_call(monkeypatch):
+    """public_finding_key never freezes rota_summary.issue_key in a module-global cache."""
+    from packages.domain import finding_identity, rota_summary
+    from packages.domain.input_manifest import digest
+
+    sample = {'code': 'COVERAGE_GAP', 'rule_id': 'r1', 'shift_id': 's1', 'person_id': None, 'start': '2026-10-04T08:00:00+00:00'}
+    first = finding_identity.public_finding_key(sample)
+    assert first == digest(rota_summary.issue_key(sample))
+
+    calls = []
+
+    def custom_issue_key(finding):
+        calls.append(finding['code'])
+        return 'custom-monkeypatched-key'
+
+    monkeypatch.setattr(rota_summary, 'issue_key', custom_issue_key)
+    second = finding_identity.public_finding_key(sample)
+    assert calls == ['COVERAGE_GAP']
+    assert second == digest('custom-monkeypatched-key')
+    assert second != first

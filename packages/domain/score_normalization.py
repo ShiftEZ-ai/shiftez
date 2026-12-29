@@ -97,7 +97,7 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
     """Eligible focused audience and fixed cover budget; None means legacy snapshots lack those facts."""
     from .candidate_evidence import candidate_eligible, potential_candidate_people
     from .time import aware
-    from .validation import _effective_type_definition_view, index_person_rows, person_rows
+    from .validation import effective_type_definition, index_person_rows, person_rows
     from .recurrence import fixed_schedule_people, series_definition
 
     check = data.get('_check_budget', lambda: None)
@@ -118,14 +118,11 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
     fixed_people = fixed_schedule_people(data, shifts) if exclude_fixed_schedule else frozenset()
     active_shifts = ([s for s in shifts if not series_definition(s).get('usual_assignees_fixed', False)]
                      if exclude_fixed_schedule else shifts)
-    eligible_shifts = [({**s, 'participants': []}, False) if series_definition(s).get('usual_assignees_fixed', False)
-                       else (s, True) for s in active_shifts]
-    potential = potential_candidate_people(data, (s for s, _ in eligible_shifts))
-    shift_services = [(s, frozenset(s['service_ids']), can_cache) for s, can_cache in eligible_shifts]
-    service_scopes = {sc for _, sc, _ in shift_services}
-    elig_policies = data.get('_fair_share_eligibility_policies')
-    elig_cache = (data.get('_fair_share_eligibility')
-                  if elig_policies is None or elig_policies is data.get('policies') else None)
+    eligible_shifts = [{**s, 'participants': []} if series_definition(s).get('usual_assignees_fixed', False) else s
+                       for s in active_shifts]
+    potential = potential_candidate_people(data, eligible_shifts)
+    shift_services = [(s, frozenset(s['service_ids'])) for s in eligible_shifts]
+    service_scopes = {sc for _, sc in shift_services}
     audience = []
     for pid in data['people']:
         if pid in fixed_people:
@@ -135,18 +132,11 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
         services = {row['service_id'] for row in person_rows(data, 'eligibilities', pid)}
         if not any(scope <= services for scope in service_scopes):
             continue  # Dated qualification cannot succeed without a record for every session clinic.
-        for s, sc, can_cache in shift_services:
+        for s, sc in shift_services:
             check()
             if not (sc <= services):
                 continue
-            if elig_cache is not None and can_cache:
-                ekey = (pid, id(s))
-                ok = elig_cache.get(ekey)
-                if ok is None:
-                    ok = elig_cache[ekey] = candidate_eligible(data, pid, s)
-            else:
-                ok = candidate_eligible(data, pid, s)
-            if ok:
+            if candidate_eligible(data, pid, s):
                 audience.append(pid)
                 break
     audience = tuple(sorted(audience))
@@ -155,7 +145,7 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
     for s in active_shifts:
         check()
         duration = (aware(s['end']) - aware(s['start'])) // timedelta(microseconds=1)
-        requirements = _effective_type_definition_view(data, s)['requirements']
+        requirements = effective_type_definition(data, s)['requirements']
         if len(requirements) == 1 and not requirements[0].get('from_minute') and requirements[0].get('to_minute') is None:
             r = requirements[0]
             need = max(r['minimum'], r.get('target') or 0)

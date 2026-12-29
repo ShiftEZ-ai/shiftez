@@ -4,7 +4,7 @@ from copy import deepcopy
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
-from .validation import (_cached_qualification_failures, _effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
+from .validation import (_effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
                           capabilities_for, is_trainee, person_rows, is_open_extra_cover,
                           coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people)
 from datetime import date, timedelta
@@ -244,7 +244,10 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     if known:
         reasons = []
     elif failures_cache is not None:
-        cached = _cached_qualification_failures(data, person_id, shift, definition, a, b, compute=qualification_failures)
+        cached = failures_cache.get(qualification_key)
+        if cached is None:
+            cached = tuple(qualification_failures(data, person_id, shift, definition, a, b))
+            failures_cache[qualification_key] = cached
         reasons = [deepcopy(row) for row in cached]
     else:
         reasons = qualification_failures(data, person_id, shift, definition, a, b)

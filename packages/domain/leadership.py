@@ -239,11 +239,11 @@ def prepare(data):
     data['_leadership_cache'] = {}
 
 
-def requirements(data, shift, a, b, *, definition=None):
+def requirements(data, shift, a, b):
     a, b = aware(a), aware(b)
     cache = data.get('_leadership_cache')
     if cache is None:
-        return _requirements(data, shift, a, b, definition=definition)
+        return _requirements(data, shift, a, b)
     sid = shift['id']
     raw_start, raw_end, snap = shift['start'], shift['end'], shift['type_snapshot']
     entry = cache.get(sid)
@@ -251,7 +251,7 @@ def requirements(data, shift, a, b, *, definition=None):
         _, _, _, start, end, rows = entry
     else:
         start, end = aware(raw_start), aware(raw_end)
-        rows = _requirements(data, shift, start, end, definition=definition)
+        rows = _requirements(data, shift, start, end)
         # The snapshot stays alive with its address.
         cache[sid] = (snap, raw_start, raw_end, start, end, rows)
     if not rows:
@@ -262,12 +262,11 @@ def requirements(data, shift, a, b, *, definition=None):
             for r in rows if a < r['end'] and r['start'] < b]
 
 
-def _requirements(data, shift, a, b, *, definition=None):
+def _requirements(data, shift, a, b):
     """Duty-side obligations, never filtered by whether any person qualifies."""
     from .validation import SetupPolicies, _effective_type_definition_view
     a, b = aware(a), aware(b)
-    if definition is None:
-        definition = _effective_type_definition_view(data, shift)
+    definition = _effective_type_definition_view(data, shift)
     policies = _policies(data)
     if definition.get('purpose', 'staffed') != 'staffed' or not (definition.get('lead') or policies):
         return []
@@ -295,7 +294,7 @@ def _requirements(data, shift, a, b, *, definition=None):
             skey = ('_setup_policies', id(policies))
             setup_entry = lcache.get(skey)
             if setup_entry is None or setup_entry[0] is not policies:
-                setup_entry = lcache[skey] = (policies, SetupPolicies(None, policies))
+                setup_entry = lcache[skey] = (policies, SetupPolicies(None, policies, department_of=department_id))
             shift_policies = setup_entry[1](shift, data)
         else:
             shift_policies = policies

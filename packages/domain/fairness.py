@@ -1158,27 +1158,7 @@ def workload_parameters(data, policy):
         source['definition']['rule'].get('period') != 'block'
         and person_free(source['definition']['scope']) for source in sources)
     measured_view = measurement_context(data)
-    from .conditions import is_universal_scope
-    from .validation import type_department
-    fast_universal = (
-        independent and who and not legacy_semantics(data) and len(sources) == 1
-        and sources[0]['status'] == 'active' and sources[0].get('active', True)
-        and is_universal_scope(sources[0]['definition']['scope'])
-        and not sources[0].get('_outrank_whole_window')
-        and (sources[0]['definition'].get('strength') != 'off'
-             or sources[0]['definition'].get('severity', 'advisory') == 'mandatory')
-    )
-    if fast_universal:
-        src0 = sources[0]
-        src0_rule = src0['definition']['rule']
-        src0_dept = src0['department_id']
-        src0_zone = measured_view['organisation']['timezone']
-        src0_start, src0_end = goal_period(measured_view, src0, who[0])
-        def matches(s):
-            a, b = aware(s['start']), aware(s['end'])
-            return (a < b and src0_start <= local_day(a, src0_zone) < src0_end
-                    and counts(src0_rule, s) and type_department(measured_view, s) == src0_dept)
-    elif independent:
+    if independent:
         probe = who[0] if who else None
         def matches(s):
             if probe is None:
@@ -1244,44 +1224,15 @@ def workload_report(data, policy, planned_values=None):
     closure_policies = active_absence_closure_policies(data)
     is_duties = parameters['measure'] == 'duties'
     measured_view = measurement_context(data)
-    from .conditions import is_universal_scope
-    from .validation import type_department
-    sources = policy.get('_balance_sources') or [policy]
-    fast_universal = (
-        not policy.get('_balance_people') and who and not legacy_semantics(data) and len(sources) == 1
-        and sources[0]['status'] == 'active' and sources[0].get('active', True)
-        and sources[0]['definition']['rule'].get('period') != 'block'
-        and is_universal_scope(sources[0]['definition']['scope'])
-        and not sources[0].get('_outrank_whole_window')
-        and (sources[0]['definition'].get('strength') != 'off'
-             or sources[0]['definition'].get('severity', 'advisory') == 'mandatory')
-    )
-    if fast_universal:
-        src0 = sources[0]
-        src0_rule = src0['definition']['rule']
-        src0_dept = src0['department_id']
-        src0_zone = measured_view['organisation']['timezone']
-        src0_start, src0_end = goal_period(measured_view, src0, who[0])
-        for shift in data['shifts']:
-            if (shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies)
-                    or not counts(src0_rule, shift) or type_department(measured_view, shift) != src0_dept):
-                continue
-            for p in shift['participants']:
-                pid = p['person_id']
-                if pid in loads:
-                    a, b = aware(p['start']), aware(p['end'])
-                    if a < b and src0_start <= local_day(a, src0_zone) < src0_end:
-                        loads[pid] += 1 if is_duties else (b - a) // timedelta(microseconds=1)
-    else:
-        for shift in data['shifts']:
-            if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
-                continue
-            for p in shift['participants']:
-                pid = p['person_id']
-                if pid in loads:
-                    a, b = aware(p['start']), aware(p['end'])
-                    if goal_applies(data, policy, pid, shift, a, b, measured=measured_view):
-                        loads[pid] += 1 if is_duties else (b - a) // timedelta(microseconds=1)
+    for shift in data['shifts']:
+        if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
+            continue
+        for p in shift['participants']:
+            pid = p['person_id']
+            if pid in loads:
+                a, b = aware(p['start']), aware(p['end'])
+                if goal_applies(data, policy, pid, shift, a, b, measured=measured_view):
+                    loads[pid] += 1 if is_duties else (b - a) // timedelta(microseconds=1)
     if planned_values is not None:
         loads = {pid: planned_values[0].get(pid, 0) * unit for pid in who}
     emphasis = scoring_settings(data)['fairness_worst_off_emphasis']

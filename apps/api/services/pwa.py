@@ -495,6 +495,15 @@ def _alert_date(db, source, identity, note):
         return None
     if source.kind == COVER_ALERT_EVENT_ID:
         return source.payload['duty_date']
+    from zoneinfo import ZoneInfo
+    try:
+        department = db.get(m.Department, source.department_id) if db and source.department_id else None
+        organisation = db.get(m.Organisation, department.organisation_id) if department else None
+        zone = ZoneInfo(organisation.timezone) if organisation and organisation.timezone else None
+    except (AttributeError, KeyError, TypeError, ValueError):
+        zone = None
+    if zone is None:
+        return None
     structured = None
     if source.kind == s.DUTY_REMINDER_EVENT_ID:
         structured = source.payload['duty_start']
@@ -505,17 +514,15 @@ def _alert_date(db, source, identity, note):
         row = db.get(m.EventOccurrence, note.source_id) if note and note.source_id else None
         structured = row.start if row else None
     if structured:
-        from zoneinfo import ZoneInfo
-        department = db.get(m.Department, source.department_id)
-        zone = db.get(m.Organisation, department.organisation_id).timezone
-        return aware(structured).astimezone(ZoneInfo(zone)).date().isoformat()
+        try:
+            return aware(structured).astimezone(zone).date().isoformat()
+        except (TypeError, ValueError):
+            return None
     changes = (source.payload.get('person_changes') or {}).get(identity.person_id) or {}
     duties = changes.get('added') or changes.get('removed') or changes.get('goes_on') or []
     if duties and isinstance(duties[0], dict):
-        from datetime import datetime
         try:
-            value = datetime.fromisoformat(duties[0]['start'])
-            return value.date().isoformat()
+            return aware(duties[0]['start']).astimezone(zone).date().isoformat()
         except (ValueError, KeyError, TypeError):
             pass
     return None

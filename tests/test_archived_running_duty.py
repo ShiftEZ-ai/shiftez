@@ -401,9 +401,31 @@ def test_a_draft_in_place_of_the_archived_rota_shows_the_running_duty_once(rotas
     assert [e['source_id'] for e in duties] == [draft['id']]
 
 
-def test_an_alert_that_only_says_that_a_duty_goes_on_has_its_date():
+@pytest.mark.parametrize(('change', 'zone', 'start', 'expected'), [
+    ('added', 'America/Los_Angeles', '2026-10-05T00:30:00Z', '2026-10-04'),
+    ('removed', 'Asia/Tokyo', '2026-10-04T23:30:00Z', '2026-10-05'),
+    ('goes_on', 'Europe/Berlin', '2026-10-03T08:00:00+02:00', '2026-10-03'),
+])
+def test_alert_date_localises_person_change_duties(change, zone, start, expected):
+    from types import SimpleNamespace
+    from apps.api import models as m
+    from apps.api.services.pwa import _alert_date
+    duty = {'start': start}
+    event = SimpleNamespace(department_id='department', kind='publication',
+        payload={'person_changes': {'p': {'removed': [], 'added': [], 'goes_on': [], change: [duty]}}})
+    def get(model, key):
+        if model is m.Department:
+            return SimpleNamespace(organisation_id='organisation')
+        if model is m.Organisation:
+            return SimpleNamespace(timezone=zone)
+        raise AssertionError(model)
+    db = SimpleNamespace(get=get)
+    assert _alert_date(db, event, SimpleNamespace(person_id='p'), None) == expected
+
+
+def test_alert_date_requires_organisation_scope_for_person_changes():
     from types import SimpleNamespace
     from apps.api.services.pwa import _alert_date
-    duty = {'start': '2026-10-03T08:00:00+02:00'}
-    event = SimpleNamespace(kind='publication', payload={'person_changes': {'p': {'removed': [], 'added': [], 'goes_on': [duty]}}})
-    assert _alert_date(None, event, SimpleNamespace(person_id='p'), None) == '2026-10-03'
+    event = SimpleNamespace(department_id='department', kind='publication',
+        payload={'person_changes': {'p': {'added': [{'start': '2026-10-05T00:30:00Z'}]}}})
+    assert _alert_date(None, event, SimpleNamespace(person_id='p'), None) is None

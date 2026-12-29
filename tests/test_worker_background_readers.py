@@ -192,7 +192,8 @@ def test_email_recovery_names_its_organisation_first(h, runtime, monkeypatch):  
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Outbox, outbox_id).next_attempt_at = m.now()
         taken = []
-        email_delivery._dispatch_one(runtime.worker_engine, h.settings, h.seed['department_id'], taken)
+        fence, asked = [], []
+        email_delivery._dispatch_one(runtime.worker_engine, h.settings, h.seed['department_id'], fence, asked, taken)
     seen.check('email recovery')
     assert taken == [(outbox_id, h.seed['organisation_id'])]
 

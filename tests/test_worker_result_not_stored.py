@@ -553,13 +553,13 @@ def test_an_error_while_queued_messages_are_sent_waits_for_the_next_pass(h, monk
         return done
 
     monkeypatch.setattr(worker, 'dispatch_batch', halfway)
-    monkeypatch.setattr(worker.organisation_faults, 'REST_SECONDS', 0)
     assert worker.process_one(h.app.state.engine)
     assert worker.process_push_one(h.app.state.engine, h.settings, record_worker_heartbeat=False) is False
     assert notes() == 0 and job(h, job_id)['status'] == 'succeeded'
-    assert [r.error_code for r in caplog.records if r.getMessage() == 'outbox_pass_failed'] == ['RuntimeError'] * 2
+    assert [r.error_code for r in caplog.records if r.getMessage() == 'notice_dispatch_failed'] == ['RuntimeError']
     assert PRIVATE not in ''.join(JsonFormatter().format(record) for record in caplog.records)
     broken[0], counts = False, []
+    worker.organisation_faults._RESTING.clear()
     for _ in range(2):
         worker.process_one(h.app.state.engine)
         counts.append(notes())

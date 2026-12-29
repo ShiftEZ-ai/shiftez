@@ -1,4 +1,5 @@
 import time
+from datetime import time as clock_time
 
 from .workspace_access import shared_clause
 from bisect import bisect_right
@@ -16,7 +17,7 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
-from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules
+from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules, tier
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_role, person_access, current_roles
@@ -529,7 +530,8 @@ def sessions_past_midnight(db, actor, day, zone):
     return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
 
 
-def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
+def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, workspace_id=None,
+                     context=None, include_trace=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
@@ -546,6 +548,21 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
     person = scoped(db, m.Person, person_id, actor)
+    workspace = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
+    if workspace is not None:
+        require(workspace.starts_on <= day < workspace.ends_on, 'NOT_FOUND', 'Record not found', 404)
+    if context:
+        # Validate every supplied foreign key through the tenant-scoped lookup.
+        for ident, model in ((context.get('service_id'), m.Service),
+                             (context.get('location_id'), m.Location),
+                             (context.get('assignment_type_id'), m.AssignmentType)):
+            if ident:
+                scoped(db, model, ident, actor)
+        if context.get('time') is not None:
+            try:
+                clock_time.fromisoformat(context['time'])
+            except (TypeError, ValueError):
+                require(False, 'VALUE_INVALID', 'time must be HH:MM', 422)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     nights = sessions_past_midnight(db, actor, day, zone)
     # The people are read to the end of the longest of those duties.
@@ -559,7 +576,16 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     if not person_active_for_interval(data, person.id, a, b):
         return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
-    data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
+    data["policies"] = [p for p in policies if not p["definition"].get("workspace_id") or
+                         workspace is not None and p["definition"].get("workspace_id") == workspace.id]
+    if workspace is not None and workspace.rule_adjustments:
+        from packages.domain.rule_map import adjusted_rules
+        data["policies"] = [adjusted_rules(p, workspace.rule_adjustments) for p in data["policies"]]
+        data["policies"] = [p for p in data["policies"] if p is not None]
+    if context:
+        # The condition evaluator synthesizes possible sessions. Restrict those
+        # sessions to the requested context while retaining its normal hierarchy.
+        data['_applies_context'] = {key: value for key, value in context.items() if value is not None}
     data.pop('_catalogue_v2_materialized', None)
     policies = [p for p in with_tags(data, explain=True)["policies"] if p['status'] == 'active']
     data["policies"] = active_rules(policies, context=data)
@@ -652,7 +678,48 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                        "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, **(lifted(base) if hit is not None else {}), "why": why})
-    return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
+    response = {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
+    if include_trace or context or workspace_id:
+        response['context'] = {'workspace_id': workspace_id, **(context or {})}
+        selected = {(row['policy_id'], (row.get('own_line') or {}).get('id')) for row in result}
+        trace = []
+        for policy in sorted(policies, key=lambda p: p['id']):
+            copies = [copy for copy in data['policies'] if copy['id'] == policy['id']]
+            source_lines = {line.get('id'): line for line in policy.get('definition', {}).get('rule', {}).get('lines', [])}
+            matching = [copy for copy in copies if answers.get(id(copy)) is True]
+            winner_ids = {line_id for policy_id, line_id in selected if policy_id == policy['id'] and line_id}
+            for copy in sorted(copies, key=lambda item: ((item.get('template_line') or {}).get('line', 0),
+                                                          (item.get('template_line') or {}).get('slot', ''),
+                                                          item.get('id', ''))):
+                line = copy.get('template_line', {}).get('line') if copy.get('template_line') else None
+                line_id = (copy.get('template_line') or {}).get('id')
+                exception = lifted(copy).get('exception') or {} if answers.get(id(copy)) is True else {}
+                if answers.get(id(copy)) is not True:
+                    status, rejected = 'not_matching_context', 'does not match person, date, or supplied context'
+                elif copy.get('rota_adjusted') or workspace and any(row.get('policy_id') == policy['id'] for row in workspace.rule_adjustments):
+                    status, rejected = 'adjusted_by_rota', None
+                elif exception:
+                    status, rejected = 'lifted_by_exception', None
+                elif copy.get('inherited_from_publication_id'):
+                    status, rejected = 'inherited', None
+                elif line_id in winner_ids:
+                    status, rejected = ('both_apply' if len(matching) > 1 else 'winning'), None
+                else:
+                    status, rejected = 'outranked', 'a more specific matching line applies'
+                scope = line_scope(copy)
+                trace.append({'status': status, 'policy_id': policy['id'], 'line_id': line_id,
+                              'rule_name': policy['name'], 'kind': copy.get('kind'),
+                              'tier': tier(source_lines.get(line_id) or {}),
+                              'scope': scope, 'where_summary': scope.get('where') or scope,
+                              'source_surface': 'rota_adjustment' if status == 'adjusted_by_rota' else
+                                                ('exception' if status == 'lifted_by_exception' else
+                                                 ('person_quota' if policy['definition']['rule']['kind'] != 'catalogue' else 'catalogue')),
+                              'outranked_by': sorted(winner_ids) if status == 'outranked' else [],
+                              'inherited_from': copy.get('inherited_from_publication_id'),
+                              'matched_predicates': [key for key, value in (context or {}).items() if value is not None and
+                                                     key != 'time'], 'rejected_reason': rejected})
+        response['trace'] = trace
+    return response
 
 
 def line_scope(copy):

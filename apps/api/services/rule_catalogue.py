@@ -1097,6 +1097,7 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
 
     columns = []
     column_values = {}
+    from packages.domain.rule_lines import tier
     for rule in workload:
         policy = originals.get(rule['rule_id']) or {}
         lines = policy.get('definition', {}).get('rule', {}).get('lines') or []
@@ -1109,9 +1110,10 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
             if rule['rule_id'] not in column['rule_ids']:
                 column['rule_ids'].append(rule['rule_id'])
             scope = line_scope(line)
-            who = _scope_values(scope, {'person_ids', 'category_ids'}, positive_only=True)
-            specificity = (2 if who.get('person_ids') else 1 if who.get('category_ids') else 0,
-                           len(who.get('person_ids') or ()) + len(who.get('category_ids') or ()))
+            # Keep catalogue display precedence identical to the resolver.  The
+            # canonical tier includes every supported audience predicate, including
+            # rotations, programmes, cohorts, skills and tags.
+            specificity = (tier(line), line.get('id', ''))
             column['values'][line['id']] = (specificity, sentence, line, rule['rule_id'])
             if key not in columns:
                 columns.append(key)

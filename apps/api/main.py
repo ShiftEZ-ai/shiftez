@@ -4350,7 +4350,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies/applies")
     def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False,
-                          days: int = Query(1, ge=1, le=7)):
+                          days: int = Query(1, ge=1, le=7), workspace_id: str | None = None,
+                          service_id: str | None = None, location_id: str | None = None,
+                          assignment_type_id: str | None = None, time: str | None = None,
+                          include_trace: bool = False):
         """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
         that could not be worked out by name, than a refusal. `days`: instead, which lines hold on each of so many days from
         `day` on, in one answer."""
@@ -4359,9 +4362,14 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
             day = day or independence.today(db, actor.department_id)
+            context = {'service_id': service_id, 'location_id': location_id,
+                       'assignment_type_id': assignment_type_id, 'time': time}
             if days > 1:
                 return week_for_person(db, actor, person_id, day, days)
-            return rules_for_person(db, actor, person_id, day, partial=partial)
+            return rules_for_person(db, actor, person_id, day, partial=partial,
+                                    workspace_id=workspace_id,
+                                    context=context if any(value is not None for value in context.values()) else None,
+                                    include_trace=include_trace)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,

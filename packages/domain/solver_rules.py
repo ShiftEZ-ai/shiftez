@@ -79,7 +79,7 @@ from .rule_serialization import stored_definition
 # 118: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
 # 120: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
 # 121-122: reserved engine tuple for PR #5372 after syncing origin/main.
-COMPILER_VERSION = 'cp-sat-122'
+COMPILER_VERSION = 'cp-sat-119'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

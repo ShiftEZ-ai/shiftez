@@ -1,0 +1,30 @@
+name: Release trigger
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main, 'release/*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release verified CI commit
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.head_branch == 'main' || startsWith(github.event.workflow_run.head_branch, 'release/'))
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ci_run_id: ${{ github.event.workflow_run.id }}
+      ci_head_sha: ${{ github.event.workflow_run.head_sha }}
+      ci_branch: ${{ github.event.workflow_run.head_branch }}
+    secrets: inherit

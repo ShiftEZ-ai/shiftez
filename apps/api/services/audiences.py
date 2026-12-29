@@ -9,7 +9,7 @@ every recipient of a delivery.
 """
 from datetime import timedelta
 import json
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, cast, inspect, select
 from apps.api import models as m
 from apps.api.auth import department_roles, held_roles, role_bindings
 from packages.domain import conditions
@@ -59,10 +59,24 @@ def _calendar(organisation, day):
         timezone=organisation['timezone'], week_start=organisation['week_start'], today=day, duty_day=day, context='audience')}
 
 
+def organisation_row(db, organisation_id):
+    """Load an organisation with calendar metadata in at most one query, even after partial revision loads."""
+    organisation = db.get(m.Organisation, organisation_id)
+    if organisation is not None:
+        state = inspect(organisation)
+        if state.persistent:
+            unloaded = [attr for attr in ('timezone', 'week_start')
+                        if attr in state.unloaded and attr not in state.committed_state]
+            if unloaded:
+                with db.no_autoflush:
+                    db.refresh(organisation, unloaded)
+    return organisation
+
+
 def profile_context(db, department_id, organisation_id, person_ids):
     """Load person facts once for a window of audience dates, in one query per group."""
 
-    organisation = db.get(m.Organisation, organisation_id)
+    organisation = organisation_row(db, organisation_id)
     data = {'organisation': {'timezone': organisation.timezone, 'week_start': organisation.week_start}}
     if not person_ids:
         return data

@@ -107,16 +107,16 @@ export function routeRefusal(o:{
 export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,publication:''}):Route{
   let address=hash.replace(/^#/,'');
   for(let hop=0;hop<4;hop++){
-    const [path,search='']=splitQuery(address),[head,...rest]=path.split('/'),alias=ROUTE_ALIASES[decodeURIComponent(head)];
+    const [path,search='']=splitQuery(address),[head,...rest]=path.split('/'),alias=ROUTE_ALIASES[safeDecodeRoutePart(head)];
     if(!alias)break;
     // A string alias keeps the old address's remaining parts; a function alias decides what they mean on the new page.
-    const target=typeof alias==='string'?alias:alias(rest.map(decodeURIComponent),c),keep=typeof alias==='string'?rest:[];
+    const target=typeof alias==='string'?alias:alias(rest.map(safeDecodeRoutePart),c),keep=typeof alias==='string'?rest:[];
     // The old address's own query follows it to the new page.
     const [toPath,toSearch='']=splitQuery(target),merged=new URLSearchParams(toSearch);
     new URLSearchParams(search).forEach((v,k)=>merged.set(k,v));
     address=[toPath,...keep].join('/')+(merged.toString()?'?'+merged:'');
   }
-  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(decodeURIComponent);
+  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(safeDecodeRoutePart);
   return {page,parts:parts.filter(Boolean),query:new URLSearchParams(search)};
 }
 
@@ -136,3 +136,11 @@ export function ruleNotice(policyId:string|undefined,policy:(id:string)=>{name?:
 }
 
 function splitQuery(address:string):[string,string]{const i=address.indexOf('?');return i<0?[address,'']:[address.slice(0,i),address.slice(i+1)];}
+
+/** Malformed percent-encoding is an untrusted bookmark value. Keep it opaque so routing can fail closed. */
+function safeDecodeRoutePart(value:string):string{
+  try{return decodeURIComponent(value);}catch(error){
+    if(error instanceof URIError)return value;
+    throw error;
+  }
+}

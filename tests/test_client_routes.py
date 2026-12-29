@@ -38,6 +38,18 @@ console.log(JSON.stringify({
     }
 
 
+def test_malformed_percent_encoding_is_a_non_throwing_unknown_route(client_modules):
+    got = node(f"const {{parseRoute}}=await import({json.dumps((client_modules / 'routes.js').as_uri())});" + r"""
+const hashes=['#%','#planner/%E0%A4%A','#good/%'];
+const routes=hashes.map(hash=>{try{const route=parseRoute(hash);return {hash,route:{...route,query:[...route.query]}}}catch(error){return {hash,error:String(error)}}});
+console.log(JSON.stringify(routes));""")
+    assert got == [
+        {'hash': '#%', 'route': {'page': '%', 'parts': [], 'query': []}},
+        {'hash': '#planner/%E0%A4%A', 'route': {'page': 'schedule', 'parts': ['week'], 'query': [['edit', '%E0%A4%A']]}},
+        {'hash': '#good/%', 'route': {'page': 'good', 'parts': ['%'], 'query': []}},
+    ]
+
+
 def test_feedback_page_label_keeps_unknown_words_and_known_labels(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     paths = cut(source, r'\n(const paths = withoutPrototype\(\{.*?\n\}\);)\n')

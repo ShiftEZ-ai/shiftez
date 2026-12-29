@@ -16,7 +16,7 @@ from .generation import (allocation_policy_matches, allocation_overtime_allowed,
 from .generation_scope import protects_existing
 from .time import aware, local_midnight, zone_info
 from .validation import (_effective_type_definition_view, _pure_static_session_tree, attached_to, coverage_boundary_inputs, named_people,
-                         person_free, policy_applies, session_matches, supervision_commitments, type_department)
+                         person_free, policy_applies, role_on_duty, session_matches, supervision_commitments, type_department)
 
 from .score_normalization import SCORE_SCALE as SCALE
 
@@ -344,7 +344,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         for source in (actual, participants):
             for (sid, pid), person in source.items():
                 check()
-                if person.get('participation') == 'supervisor':
+                if role_on_duty(data, shifts[sid], person) == 'supervisor':
                     supervisor_role_by_session[sid].add(pid)
                 if not all_supervisors:
                     if person.get('supervisor_person_id'):

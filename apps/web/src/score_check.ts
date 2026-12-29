@@ -6,7 +6,7 @@ import {brand} from './brand.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_facts.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
-  formatDay,announce,departmentToday,type Child,type Choice} from './dom.js';
+  formatDay,announce,departmentToday,syncSectionHeadActions,type Child,type Choice} from './dom.js';
 import {dateValue,lastIncludedDate} from './date_picker.js';
 import {ApiError,notReadable,sessionChanged} from './api.js';
 import {alive,readFailed} from './dom.js';  // a failed read's words (DL-045)
@@ -14,6 +14,7 @@ import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
 import * as api from './scoreCheckApi.js';
+import {saidWithRestore} from './rota_lifecycle.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 
 export type Step='upload'|'check'|'compare';
@@ -93,7 +94,8 @@ function steps(at:Step,h:ScoreCheckHooks,importId:string){
  *  title, the actions on the right. No heading of its own: the page's h1 is the top bar's. */
 function head(h:ScoreCheckHooks,at:Step,importId:string,...actions:Child[]){
   const back=el('a',{class:'back bm-back',href:'#schedule'},icon('chevronLeft'),'Planner');
-  return el('div',{class:'section-head'},el('div',{class:'bm-context','data-page-context':''},back,steps(at,h,importId)),el('div',{class:'actions'},...actions));
+  const row=el('div',{class:'actions'},...actions);syncSectionHeadActions(row);
+  return el('div',{class:'section-head'},el('div',{class:'bm-context','data-page-context':''},back,steps(at,h,importId)),row);
 }
 const title=(text:string,sub='')=>el('div',{class:'bm-head'},el('h2',{class:'bm-title'},text),sub?el('p',{class:'bm-sub'},sub):null);
 const restricted=(t:HTMLElement,h:ScoreCheckHooks,what:string)=>{t.append(empty('Restricted page',what,button('Go to the schedule',h.leave,'secondary'),'lock'));};
@@ -242,7 +244,7 @@ async function checkPage(target:HTMLElement,h:ScoreCheckHooks){
   const effectiveFrom=()=>imp.sources.map(s=>s.period_start).filter((d):d is string=>!!d).sort()[0]?.slice(0,10)||departmentToday();
   const col=el('div',{class:'bm-col'});target.append(col);
   const reload=async()=>{[c,imp]=await Promise.all([api.readCheck(id),api.readImport(id)]);draw();};
-  const save=button('Save as draft',async()=>{const r=await api.saveDraft(c);h.setLeave(null);notify('Saved as a draft of the period.');h.go('compare',{draft:r.workspace_id});},'primary',{'aria-describedby':'bm-alarms'});
+  const save=button('Save as draft',async()=>{const r=await api.saveDraft(c).catch(e=>{if(!saidWithRestore(e))throw e;return null;});if(!r)return;h.setLeave(null);notify('Saved as a draft of the period.');h.go('compare',{draft:r.workspace_id});},'primary',{'aria-describedby':'bm-alarms'});
   const decide=async(item:api.CheckItem,decision:api.ImportDecisionInput|null)=>{c=await api.decide(c,item.id,decision);draw();
     announce(decision?`${item.as_written}: ${c.items.find(x=>x.id===item.id)?.decision?.label||'decided'}.`:`${item.as_written}: undone.`);};
   // From a button (which reports its own errors) and from a picker (act: errors said, Reload on a conflict).

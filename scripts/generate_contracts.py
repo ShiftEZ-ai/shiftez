@@ -46,7 +46,7 @@ CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdate
 CLASSES += [s.BulkRuleLine, s.BulkRuleLinesInput, s.BulkTagActionInput, s.TableViewDefinition, s.TableViewInput,
             s.TableViewDefaultInput, s.TableViewDefaults, s.CollectionFilter]
 CLASSES += [s.ConditionResolveInput, s.ConditionDateParseInput, s.DepartmentCreateInput, s.DepartmentCreatePreview]
-CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCatalogueCheckContext]
+CLASSES += [s.RuleCatalogueInForceEntry, s.RuleCatalogueInForce, s.RuleCompactReach, s.RuleCatalogueCheckContext]
 CLASSES += [s.RuleFamilyConflicts]
 CLASSES += [s.CatalogueCounts, s.PeoplePickerPage]
 CLASSES += [s.ConditionResolution, s.ConditionDateMatch, s.ConditionDateParseResult]
@@ -86,8 +86,13 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
-CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
-CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview]
+CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.OfferedFeature, s.FeatureFlagList]
+CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList,
+            s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
+CLASSES += [s.SupportRequest, s.SupportGrantView, s.SupportGrantList, s.PlatformSupport]
+CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview,
+            s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
+            s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
 for collection in s.BULK_COLLECTIONS.values():
@@ -211,7 +216,10 @@ def render():
     content += "\nexport const APP_VERSION = " + json.dumps(__version__) + ";\n"
     content += "export type WorkspaceDetailView = " + ts(TypeAdapter(s.WorkspaceDetailView).json_schema()) + ";\n"
     content += "export const SCHEDULE_DETAIL_FIELDS = " + json.dumps(s.SCHEDULE_DETAIL_FIELDS) + " as const;\n"
+    content += "export const LIVE_EDIT_SESSIONS = " + json.dumps(s.LIVE_EDIT_SESSIONS) + ";\n"
+    content += "export type WorkspacePart = WorkspacePartPage['part'];\n"
     content += "export const ROLE_NAMES = " + json.dumps(list(s.ROLE_NAMES)) + " as const;\n"
+    content += "export const DEPARTMENT_MEMBER_ROLES = " + json.dumps(list(s.DEPARTMENT_MEMBER_ROLES)) + " as const;\n"
     content += "export type JobCurrency = " + " | ".join(json.dumps(value) for value in typing.get_args(s.JobCurrency)) + ";\n"
     content += "export const RUN_SUPERSEDED = " + json.dumps(s.RUN_SUPERSEDED) + " as const;\n"
     content += "export const RULES_NOT_KNOWN = " + json.dumps(s.RULES_NOT_KNOWN) + " as const;\n"
@@ -233,11 +241,11 @@ def render():
     content += "export const GENERATION_WEIGHT_PRESETS = " + json.dumps(s.GENERATION_WEIGHT_PRESETS) + " as const;\n"
     for name in ('USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS', 'SESSION_STATE_LABELS', 'ABSENT_WORD',
                  'SCORE_WEIGHT_LABELS', 'SCORE_WEIGHT_HELP', 'RULE_KINDS', 'RULE_HELP',
-                 'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
+                 'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'SUPPORT_HOURS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS', 'WEEKEND_START_DEFAULT', 'WEEKEND_DAYS_DEFAULT',
                  'PASSWORD_LIMITS', 'CSV_IMPORT_LIMITS', 'DATE_SET_IMPORT_CHARACTERS', 'SHIFT_COPY_LIMIT',
-                 'SCHEDULE_EXPORT_MAX_ROWS', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
+                 'SCHEDULE_EXPORT_MAX_ROWS', 'SCHEDULE_EXPORT_FILTERED_MAX', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
                  'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
@@ -312,6 +320,10 @@ def render():
     content += "export const SWAP_LIMITS = " + json.dumps(s.SWAP_LIMITS) + " as const;\n"
     content += "export const ACCOUNT_ONBOARDING_LIMITS = " + json.dumps(s.ACCOUNT_ONBOARDING_LIMITS) + " as const;\n"
     content += "export const FEATURE_FLAG_KEY_PATTERN = " + json.dumps(s.FEATURE_FLAG_KEY_PATTERN) + " as const;\n"
+    content += "export const RELEASE_LIMITS = " + json.dumps(s.RELEASE_LIMITS) + " as const;\n"
+    content += "export const RELEASE_VERSION_PATTERN = " + json.dumps(s.RELEASE_VERSION_PATTERN) + " as const;\n"
+    content += "export const RELEASE_ITEM_KINDS = " + json.dumps(s.RELEASE_ITEM_KINDS) + " as const;\n"
+    content += "export const ROLLOUT_STAGES = " + json.dumps(s.ROLLOUT_STAGES) + " as const;\n"
     content += "export const FEATURE_FLAG_LIMITS = " + json.dumps(s.FEATURE_FLAG_LIMITS) + " as const;\n"
     content += "export const MONITOR_LIMITS = " + json.dumps(s.MONITOR_LIMITS) + " as const;\n"
     content += "export const MAX_COUNT_BUCKETS = " + str(s.MAX_COUNT_BUCKETS) + ";\n"
@@ -344,7 +356,7 @@ def render():
     for name, field in times.items():
         field['unit'] = 'minutes' if name.endswith('_minutes') else 'seconds'
     content += "export const GENERATION_TIME_FIELDS = " + json.dumps(times) + " as const;\n"
-    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS'):
+    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS', 'PAYMENT_PROVIDERS'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const SEARCH_DEFAULTS = " + json.dumps(s.SearchOptions().model_dump(mode='json')) + " as const;\n"
     content += "export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];\n"
@@ -412,8 +424,9 @@ def render():
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
                  'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT', 'PRINT_DIMENSIONS', 'PRINT_CALENDAR_AXES', 'PRINT_COLOUR_LABELS', 'PRINT_COVERAGE_KEYS', 'PRINT_TEAM_KEYS', 'PRINT_SORT_LABELS',
+                 'PRINT_PAGE_PARTS', 'PRINT_PAGE_ASKED',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
-                 'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS',
+                 'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS', 'PUBLISHED_CHANGE_DEFAULTS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"

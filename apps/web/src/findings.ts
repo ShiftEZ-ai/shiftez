@@ -18,15 +18,18 @@ import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 const PLAIN:Readonly<Record<string,string>>=FINDING_MESSAGES;
 /** A finding code in the contract's plain words ('' when the contract has none). */
 export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
-/** A closed day carries the calendar's reason and the owning place in the server's words. */
+/** A finding code in short words, for the list of people and a refusal's one line. */
+export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:PLAIN.TIME_OVERLAP,UNAVAILABLE:'Recorded leave or unavailability at this time.'};
+/** What is wrong, in the same words wherever a finding is read. Where the contract has no words, the check's own stay: they
+ *  say who is away, or which supervisor or limit is missing.
+ *  Two carry the server's own words: a closed day its calendar's reason and place, a session that is too long its length,
+ *  the limit and the duty type that sets it. Someone who is not eligible reads each cause. */
 export function findingMessage(f:Finding):string{
-  const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
-  return (closure?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
+  const own=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length||f.code==='DURATION_LIMIT',causes=f.code==='NOT_ELIGIBLE'&&f.detail?.qualification_failures;
+  return own&&String(f.message||'')||(causes||[f.code]).map(plainCode).filter(Boolean).join(' · ')||String(f.message||f.code||'');
 }
-/** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
-export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
 /** One finding of someone who could take a place, in words. */
-export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||String(f.message||'');
+export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||findingMessage(f as Finding);
 export type ReasonLine={finding:Row;text:string};
 /** Every reason once, in the server's order; the same words of several rules or periods say how often. */
 const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on every key: worked out once for each answer
@@ -107,6 +110,10 @@ const GENERIC:[RegExp,string][]=[[/This edit introduces a conflict that a manual
  *  With none, a generic sentence still names what is wrong: what was not done, then the first mandatory finding's words
  *  (the checks under it say who and when). Otherwise the server's message is unchanged. */
 export function refusalText(message:string,details:unknown):string{
+  const said=refusedWords(message,details),step=(details as {exchange_in_one_step?:unknown}|null|undefined)?.exchange_in_one_step===true;
+  return step?`${said.replace(/[.!?]?$/,'.')} To exchange two duties, drag one person onto the other.`:said;
+}
+function refusedWords(message:string,details:unknown):string{
   const found=(details as {findings?:{code?:unknown;message?:unknown;severity?:unknown}[]}|null|undefined)?.findings,list=Array.isArray(found)?found:[];
   // What is wrong: the client's words, else the finding's own message (a lead gap is also "more leads than allowed").
   const wrong=(c:string)=>FINDING_WORDS[c]||String(list.find(f=>String(f?.code)===c)?.message||'');
@@ -149,8 +156,7 @@ export const leaveText=(l:Leave)=>[l.type,leaveDates(l),l.note].filter(Boolean).
 export const issueKind=(f:{code?:string;message?:string;[k:string]:unknown},ruleName?:string)=>ruleName||(f.code==='UNAVAILABLE'?leaveLabel():f.code==='TIME_OVERLAP'?'Double-booked':String(f.message));
 /** The leave type as a pill, beside the person on an issue or a Why row. */
 export const leavePill=(l:Leave|undefined)=>l?badge(l.type,'info'):'';
-const unavailable=(f:{leave?:Leave})=>f.leave?leaveText(f.leave):leaveDisplay==='none'?'On leave or away at this time (the reason stays private)':'On leave or away at this time';
-type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
+type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};detail?:{qualification_failures?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
 type Rota={starts_on?:unknown;ends_on?:unknown;validation?:unknown;workspace?:Rota};
 type Span={starts_on?:string;ends_on?:string};
 /** Rewrites findings in place (anything with a code and message that belongs to a check: it has a severity or a session; API errors are left alone).
@@ -172,7 +178,7 @@ export function plainFindings<T>(value:T):T{
     if(Array.isArray(node)){for(const item of node)walk(item,rota);return;}
     const f=node as Finding,r=node as Rota;
     rota=typeof r.workspace?.starts_on==='string'?r.workspace as Span:typeof r.starts_on==='string'&&'validation' in r?r as Span:rota;
-    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?unavailable(f):overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
+    if(typeof f.code==='string'&&typeof f.message==='string'&&('severity' in f||'shift_id' in f)&&(PLAIN[f.code]||f.code==='UNAVAILABLE')&&f.technical===undefined){f.technical=f.message;f.message=f.code==='UNAVAILABLE'?sayFinding(f as Row):overlap(f)?clashText(overlap(f)!,true):findingMessage(f);}
     // Rota and window ends are exclusive days.
     if(f.outside_rota&&f.window&&rota?.starts_on&&!f.reach){const a=localDay(f.window.start);
       f.reach=a<rota.starts_on?'before':typeof rota.ends_on==='string'&&a>=rota.ends_on?'after':undefined;}
@@ -283,7 +289,7 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
-type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'|'earlier_days'|'earlier_amount'|'unmatched_days'>>;
 const explicitStatus={fixed:'fixed amount',zero:'no counted days',full:'full amount',prorated:'prorated'};
 const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
 /** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
@@ -310,7 +316,10 @@ export const prorated=(p?:ProrationLike|null)=>{
   const days=prorationDays(p);
   const own=p.counted_days==null?'':`${num(p.kept_days??0)} of ${num(p.counted_days)} days this rule counts`;
   const whole=own&&!plan&&p.working_days>=p.full_working_days;
-  const body=`${whole?'':`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}${own?', ':''}`}${own}`;
+  // The server's proration_notes: days an earlier rota already carries, and chosen days without a duty to count.
+  const earlier=p.earlier_days?`, after ${num(p.earlier_days)} earlier with ${num(p.earlier_amount??0)}`:'';
+  const unmatched=p.unmatched_days?`, ${num(p.unmatched_days)} without a duty this rule counts`:'';
+  const body=`${whole?'':`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}${own?', ':''}`}${own}${earlier}${unmatched}`;
   if(p.status)return ` (${explicitStatus[p.status]}, ${body})`;
   const hasAmounts=p.configured_amount!=null&&p.amount!=null;
   if(!p.full_working_days&&(!hasAmounts||p.amount===p.configured_amount))return ` (${body}, configured amount retained)`;
@@ -324,6 +333,8 @@ const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:
   capacity_short:{head:w=>`too few ${w||'matching'} places for everyone`,why:(c,w,d)=>`Needs ${needs(c)}; at most ${num(c.possible??0)} possible from ${sessionsOf(c.sessions_found,w)} ${d}`.trim()},
   person_unavailable:{head:w=>`on leave or away when the ${w||'matching'} sessions run`,why:(c,w,d)=>`${sessionsOf(c.sessions_found,w)} exist ${d}, but they are on leave or away for them`},
   partial_window:{head:()=>'only part of the rule period is in this rota',why:c=>`In this rota ${num(c.days_available??0)} of ${num(c.days_in_window)} days; needs ${needs(c)}, has ${num(c.actual??0)}`},
+  // The server names the maximum and says both sides in one sentence.
+  maximum_below_minimum:{head:()=>'a maximum stands against this minimum',why:c=>c.maximum?.text||`Needs ${needs(c)}; at most ${num(c.possible??0)} possible`},
   // The counts only: whether a run fills them is its fix (the Run auto-schedule hint), never claimed here.
   unfilled:{head:w=>`${w||'matching'} places are free but not assigned`,why:c=>`Needs ${needs(c)}; ${num(c.possible??0)} possible, ${num(c.actual??0)} assigned`},
   allocation_order_skipped:{head:()=>'a later place is used while an earlier place is open',why:c=>`${num(c.actual??0)} of ${num(c.required)} filled in the earlier session`},
@@ -410,7 +421,7 @@ export const sinceLabel=(since:Since,count?:number)=>count!=null?`${count} new o
 export const sinceBadge=(since:Since,count?:number)=>badge(sinceLabel(since,count),since==='draft'?'neutral':'warn','issue-since');
 /** What fixes an open place's main reason: add a free person, ask for an exception, or give people eligibility, a skill
  *  or a rank (People), reactivate people, or change a rule. */
-export type PlaceFix='free'|'exception'|'eligibility'|'skill'|'rank'|'inactive'|'rule'|'';
+export type PlaceFix='free'|'exception'|'eligibility'|'programme'|'skill'|'rank'|'inactive'|'rule'|'';
 // People who are not in the department now: never the main reason while anyone else is ruled out for something fixable.
 const OUTSIDE=new Set(['marked inactive','without current department membership']);
 /** The one reason that decides an open place, from the server's reasons (solver_summary.py: `people` could have worked it

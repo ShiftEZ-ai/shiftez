@@ -4,13 +4,13 @@ import re
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.serialization import effective_input_fingerprint, job_result_metadata
 from apps.api.services.job_reads import metadata
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('snapshot', [{}, {'run_context': None}])
@@ -55,12 +55,12 @@ def test_jobs_project_effective_diagnostic_mode_without_loading_frozen_inputs(h,
         if 'FROM jobs' in statement:
             statements.append((statement, _parameters))
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
         detail = h.get('coordinator', '/api/jobs/' + job_id)['job']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert {job['id'] for job in history} == other_ids | {job_id}
     assert len(history) == job_count
     assert history[0]['id'] == job_id

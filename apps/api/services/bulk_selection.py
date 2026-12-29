@@ -94,7 +94,7 @@ def collection_readers(collection):
     if collection in {"availability", "swaps"}:
         return ("staff", "coordinator", "approver")
     if collection in {"availability_patterns", "feedback", "inbox"}:
-        return s.ROLE_NAMES
+        return s.DEPARTMENT_MEMBER_ROLES
     if collection == "wishes":
         return ("staff", "coordinator", "approver", "programme_lead", "auditor")
     if collection in {"identities", "roles"}:
@@ -119,8 +119,7 @@ def _base_query(db, actor, collection):
     if collection == "events":
         from .events import require_definition_access
         require_definition_access(actor)
-    if collection not in {"availability_patterns", "feedback", "inbox"}:
-        require_role(actor, *collection_readers(collection))
+    require_role(actor, *collection_readers(collection))
     cls = MODELS[collection]
     query = select(cls)
     # Counts wrap these queries in a Core UNION; carry live predicates into it explicitly.
@@ -1418,9 +1417,10 @@ def collections(db, actor):
             source = db.execute(query.with_only_columns(cls.id, cls.revision, cls.name, cls.status, cls.definition)).mappings()
             counts[collection] = {"count": len(_project_records(db, actor, collection, source))}
         elif collection == "issues":
-            from packages.domain.rota_summary import normalized_check
-            counts[collection] = {"count": sum(len((normalized_check(check) or {}).get("findings", []))
-                for check in db.scalars(query.with_only_columns(cls.validation)))}
+            # A count needs only the grouped findings, not the rest of every rota's stored check.
+            from packages.domain.rota_summary import shown_findings
+            counts[collection] = {"count": sum(len(shown_findings(findings, coverage or ())) for findings, coverage in
+                db.execute(query.with_only_columns(cls.validation["findings"], cls.validation["coverage"])) if findings)}
         else:
             queries.append(select(literal(collection), func.count()).select_from(query.with_only_columns(cls.id).subquery()))
     if queries:

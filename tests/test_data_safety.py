@@ -153,7 +153,7 @@ OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("PERMISSIVE", "RESTRICTIVE")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(", true)", ")")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("SELECT 1", "SELECT nextval(1)")!r})\n'), 'destructive'),
-    (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'destructive'),
+    (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'additive'),
     (postgres_upgrade(OWNER_POLICY_SQL + "op.add_column('items', sa.Column('note', sa.Text(), nullable=True))\n"),
      'destructive'),
     (postgres_upgrade(OWNER_POLICY_SQL) + "else:\n    op.execute('SELECT 1')\n", 'destructive'),
@@ -165,8 +165,9 @@ OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_
         'enables-row-security', 'branch-changes-columns', 'sqlite-branch', 'schema-named-setting-reader',
         'catalog-named-setting-reader'])
 def test_postgres_only_permissive_policies_alone_are_additive(tmp_path, body, expected):
-    # Permissive policies only widen what row security admits; enabling or narrowing it, or a key that validates
-    # stored rows, stays a reviewed step.
+    # Permissive policies only widen what row security admits. Enabling it is
+    # additive when the table is created in this same migration. Narrowing it
+    # or adding a key that validates stored rows stays a reviewed step.
     path = check_revision(tmp_path, 'current', None, CHECK_TABLE + body, kind=expected)
     assert safety.analyze(path)['class'] == expected
     assert not safety.declaration_errors(path)
@@ -2284,6 +2285,7 @@ ALLOWED_ROW = {'apps/api/services/catalogue.py': 3,      # Audited unchanged cre
                'apps/api/services/planner_tools.py': 1,  # owner deletes a saved planner view
                'apps/api/services/planning.py': 1,       # series reconcile in a draft; selected draft removal uses the reviewed bulk Shift/Assignment/ShiftService path above
                'apps/api/services/mailboxes.py': 4,      # revoked consent tokens and unusable OAuth flows, including flows with ended sessions
+               'apps/api/services/releases.py': 1,       # Undo of a feature rollout: platform configuration; the audit log keeps what it was
                'apps/api/services/rule_catalogue.py': 1,  # an acknowledgement taken back (its snapshot stays in definition_history)
                'apps/api/services/table_views.py': 1,    # owner deletes a saved table view
                'apps/api/services/tags.py': 1}           # a record leaves a tag (a reference row; its snapshot stays in definition_history)

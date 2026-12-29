@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .governance_support import add_department_people, second_department
 from .test_bulk_single_commands import relationship
 
@@ -28,6 +29,28 @@ def people_change(h, **extra):
                        "changes": [{"field": "title", "value": "Bulk title"},
                                    {"field": "directory_section", "value": "Bulk section"}]} for p in people],
             "reason": REASON, **extra}
+
+
+def test_a_directory_edit_checks_each_rota_once_and_a_person_who_stops_is_checked_again(h, monkeypatch):
+    from apps.api.services import catalogue_preview
+    draft = h.shift(h.workspace())["workspace"]
+    calls, real = [], catalogue_preview.evaluate
+    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+    payload = people_change(h)
+    once = preview(h, "coordinator", payload)
+    assert len(calls) == 1
+    # The comparison is the one two whole checks give.
+    monkeypatch.setattr(catalogue_preview, "check_inputs", lambda data: object())
+    twice = preview(h, "coordinator", payload)
+    assert len(calls) == 3
+    assert [impact["workspace_id"] for impact in once["impacts"]] == [draft["id"]]
+    assert once["impacts"] == twice["impacts"] and once["rows"] == twice["rows"] and once["warnings"] == twice["warnings"]
+    monkeypatch.undo()
+    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+    calls.clear()
+    payload["items"][0]["changes"] = [{"field": "active", "value": False}]
+    preview(h, "coordinator", payload)
+    assert len(calls) >= 2
 
 
 def test_bulk_preview_rollback_apply_idempotency_and_undo(h):
@@ -94,7 +117,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         if session.info.get('bulk'):
             flushes.append(1)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', read)
+    once_a_minute.listen(h.app.state.engine, read)
     event.listen(Session, 'after_flush', flushed)
     try:
         checked = preview(h, 'admin', payload)
@@ -132,7 +155,7 @@ def test_bulk_people_updates_batch_contact_and_tag_reads(h):
         assert undone['counts']['changed'] == len(items)
     finally:
         event.remove(Session, 'after_flush', flushed)
-        event.remove(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.remove(h.app.state.engine, read)
     with transaction(h.app.state.engine) as db:
         restored = [db.get(m.Person, person_id) for person_id in ids]
         assert all(person.active and person.inactive_from is None for person in restored)
@@ -594,3 +617,25 @@ def test_action_only_source_revision_is_checked_before_related_writes(h, action)
     with transaction(h.app.state.engine) as db:
         assert not db.scalar(select(m.TagMember.id).where(m.TagMember.tag_id == tag["id"], m.TagMember.member_id == person["id"]))
         assert not db.scalar(select(m.Membership.id).where(m.Membership.category_id == rank["id"], m.Membership.person_id == person["id"]))
+
+
+@pytest.mark.parametrize('type_changes', [{'active': False}, {'visibility': {'mode': 'self_and_admins'}}],
+                         ids=['switched-off', 'hidden'])
+def test_bulk_people_undo_survives_a_hidden_builtin_contact_type(h, type_changes):
+    pager = next(typ for typ in h.get('admin', '/api/contact-types')['contact_types']
+                 if typ['legacy_field'] == 'pager')
+    h.configure('contact_types', {**{key: pager[key] for key in s.ContactTypeInput.model_fields},
+                                  **type_changes}, pager['id'], pager['revision'])
+    payload = people_change(h)
+    before = h.get('coordinator', '/api/catalogues')['people']
+
+    applied = h.command('coordinator', 'bulk.apply', payload)
+    undone = h.command('coordinator', **applied['undo'])
+
+    assert undone['counts']['changed'] == len(payload['items'])
+    after = h.get('coordinator', '/api/catalogues')['people']
+    by_id = {person['id']: person for person in before}
+    assert [(person['id'], person['title'], person['directory_section'])
+            for person in after if person['id'] in by_id] == [
+                (person['id'], person['title'], person['directory_section'])
+                for person in before if person['id'] in by_id]

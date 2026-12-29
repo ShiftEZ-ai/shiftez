@@ -492,18 +492,19 @@ _LIVE_PERSON_FACTS = {"_person_rows", "_safety_person_tags"}
 APPROVED_SIDE_EFFECTS = {
     "categories": {"_duty_categories", "_current_safety_scope_inputs"},
     "capabilities": {"_duty_capabilities", "_current_safety_scope_inputs"},
-    "locations": {"_current_locations", "_live_validity_changes", "_current_safety_scope_inputs"},
+    "locations": {"_current_locations", "_duty_places", "_live_validity_changes", "_current_safety_scope_inputs"},
     "location_types": {"_live_validity_changes"},
     "services": {"_live_validity_changes", "_current_safety_scope_inputs"},
     "types": {"_live_validity_changes", "_current_safety_scope_inputs"},
-    "resource_pools": {"_live_validity_changes"},
-    "programmes": {"_current_safety_scope_inputs"},
+    "resource_pools": {"_duty_places", "_live_validity_changes"},
+    "programmes": {"_duty_programmes", "_current_safety_scope_inputs"},
     "cohorts": {"_current_safety_scope_inputs"},
     "rotation_types": {"_current_safety_scope_inputs"},
     "date_sets": {"_current_safety_scope_inputs"},
     "tags": {"_current_safety_scope_inputs", "_safety_person_tags"},
     # Current mandatory and safety rules join the draft's captured rules; exceptions to other rules are live.
-    "policies": {"policies", *_STALENESS},
+    # The draft names the captured rules that were replaced since, as Submit no longer reads their ordinary limits.
+    "policies": {"policies", "_older_rules", *_STALENESS},
     "exceptions": {"exceptions", *_STALENESS},
     "source_bindings": _STALENESS,
     "policy_seed_lines": _STALENESS,

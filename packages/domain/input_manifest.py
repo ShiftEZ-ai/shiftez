@@ -41,6 +41,7 @@ FIELDS = {
     'capabilities': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     '_duty_capabilities': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
     '_duty_categories': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
+    '_duty_programmes': ('id', 'department_id', 'active', 'starts_on', 'ends_on'),
     'location_types': ('id', 'department_id', 'tags', 'active', 'starts_on', 'ends_on'),
     'types': ('id', 'department_id', 'definition', 'draft_safety', 'tags', 'active', 'starts_on', 'ends_on'),
     'operating_calendars': ('id', 'department_id', 'definition', 'active', 'starts_on', 'ends_on'),
@@ -66,16 +67,18 @@ PARTICIPANT_FIELDS = ('id', 'person_id', 'start', 'end', 'participation', 'overt
                       'team_lead', 'segments')
 
 
+_canonical = json.JSONEncoder(sort_keys=True, separators=(',', ':'), default=json_default).encode
+
+
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), default=json_default).encode()).hexdigest()
+    return hashlib.sha256(_canonical(value).encode()).hexdigest()
 
 
 def digest_rows(rows):
     """`digest(rows)` of a long list, one row at a time instead of its whole text at once."""
     value = hashlib.sha256(b'[')
     for index, row in enumerate(rows):
-        value.update((',' if index else '').encode() + json.dumps(row, sort_keys=True, separators=(',', ':'),
-                                                                 default=json_default).encode())
+        value.update((',' if index else '').encode() + _canonical(row).encode())
     value.update(b']')
     return value.hexdigest()
 
@@ -91,13 +94,16 @@ CHECK_UNREAD = {
     **dict.fromkeys(('operating_calendars', 'resource_pools', 'categories', 'capabilities', 'location_types',
                      'locations', 'services', 'programmes', 'rotation_types', 'cohorts'), ('description', 'revision')),
     **dict.fromkeys(('departments', '_live_safety_departments'), ('revision', 'catalogue_revision')),
+    # A person's directory entry. Their name, tags and active dates are read, and stay.
+    'people': ('revision', 'title', 'work_email', 'work_phone', 'work_extension', 'pager', 'staff_number',
+               'directory_section', 'directory_order', 'colour'),
 }
 CHECK_UNREAD_RECORDS = {'organisation': ('revision', 'input_revision', 'availability_revision'),
                         'department': ('revision', 'catalogue_revision')}
 
 
-def check_key(data, toolchain_digest):
-    """Equal keys give equal `evaluate(data)` results, so a stored check is reused across catalogue bookkeeping edits."""
+def check_inputs(data):
+    """What `evaluate(data)` reads: two rotas of one toolchain with equal inputs have equal checks."""
     def without(row, fields):
         return {key: value for key, value in row.items() if key not in fields}
     keyed = {name: {ident: without(row, CHECK_UNREAD[name]) for ident, row in data[name].items()}
@@ -107,7 +113,12 @@ def check_key(data, toolchain_digest):
                if isinstance(data.get(name), dict)}
     rest = {key: value for key, value in data.items() if key not in keyed and key not in records and key != 'input_manifest'}
     # The snapshot's sidecar read store (Fair-share read findings) reaches the check's findings too.
-    return digest([toolchain_digest, rest, keyed, records, getattr(data, 'read_quality', None)])
+    return [rest, keyed, records, getattr(data, 'read_quality', None)]
+
+
+def check_key(data, toolchain_digest):
+    """Equal keys give equal `evaluate(data)` results, so a stored check is reused across catalogue bookkeeping edits."""
+    return digest([toolchain_digest, *check_inputs(data)])
 
 
 def bound_policy_ids(data, *, include_seed_lines=True):
@@ -232,15 +243,30 @@ def draft_covered_slots(saved, live, *, bound):
 
 
 def live_safety_input(data, live, *, review=False):
+    from .rule_lines import without_other_department_unreadable
+    dept = (data.get('workspace') or {}).get('department_id')
     # Keep governance even where a stricter captured rule masks a live change.
-    policies = sorted(live.get('policies') or (), key=lambda row: (row['id'], row.get('revision', 1)))
+    policies = sorted(without_other_department_unreadable(live.get('policies') or (), dept),
+                      key=lambda row: (row['id'], row.get('revision', 1)))
     bound = bound_policy_ids(data) | bound_policy_ids(live) | multiple_versions(policies)
     if review:
         # Resolve pending proposals as active but fingerprint their actual status.
+        # Unreadable unapproved proposals in another department are not active safety rules.
+        from pydantic import ValidationError
         policies = [p for p in policies if p['status'] in ('active', 'proposed')]
-        candidates = [p if p['status'] == 'active' and p.get('active', True)
-                      else {**p, 'status': 'active', 'active': True} for p in policies]
-        copies = active_rules(candidates, overrides=False)
+        candidates = []
+        for p in policies:
+            if p['status'] == 'active' and p.get('active', True):
+                candidates.append(p)
+            else:
+                promoted = {**p, 'status': 'active', 'active': True}
+                if dept is not None and p.get('department_id') not in (None, dept):
+                    try:
+                        active_rules([promoted], overrides=False)
+                    except (ValidationError, ValueError, KeyError, TypeError, AttributeError):
+                        continue
+                candidates.append(promoted)
+        copies = active_rules(candidates, overrides=False, department_id=dept)
         mandatory = [p for p in copies if p['definition']['severity'] == 'mandatory']
         live = {**live, 'selectors': _review_selectors(copies, mandatory, {})}
         by_version = {}
@@ -267,9 +293,13 @@ def live_safety_input(data, live, *, review=False):
 
 
 def shift_input(row):
+    from .validation import chosen_role
     return {**project(row, SHIFT_FIELDS), 'type_snapshot': project(row.get('type_snapshot') or {},
             ('id', 'department_id', 'definition', 'active', 'starts_on', 'ends_on')),
-            'participants': sorted((project(p, PARTICIPANT_FIELDS) for p in row['participants']), key=lambda p: p['id'])}
+            'participants': sorted(({**project(p, PARTICIPANT_FIELDS),
+                                     # Read by rank and skill: the same role chosen by a planner is another input.
+                                     **({'role_by_rank': True} if p.get('participation') != 'staff' and chosen_role(p) is None else {})}
+                                    for p in row['participants']), key=lambda p: p['id'])}
 
 
 def toolchain(quota_policy_limit):
@@ -312,6 +342,8 @@ def live_safety_scope_inputs(data, *, departments=None, people=None):
         default = None if kind == 'date_sets' else (data.get('workspace') or {}).get('department_id')
         inputs[kind] = {ident: project(row, fields) for ident, row in (rows or {}).items()
                         if departments is None or row.get('department_id', default) in departments}
+    if days := current.get('_working_days'):
+        inputs['_working_days'] = {key: value for key, value in days.items() if key != 'moved'}
     if '_safety_person_tags' in current:
         held = with_tags({'tags': current.get('tags'), 'people': current['_safety_person_tags']})['people']
         inputs['_safety_person_tags'] = {pid: sorted({name.lower() for name in row.get('tags') or ()})
@@ -429,10 +461,42 @@ def skill_dependencies(inputs, granted):
     return granted if any(uses_any(value) for value in inputs) else named & granted
 
 
+def duty_definitions(data, shifts):
+    """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
+    from .validation import _effective_type_definition_view
+    seen = {}
+    for shift in shifts:
+        definition = _effective_type_definition_view(data, shift)
+        # A month repeats a few definitions over thousands of duties, each decoded from its own record.
+        distinct = seen.setdefault(shift['assignment_type_id'], [])
+        if definition not in distinct:
+            distinct.append(definition)
+            yield definition
+
+
+def required_programmes(data, shifts, people=None):
+    """The programmes that decide who can work these duties: those their duty types ask for, of the people who hold them."""
+    from .validation import _effective_type_definition_view
+    if not (held := {row['programme_id'] for row in data.get('programme_memberships', ()) if people is None or row['person_id'] in people}):
+        return set()
+    named, department = set(), data.get('department') or {}
+    wide = any((department.get(key) or {}).get('programme_required_category_ids') for key in ('generation_defaults', 'display_settings'))
+    if wide or department.get('programme_required_category_ids'):
+        return held
+    for shift in shifts:
+        definition = _effective_type_definition_view(data, shift)
+        ids = [*(definition.get('required_programme_ids') or ()), *(shift.get('required_programme_ids') or ())]
+        if not ids and (definition.get('programme_required') or shift.get('programme_required')
+                        or (definition.get('supervision') or {}).get('programme_required')):
+            return held
+        named.update(ids)
+    return held & named
+
+
 def duty_authority_changes(data):
     """Private duty validity that differs from the public definitions already in a checkpoint key."""
     from .conditions import resolved_rule_context
-    from .validation import effective_type_definition, inactive
+    from .validation import duty_places, inactive
 
     def changes(kind, ids):
         key = '_duty_' + kind
@@ -451,12 +515,17 @@ def duty_authority_changes(data):
         shifts = [s for s in data.get('shifts', ()) if not inactive(s)]
         if all(isinstance((s.get('type_snapshot') or {}).get('definition'), dict) for s in shifts):
             used = skill_dependencies(chain(
-                (effective_type_definition(data, s) for s in shifts),
+                duty_definitions(data, shifts),
                 resolved_rule_context(data)['policies'],
                 (data.get('applied_planning_population'), data.get('generation_options')),
             ), skills.keys())
             skills = {ident: skills[ident] for ident in used}
-    return {kind: rows for kind, rows in (('categories', ranks), ('capabilities', skills)) if rows}
+    programmes = changes('programmes', {row['programme_id'] for row in data.get('programme_memberships', ())})
+    if programmes:
+        used = required_programmes(data, [s for s in data.get('shifts', ()) if not inactive(s)])
+        programmes = {ident: value for ident, value in programmes.items() if ident in used}
+    return {kind: rows for kind, rows in (('categories', ranks), ('capabilities', skills), ('programmes', programmes),
+                                      ('places', duty_places(data, [s for s in data.get('shifts', ()) if not inactive(s)]))) if rows}
 
 
 def _within(row, first, last):
@@ -470,16 +539,18 @@ def selected_population(data):
     hi = local_midnight(date.fromisoformat(str(period['ends_on'])), zone) + timedelta(days=32)
     if data.get('quota_context'):
         lo, hi = aware(data['quota_context']['start']), aware(data['quota_context']['end'])
+    sessions = [*data['shifts'], *(history := data.get('continuity_history') or ())]
+    lo = min([lo, *(aware(s['start']) for s in history)])
     first, last = lo.date().isoformat(), hi.date().isoformat()
     departments = {period['department_id']}
-    departments.update(data['types'][s['assignment_type_id']]['department_id'] for s in data['shifts'])
+    departments.update(data['types'][s['assignment_type_id']]['department_id'] for s in sessions)
     people = {r['person_id'] for r in data['memberships'] if r['department_id'] in departments and _within(r, first, last)}
-    people.update(p['person_id'] for s in data['shifts'] for p in s['participants'])
+    people.update(p['person_id'] for s in sessions for p in s['participants'])
     return lo, hi, departments, people
 
 
 def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
-    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+    from .validation import duty_places, inactive, location_authorities, place_capacity_inputs
 
     period = data['workspace']
     focus = set(data['focus_ids'])
@@ -492,7 +563,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     active_policies = active_rules(data['policies'], context=data)
     policies = [row for row in active_policies
                 if row['department_id'] in departments and dated(row)]
-    active_shifts = [row for row in data['shifts'] if not inactive(row)]
+    sessions = [*data['shifts'], *(data.get('continuity_history') or ())]
+    active_shifts = [row for row in sessions if not inactive(row)]
     granted = {row['capability_id'] for row in data.get('grants', ())
                if row['person_id'] in people and row.get('department_id', period['department_id']) in departments
                and dated(row) and not row.get('revoked')}
@@ -517,7 +589,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     if granted and all(isinstance(snapshot, dict) and isinstance(snapshot.get('definition'), dict)
                        for snapshot in issued_snapshots):
         mandatory_skill_ids = skill_dependencies(chain(
-            (effective_type_definition(data, row) for row in active_shifts),
+            duty_definitions(data, active_shifts),
             policy_skill_inputs(mandatory=True),
             (data.get('applied_planning_population'),),
         ), granted)
@@ -531,6 +603,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
                              if row['person_id'] in people and row['department_id'] in departments and dated(row)},
         'capabilities': skill_ids,
         '_duty_capabilities': skill_ids,
+        '_duty_programmes': required_programmes(data, active_shifts, people),
     }
     sources, components = {}, {'content': {}, 'mandatory_inputs': {}, 'objective_inputs': {}, 'toolchain': {}}
     def add(group, kind, key, value, source=None):
@@ -561,7 +634,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         add('mandatory_inputs', kind, data[kind]['id'], facts)
     add('content', 'workspace', period['id'], {**project(period, FIELDS['workspace']),
         'content_revision': period['content_revision'] if content_revision is None else content_revision})
-    for row in data['shifts']:
+    for row in sessions:
         add('content' if row['id'] in focus else 'mandatory_inputs', 'shifts', row['id'], shift_input(row), row)
     if 'staffing_role_bindings' in data:
         # Currency needs the role facts; a user-facing change explanation only needs their source.
@@ -594,6 +667,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         external_capacity = {ident: row for ident, row in capacity['duties'].items() if ident not in focus}
         add('mandatory_inputs', 'place_capacity', 'place_capacity',
             {'duties': external_capacity, 'limits': capacity['limits']})
+    if places := duty_places(data, [row for row in active_shifts if row['id'] in focus]):
+        add('mandatory_inputs', 'duty_places', period['department_id'], {'digest': digest(places)})
     if '_current_locations' in data:
         fields = ('id', 'parent_id', 'active', 'starts_on', 'ends_on')
         for location in sorted({row['location_id'] for row in active_shifts if row['id'] in focus}):

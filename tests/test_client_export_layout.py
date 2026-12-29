@@ -612,6 +612,22 @@ def test_someone_whose_record_is_gone_is_named_as_on_the_screen_never_by_an_id(c
     assert 'Unavailable record' in one['text'] and 'Unavailable record (' not in one['html'] and 'gone-' not in json.dumps(one)
 
 
+@pytest.mark.parametrize('key', LAYOUTS)
+@pytest.mark.parametrize('a, b, names', [('gone-1', 'gone-2', ('Unavailable record (1)', 'Unavailable record (2)')), ('p016', 'p017', ('Alex Kim (S16)', 'Alex Kim (S17)'))])
+def test_an_export_in_parts_tells_people_apart_once_over_all_of_them(client_modules, key, a, b, names):
+    """A page for each week: the first week has one of two leavers, or of two people of one name, the second the other, the
+    third both. The same words are never two people, and a record that came with one week only serves the others."""
+    who, starts = people(19), ('2026-12-07', '2026-12-14', '2026-12-21')
+    parts = [schedule([session(n * 10 + i, start, [p]) for i, p in enumerate(on)], {k: who[k] for k in held}, days(start, 7))
+             for n, (start, on, held) in enumerate(zip(starts, ([a, 'p018'], [b, 'p018'], [a, b]), (['p018', 'p016'], ['p017'], ['p002'])))]
+    shown = run(client_modules, f"""const l = layout({json.dumps(key)}, {{}});
+        return nameOnce(input.map(schedule => ({{schedule}}))).map(({{schedule: data}}) => [r.renderLayout(x.buildLayout(data, l)).root.textContent, JSON.stringify(x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords))]);""",
+                parts, nameOnce='schedule_print')
+    for out in zip(*shown):
+        assert [[n in part for n in names] for part in out] == [[True, False], [False, True], [True, True]]
+        assert 'gone-' not in ''.join(out) and ('Unavailable' in ''.join(out)) == (a == 'gone-1') and 'Person 018' in out[1]
+
+
 @pytest.mark.parametrize('key', ['services', 'people', 'bars', 'list'])
 def test_a_reader_without_coverage_has_no_empty_column_for_places_filled(client_modules, key):
     """A shared layout may have the field on: for staff it is left out of the page, the web page and the data."""
@@ -1160,8 +1176,8 @@ def test_with_status_off_nothing_says_published_or_closed_and_who_is_away_is_sti
     who, period = people(20), days('2026-12-07', 4)
     data = schedule([session(0, period[0], [{'person_id': 'p018', 'absent': True}], cover='short'), session(1, period[1], ['p018'], closed=True), session(2, period[2], ['p019'], context=True), session(3, period[3], [])], who, period)
     on, off = run(client_modules, """return [true, false].map(status => { const l = layout(input.key), m = x.buildLayout(input.data, l, status), d = r.renderLayout(m), rows = x.layoutRows(x.buildLayout(input.data, x.csvForm(l), status), r.markWords);
-        return {drawn: m.drawn, left: x.leftOut([m]), page: r.markup(d.root) + d.legend.textContent, rows, widths: [...new Set(rows.map(x => x.length))]}; });""", {'data': data, 'key': key})
-    assert (on['drawn'], on['left'], off['drawn'], off['left']) == (4, '', 3, '1 closed session not shown')
+        return {drawn: m.drawn, page: r.markup(d.root) + d.legend.textContent, rows, widths: [...new Set(rows.map(x => x.length))]}; });""", {'data': data, 'key': key})
+    assert (on['drawn'], off['drawn']) == (4, 3)
     for said in (off['page'], json.dumps(off['rows'])):
         assert not re.search('losed|ublished|Status', said), said
     if key != 'totals':

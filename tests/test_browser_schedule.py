@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout, expect_schedule_view, month_day, drawn_people  # noqa: F401
+from .test_browser import unfold, browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout, expect_schedule_view, month_day, drawn_people  # noqa: F401
 from .test_published_staffing import approval_ends
 
 pytestmark = pytest.mark.browser
@@ -388,7 +388,8 @@ def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_se
         page.get_by_role('button', name='Previous week', exact=True).click()
         expect(page.get_by_role('group', name='Schedule').locator('strong').first).to_have_text('Sun 11 Oct – Sat 17 Oct')
         settled(page)
-        expect(page.get_by_role('button', name=re.compile(r'^Staff 02\(test\), .*12 Oct 2026.*published, read-only$'))).to_be_visible()
+        # The new look begins with the short name it shows and ends with the code that a narrow cell shows instead.
+        expect(page.get_by_role('button', name=re.compile(r'^(S\. 02\(test\): )?Staff 02\(test\), .*12 Oct 2026.*published, read-only(, \w+)?$'))).to_be_visible()
         page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')  # the redraw and anything it started have run
         assert reads == [], reads  # the draft and the published window are kept for the visit
         assert not errors, errors
@@ -568,6 +569,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         close_popover(page)
         expect(first_item).to_be_visible()
         expect(second_item).to_be_visible()
+        unfold(page)
         search = page.get_by_role('searchbox', name='Search sessions')
         search.fill(colleague_name)
         expect(agenda.locator(f'.ag-item[data-session="{own_only["shift_id"]}"]')).to_have_count(0)
@@ -887,10 +889,13 @@ def department_scale_schedule_views(browser, live_server, h):
         timings = {}
         for name, route, ready in (
                 ('Week', 'schedule/week/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Week view').get_by_role('grid')).to_be_visible(timeout=30000)),
-                # Month draws a month of sessions (about 500 at department scale) as week bands.
-                ('Month', 'schedule/month/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Month view').locator('.wk-grid.mo .mo-wk')).not_to_have_count(0, timeout=30000)),
-                ('People', 'schedule/people/2026-10-14?edit=none', lambda: expect(page.get_by_role('columnheader', name=f'{count} people', exact=True)).to_be_visible(timeout=30000)),
-                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^14 Oct 2026: Big October, published, 16 sessions'))).to_be_visible(timeout=30000))):
+                # Month draws a month of sessions (about 500 at department scale) as week bands, the new page as days with a line for each duty.
+                ('Month', 'schedule/month/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Month view').locator('.wk-grid.mo .mo-wk, .wl-month .wl-line')).not_to_have_count(0, timeout=30000)),
+                ('People', 'schedule/people/2026-10-14?edit=none', lambda: expect(page.get_by_role('columnheader', name=f'{count} people', exact=True)
+                    # The new page counts them beside each rank; here all have the same one.
+                    .or_(page.get_by_role('rowheader', name=re.compile(rf'\b{count} people\b'))).first).to_be_visible(timeout=30000)),
+                # The new page's name for a day begins with what its button shows: the day and how many sessions to fix.
+                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^(14, \d+: )?14 Oct 2026(: Big October, published, 16 sessions|, (today, )?published, )'))).to_be_visible(timeout=30000))):
             began = time.perf_counter()
             show(page, route)
             ready()
@@ -937,23 +942,30 @@ def test_department_scale_month_builds_only_the_chips_it_shows(browser, live_ser
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_scale_schedule_views):
+@pytest.mark.both_looks
+def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_scale_schedule_views, record_property):
     """Perf SC-03 / PL-06: Week → Month at department scale has no main-thread task over 200 ms (it was 225-387 ms,
     most of it building chips the cells never show)."""
-    from .test_schedule_window import _budget
+    from .test_browser_frontend_budget import within_limit
     page, _, _, _ = department_scale_schedule_views
-    show(page, 'schedule/week/2026-10-14?edit=none')
-    page.evaluate("""() => {window.__long = []; new PerformanceObserver(l => window.__long.push(...l.getEntries().map(e => e.duration)))
-        .observe({type: 'longtask'});}""")
-    show(page, 'schedule/month/2026-10-14?edit=none')
-    longest = max(page.evaluate('window.__long') or [0])
-    assert longest < _budget(0.2) * 1000, longest
+
+    def measure():
+        show(page, 'schedule/week/2026-10-14?edit=none')
+        page.evaluate("""() => {window.__long = []; window.__watch?.disconnect();
+            window.__watch = new PerformanceObserver(l => window.__long.push(...l.getEntries().map(e => e.duration)));
+            window.__watch.observe({type: 'longtask'});}""")
+        show(page, 'schedule/month/2026-10-14?edit=none')
+        return {'longest_task_ms': max(page.evaluate('window.__long') or [0])}
+    within_limit(measure, 200, record_property)
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_schedule_views_cpu_budget(department_scale_schedule_views):
+@pytest.mark.both_looks
+def test_department_scale_schedule_views_cpu_budget(department_scale_schedule_views, record_property):
     from .test_schedule_window import _budget
     _, _, timings, _ = department_scale_schedule_views
+    for name, elapsed in timings.items():
+        record_property(name + '_seconds', round(elapsed, 2))
     for name, elapsed in timings.items():
         assert elapsed < _budget(8.0), (name, elapsed)
 
@@ -981,6 +993,7 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
             page.wait_for_function('w => innerWidth === w', arg=width)
             assert drawn(page)
             expect(planner_bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
+            unfold(page)
             for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
                 expect(toolbar.get_by_role('button', name=name, exact=True)).to_be_visible()
             for bar in (toolbar, planner_bar):

@@ -142,6 +142,7 @@ def test_shared_lists_go_from_memory_only_when_refused_and_are_asked_for_by_thos
                f"const {{hasAccess,CAPABILITY}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});" + r"""
 const LIST_ROLES=[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD];
 let me,catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,catalogues,retiredRules,effectiveSources,retiredVisit=0,asked,answers;
+const billingOnly=()=>me?.roles?.length===1&&me.roles[0]==='billing',billingAccount=()=>billingOnly(),allowed=id=>id==='configuration'||!billingOnly();
 const listsRefused=new WeakSet(),missingCatalogueIds=new Set(),permits=(...ks)=>ks.some(k=>hasAccess(me.roles,k)),sessionKey=()=>'s',hydrated=()=>true,may=()=>false;
 const setTypeColours=()=>{},setRankColours=()=>{},setLeaveTypes=()=>{},setLeaveTypesUnread=()=>{};
 let hold=null;const background=async path=>{if(hold){const h=hold;hold=null;try{return await h(path);}finally{}}asked.push(path.split('?')[0]);const a=answers[path.split('?')[0]];if(a instanceof Error)throw a;return a||{people:[]};};

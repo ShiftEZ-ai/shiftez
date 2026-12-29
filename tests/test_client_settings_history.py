@@ -13,6 +13,12 @@ from apps.api.services import settings_history as server
 from tests.test_client_settings_footer import FOOTER_DOM
 
 
+def _run_node(script):
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return json.loads(run.stdout.strip().splitlines()[-1])
+
+
 def words(client_modules, changes):
     script = FOOTER_DOM + f"""
 const {{changesInWords}} = await import({json.dumps((client_modules / 'settings_history.js').as_uri())});
@@ -105,3 +111,129 @@ console.log(JSON.stringify([said(save),said({{...save,no_restore:true}})]));proc
     assert run.returncode == 0, run.stderr[-2000:]
     plain, lost = json.loads(run.stdout.strip().splitlines()[-1])
     assert 'restored' not in plain and lost == plain + 'This save can’t be restored: its settings were not found.'
+
+
+def test_open_audit_detail_only_fetches_truncated_entries_and_discards_stale_replies(client_modules):
+    """Home's self-approved rows are already complete, while organisation rows may need the scoped detail read."""
+    script = FOOTER_DOM + f"""
+const {{pathToFileURL}} = await import('node:url');
+const {{openAuditDetail}} = await import(pathToFileURL({json.dumps(str(client_modules / 'settings_history.js'))}).href);
+globalThis.location = {{hash:'', search:'', pathname:'/'}};
+document.body.append(document.createElement('div'));
+document.body.lastChild.className = 'shell';
+const requests = [], pending = [];
+globalThis.fetch = (url, init) => {{
+  requests.push(String(url));
+  return new Promise(resolve => pending.push(resolve));
+}};
+const base = {{id:'complete', created_at:'2026-12-28T10:00:00Z', actor_id:'a', actor_display_name:'Synthetic Admin',
+  action:'catalogue.create', correlation_id:'complete-correlation', detail:{{changes:[]}}, reason:'complete'}};
+await openAuditDetail([base], 'Complete self-approved entry');
+const completeRequests = requests.slice();
+const older = {{...base, id:'older', correlation_id:'older-correlation', detail:{{input_changes_truncated:true}}}};
+const newer = {{...base, id:'newer', correlation_id:'newer-correlation', detail:{{input_changes_truncated:true}}}};
+const oldRead = openAuditDetail([older], 'Older organisation entry', 'organisation');
+const newRead = openAuditDetail([newer], 'Newer organisation entry', 'organisation');
+await Promise.resolve();
+const requestedWhilePending = requests.slice();
+pending[1]({{ok:true, status:200, headers:new Headers({{'content-type':'application/json'}}), json:async()=>({{...newer, detail:{{changes:[{{field:'week_start', before:0, after:1}}]}}}})}});
+await newRead;
+pending[0]({{ok:true, status:200, headers:new Headers({{'content-type':'application/json'}}), json:async()=>({{...older, detail:{{changes:[{{field:'week_start', before:0, after:2}}]}}}})}});
+await oldRead;
+const panels = document.body.all().filter(n => n.classList?.contains('dock-panel'));
+console.log(JSON.stringify({{completeRequests, requestedWhilePending, panelText:panels.at(-1)?.textContent||''}}));
+process.exit(0);
+"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    got = json.loads(run.stdout.strip().splitlines()[-1])
+    assert got['completeRequests'] == []
+    assert got['requestedWhilePending'] == ['/api/audit/older?group=organisation', '/api/audit/newer?group=organisation']
+    assert 'Newer organisation entry' in got['panelText']
+    assert 'newer-correlation' in got['panelText'] and 'older-correlation' not in got['panelText']
+
+
+def test_open_audit_detail_failed_read_mounts_retry_without_truncated_changes(client_modules):
+    script = FOOTER_DOM + f"""
+const {{pathToFileURL}} = await import('node:url');
+const {{openAuditDetail}} = await import(pathToFileURL({json.dumps(str(client_modules / 'settings_history.js'))}).href);
+globalThis.location = {{hash:'', search:'', pathname:'/'}};
+document.body.append(Object.assign(document.createElement('div'), {{className:'shell'}}));
+const entry = {{id:'failed', created_at:'2026-12-28T10:00:00Z', actor_id:'a', actor_display_name:'Synthetic Admin',
+  action:'settings.update', correlation_id:'failed-correlation', reason:'Synthetic reason', department:'Synthetic department',
+  detail:{{input_changes_truncated:true, changes:[{{field:'secret', before:'old', after:'truncated'}}]}}}};
+let calls = 0;
+globalThis.fetch = async url => {{
+  calls++;
+  return new Response(JSON.stringify({{error:{{code:'INTERNAL_ERROR',message:'Synthetic outage'}}}}), {{status:500, headers:{{'content-type':'application/json'}}}});
+}};
+await openAuditDetail([entry], 'Failed audit entry', 'organisation');
+const panel = document.querySelector('.dock-panel');
+const retry = [...panel.querySelectorAll('button')].find(b => b.textContent.includes('Retry'));
+console.log(JSON.stringify({{calls, hasNotice:!!panel.querySelector('.read-failed'), hasRetry:!!retry,
+  hasTruncated:panel.textContent.includes('truncated'), panelText:panel.textContent}}));
+process.exit(0);
+"""
+    got = _run_node(script)
+    assert got['calls'] == 1
+    assert got['hasNotice'] and got['hasRetry']
+    assert not got['hasTruncated']
+    assert 'Failed audit entry' in got['panelText']
+
+
+def test_open_audit_detail_retry_renders_full_entry(client_modules):
+    script = FOOTER_DOM + f"""
+const {{pathToFileURL}} = await import('node:url');
+const {{openAuditDetail}} = await import(pathToFileURL({json.dumps(str(client_modules / 'settings_history.js'))}).href);
+globalThis.location = {{hash:'', search:'', pathname:'/'}};
+document.body.append(Object.assign(document.createElement('div'), {{className:'shell'}}));
+const entry = {{id:'retry', created_at:'2026-12-28T10:00:00Z', actor_id:'a', actor_display_name:'Synthetic Admin',
+  action:'settings.update', correlation_id:'retry-correlation', detail:{{input_changes_truncated:true}}}};
+let calls = 0;
+globalThis.fetch = async () => calls++ === 0
+  ? new Response(JSON.stringify({{error:{{code:'INTERNAL_ERROR',message:'Synthetic outage'}}}}), {{status:500}})
+  : new Response(JSON.stringify({{...entry, detail:{{changes:[{{field:'week_start', before:0, after:6}}]}}}}), {{status:200, headers:{{'content-type':'application/json'}}}});
+await openAuditDetail([entry], 'Retryable audit entry', 'organisation');
+const retry = document.querySelector('.read-failed button');
+retry.click = () => retry.dispatchEvent(new Event('click', {{bubbles:true}}));
+retry.click();
+if(calls===1) await openAuditDetail([entry], 'Retryable audit entry', 'organisation');
+for(let i=0;i<5;i++) await Promise.resolve();
+const panel = document.querySelector('.dock-panel');
+console.log(JSON.stringify({{calls, hasNotice:!!panel.querySelector('.read-failed'), hasChange:panel.textContent.includes('Week starts'),
+  hasFullValue:panel.textContent.includes('Sunday'), panelText:panel.textContent}}));
+process.exit(0);
+"""
+    got = _run_node(script)
+    assert got['calls'] == 2
+    assert not got['hasNotice']
+    assert got['panelText'].count('retry-correlation') == 1
+    assert 'truncated' not in got['panelText']
+
+
+def test_open_audit_detail_stale_failed_read_is_ignored(client_modules):
+    script = FOOTER_DOM + f"""
+const {{pathToFileURL}} = await import('node:url');
+const {{openAuditDetail}} = await import(pathToFileURL({json.dumps(str(client_modules / 'settings_history.js'))}).href);
+globalThis.location = {{hash:'', search:'', pathname:'/'}};
+document.body.append(Object.assign(document.createElement('div'), {{className:'shell'}}));
+const base = {{created_at:'2026-12-28T10:00:00Z', actor_id:'a', actor_display_name:'Synthetic Admin', action:'settings.update'}};
+const older = {{...base, id:'stale', correlation_id:'stale-correlation', detail:{{input_changes_truncated:true}}}};
+const newer = {{...base, id:'current', correlation_id:'current-correlation', detail:{{input_changes_truncated:true}}}};
+const pending = [];
+globalThis.fetch = url => new Promise(resolve => pending.push({{url:String(url), resolve}}));
+const oldRead = openAuditDetail([older], 'Stale entry', 'organisation');
+const newRead = openAuditDetail([newer], 'Current entry', 'organisation');
+await Promise.resolve();
+pending[1].resolve(new Response(JSON.stringify({{...newer, detail:{{changes:[{{field:'week_start', before:0, after:6}}]}}}}), {{status:200, headers:{{'content-type':'application/json'}}}}));
+await newRead;
+pending[0].resolve(new Response(JSON.stringify({{error:{{code:'INTERNAL_ERROR',message:'Synthetic outage'}}}}), {{status:500}}));
+await oldRead;
+const panel = document.querySelector('.dock-panel');
+console.log(JSON.stringify({{hasNotice:!!panel.querySelector('.read-failed'), panelText:panel.textContent}}));
+process.exit(0);
+"""
+    got = _run_node(script)
+    assert not got['hasNotice']
+    assert 'Current entry' in got['panelText'] and 'current-correlation' in got['panelText']
+    assert 'Stale entry' not in got['panelText'] and 'stale-correlation' not in got['panelText']

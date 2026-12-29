@@ -27,7 +27,7 @@ from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, r
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (FIELDS as INPUT_FIELDS, bound_policy_ids, catalogue_overlay_input,
                                             draft_covered_slots, multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy, seeded_policies, team_lead_line_keys
+from packages.domain.rule_lines import fact_policy, seeded_policies, without_other_department_unreadable, team_lead_line_keys
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -1145,7 +1145,8 @@ def prospective_safety_policies(frozen, current, overrides):
     replaced = set().union(*related.values())
     prior = [row for row in (*frozen.get("policies", ()), *current["policies"])
              if row["id"] in related.keys() | replaced and row["status"] == "active" and row.get("active", True)]
-    _, affected = _current_safety_scopes(frozen, current, [*checked_policy_shapes(prior), *active])
+    _, affected = _current_safety_scopes(
+        frozen, current, [*checked_policy_shapes(prior, department_id=active[0].get("department_id")), *active])
     affected_ids = {ident for ident, _revision in affected}
     selected = {row["id"]: row for row in active
                 if row["id"] in affected_ids or related[row["id"]] & affected_ids}
@@ -1454,8 +1455,11 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             result.update({key: value for key in _ISSUED_QUALIFICATION_DEFINITIONS
                            if (value := current.get(key)) is not None})
         result["_live_safety_staleness"] = {
-            key: sorted_rows(current.get(key, []))
-            for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
+            "policies": sorted_rows(without_other_department_unreadable(
+                checked_policy_shapes(current.get("policies", []), department_id=workspace.department_id),
+                workspace.department_id)),
+            **{key: sorted_rows(current.get(key, []))
+               for key in ("exceptions", "grants", "availability", "scheduling_facts")},
         }
         result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
         return result
@@ -1473,7 +1477,9 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     result["rotation_types"] = {**types, **{
         ident: {**types.get(ident, live_types[ident]), "leave_policy": live_types[ident]["leave_policy"]}
         for ident in sorted(held & live_types.keys())}}
-    frozen_policies = checked_policy_shapes(frozen.get("policies", []))
+    frozen_policies = without_other_department_unreadable(
+        checked_policy_shapes(frozen.get("policies", []), department_id=workspace.department_id),
+        workspace.department_id)
     if current_mandatory:
         captured_active_rules = {row["id"]: row["definition"]["rule"] for row in frozen_policies
                                  if row.get("status") == "active" and row.get("active", True)
@@ -1487,8 +1493,10 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_policies = current.get("policies", [])
     if prospective_policies:
         current_policies = list(({row["id"]: row for row in current_policies} | prospective_policies).values())
-    current_policies = checked_policy_shapes(current_policies)
-    live_rows = current["policies"]
+    current_policies = without_other_department_unreadable(
+        checked_policy_shapes(current_policies, department_id=workspace.department_id),
+        workspace.department_id)
+    live_rows = without_other_department_unreadable(current["policies"], workspace.department_id)
     check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
     unconverted = set()
     if check_conversion:
@@ -1788,7 +1796,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     if check_conversion and live_seeds:
         # A saved and a converted source must carry the same seed lines. Keep
         # inactive evidence even when a historical definition cannot be expanded.
-        valid = checked_policy_shapes(live_rows)
+        valid = checked_policy_shapes(live_rows, department_id=workspace.department_id)
         valid_ids = {id(row) for row in valid}
         live_rows = seeded_policies(valid, live_seeds) + [row for row in live_rows if id(row) not in valid_ids]
     result["_live_safety_staleness"]["policies"] = sorted_rows(live_rows)
@@ -2090,6 +2098,22 @@ def latest(db, workspace_id, *, include_payload=True):
     if not include_payload:
         query = query.options(defer(m.WorkspaceBaseline.canonical_payload, raiseload=True))
     return db.scalar(query.order_by(*_latest_ordering()).limit(1))
+
+
+def captured_type(db, baseline, organisation_id, type_id):
+    """Read one captured duty type from `baseline`, reusing the verified baseline cache when exact."""
+    if baseline is None:
+        return None
+    if hasattr(db, 'get_bind') and organisation_id:
+        cached_key, cached_payload = _cached_baseline_entry(
+            ref(db.get_bind().engine), organisation_id, baseline.workspace_id)
+        if (cached_key is not None and cached_payload is not None
+                and cached_key[4] == baseline.id
+                and cached_key[5] == baseline.payload_hash
+                and cached_key[6] == baseline.workspace_revision):
+            return (cached_payload.get('types') or {}).get(type_id)
+    return db.scalar(select(m.WorkspaceBaseline.canonical_payload['types'][type_id])
+                     .where(m.WorkspaceBaseline.id == baseline.id))
 
 
 def latest_for_verified(db, workspace_id, organisation_id):

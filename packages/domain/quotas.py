@@ -1391,7 +1391,7 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
             counted = _counted_window(data, policy, shift, new, a, b, role=role)
             earned[role] = new, counted, _quota_credit(data, policy, shift, new, *counted) if counted else None
         new, counted, credit = earned[role]
-        if not credit or not _scope_counts(data, policy, pid, shift, *counted[2:]):
+        if not credit or not _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]):
             return None
         return _permitted_offer(data, pid, shift, {**new, 'person_id': pid}, credit, can_lead) if new['overtime'] else credit
     role = (rule['participation'] or ['staff'])[0] if pid is None else None
@@ -1403,7 +1403,7 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
         new['participation'] = role
     counted = _counted_window(data, policy, shift, new, a, b, role=role)
     credit = (_quota_credit(data, policy, shift, new, *counted)
-              if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:]) else None)
+              if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]) else None)
     # Nominal calendar demand and session selectors are independent of a person's current offers.
     return credit if nominal or pid is None else _permitted_offer(data, pid, shift, new, credit, can_lead)
 
@@ -1430,7 +1430,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     callers cannot accidentally treat malformed source data as zero contribution.
     """
     counted = _counted_window(data, policy, shift, participant, a, b)
-    if counted is None or not _scope_counts(data, policy, pid, shift, *counted[2:]):
+    if counted is None or not _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]):
         return None
     return _quota_credit(data, policy, shift, participant, *counted)
 
@@ -1475,24 +1475,28 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
     return (a, b, start, end) if overlaps(a, b, start, end) else None
 
 
-def _scope_counts(data, policy, pid, shift, start, end):
+def _scope_counts(data, policy, pid, shift, start, end, period_start=None, period_end=None):
     """Whether the rule's scope has this person in this duty."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    # A duty counts whole, on the day it starts. What makes a limit stricter is read when the duty starts; what makes it
-    # milder counts only when it holds for the whole duty. So a maximum counts the duty for what the person is at its start,
-    # and a minimum or a target gives credit for a rank, group or skill only if it lasts through the duty. Nobody stops
-    # being part of "everyone" at midnight: their minimum has the credit unless a narrower line has the duty at its start.
-    # Whatever holds for the whole duty counts against a maximum too: a line for some hours, over before a night reaches
-    # them, does not take that night from everyone.
-    # This decides which duties count against a limit, never how large a limit given as a share is: a day of a share, for
-    # every bound and every line, is one on which everything holds for the whole duty (`_throughout`).
+    # Dated person facts are read at the start of the part of this duty inside
+    # the counting period. A duty that began in the preceding period therefore
+    # uses the new rank, skill, group, programme or rotation for its later
+    # hours. Duties wholly inside a period retain their ordinary duty-start
+    # semantics. `_throughout` remains the explicit whole-duty/share mode.
+    period_start = start if period_start is None else period_start
+    period_end = end if period_end is None else period_end
+    count_start, count_end = max(start, period_start), min(end, period_end)
+    if count_start >= count_end:
+        return False
     if policy.get('_throughout') and scope.get('weekdays') is not None:
-        if start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
+        if count_start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
             return False
-    at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
+    at_start = (NOTHING if policy.get('_throughout')
+                else PERSON if count_start > start or rule.get('comparison') == 'maximum' else LINES)
     readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
     for reading in readings:  # A loop, not any(): every person and duty comes here.
-        if scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading):
+        if scope_matches_throughout(data, scope, pid, shift, count_start, count_end,
+                                    rotation_at=count_start, at_start=reading):
             return True
     return False
 

@@ -14,6 +14,9 @@ from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.quotas import METRIC_VERSION as QUOTA_METRIC_VERSION
 from packages.domain.time import aware, local_midnight
 from tests.governance_support import identity
+from tests.rota_strategies import policy as synthetic_policy, uid
+from tests.test_changes_inside_a_duty import SUNDAY, world as changed_rank_world
+from tests.test_replaced_limits import DUTIES, rota as replaced_limits_rota
 from tests.test_backend_reads_scale import insert_read_policies, read_department, scale_read_quota
 from tests.test_rule_templates import activate, propose
 from tests.test_performance_budget import python_budget
@@ -26,6 +29,37 @@ def endpoint(person, **query):
 
 def periods(result):
     return {row['key']: row for row in result['periods']}
+
+
+def test_workload_keeps_unaffected_colleague_limit_when_another_person_changes_rank():
+    general = synthetic_policy('rank workload', {'kind': 'max_hours', 'hours': 40, 'window': 'week'},
+                               {'conditions': {'match': 'all', 'conditions': [
+                                   {'field': 'category_ids', 'op': 'any', 'values': [uid('rank')]}
+                               ]}})
+    data = changed_rank_world(SUNDAY, [general], [('p0', 'rank', 7)])
+    for membership in data['memberships']:
+        if membership['person_id'] == uid('p1'):
+            membership['category_id'] = uid('rank')
+    rows = _limits(data, uid('p1'), date(2027, 6, 14), date(2027, 6, 21))
+    assert [(row['maximum'], row['actual']) for row in rows] == [(40.0, 18.0)]
+
+
+def test_workload_shows_overridden_general_limit_when_person_has_zero_shifts():
+    general = synthetic_policy('general max hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'})
+    clinic = synthetic_policy('clinic max hours', {'kind': 'max_hours', 'hours': 48, 'window': 'week'}, DUTIES['a clinic'],
+                              overrides=[general['id']])
+    data = replaced_limits_rota([], [general, clinic])
+    rows = _limits(data, uid('p0'), date(2027, 6, 14), date(2027, 6, 21))
+    assert {(row['policy_name'], row['maximum'], row['actual']) for row in rows} == {
+        ('general max hours', 40.0, 0), ('clinic max hours', 48.0, 0)}
+
+
+def test_person_workload_does_not_mutate_the_input_snapshot():
+    general = synthetic_policy('immutable max hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'})
+    data = changed_rank_world(SUNDAY, [general], [('p0', 'rank', 7)])
+    before = copy.deepcopy(data)
+    _limits(data, uid('p0'), date(2027, 6, 14), date(2027, 6, 21))
+    assert data == before
 
 
 @pytest.mark.parametrize('role', ROLE_NAMES)

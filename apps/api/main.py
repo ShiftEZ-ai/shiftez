@@ -2380,7 +2380,8 @@ def create_app(settings: Settings | None = None, engine=None):
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if engine.dialect.name == 'postgresql' else engine
         with transaction(reader) as db:
             actor = actor_for(request, db, write=True)
-            return disclose_leave(db, actor, suggestions(db, actor, value))
+            from .services.finding_privacy import redact_result
+            return disclose_leave(db, actor, redact_result(db, actor, suggestions(db, actor, value)))
 
     @app.post("/api/planner/fill-options", response_model=s.FillOptionsResult, response_model_exclude_unset=True)
     def fill_options(value: s.FillOptionsInput, request: Request, async_options: bool = Query(False)):
@@ -2517,7 +2518,8 @@ def create_app(settings: Settings | None = None, engine=None):
             require((current_actor.identity_id, current_actor.department_id) == (actor.identity_id, actor.department_id),
                     'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed; open the rota explanation again.', 409)
             require_role(current_actor, *planner_tools.PLANNER_ROLES)
-            return disclose_leave(db, current_actor, result)
+            from .services.finding_privacy import redact_why
+            return disclose_leave(db, current_actor, redact_why(db, current_actor, result, policies=source.get('policies')))
 
     @app.post("/api/planner/preview")
     def planner_preview(command: s.Command, request: Request, async_preview: bool = Query(False)):
@@ -2541,7 +2543,10 @@ def create_app(settings: Settings | None = None, engine=None):
             def operation(db):
                 actor = actor_for(request, db, write=True)
                 result = planner_tools.preview(db, actor, command, plan, replay=replay)
-                return disclose_leave(db, actor, result) if replay else None
+                if not replay:
+                    return None
+                from .services.finding_privacy import redact_result
+                return disclose_leave(db, actor, redact_result(db, actor, result))
             # The trial rolls back its writes. Checks compute between passes, so neither row locks nor the writer
             # wait on them.
             return preview_pass(engine, operation, deadline=deadline)
@@ -3625,10 +3630,13 @@ def create_app(settings: Settings | None = None, engine=None):
             if data.get(key) is not None:
                 data[key] = dict(data[key])
         from .auth import can_read_rules
+        from .services.finding_privacy import redact_validation
+        cache = {}
         for container in (data, data.get('workspace') or {}):
             for key in ('validation', 'original_validation'):
                 if key in container:
-                    container[key] = without_round_evidence(container[key])
+                    container[key] = redact_validation(
+                        db, actor, without_round_evidence(container[key]), cache=cache)
         if not can_read_rules(actor) and 'leadership' in data:
             data['leadership']['policies'] = []
         from .services.people import visible_person
@@ -3706,13 +3714,19 @@ def create_app(settings: Settings | None = None, engine=None):
                 "current_input_revision": organisation.input_revision,
                 "current_availability_revision": organisation.availability_revision,
             })
+            from .services.finding_privacy import redact_validation, seed_policy_cache
+            pub_cache = {}
+            if can_read_team:
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'))
             suffix = fast_json_bytes({
                 "snapshot": data,
                 "publication": {**record(pub, exclude=("snapshot", "validation")),
                                 "archived": bool(owner_workspace and owner_workspace.archived_at is not None)},
                 **({'summary': issued_counts(db, pub)} if can_read_team else {}),
                 "original_validation": (
-                    with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people')))
+                    with_leave_wording(db, actor, checked(
+                        db, redact_validation(db, actor, without_round_evidence(pub.validation), cache=pub_cache),
+                        pub.snapshot.get('people')))
                     if can_read_team else {"valid_at_publication": issued_valid(db, pub)}
                 ),
             })
@@ -3818,13 +3832,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(bool(own), "NOT_FOUND", "Publication not found", 404)
                 return published_staffing(pub, own, org)
             from .services.published_coverage import live_check
+            from .services.finding_privacy import redact_validation, seed_policy_cache
+            cache = {}
             entry = live_check(db, actor, pub, workspace, tag)
-            result = without_round_evidence(dict(entry["evaluation"]))
+            seed_policy_cache(cache, (pub.snapshot or {}).get('policies'))
+            result = redact_validation(db, actor, without_round_evidence(dict(entry["evaluation"])), cache=cache)
             note = result.pop("rules_note", None)
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
             from packages.domain.rota_summary import normalized_check
             from .services.former_staff import checked, without_removed_names
-            issued_check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
+            issued_check = redact_validation(
+                db, actor, checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people')), cache=cache)
             issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
                       "valid": issued_check.get("valid")}
             input_changes = without_removed_names(db, entry["input_changes"])
@@ -3895,7 +3913,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(not service_id or service_id in projection['services'], 'NOT_FOUND', 'Service not found in this publication', 404)
                 require(all(sid in projection['services'] for sid in service_ids or []), 'NOT_FOUND', 'Service not found in this publication', 404)
                 from .services.former_staff import checked
-                check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
+                from .services.finding_privacy import redact_validation, seed_policy_cache
+                pub_cache = {}
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'))
+                check = redact_validation(
+                    db, actor, checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people')),
+                    cache=pub_cache)
                 # The department-level score is for planners; personal prints leave it out.
                 score = (check.get('score') or {}).get('score') if not own_only and not person_id else None
                 raw_findings = check.get('findings', [])
@@ -4113,7 +4136,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            form = s.RuleReply.model_validate({'reply': body.get('reply', 'full')})
+            form = s.PolicyReply.model_validate({'reply': body.get('reply', 'full')})
             return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full')
 
     @app.get("/api/policies/groups")
@@ -4974,10 +4997,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale
                 value['check_stale'] = catalogue_proof_stale(db, actor, job.input_snapshot)
+            from .services.finding_privacy import redact_result
             from .services.former_staff import of_run
             from .serialization import fast_json_response
             # Already plain JSON, and megabytes of it: FastAPI's own encoder would walk every value of it once more.
-            return fast_json_response({"job": of_run(db, actor, job.id, disclose_leave(db, actor, json_value(value)))})
+            return fast_json_response({"job": of_run(
+                db, actor, job.id, disclose_leave(db, actor, redact_result(db, actor, json_value(value))))})
 
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),
@@ -5001,9 +5026,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     'This run changed since its evidence was opened. Reopen it to review the current result.', 409)
             page.pop('diagnostic_count', None)
             from .serialization import effective_input_fingerprint
+            from .services.finding_privacy import redact_candidates
             from .services.former_staff import of_run
             from .services.job_reads import metadata
-            return {**page, 'candidates': of_run(db, actor, job.id, disclose_leave(db, actor, page['candidates'])),
+            return {**page, 'candidates': of_run(
+                db, actor, job.id, disclose_leave(db, actor, redact_candidates(db, actor, page['candidates']))),
                     'offset': offset, 'limit': limit, 'has_more': offset + limit < page['total'],
                     'input_fingerprint': effective_input_fingerprint(
                         job, projection=metadata(job, load_legacy=False)), 'job_id': job.id}

@@ -1806,17 +1806,6 @@ def _lines_count_together(copies, changes, ranked=False):
     differ (`_changes_on_a_date`) and, `ranked`, for people whose rank, skill or programme changes. Each then knows the numbers
     beside it (`_others`), and what it counts is decided period by period (`counted_in`, `quotas._of_number`). The others keep
     the count they have alone (`_last_counts_all`). A line for a clinic, a duty type or some days counts that work beside them."""
-    def explicit_strength(copy):
-        sources = copy.get('_catalogue_sources')
-        if not sources:
-            return True
-        line = copy.get('template_line') or {}
-        for source in sources.values():
-            if source.get('id') == line.get('id'):
-                number = (source.get('numbers') or {}).get(line.get('slot'))
-                return number is not None and number.get('level') is not None
-        return True
-
     groups, rows = {}, {}
     for copy in copies:
         d = copy['definition']
@@ -1827,21 +1816,7 @@ def _lines_count_together(copies, changes, ranked=False):
         clock = {key: d['scope'].get(key) for key in _CLOCK_KEYS}
         # An advice never replaces a must, so each strength counts by itself. `_on_both_lists` reads a rule twice under its id.
         reading = _reading(copy)
-        # Lines of one rule share the work they measure even when their strengths
-        # differ. Their own severity remains in ``reading`` and therefore still
-        # controls each row and finding independently.
-        # Mandatory and advisory lines in one catalogue must keep separate
-        # counting families. An advisory line may report its own workload, but
-        # it must never add work to the mandatory line that remains the submit
-        # gate. Lines with the same strength still share their work below.
-        same_scope = [other for other in copies
-                      if other['id'] == copy['id']
-                      and freeze_key(other['definition']['scope']) == freeze_key(d['scope'])]
-        share_strength = (len(copies) == 2 and d['rule']['kind'] in {'max_hours', 'block_quota'}
-                          and d['rule'].get('metric') == 'scheduled_hours' and len(same_scope) > 1
-                          and all(explicit_strength(other) for other in same_scope))
-        grouping_reading = reading[:2] if share_strength else reading
-        key = freeze_key([*grouping_reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
+        key = freeze_key([reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
         line = copy, people, (copy.get('starts_on'), copy.get('ends_on'))
         groups.setdefault(key, []).append(line)
         rows.setdefault(reading, []).append(line)

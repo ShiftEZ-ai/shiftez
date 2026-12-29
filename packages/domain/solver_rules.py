@@ -75,7 +75,7 @@ from .rule_serialization import stored_definition
 # 110: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
 # 114-115: reserved by solver work on origin/main.
 # 116: reserved engine tuple for PR #5372 after syncing origin/main.
-COMPILER_VERSION = 'cp-sat-119'
+COMPILER_VERSION = 'cp-sat-122'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

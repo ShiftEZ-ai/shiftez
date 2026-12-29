@@ -1,5 +1,6 @@
 """Person workload from effective departmental publications and shared scheduled metrics."""
 
+from contextvars import ContextVar
 from packages.domain.recurrence import inactive
 from collections import defaultdict
 from datetime import date, timedelta
@@ -16,7 +17,7 @@ from apps.api.snapshots import (
     shift_records, workspace_shifts,
 )
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
-from packages.domain.conditions import (OWN_LINE, OVERRIDDEN, active_rules, change_points, freeze_key, read_once, replaced_people, scope_tree,
+from packages.domain.conditions import (OWN_LINE, active_rules, change_points, freeze_key, read_once, replaced_people, scope_tree,
                                         selector_sources, with_tags, scope_matches_throughout)
 from packages.domain.fairness import local_day, offered_amounts, offered_context
 from packages.domain.overlap import overlap_dates
@@ -39,6 +40,15 @@ from apps.api.services.common import neutral_rota_name
 
 
 TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
+
+
+def _active_rules_cache():
+    """Return the request-local cache without exposing a process-wide tenant mapping."""
+    try:
+        return _active_rules_cache.value
+    except AttributeError:
+        _active_rules_cache.value = ContextVar('person_workload_active_rules_cache', default=None)
+        return _active_rules_cache.value
 TURNAROUND_CONTEXT_DAYS = 31
 
 
@@ -48,28 +58,6 @@ def _person_workload_scope_key(policy):
             freeze_key(policy['_counted_scope']) if '_counted_scope' in policy else None,
             tuple(map(id, policy.get('_others', ()))))
 
-
-def tight_turnaround_threshold(min_rest_hours: float | None = None) -> float:
-    """Legal rest gaps at or below this threshold read as tight turnarounds without relaxing any rule."""
-    if min_rest_hours is None:
-        return TIGHT_TURNAROUND_DEFAULT_HOURS
-    return max(TIGHT_TURNAROUND_DEFAULT_HOURS, float(min_rest_hours) + TIGHT_TURNAROUND_MARGIN_HOURS)
-
-
-def department_min_rest_hours(db, department_id: str) -> float | None:
-    """Strictest active minimum-rest rule in this department, across direct and catalogue rules."""
-    hours = []
-    for definition in db.scalars(select(m.Policy.definition).where(
-            m.Policy.department_id == department_id, m.Policy.status == 'active')):
-        rule = (definition or {}).get('rule') or {}
-        if rule.get('kind') == 'min_rest' and isinstance(rule.get('hours'), (int, float)):
-            hours.append(float(rule['hours']))
-        elif rule.get('kind') == 'catalogue' and rule.get('id') in {'duty_spacing', 'rest_between_duties'}:
-            for line in rule.get('lines') or ():
-                value = ((line.get('numbers') or {}).get('min') or {}).get('value')
-                if isinstance(value, (int, float)):
-                    hours.append(float(value))
-    return max(hours) if hours else None
 
 def longest_min_rest_hours(db, department_id: str) -> float | None:
     """The most rest that any active rule or rule line of this department asks for, whoever it is about."""
@@ -373,10 +361,23 @@ def _scope_mentions_person(scope, person_id):
     if scope.get('person_id') == person_id or person_id in (scope.get('person_ids') or ()):
         return True
     tree = scope_tree(scope)
+
+    def leaf_matches(node):
+        if node.get('field') not in {'person_id', 'person_ids'}:
+            return None
+        values = set(node.get('values') or ())
+        if node.get('field') == 'person_id' and node.get('value') is not None:
+            values.add(node['value'])
+        return person_id not in values if node.get('op', 'any') in {'none', 'is_not'} else person_id in values
+
     def walk(node):
-        return any(walk(child) if 'conditions' in child else
-                   child.get('field') in {'person_id', 'person_ids'} and person_id in (child.get('values') or ())
-                   for child in node.get('conditions', ()))
+        results = [walk(child) if 'conditions' in child else leaf_matches(child)
+                   for child in node.get('conditions', ())]
+        known = [result for result in results if result is not None]
+        if not known:
+            return None
+        return all(known) if node.get('match', 'all') == 'all' else any(known)
+
     return bool(tree and walk(tree))
 
 
@@ -454,17 +455,6 @@ def _limit_usage(data, policy, person_id, entries, a, b):
     # deciding which number applies, while the workload page must still show
     # only duties that satisfy the policy's session-side scope. Keep
     # person-only rank changes on the broader counting path.
-    scope = original_scope
-    tree = scope_tree(scope)
-    has_replacement_filter = bool(tree) and any(
-        (any(c.get('field') == OVERRIDDEN for c in node.get('conditions', ()))
-         if 'conditions' in node else node.get('field') == OVERRIDDEN)
-        for node in tree.get('conditions', ()))
-    if has_replacement_filter:
-        outside = [row for row in selected
-                   if scope_matches_throughout(data, scope, person_id, row[0], row[2], row[3])]
-        if not outside:
-            return
     windows = workload_windows(a, b, rule, zone, week_start) | {pair for _, _, c, d in selected
                for pair in workload_windows(c, d, rule, zone, week_start) if overlaps(a, b, *pair)}
     for start, end in sorted(windows):
@@ -489,7 +479,7 @@ def _limit_usage(data, policy, person_id, entries, a, b):
                 yield start, end, None, 0
 
 
-def _limits(data, person_id, first, last):
+def _limits(data, person_id, first, last, *, active_rules_cache=None):
     """Show the actual canonical limit windows; never scale a weekly ceiling to the displayed period.
     `data` holds the active rules, already resolved."""
     zone, result = data['organisation']['timezone'], []
@@ -502,7 +492,7 @@ def _limits(data, person_id, first, last):
     # while the API path already supplies resolved copies. `active_rules` is
     # idempotent for those copies and ensures replacement scopes are honored in
     # both paths.
-    cache = data.setdefault('_person_workload_active_rules', {})
+    cache = active_rules_cache if active_rules_cache is not None else (_active_rules_cache().get() or {})
     cache_key = (person_id, id(data['policies']))
     resolved = cache.get(cache_key)
     if resolved is None:
@@ -730,9 +720,10 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         resolved[name] = rules, offered_context({**data, 'policies': rules})
     # Period snapshots are shallow copies. Seed their shared cache with the rules
     # resolved above so each period reuses the page-level result.
-    data['_person_workload_active_rules'] = {
+    active_rules_cache = {
         (person_id, id(rules)): rules for rules, _ in resolved.values()
     }
+    cache_token = _active_rules_cache().set(active_rules_cache)
     result = []
     for key, first, last in periods:
         period_data = _period_data(data, first, last)
@@ -752,7 +743,9 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                        'totals': _totals(own_period_data, person_id, first, last, offers),
                        'weekends': _weekends(own_period_data, person_id, first, last),
                        'quotas': project_report(quota, person_id)['rows'] if quota else [],
-                       'limits': _limits(own_period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
+                       'limits': _limits(own_period_data, person_id, first, last),
+                       'complete': quota['complete'] if quota else True})
+    _active_rules_cache().reset(cache_token)
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
                      'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '

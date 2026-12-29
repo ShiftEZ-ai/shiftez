@@ -33,7 +33,7 @@ from .planning_preparation import command_id, command_time
 from .leave_disclosure import leave_wording, with_leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 9
+PUBLISHED_CHECK_VERSION = 10
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement', 'handover_overlap'}
 
 
@@ -526,7 +526,7 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
 
 
 def retain_issued_checks(db, workspace, data, result):
-    """Carry the unchanged issued checks forward; never re-evaluate them under today's configuration."""
+    """Carry unchanged issued checks forward, refreshing legacy missing-supervisor findings under today's safety rules."""
     publication = db.get(m.Publication, workspace.base_publication_id)
     # The next publication records its people by their current labels, so words carried forward have to name them alike.
     issued = former_staff.checked(db, publication.validation, publication.snapshot.get('people'))
@@ -538,6 +538,10 @@ def retain_issued_checks(db, workspace, data, result):
     retained = [{**f, 'shift_id': mapping.get(f.get('shift_id'))} for f in issued.get('findings', [])
                 if (f.get('shift_id') is None or f['shift_id'] in mapping) and f.get('person_id') not in people
                 and f['code'] != 'TYPE_VERSION_CHANGED']
+    # A legacy publication may have recorded a missing supervisor as an excused warning because a reason on another
+    # duty was allowed to stand in for it.  Recheck only those retained findings against the current snapshot.  This
+    # keeps unrelated amendments unblocked while making the carried problem obey the canonical #4719 rule today.
+    retained = _refresh_retained_supervisor_findings(data, retained, mapping)
     findings = retained + result['findings']
     covered = {r['shift_id'] for r in result['coverage']}
     coverage = [{**r, 'shift_id': mapping[r['shift_id']]} for r in issued.get('coverage', [])
@@ -566,6 +570,40 @@ def retain_issued_checks(db, workspace, data, result):
             'error_count': sum(f['severity'] == 'error' for f in findings),
             'warning_count': sum(f['severity'] == 'warning' for f in findings),
             'retained_checks': {'publication_id': publication.id, 'session_count': len(mapping)}}
+
+
+def _refresh_retained_supervisor_findings(data, retained, mapping):
+    """Recheck legacy carried missing-supervisor findings without expanding the amendment's blocking scope."""
+    retained_supervisors = [finding for finding in retained if finding.get('code') == 'SUPERVISOR_REQUIRED'
+                            and finding.get('shift_id')]
+    if not retained_supervisors:
+        return retained
+    from packages.domain.validation import evaluate
+
+    affected_pairs = {(finding.get('person_id'), finding.get('rule_id')) for finding in retained_supervisors}
+    affected_people = {person_id for person_id, _ in affected_pairs if person_id}
+    retained_shift_ids = {shift_id for shift_id in mapping.values()}
+    focus_ids = {shift['id'] for shift in data['shifts']
+                 if shift['id'] in retained_shift_ids
+                 and any(attendee.get('person_id') in affected_people for attendee in shift.get('participants', []))}
+    refreshed = {key: value for key, value in data.items()
+                 if key not in {'_published_session_checks', 'person_rule_subjects', 'quota_subjects'}}
+    refreshed['focus_ids'] = sorted(focus_ids)
+    refreshed['person_rule_subjects'] = affected_people
+    refreshed['quota_subjects'] = affected_people
+    current = evaluate(refreshed, explain_findings=False, _skip_rounds=True)
+    refreshed_findings = [finding for finding in current['findings']
+                          if finding.get('code') == 'SUPERVISOR_REQUIRED'
+                          and finding.get('shift_id') in retained_shift_ids
+                          and (finding.get('person_id'), finding.get('rule_id')) in affected_pairs]
+    output = []
+    for finding in retained:
+        if finding.get('code') == 'SUPERVISOR_REQUIRED' \
+                and (finding.get('person_id'), finding.get('rule_id')) in affected_pairs:
+            continue
+        output.append(finding)
+    output.extend(refreshed_findings)
+    return output
 
 
 def urgent_route(db, workspace):
@@ -662,13 +700,14 @@ def pending(db, actor, publication_id, *, settings=None):
     from .rota_summary import live_amendment, workspace_validation
     from .series_conflicts import finding_actions
     validation, workspace_record = None, None
+    cache = {}
     if row:
         validation = (workspace_validation(db, workspace) if live_amendment(workspace)
                       else former_staff.checked(db, workspace.validation))
         validation = finding_actions(db, actor, with_older_problems_setting(workspace, validation))
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
-    changes = public_changes(projected, validation, db=db, actor=actor)
+    changes = public_changes(projected, validation, db=db, actor=actor, cache=cache)
     if settings is not None and row and publication.current and workspace.archived_at is None and actor.permits('coordinator'):
         access = access_record(db, workspace)
         if (access['visibility'] == 'shared' and access['purpose'] != 'sandbox') or workspace.created_by == actor.identity_id:
@@ -676,8 +715,9 @@ def pending(db, actor, publication_id, *, settings=None):
             for change in changes:
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
-    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes, 'stopping': stopping(db, workspace, validation),
-                                           'urgent_route': urgent_route(db, workspace)})
+    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
+                                          'stopping': stopping(db, workspace, validation, actor=actor, cache=cache),
+                                          'urgent_route': urgent_route(db, workspace)})
 
 
 def _reach_change_sets(pending):
@@ -822,8 +862,11 @@ def out_of_date(db, workspace, approved, now):
     return f"{what} {'Withdraw' if listed else 'Reopen as draft'}, check and send again."
 
 
-def stopping(db, workspace, check, *, own_shifts=None, publication=None):
+def stopping(db, workspace, check, *, own_shifts=None, publication=None, actor=None, cache=None):
     """Every problem that stops these changes, also one of somebody they leave alone, at the published session the page can open."""
+    if check and db is not None and actor is not None:
+        from .finding_privacy import redact_validation
+        check = redact_validation(db, actor, check, cache=cache)
     found = stopping_problems(workspace, check) if check else []
     own, issued = {}, {}
     if any(f.get('shift_id') for f in found):
@@ -834,10 +877,13 @@ def stopping(db, workspace, check, *, own_shifts=None, publication=None):
     return [{**described(check, f, own.get(f.get('shift_id'), {})), 'shift_id': issued.get(f.get('shift_id'))} for f in found]
 
 
-def public_changes(row, validation=None, *, db=None, actor=None):
+def public_changes(row, validation=None, *, db=None, actor=None, cache=None):
     from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
     validation = validation or {}
+    if db is not None and actor is not None and validation:
+        from .finding_privacy import redact_validation
+        validation = redact_validation(db, actor, validation, cache=cache)
     places = {r['shift_id']: r['places_open'] for r in rota_summary(validation)['sessions']} if validation else {}
     quota_report = validation.get('quota_report') or {}
     scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
@@ -1267,9 +1313,11 @@ def command(db, actor, command, settings):
     result = planning.changed(db, actor, workspace, before, value.reason,
                               edit_sources=cold_edit_sources, session_count=len(after_rows),
                               known_own_shifts=after_rows, projected_shifts_out=projected_shifts)
-    projected_changes = public_changes(row, result['validation'], db=db, actor=actor)
+    cache = {}
+    projected_changes = public_changes(row, result['validation'], db=db, actor=actor, cache=cache)
     return {**result, 'change': projected_changes[-1], 'changes': projected_changes,
-            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows, publication=publication),
+            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows,
+                                 publication=publication, actor=actor, cache=cache),
             **review_payload(db, workspace, actor, projected_shifts=projected_shifts,
                              publication=publication, change_list_row=row, issued_shifts=issued_shifts)}
 
@@ -1309,8 +1357,9 @@ def undo(db, actor, row, workspace, command, undone):
     history(db, actor, 'publication_change_lists', row, value.reason)
     result = planning.changed(db, actor, workspace, before, value.reason,
                               session_count=len(after_rows), known_own_shifts=after_rows)
-    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor),
-            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows)}
+    cache = {}
+    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor, cache=cache),
+            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows, actor=actor, cache=cache)}
 
 
 def submit(db, actor, row, workspace, command, undone):
@@ -1380,8 +1429,11 @@ def submit(db, actor, row, workspace, command, undone):
             for ident, revision, catalogue in dirty['department_revisions']]
     if dirty != hint:
         candidate.validation = {**check, 'input_manifest': {**manifest, 'dirty_hint': dirty}}
-    return {**result, 'validation': candidate.validation,
-            'changes': public_changes(row, candidate.validation, db=db, actor=actor)}
+    from .finding_privacy import redact_validation
+    cache = {}
+    projected_validation = redact_validation(db, actor, candidate.validation, cache=cache)
+    return {**result, 'validation': projected_validation,
+            'changes': public_changes(row, projected_validation, db=db, actor=actor, cache=cache)}
 
 
 def carried_reasons(db, workspace):

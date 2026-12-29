@@ -17,7 +17,7 @@ from packages.domain.generation import generate as greedy
 from packages.domain.rule_map import reach
 from packages.domain.validation import evaluate, finding_observations
 from tests.last_number import counted
-from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, snapshot, uid
+from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, policy as synthetic_policy, snapshot, uid
 
 pytestmark = pytest.mark.unit
 
@@ -77,6 +77,20 @@ def world(days, placed=True, rank_from=None, duty='day'):
         data['categories'][OTHER] = {**data['categories'][RANK], 'id': OTHER, 'name': 'Another synthetic rank'}
         data['memberships'] = [{**member, 'category_id': OTHER, 'ends_on': on(rank_from)}, {**member, 'id': uid('promoted'), 'starts_on': on(rank_from)}]
     return data
+
+
+@pytest.mark.parametrize('with_unrelated_rest', [False, True], ids=['two copies', 'three copies with unrelated rest'])
+def test_mandatory_and_advisory_workload_lines_never_share_counting_family(with_unrelated_rest):
+    """An advisory line on Monday to Wednesday cannot add work to the mandatory Thursday to Sunday line."""
+    policy = rule('a limit a week', [(1, 5, ADVICE, None, None), (1, 1, MUST, None, None)], hours=True)
+    policy['definition']['rule']['lines'][0]['weekdays'] = [0, 1, 2]
+    policy['definition']['rule']['lines'][1]['weekdays'] = [3, 4, 5, 6]
+    data = {**world([0, 3]), 'policies': [policy]}
+    if with_unrelated_rest:
+        data['policies'].append(synthetic_policy('unrelated rest', {'kind': 'min_rest', 'hours': 1}))
+    copies = active_rules(data['policies'], context=data)
+    assert len(copies) == (3 if with_unrelated_rest else 2)
+    assert not [finding for finding in evaluate(data)['findings'] if finding['rule_id'] == policy['id']]
 
 
 def errors(data, policy):

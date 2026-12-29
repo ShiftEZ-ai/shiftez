@@ -598,6 +598,20 @@ def test_an_advice_about_so_many_in_a_period_still_loses_its_general_line():
     assert named == {'own'}
 
 
+def test_clinic_override_of_rank_scoped_general_quota_is_reported_once():
+    """A clinic replacement of a rank-scoped quota has one canonical report row per person and period."""
+    common = {'kind': 'block_quota', **SPAN, 'metric': 'scheduled_hours', 'window_alignment': 'calendar_month',
+              'comparison': 'maximum', 'amount': 40}
+    general = policy('rank general', common, all_of(one_of('category_ids', RANK)))
+    clinic = policy('rank clinic', {**common, 'amount': 48},
+                    all_of(one_of('category_ids', RANK), *DUTIES['a clinic']['conditions']['conditions']),
+                    overrides=[general['id']])
+    data = rota(six('own'), [general, clinic])
+    rows = evaluate(data)['quota_report']['rows']
+    keys = {(row['policy_id'], row['person_id'], row['amount'], row['starts_on'], row['ends_on']) for row in rows}
+    assert len(rows) == len(keys) == 2
+
+
 @pytest.mark.parametrize('scope', [all_of({'field': 'date', 'op': 'between', 'value': ['2027-06-01', '2027-06-20']}), {'weekdays': [0, 1, 2, 3, 4, 5]}],
                          ids=['dates', 'weekdays'])
 @pytest.mark.parametrize('names', DUTIES)

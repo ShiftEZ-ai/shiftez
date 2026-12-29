@@ -25,7 +25,7 @@ from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
                          beside_facts, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
-                         duty_date_possible, personal_count_bucket, personal_scope_visible, numbers_beside, read_for,
+                         duty_date_possible, personal_count_bucket, personal_scope_visible, numbers_beside, read_for, read_once,
                          quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness,
                          unchanged_stretch, witness_scope_key,
                          ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -245,7 +245,7 @@ def _counting_conditions(tree, person):
 def quota_bound(policy, person=None):
     """Identify an expanded quota's counting obligation independently of its citation and measured load."""
     rule = policy['definition']['rule']
-    scope = policy.get('_count_scope', policy['definition']['scope'])
+    scope = policy.get('_counted_scope', policy.get('_count_scope', policy['definition']['scope']))
     # A finding already binds its person. A broad and a named line can count exactly the same duties for them.
     flat_scope = {key: sorted(value) if isinstance(value, list) else value
                   for key, value in scope.items() if key not in {'conditions', 'person_id', 'person_ids'}}
@@ -1082,6 +1082,10 @@ def _explicit_days(data, policy, pid, cache, budget):
     stop = min(last, rule['ends_on'], policy.get('ends_on') or last)
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
     weekdays = rule.get('proration_weekdays')
+    if '_counted_scope' in policy and '_others' not in policy:
+        # A share of the work it counts uses that scope's days. A replacement
+        # takes no day away from the rule it replaces.
+        policy = {**policy, 'definition': {**policy['definition'], 'scope': policy['_counted_scope']}}
     scope, scope_text = _day_scope(policy, cache)
     spans = planned_spans(data, start, stop)
     session_based = basis in {'countable_session_days', 'eligible_duty_days'}
@@ -1389,7 +1393,7 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
                     not nominal and v._effective_type_definition_view(data, shift).get('extra_cover', False)),
                 'team_lead': rule['metric'] == 'lead_turns'}
 
-    if offers is not None and not (original and original.get('segments')):  # A booking with breaks is this person's own.
+    if offers is not None and not (original and original.get('segments')) and '_counted_scope' not in policy:
         key = id(policy), id(shift), a, b
         if key not in offers:  # Holds the rule and the duty, so their ids cannot be reused meanwhile.
             offers[key] = policy, shift, v.shared_participation(role_data, shift), {}
@@ -2311,6 +2315,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     report["rows"].sort(key=lambda row: (row["display_name"].casefold(), row["person_id"], row["policy_id"], counting_key(row)))
     if quality_measurements:
         report['_allocation_quality_measurements'] = list(quality_measurements.values())
+    if not include_evaluation_policy:  # Auto-schedule limits each reading of a rule: which one binds depends on its choices
+        # A line changed for some days of a rota has one identity and two numbers: two limits, not one read twice.
+        report['rows'] = read_once(policies, report['rows'], lambda row: (
+            quota_identity(row), row['person_id'], (row.get('proration') or {}).get('configured_amount', row['amount'])))
     return report
 
 

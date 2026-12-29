@@ -194,6 +194,12 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if metric != 'weekends' or contribution['weekends']:
                 session_ids.add(shift['id'])
             if metric == 'weekends':
+                # A locked weekend is already committed. It remains visible in
+                # validation, while this model only limits new weekend work.
+                if row['comparison'] == 'maximum' and shift['id'] not in editable:
+                    for weekend in contribution['weekends']:
+                        weekends[weekend].append(((shift['id'], pid), 1))
+                    continue
                 for weekend in contribution['weekends']:
                     weekends[weekend].append(((shift['id'], pid), x))
                 if can_add_credit and contribution['weekends']:
@@ -223,7 +229,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     potential_by_session[shift['id']] = max(potential_by_session.get(shift['id'], 0), weight)
                 if can_add_credit:
                     staffing_demand.add(shift['id'])
-                if shift['id'] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
+                if shift['id'] not in editable:
                     context_terms.append(weight)
                 if target_group:
                     priority_terms.append((weight, x, [((shift['id'], pid), x)]))
@@ -235,10 +241,10 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             terms.append((Fraction(1), worked))
             if check_shortfall and any(x > 0 if isinstance(x, int) else x.domain.max() > 0 for _, x in covered):
                 potential_weekends += 1
-            if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
-                   for (sid, _), x in covered):
+            if any(sid not in editable for (sid, _), _ in covered):
                 context_terms.append(Fraction(1))
-            if any(x.domain.min() == 1 for _, x in covered if hasattr(x, 'domain')):
+            if any(sid not in editable or hasattr(x, 'domain') and x.domain.min() == 1
+                   for (sid, _), x in covered):
                 kept_weekends.append(covered)
                 kept_terms.append(Fraction(1))
             if target_group:
@@ -350,9 +356,18 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if row['comparison'] == 'maximum' and (own is None or stands) and len(kept_weekends) * scale > upper:
                 # Kept work alone is over this limit, which stays as it is (cp_sat.keep_no_worse). A second duty on a
                 # weekend worked already adds no weekend, so no bound stops it, but it would join that breach.
-                for x in {id(x): x for covered in kept_weekends for _, x in covered
-                          if hasattr(x, 'domain') and x.domain.min() < x.domain.max()}.values():
-                    model.add(x == 0).with_name(name)
+                # Work in a weekend already supplied by fixed context does not create another
+                # weekend. Only choices that would open a new weekend must be stopped.
+                context_weekends = {
+                    id(covered): any(sid not in editable for (sid, _), _ in covered)
+                    for covered in weekends.values()
+                }
+                for covered in kept_weekends:
+                    if context_weekends.get(id(covered), False):
+                        continue
+                    for _, x in covered:
+                        if hasattr(x, 'domain') and x.domain.min() < x.domain.max():
+                            model.add(x == 0).with_name(name)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):

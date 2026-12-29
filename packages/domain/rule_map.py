@@ -1211,7 +1211,8 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
             continue
         scope = c['definition']['scope']
         if '_counted_scope' in c:  # a rule for a clinic, a place or a date takes work, not people: the same people as in the details
-            scope = replaced_people(data, scope)
+            from . import quotas as _quotas
+            scope = _quotas.replaced_people(data, scope)
         lo, hi = dated_span(c, a, b, zone)
         key = (json.dumps(scope, sort_keys=True), lo, hi, c['department_id'])
         if key not in seen:
@@ -1352,7 +1353,11 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             dated = _duty_dated(view, scope, pool)
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
-            of_person = replaced_people(view, scope) if '_counted_scope' in copy else scope  # a rule for a clinic takes work, not people
+            if '_counted_scope' in copy:
+                from . import quotas as _quotas
+                of_person = _quotas.replaced_people(view, scope)
+            else:
+                of_person = scope  # a rule for a clinic takes work, not people
 
             who = person_side_scope(scope)
             who, held = people_sides.setdefault(json.dumps(who, sort_keys=True), (who, {}))

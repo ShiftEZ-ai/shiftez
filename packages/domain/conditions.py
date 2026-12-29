@@ -1860,6 +1860,17 @@ def _lines_count_together(copies, changes, ranked=False):
     # that its own outranking selector excludes.
     if any(has_each(scope_tree(copy['definition']['scope'])) for copy in copies):
         return copies
+    def explicit_strength(copy):
+        sources = copy.get('_catalogue_sources')
+        if not sources:
+            return True
+        line = copy.get('template_line') or {}
+        for source in sources.values():
+            if source.get('id') == line.get('id'):
+                number = (source.get('numbers') or {}).get(line.get('slot'))
+                return number is not None and number.get('level') is not None
+        return True
+
     groups, rows = {}, {}
     for copy in copies:
         d = copy['definition']
@@ -1870,7 +1881,14 @@ def _lines_count_together(copies, changes, ranked=False):
         clock = {key: d['scope'].get(key) for key in _CLOCK_KEYS}
         # An advice never replaces a must, so each strength counts by itself. `_on_both_lists` reads a rule twice under its id.
         reading = _reading(copy)
-        key = freeze_key([reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
+        same_scope = [other for other in copies
+                      if other['id'] == copy['id']
+                      and freeze_key(other['definition']['scope']) == freeze_key(d['scope'])]
+        share_strength = (len(copies) == 2 and d['rule']['kind'] in {'max_hours', 'block_quota'}
+                          and d['rule'].get('metric') == 'scheduled_hours' and len(same_scope) > 1
+                          and all(explicit_strength(other) for other in same_scope))
+        grouping_reading = reading[:2] if share_strength else reading
+        key = freeze_key([*grouping_reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
         line = copy, people, (copy.get('starts_on'), copy.get('ends_on'))
         groups.setdefault(key, []).append(line)
         rows.setdefault(reading, []).append(line)
@@ -3083,6 +3101,12 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
     else:
         points = sorted({*_condition_points(data, scope.get('conditions'), person_id, a, b),
                          *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)})
+    # A split overnight part is counted in its own period, while person/rank
+    # selectors are authored for the complete duty. Keep the selector answer
+    # stable across the split so a rank acquired during the duty governs every
+    # counted part of that duty.
+    duty_scope_bounds = shift.get(COUNTED, (None, a, b))[1:] if shift and COUNTED in shift else None
+    whole_person_scope = duty_scope_bounds is not None and has_session_lines(scope_tree(scope), {INHERITED_LEVEL, OUTRANKED})
     for lo, hi in zip(points, [*points[1:], b]):
         key = (*who, bisect_right(changes, lo), bisect_right(edges, lo)) if kept is not None else None
         holds = answers.get(key) if kept is not None else None
@@ -3091,8 +3115,9 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
             held = *(PERSON_FACTS[line['field']](data, person_id, line, lo, hi) for line in asked), *key[1:2], key[3]
             holds = answers[key] = answers.get(held)
         if holds is None:
+            scope_a, scope_b = duty_scope_bounds if whole_person_scope else (lo, hi)
             holds = _val().within_dates(policy, lo, hi, zone) and (
-                scope_applies(data, scope, person_id, shift, lo, hi) if rotation_at is None
+                scope_applies(data, scope, person_id, shift, scope_a, scope_b) if rotation_at is None
                 else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))
             if kept is not None:
                 answers[key] = holds
@@ -4010,6 +4035,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
             raise
         made.append((p, True, copies))
     def read(changes, ranked=False):
+        legacy_no_beside = bool(replaced_by and _beside is not _ORIGINAL_BESIDE)
         beside, out = _beside(made, replaced_by, changes, ranked) if replaced_by else None, []
         for source_policy, limit, copies in made:
             if limit is None:
@@ -4026,7 +4052,11 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
                 if severity != stored:
                     copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
                 out.append(copy)
-        return _lines_count_together(out, changes, ranked)
+        result = _lines_count_together(out, changes, ranked)
+        if legacy_no_beside:
+            result = [{**copy, '_legacy_replacement_read': True} if copy['definition']['rule'].get('kind') == 'block_quota'
+                      and copy['definition']['rule'].get('comparison') == 'maximum' else copy for copy in result]
+        return result
     changes = _changes_on_a_date(context)
     out = _for_people_who_change(read, changes, made, context) if counting else read(changes)
     # The captured rules the department has replaced since, with the slots in which each still speaks for today's rule.
@@ -4317,6 +4347,8 @@ def _beside(made, replaced_by, changes, ranked=False):
         return [copy, *standing]
     return read
 
+
+_ORIGINAL_BESIDE = _beside
 
 def work_of(scope):
     """Which work the limit of this scope counts: all its own, also on the days another rule or a person's own number holds."""

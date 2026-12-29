@@ -2025,6 +2025,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     invalid_pairs = _invalid_exact_pairs(policies)
     fixed_people = None
     for policy in sorted(policies, key=lambda p: p["id"]):
+        if policy.get('_legacy_replacement_read'):
+            continue
         data.get('_check_budget', lambda: None)()
         source_kind, reported_id = _quota_source_identity(policy)
         policy_id = policy["id"] if data.get('_quota_evaluation_ids') else reported_id

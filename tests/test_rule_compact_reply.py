@@ -122,6 +122,53 @@ def test_incremental_check_scopes_one_changed_line_and_falls_back_on_stale_base(
     assert len(stale_body['reach_details']['lines']) == 400
 
 
+def test_incremental_reach_preview_keeps_all_rows_and_cross_line_updates(h):
+    """A focused preview still returns every changed reach row, including rows affected by outranking."""
+    lines = [
+        line(numbers={'max': {'value': 9}}),
+        line(who=tree(condition('person_ids', h.seed['people'][0])), numbers={'max': {'value': 7}}),
+        line(where=tree(condition('service_ids', h.seed['services'][0])), numbers={'max': {'value': 6}}),
+        line(who=tree(condition('person_ids', h.seed['people'][1])), numbers={'max': {'value': 5}}),
+        line(who=tree(condition('person_ids', h.seed['people'][2])), numbers={'max': {'value': 4}}),
+    ]
+    base = answered(h, CHECK, lines=lines, reply='compact')
+    edited = [*lines[:3], {**lines[3], 'numbers': {'max': {'value': 3}}}, lines[4]]
+    full = answered(h, CHECK, lines=edited, reply='compact')
+    incremental = answered(h, CHECK, lines=edited, reply='incremental', reach_preview=True,
+                           incremental_base={**base, 'lines': lines, 'checked_lines': base['lines'],
+                                             'changed_line_ids': [lines[3]['id']]})
+
+    assert incremental['incremental']['applied'] is True
+    patch = incremental['incremental_patch']['maps']['reach_details']
+    assert lines[0]['id'] not in patch['cleared']
+    changed_reach_ids = {row['line_id'] for row in patch['changed']}
+    assert changed_reach_ids <= {line['id'] for line in edited}
+    reconstructed = {**base['reach_details'], 'lines': [
+        *[row for row in base['reach_details']['lines'] if row['line_id'] not in patch['cleared']
+          and row['line_id'] not in {fresh['line_id'] for fresh in patch['changed']}],
+        *patch['changed'],
+    ]}
+    assert reconstructed == full['reach_details']
+
+
+def test_incremental_base_mismatch_revision_and_day_return_complete_reach(h):
+    lines = varied(h)
+    base = answered(h, CHECK, lines=lines, reply='compact', day='2026-10-04')
+    edited = [*lines[:-1], {**lines[-1], 'numbers': {'max': {'value': 8}}}]
+    full = answered(h, CHECK, lines=edited, reply='compact', day='2026-10-04')
+    base_request = {**base, 'lines': lines, 'checked_lines': base['lines'], 'changed_line_ids': [lines[-1]['id']]}
+
+    stale_revision = answered(h, CHECK, lines=edited, reply='incremental', day='2026-10-04',
+                              incremental_base={**base_request, 'check_revision': {
+                                  **base['check_revision'], 'department_revision': base['check_revision']['department_revision'] + 1}})
+    stale_day = answered(h, CHECK, lines=edited, reply='incremental', day='2026-10-05',
+                         incremental_base=base_request)
+    full_next_day = answered(h, CHECK, lines=edited, reply='compact', day='2026-10-05')
+    for stale, expected in ((stale_revision, full), (stale_day, full_next_day)):
+        assert stale['incremental'] == {'applied': False, 'changed_line_ids': [], 'reason': 'base_mismatch'}
+        assert stale['reach_details'] == expected['reach_details']
+
+
 def test_a_compact_check_is_for_the_same_readers_and_refuses_the_same_lines(h):
     lines = varied(h)
     for role in ('staff', 'auditor'):
@@ -266,6 +313,52 @@ const merged=mergeIncrementalCheck(held,next);
 assert.deepEqual(merged.lines.map(x=>x.id),['b']);assert.deepEqual(merged.reach,{b:1});
 assert.deepEqual(merged.inherited,{});assert.deepEqual(merged.relations,{});assert.deepEqual(merged.line_replaces,{});
 assert.deepEqual(merged.reach_details,{ids:[],lines:[]});
+""")
+
+
+def test_client_check_lines_merges_reach_preview_rows_like_a_fresh_check(client_modules):
+    from .test_client_read_recovery import run
+    run(client_modules, r"""
+const {checkLines}=await mod('rule_catalogue.js');
+const lines=[{id:'a'},{id:'b'}],entry={id:'duties_per_week',catalogue_version:1,default_settings:{},rule:null};
+const compact=reach=>({duplicates:[],overlaps:[],warnings:[],issues:[],reach_details:reach});
+const fresh=compact({ids:['p1','p2'],lines:[
+  {line_id:'a',people:[{matched_paths:['who.0'],count:'all',at:[0]}],clinics:[],places:[]},
+  {line_id:'b',people:[{matched_paths:['who.1'],count:'all',at:[1]}],clinics:[],places:[]}]});
+const heldCheck=compact({ids:['p1','p2'],lines:[
+  {line_id:'a',people:[{matched_paths:['who.0'],count:'all',at:[0]}],clinics:[],places:[]},
+  {line_id:'b',people:[{matched_paths:['who.old'],count:'all',at:[1]}],clinics:[],places:[]}]});
+const patch={...compact({ids:['p1','p2'],lines:[
+  {line_id:'b',people:[{matched_paths:['who.1'],count:'all',at:[1]}],clinics:[],places:[]}]}),
+  incremental:{applied:true,changed_line_ids:['b'],reason:null},
+  incremental_patch:{lines:{changed:[],cleared:[]},maps:{reach_details:{
+    changed:[{line_id:'b',people:[{matched_paths:['who.1'],count:'all',at:[1]}],clinics:[],places:[]}],cleared:[],ids:['p1','p2']}}}};
+let mode='full';globalThis.fetch=async()=>json(mode==='held'?heldCheck:mode==='full'?fresh:patch);
+const freshFullCheck=await checkLines(entry,{on:true,lines,settings:{},reach_preview:true});
+mode='held';const heldClient=await checkLines(entry,{on:true,lines,settings:{},reach_preview:true});
+mode='incremental';const mergedClient=await checkLines(entry,{on:true,lines,settings:{},reach_preview:true,
+  incremental:{baseLines:lines,changedLineIds:['b']},incrementalBase:{...heldClient,lines,checked_lines:heldClient.lines,
+    check_revision:{department_revision:1},check_fingerprint:'same',check_inputs:{}}});
+const reachOf=check=>check.reach_details.lines.map(row=>[row.line_id,...row.people.map(x=>[
+  x.person_id,x.matched_paths,x.count])]);
+assert.deepEqual(reachOf(mergedClient),reachOf(freshFullCheck));
+assert.ok(reachOf(mergedClient).every(row=>row.every(value=>value!==undefined)));
+assert.ok(!JSON.stringify(mergedClient.reach_details).includes('"at"'));
+""")
+
+
+def test_client_incremental_merge_preserves_non_last_line_order(client_modules):
+    from .test_client_read_recovery import run
+    run(client_modules, r"""
+const {mergeIncrementalCheck}=await mod('rule_catalogue.js');
+const line=id=>({id});
+const held={lines:[line('L0'),line('L1'),line('L2')],duplicates:[],overlaps:[],warnings:[],issues:[],reach:{L0:1,L1:1,L2:1},
+  reach_details:{ids:[],lines:[]}};
+const next={lines:[line('L0')],duplicates:[],overlaps:[],warnings:[],issues:[],
+  incremental:{applied:true,changed_line_ids:['L0'],reason:null},reach:{L0:2},reach_details:{ids:[],lines:[]},
+  incremental_patch:{lines:{changed:[line('L0')],cleared:[]},maps:{reach:{changed:{L0:2},cleared:[]},reach_details:{changed:[],cleared:[],ids:[]}}}};
+const merged=mergeIncrementalCheck(held,next);
+assert.deepEqual(merged.lines.map(l=>l.id),['L0','L1','L2']);
 """)
 
 

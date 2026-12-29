@@ -902,3 +902,96 @@ def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_
         assert errors == []
     finally:
         context.close()
+
+
+def test_typing_in_rules_search_patches_nav_in_place_without_toolbar_reflow_or_lost_focus(browser, live_server, h):
+    """#5293: Typing in Rules search preserves search parity (catalogue rules, multi-line person hits, older-form
+    rules, empty state, and clearing), keeps focus and keyboard navigation intact, and avoids toolbar fit()
+    getBoundingClientRect reads and full .wr-nav teardown/rebuild."""
+    flag(h, legacy=False)
+    workload(h)
+    v2_rule(h, 'team_leads', [line({'min': {'value': 1, 'level': 'mandatory'}})])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        nav = page.locator('.wr-nav')
+        search = page.get_by_role('searchbox', name='Search rules, people, clinics and tags', exact=True)
+        expect(nav.locator('.wr-item[data-rule="workload_limit"]')).to_be_visible()
+        initial_count = nav.locator('.wr-item').count()
+        assert initial_count >= 3, initial_count
+        page.evaluate("""() => {
+            const nav = document.querySelector('.wr-nav');
+            const tabs = document.querySelector('.wb-tabs');
+            const wl = nav.querySelector('.wr-item[data-rule="workload_limit"]');
+            wl.dataset.kept = 'yes';
+            window.__perf = { navReplaces: 0, tabRects: 0, navAdded: 0, navRemoved: 0 };
+            const origReplace = nav.replaceChildren.bind(nav);
+            nav.replaceChildren = (...a) => { window.__perf.navReplaces++; return origReplace(...a); };
+            const origRect = Element.prototype.getBoundingClientRect;
+            Element.prototype.getBoundingClientRect = function() {
+                if (tabs && (this === tabs || tabs.contains(this))) window.__perf.tabRects++;
+                return origRect.call(this);
+            };
+            window.__perfObs = new MutationObserver(records => {
+                for (const r of records) {
+                    window.__perf.navAdded += r.addedNodes.length;
+                    window.__perf.navRemoved += r.removedNodes.length;
+                }
+            });
+            window.__perfObs.observe(nav, { childList: true, subtree: true });
+        }""")
+
+        search.click()
+        page.keyboard.type('workload limit')
+        expect(search).to_be_focused()
+        expect(nav.locator('.wr-item-name')).to_have_text(['Workload limit'])
+        expect(nav.locator('.wr-item[data-rule="workload_limit"]')).to_have_attribute('aria-current', 'true')
+        # Strict CSP: no inline style attributes added on search, and zero extra attributes on #schedule-view.
+        stats = page.evaluate("""() => {
+            const wl = document.querySelector('.wr-nav .wr-item[data-rule="workload_limit"]');
+            const sv = document.querySelector('#schedule-view');
+            return {
+                ...window.__perf,
+                wlKept: !!wl && wl.dataset.kept === 'yes',
+                scheduleViewAttrs: sv ? sv.getAttributeNames().length : 0,
+            };
+        }""")
+        assert stats['navReplaces'] == 0, stats
+        assert stats['tabRects'] == 0, stats
+        assert stats['wlKept'] is True, stats
+        assert stats['scheduleViewAttrs'] == 0, stats
+        # Only non-matching items/sections (and the group's tri-state checkbox when its rule set shrinks) mutated.
+        assert stats['navAdded'] <= 2 and stats['navRemoved'] <= initial_count * 2, stats
+
+        # Multi-line person match, empty state, and clearing search.
+        search.fill('Staff 01')
+        expect(nav.locator('.wr-item-name')).to_have_text(['Workload limit'])
+        search.fill('no-such-rule-xyz')
+        expect(nav.locator('.wr-item')).to_have_count(0)
+        expect(nav).to_contain_text('No rule matches')
+        page.get_by_role('button', name='Show all', exact=True).click()
+        expect(nav.locator('.wr-item')).to_have_count(initial_count)
+        assert page.evaluate("() => document.querySelector('.wr-nav .wr-item[data-rule=\"workload_limit\"]')?.dataset.kept === 'yes'")
+
+        # Keyboard navigation in .wr-nav stays intact after search & clear.
+        first_btn = nav.locator('button').first
+        first_btn.focus()
+        page.keyboard.press('ArrowDown')
+        expect(nav.locator('button').nth(1)).to_be_focused()
+
+        # Older-form non-catalogue rule search parity on #rules?look=new.
+        older = h.policy({'kind': 'min_rest', 'hours': 11})
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Policy, older['id']).name = 'Legacy ward limit'
+            org = db.get(m.Organisation, h.seed['organisation_id'])
+            if org is not None:
+                org.input_revision += 1
+        page.reload()
+        navigate(page, 'rules?look=new')
+        expect(page.locator('#main .wr')).to_be_visible()
+        search = page.get_by_role('searchbox', name='Search rules, people, clinics and tags', exact=True)
+        expect(page.locator('.wr-nav .wr-item-name', has_text='Legacy ward limit')).to_be_visible()
+        search.fill('Legacy ward')
+        expect(page.locator('.wr-nav .wr-item-name')).to_have_text(['Legacy ward limit'])
+        assert errors == []
+    finally:
+        context.close()

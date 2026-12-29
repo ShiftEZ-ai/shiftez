@@ -294,12 +294,18 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** The Rules collection's properties, defined once (keys: the contract's `rule-tree` table): [name, values, group].
    *  The Filter offers them, and `shown()` evaluates the tree over them: a rule's
    *  own values, and each line's for the Lines ones (a rule shows with the lines that match). */
+  let propsVer=-1;
+  const propsCache:Partial<Record<'rules'|'attention',Record<string,[string,string[],string]>>>={};
   const properties=(attention:boolean):Record<string,[string,string[],string]>=>{
+    const ver=draftVersion();
+    if(ver!==propsVer){propsVer=ver;delete propsCache.rules;delete propsCache.attention;}
+    const slot=attention?'attention':'rules';
+    const cached=propsCache[slot];if(cached)return cached;
     const all:Record<string,[string,string[],string]>=attention?{kind:['Issue',Object.keys(KINDS).map(k=>KINDS[k].label),'Issue'],rule:['Rule',[...new Set([...actionableAll.map(x=>byId.get(x.catalogue_id)?.name||''),...(bench?[...byId.values()].filter(e=>noticeCount(e)).map(e=>e.name):[])])],'Issue']}
       :{state:['Rule state',['On','Off',WAITING,'Changed'],'Rule'],family:['Family',data.families.map(f=>f.name),'Rule'],issue:['Checks',['Overlaps',`Ends within ${RULE_ENDING_DAYS} days`,'Needs attention'],'Rule'],
         ...(v2?{availability:['Availability',['In use','Empty','Off','Ended only'],'Rule'] as [string,string[],string]}:{}),
         ...Object.fromEntries(Object.entries(LINE_FACETS).map(([k,[label]])=>[k,[`Lines: ${label}`,facetValues(k),'Lines']]))};
-    return Object.fromEntries(Object.entries(all).filter(([k])=>k in RULE_TREE));};
+    return propsCache[slot]=Object.fromEntries(Object.entries(all).filter(([k])=>k in RULE_TREE));};
   const tree=(v:State=s)=>joinFilter(v.filters,v.conditions);
   const choice=()=>'multiple_choice' as const;
   const save=()=>{if(bench)bench.keep();else write(store,{...s,viewId});};
@@ -378,7 +384,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // How many are shown (E13: one place, the footer, as on every list); the totals follow it.
   const status=el('span',{class:'footer-total'}),count=el('span',{class:'dt-count muted',role:'status'});
   const body=el('div',{class:'rt-body'}),bar=selectionBar({label:'Selected rules and lines'});
-  const holder=el('div',{class:'rt'}),marks=ruleViewKey(),keyRoot=marks.watch(body);  // the key after the list it explains
+  const holder=el('div',{class:'rt'}),marks=ruleViewKey(true),keyRoot=marks.watch(body);  // the key after the list it explains
   const wrapKeys=()=>ISSUE_COLS.map(c=>c.key);  // only Needs attention is a table
   const allWrapped=()=>wrapKeys().every(key=>s.wrap.includes(key));
   const setWrapped=(key:string,on:boolean)=>{s.wrap=s.wrap.filter(k=>k!==key);if(on)s.wrap.push(key);changed();};
@@ -452,7 +458,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         items:close=>savedViewItems<Saved>({key:'rule-tree',noun:'rules',saved,activeId:viewId,current:definition,dirty,
           builtins:builtins(),close,apply:v=>{clearWaitingQuery();viewId=v?.id||'';preset='';Object.assign(s,v?stateOf(v.definition):{...DEFAULT,filters:{},then_sort:[]});rebuild();},done:(next,id)=>{saved=next;viewsError=null;viewId=id;if(id)preset='';save();t.sync();},reset:()=>{clearWaitingQuery();preset='';Object.assign(s,{...DEFAULT,filters:{},then_sort:[],mode:s.mode});rebuild();}})},
       // Drawn once typing pauses (one letter used to draw nearly every line); Enter searches at once.
-      search:{value:s.q,label:attention?'Search issues':'Search rules',placeholder:'Rule, clinic or #tag',wait:200,onInput:q=>{s.q=q;},apply:()=>{draw();toolbar.sync();},
+      search:{value:s.q,label:attention?'Search issues':'Search rules',placeholder:'Rule, clinic or #tag',wait:200,onInput:q=>{cancelHydrate();s.q=q;},apply:()=>{draw();toolbar.sync();},
         // Own text: a rule's name and its lines' numbers, days and notes; related: the people, programmes, tags and
         // clinics its lines name (a picked one by id). Never who a rule binds: Which rule applies answers that.
         options:{value:()=>s.search_options,set:o=>{s.search_options=o;save();},can:LINE_SEARCH}},
@@ -514,19 +520,36 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // does (search.projected_matches _tagged_policies): the version shown (e.rule), never a proposal's or an older one's.
   // The Rules route holds tag_members (app.ts awaits ensureCatalogues, complete or an error), so none is no membership.
   const ruleTags=(e:Entry):Row[]=>e.rule?tagsFor(ctx,'policies',String(e.rule.id)):[];
-  const lineRecord=(e:Entry,l:RuleLine,tagged:()=>Row[]):SearchRecord=>{const named=()=>[...operands(l.who),...operands(l.where)];
-    return {own:()=>ownText(e,l),id:l.id,related:()=>[...named().map(x=>names.tag(x.value)?.name??(x.field==='tags'?x.value.replace(/^#/,''):names.label(x.field,x.value))),...tagged().map(t=>t.name)],
-      // A tag is named by its id or (older lines) its name: either finds a picked tag.
-      refs:()=>[...named().flatMap(x=>x.field==='tags'?[x.value,tagIds.get(x.value.replace(/^#/,'').toLowerCase())||'']:[x.value]),...tagged().map(t=>t.id)]};};
-  // Without options the older search: the line's words and who/where as one text, as before.
   const lower=(x:string)=>x.toLocaleLowerCase();
-  const lineText=(e:Entry,l:RuleLine)=>lower([treeText(l.who,names,'Everyone'),treeText(l.where,names,'All clinics'),...ownText(e,l)].join(' '));
+  // Precomputed per-revision search & sort caches: typing in Search never re-runs treeText/numbersText/JSON.stringify/ruleSentence per line.
+  let cacheVer=-1;
+  const lineOwnCache=new Map<RuleLine,string[]>(),lineLowerCache=new Map<RuleLine,string>(),lineRelCache=new Map<RuleLine,{related:string[];refs:string[]}>(),rankCache=new Map<RuleLine,number>();
+  const syncCaches=()=>{const v=draftVersion();if(v!==cacheVer){cacheVer=v;lineOwnCache.clear();lineLowerCache.clear();lineRelCache.clear();rankCache.clear();shownCache=null;}};
+  const cachedOwn=(e:Entry,l:RuleLine)=>{syncCaches();let t=lineOwnCache.get(l);if(!t)lineOwnCache.set(l,t=ownText(e,l));return t;};
+  const cachedRel=(l:RuleLine)=>{syncCaches();let r=lineRelCache.get(l);if(!r){const named=[...operands(l.who),...operands(l.where)];
+    r={related:named.map(x=>names.tag(x.value)?.name??(x.field==='tags'?x.value.replace(/^#/,''):names.label(x.field,x.value))),
+      // A tag is named by its id or (older lines) its name: either finds a picked tag.
+      refs:named.flatMap(x=>x.field==='tags'?[x.value,tagIds.get(x.value.replace(/^#/,'').toLowerCase())||'']:[x.value])};
+    lineRelCache.set(l,r);}return r;};
+  const lineRecord=(e:Entry,l:RuleLine,tagged:()=>Row[]):SearchRecord=>({
+    own:()=>cachedOwn(e,l),id:l.id,
+    related:()=>[...cachedRel(l).related,...tagged().map(t=>t.name)],
+    refs:()=>[...cachedRel(l).refs,...tagged().map(t=>t.id)]});
+  // Without options the older search: the line's words and who/where as one text, as before.
+  const lineText=(e:Entry,l:RuleLine)=>{syncCaches();let s=lineLowerCache.get(l);if(s===undefined)lineLowerCache.set(l,s=lower([treeText(l.who,names,'Everyone'),treeText(l.where,names,'All clinics'),...cachedOwn(e,l)].join(' ')));return s;};
+  const entryNameLower=new Map(all.map(e=>[e.id,lower(e.name)]));
+  const summaryLower=new Map([...summaries].map(([id,r])=>[id,lower(r.summary_sentence||'')]));
+  const keptAll=captured?[]:keptRules(ctx);
+  const olderEffectCache=new Map<string,string>(),olderNameLower=new Map<string,string>(),olderEffectLower=new Map<string,string>();
+  const effectOfOlder=(p:Row)=>{const id=String(p.id);let s=olderEffectCache.get(id);if(s===undefined)olderEffectCache.set(id,s=olderEffect(ctx,p));return s;};
+  const keptSearchText=(p:Row)=>{const id=String(p.id);let n=olderNameLower.get(id);if(n===undefined)olderNameLower.set(id,n=lower(labelOf(p)));
+    let e=olderEffectLower.get(id);if(e===undefined)olderEffectLower.set(id,e=lower(effectOfOlder(p)));return [n,e] as const;};
   /** One test of a rule (by its name) or its lines against the search and its options; null when nothing is searched. */
   const searching=(v:State=s)=>{const o=normalSearch(v.search_options);
-    if(!o){const q=lower(v.q.trim());return q?{name:(text:string|undefined)=>!!text&&lower(text).includes(q),line:(e:Entry,l:RuleLine)=>lineText(e,l).includes(q)}:null;}
+    if(!o){const q=lower(v.q.trim());return q?{plain:q,name:(text:string|undefined)=>!!text&&lower(text).includes(q),line:(e:Entry,l:RuleLine)=>lineText(e,l).includes(q)}:null;}
     // Each rule's tags are read once per search pass, not once per line.
     const m=recordMatcher(v.q,o),tags=new Map<string,Row[]>(),tagged=(e:Entry)=>()=>{let t=tags.get(e.id);if(!t)tags.set(e.id,t=ruleTags(e));return t;};
-    return m?{name:(text:string|undefined)=>!!text&&m({own:()=>[text]}),line:(e:Entry,l:RuleLine)=>m(lineRecord(e,l,tagged(e)))}:null;};
+    return m?{plain:'',name:(text:string|undefined)=>!!text&&m({own:()=>[text]}),line:(e:Entry,l:RuleLine)=>m(lineRecord(e,l,tagged(e)))}:null;};
   const issuesOf=(e:Entry)=>issues().filter(x=>x.catalogue_id===e.id);
   // What needs attention, counted in lines (RU-02): an overlap is one issue per pair of lines, so 150 person lines read
   // as "146"; the lines involved are what someone acts on. An issue with no line counts as one.
@@ -543,11 +566,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l,data.day);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length||bench&&noticeCount(e)?['Needs attention']:[])]});
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
   function sorting(v:State){
+    syncCaches();
     const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines','attention'].includes(k));
     // What a line sorts by, once per line and sort: read per comparison it was most of a long rule's draw.
-    const texts=new Map<RuleLine,string[]>(),ranks=new Map<RuleLine,number>();
+    const texts=new Map<RuleLine,string[]>();
     const textsOf=(e:Entry,l:RuleLine)=>{let t=texts.get(l);if(!t)texts.set(l,t=lineSorts.map(([k])=>LINE_SORT[k](e,l)));return t;};
-    const rankOf=(l:RuleLine)=>{let n=ranks.get(l);if(n===undefined)ranks.set(l,n=specificFirst(l));return n;};
+    const rankOf=(l:RuleLine)=>{let n=rankCache.get(l);if(n===undefined)rankCache.set(l,n=specificFirst(l));return n;};
     const compareLines=(e:Entry,a:RuleLine,b:RuleLine)=>{
       if(!lineSorts.length)return rankOf(a)-rankOf(b);
       const x=textsOf(e,a),y=textsOf(e,b);
@@ -556,12 +580,17 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     };
     return {ruleSorts,compareLines};
   }
+  let shownCache:{key:string;rows:Shown[]}|null=null;
+  const shownKey=(v:State)=>JSON.stringify([draftVersion(),v.mode,v.q,v.search_options||null,v.filters,v.conditions,v.group,v.sort,v.then_sort,v.presets||null,v===s?preset:'',v===s?viewId:'']);
   function shown(v:State=s):Shown[]{
+    syncCaches();
+    const cacheKey=v===s?shownKey(v):'';
+    if(cacheKey&&shownCache?.key===cacheKey)return shownCache.rows;
     const q=searching(v),out:Shown[]=[],t=tree(v),keys=t?[...new Set(fieldsOf(t))].filter(k=>k in LINE_FACETS):[];
     // Retired data (empty, off, ended) shows once the Filter asks for it.
     const widen=mentions(t,'availability')||mentions(t,'state',['Off'])||mentions(t,'valid',['Ended']),endedToo=mentions(t,'valid',['Ended'])||mentions(t,'availability',['Ended only']);
     // Each sort key in turn: the rule keys order the rules, the line keys the lines within their rule.
-    const {ruleSorts,compareLines}=sorting(v),active=presetsOf(v);
+    const {ruleSorts,compareLines}=sorting(v),active=presetsOf(v),byQ=grouping(v)==='question';
     for(const e of all){
       if(!active.every(p=>presetMatch(e,p)))continue;
       if(!current(e)&&!widen)continue;
@@ -576,11 +605,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ls.sort((a,b)=>compareLines(e,a.line,b.line));
       if(!q){out.push({e,lines:ls,hit:keys.length>0});continue;}
       // A rule's name or, grouped by question, the server's sentence for it (LEAD-UIUX: search matches both).
-      const byName=q.name(e.name)||q.name(questionOf(e,v)?.summary_sentence),hits=ls.filter(x=>q.line(e,x.line));
-      if(byName||hits.length)out.push({e,lines:byName?ls:hits,hit:!byName});
+      const byName=q.plain?(entryNameLower.get(e.id)?.includes(q.plain)||false)||(byQ&&!!summaryLower.get(e.id)?.includes(q.plain)):q.name(e.name)||q.name(questionOf(e,v)?.summary_sentence);
+      const hits=byName?ls:ls.filter(x=>q.line(e,x.line));
+      if(byName||hits.length)out.push({e,lines:hits,hit:!byName});
     }
     if(ruleSorts.length)out.sort((a,b)=>{for(const [by,dir] of ruleSorts){
       const n=(by==='attention'?issuesOf(a.e).length-issuesOf(b.e).length:by==='name'?a.e.name.localeCompare(b.e.name):by==='reach'?a.e.people-b.e.people:lines(a.e).length-lines(b.e).length)*(dir==='desc'?-1:1);if(n)return n;}return 0;});
+    if(cacheKey)shownCache={key:cacheKey,rows:out};
     return out;
   }
   const isOpen=(x:Shown)=>s.open.includes(x.e.id)||x.hit;
@@ -642,6 +673,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const old=body.querySelector<HTMLElement>(`li.rt-item[data-rule="${CSS.escape(id)}"]`);
     const rows=shown(),x=rows.find(r=>r.e.id===id);
     if(!old||!x||s.mode!=='rules'){draw();return;}
+    nearBudget=NEAR_LINES;drawObserver=null;deferLines=false;syncLineBudget=NEAR_LINES;
     visible=leavesOf(groupsOf(rows));
     const focused=document.activeElement as HTMLElement|null,key=focused&&old.contains(focused)?focused.dataset.key||focused.getAttribute('aria-label'):null;
     const next=ruleItem(x,rows);old.replaceWith(next);
@@ -698,38 +730,53 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const meta=el('div',{class:'rt-meta'},ruleCounts(shownLines,names,data.day,on,effective));
     const item=el('li',{class:'rt-item'+(d.on?'':' is-off'),'data-rule':e.id},
       el('div',{class:'rt-row'},canEdit?box(`Select ${e.name}`,shownLeaves(x),ruleSelectWhy(e)):el('span',{}),toggle,sw,el('div',{class:'rt-main'},title,meta)));
-    if(openNow)item.append(linesRegion(x,region));
+    if(openNow)item.append(linesRegion(x,region,deferLines));
     return marks.stamp(item);
   }
   /** An opened rule's lines: grouped by where (lines with a different where all apply), all clinics first; in each
    *  group the most specific who first (`shown` orders them, or a chosen line sort). Each line: who › when › numbers. */
-  function linesRegion(x:Shown,id:string):HTMLElement{
-    const e=x.e,ls=ruleView(e).lines,live=new Map(linesOf(e).map(l=>[l.id,JSON.stringify(l)]));
+  function linesRegion(x:Shown,id:string,chunked=false):HTMLElement{
+    const e=x.e,ls=ruleView(e).lines,hasChanges=ruleChanges(e)>0,live=hasChanges?new Map(linesOf(e).map(l=>[l.id,JSON.stringify(l)])):null;
     // Inherited labels read this render's snapshot, not a fresh clone of the whole rule for every number.
     const from=sourceWords(()=>ls as RuleLine[],names);  // read only: the label reader never edits
     const one=levels(e,x.lines.map(i=>i.line)).length<=1,sorted=[s.sort,...s.then_sort].some(k=>!!k&&k[0] in LINE_SORT);
     const region=el('div',{class:'rt-lines',id,role:'region','aria-label':`${e.name} lines`});
     const set=(l:RuleLine)=>!!l.where?.conditions?.length,groups=new Map<string,Shown['lines']>();
     for(const it of x.lines){const k=set(it.line)?JSON.stringify(it.line.where):'';const at=groups.get(k);if(at)at.push(it);else groups.set(k,[it]);}
-    [...groups.values()].sort((a,b)=>Number(set(a[0].line))-Number(set(b[0].line))).forEach((g,i)=>{
+    const markFar=(container:Element)=>{
+      const rows=[...container.querySelectorAll('.rt-ln')];
+      const far=rows.slice(nearBudget);
+      nearBudget=Math.max(0,nearBudget-rows.length);
+      if(far.length){const seen=drawObserver??=nearView();for(const row of far){row.classList.add('rt-far');seen.observe(row);}}
+    };
+    const appendGroup=(g:Shown['lines'],i:number,into:HTMLElement)=>{
       const where=g[0].line.where;
-      region.append(el('div',{class:'rt-wh'},el('span',{class:'rt-wh-label'},'Where'),pills(ctx,where,names,'All clinics',openTag,'Where',isNegatedTree(where)?2:3,marks),el('span',{class:'dt-group-count'},String(g.length)),
+      const head=el('div',{class:'rt-wh'},el('span',{class:'rt-wh-label'},'Where'),pills(ctx,where,names,'All clinics',openTag,'Where',isNegatedTree(where)?2:3,marks),el('span',{class:'dt-group-count'},String(g.length)),
         // How lines combine is a rule of reading: contextual help on the first where, never a line of text.
-        i===0?helpButton(`How ${e.name}'s lines combine`,whoWins(e),'rt-help'):''),
-        el('ol',{class:'rt-lns','aria-label':`${plural(g.length,'line')} at ${treeText(where,names,'all clinics')}`},...shaped(g)));
+        i===0?helpButton(`How ${e.name}'s lines combine`,whoWins(e),'rt-help'):'');
+      const listEl=el('ol',{class:'rt-lns','aria-label':`${plural(g.length,'line')} at ${treeText(where,names,'all clinics')}`},...shaped(g));
+      markFar(listEl);
+      into.append(head,listEl);
       // an anchor line with its exceptions nested under it (exceptionTree, as on the rule's page); a chosen line sort
       // keeps its own flat order.
       function shaped(g:Shown['lines']):HTMLElement[]{
         const shape=sorted?g.map(item=>({item,under:false,always:false})):exceptionTree(e,g,it=>it.line),subs=shape.filter(x=>x.under),always=shape.filter(x=>x.always);
-        const item=(x:typeof shape[number])=>lineItem(e,x.item.line,x.item.n,live,from,one,live.get(x.item.line.id)===JSON.stringify(x.item.line)?replacedWords(e,x.item.line,linesOf(e),e.line_replaces,settingsOf(e)):'');
+        const item=(x:typeof shape[number])=>lineItem(e,x.item.line,x.item.n,live,from,one,!live||live.get(x.item.line.id)===JSON.stringify(x.item.line)?replacedWords(e,x.item.line,linesOf(e),e.line_replaces,settingsOf(e)):'');
         // C1: a mixed rule's safety lines after the anchor and its exceptions, under their own word, so they never read as
         // more exceptions (every matching one applies).
         return [...shape.filter(x=>!x.under&&!x.always).map(item),...(subs.length?[el('li',{class:'rt-sub'},el('ol',{class:'rt-lns rt-exc','aria-label':plural(subs.length,'exception')},...subs.map(item)))]:[]),
           ...(always.length?[el('li',{class:'rt-sub'},el('span',{class:'rt-always-word','aria-hidden':'true'},'Always applies'),el('ol',{class:'rt-lns rt-always','aria-label':`Always applies: ${plural(always.length,'line')}`},...always.map(item)))]:[])];
       }
+    };
+    const sortedGroups=[...groups.values()].sort((a,b)=>Number(set(a[0].line))-Number(set(b[0].line)));
+    sortedGroups.forEach((g,i)=>{
+      if(chunked&&syncLineBudget<=0){
+        deferredSteps.push(()=>{if(region.isConnected){const frag=el('div',{});appendGroup(g,i,frag);region.append(...[...frag.childNodes].map(n=>n instanceof HTMLElement?marks.stamp(n):n));}});
+      }else{
+        syncLineBudget-=g.length;
+        appendGroup(g,i,region);
+      }
     });
-    const far=[...region.querySelectorAll('.rt-ln')].slice(NEAR_LINES);
-    if(far.length){const seen=nearView();for(const row of far){row.classList.add('rt-far');seen.observe(row);}}
     if(editable(e)&&!s.q){const add:HTMLButtonElement=button(`+ New line in ${e.name}`,()=>{const d=draftOf(e);newLinePicker(ctx,e,add,d,()=>{keepDraft(e,d);if(!d.on&&!e.rule)d.on=true;s.open=[...new Set([...s.open,e.id])];redraw();},lid=>o.navigate(`rules/${e.id}/${lid}`));},'',{class:'link-button rt-add'});
       region.append(el('div',{class:'rt-new'},add));}
     else if(canEdit&&e.proposed&&!s.q)region.append(el('div',{class:'rt-new'},disabledWhy(button(`+ New line in ${e.name}`,()=>undefined,'',{class:'link-button rt-add'}),`${e.name} already has a change waiting for approval`,
@@ -738,9 +785,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** `one`: the rule says its one strength on its row, so the line does not repeat it. `instead`: what the server says this line replaces (replacedWords), in words; the anchor's numbers
    *  this exception replaces, only when certain. */
-  function lineItem(e:Entry,l:RuleLine,n:number,live:Map<string,string>,from:(id:string)=>string,one:boolean,instead=''){
+  function lineItem(e:Entry,l:RuleLine,n:number,live:Map<string,string>|null,from:(id:string)=>string,one:boolean,instead=''){
     // Overlaps only where two lines both apply (equal tiers, no winner); a winning exception and its anchor are not a warning.
-    const ov=e.line_overlaps?.[l.id]||[],days=endsIn(l,data.day),state=!live.has(l.id)?'New':live.get(l.id)!==JSON.stringify(l)?'Changed':'';
+    const ov=e.line_overlaps?.[l.id]||[],days=endsIn(l,data.day),state=!live?'':!live.has(l.id)?'New':live.get(l.id)!==JSON.stringify(l)?'Changed':'';
     // An Applies number reads as its mode alone ("next day combination", "no duties"), never "applies · …".
     const mode=l.numbers.apply&&e.modes&&!e.measures?unitText(e,l,settingsOf(e)):'';
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
@@ -806,20 +853,41 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       :by==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length||noticeCount(x.e)?'To settle':'In order')===name)})).filter(g=>g.rows.length)
       :by==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];
   }
+  let nearBudget=NEAR_LINES,drawObserver:IntersectionObserver|null=null;
+  let deferLines=false,syncLineBudget=NEAR_LINES,hydrateTimer=0;
+  let deferredSteps:(()=>void)[]=[];
+  const cancelHydrate=()=>{if(hydrateTimer){window.clearTimeout(hydrateTimer);hydrateTimer=0;}deferredSteps=[];};
+  function scheduleHydrate(){
+    if(!deferredSteps.length||typeof window==='undefined'||typeof window.setTimeout!=='function'){
+      for(const run of deferredSteps)run();
+      deferredSteps=[];return;
+    }
+    const step=()=>{
+      hydrateTimer=0;if(!body.isConnected){deferredSteps=[];return;}
+      const start=performance.now();
+      while(deferredSteps.length){
+        deferredSteps.shift()!();
+        if(performance.now()-start>14)break;
+      }
+      if(deferredSteps.length)hydrateTimer=window.setTimeout(step,0);
+    };
+    hydrateTimer=window.setTimeout(step,0);
+  }
   const olderListed=()=>olderShown(older,tree(),searching()?.name);
-  const keptListed=()=>{const q=searching();return captured||tree()?[]:keptRules(ctx).filter(p=>!q||q.name(labelOf(p))||q.name(olderEffect(ctx,p)));};
+  const keptListed=()=>{const q=searching();if(captured||tree())return [];if(!q)return keptAll;
+    return q.plain?keptAll.filter(p=>{const [n,ef]=keptSearchText(p);return n.includes(q.plain)||ef.includes(q.plain);}):keptAll.filter(p=>q.name(labelOf(p))||q.name(effectOfOlder(p)));};
   const openOlder=(p:Row)=>mayReviewOlder(ctx)?void reviewOlder(ctx,p,refresh).catch(err=>notify((err as Error).message,'error',undefined,err)):o.openRule?.(p);
   /** What the new Rules page reads and does (RuleList). */
   function list():RuleList{
-    return {data,all,names,canEdit,captured,shown:()=>shown(),groups:groupsOf,lines,levels:e=>levels(e,lines(e).filter(l=>!ended(l))),older:olderListed,kept:keptListed,effect:p=>olderEffect(ctx,p),openOlder,openKept:p=>o.openRule?.(p),
+    return {data,all,names,canEdit,captured,shown:()=>shown(),groups:groupsOf,lines,levels:e=>levels(e,lines(e).filter(l=>!ended(l))),older:olderListed,kept:keptListed,effect:effectOfOlder,openOlder,openKept:p=>o.openRule?.(p),
       on:turnedOn,safe,fault:e=>{const n=(data.rule_notices||[]).find(n=>n.rule_id===e.rule?.id&&n.effect in RULE_FAULT);return n?RULE_FAULT[n.effect]:'';},
       unexplained:e=>!!summaries.get(e.id)?.unexplained,sentence:e=>summaries.get(e.id)?.summary_sentence||'',changes:ruleChanges,totalChanges,
       issues,kindOf:x=>kindOf(shownKind(x)),what,choices:issueChoices,acknowledge,attention:attentionTotal,acknowledged:()=>acked.length,waiting:()=>waitingCount(all,older),notices:noticeCount,
       found:()=>{const {list,notices}=issuesShown(),on=new Set(list.map(x=>x.catalogue_id)),ids=new Set(notices.map(n=>n.rule_id));return all.filter(e=>on.has(e.id)||noticesOf(e).some(n=>ids.has(n.rule_id)));},
       conflicts:e=>(byQuestion?.conflicts||[]).filter(c=>!!e.rule?.id&&c.rule_ids.includes(String(e.rule.id))).map(c=>({sentence:c.sentence,lines:c.line_refs.map((n,i)=>({id:c.line_ids[i],n})),others:all.filter(x=>x!==e&&!!x.rule?.id&&c.rule_ids.includes(String(x.rule.id)))})),
       turn,held:e=>!canEdit?'':!editable(e)?ruleSelectWhy(e):turnedOn(e)?'':cannotStart(e),properties:()=>properties(s.mode!=='rules'),search:LINE_SEARCH,lineSorts:LINE_SORT_LABELS.map(([k])=>k),
-      box:(label,es,group)=>{const keys=es.filter(editable).flatMap(leaves).filter(k=>!group||k.startsWith('l:'));return box(label,keys,group?linesSelectWhy(es.map(e=>({e,lines:[],hit:false})),keys):es.length===1?ruleSelectWhy(es[0]):es.some(editable)?'':'No rule here can change now.');},unselect:()=>{selected.clear();picked.clear();bar.show(null);},
-      total:()=>all.filter(current).length+olderShown(older,tree()).length+(captured||tree()?0:keptRules(ctx).length),
+      box:(label,es,group)=>{const keys=es.filter(editable).flatMap(leaves).filter(k=>!group||k.startsWith('l:'));return box(label,keys,group?linesSelectWhy(es.map(e=>({e,lines:[],hit:false})),keys):es.length===1?ruleSelectWhy(es[0]):es.some(editable)?'':'No rule here can change now.');},unselect:()=>{selected.clear();picked.clear();syncSelection();bar.show(null);},
+      total:()=>all.filter(current).length+olderShown(older,tree()).length+(captured||tree()?0:keptAll.length),
       body,key:keyRoot,bar:bar.root,count,source:()=>sourceControl?.()||'',redraw,
       // a line added or removed in the open rule can be ticked, or no longer
       paint:()=>{if(s.mode==='rules')visible=leavesOf(groupsOf(shown()));paint();selectionShown();}};
@@ -830,7 +898,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return x.fixes.filter(f=>canEdit&&!!e&&(f.kind==='resolve'||editable(e))).map(f=>({label:fixWords(x,f,true),recommended:!!f.recommended,stages:f.ops.length>0,run:()=>{fix(x,f);}}));
   }
   function drawRules(){
+    cancelHydrate();
     boxes=boxes.filter(([b])=>b.isConnected&&!body.contains(b));picks=[];  // the new page's side list has boxes of its own
+    nearBudget=NEAR_LINES;drawObserver=null;
+    deferLines=!!s.q.trim()&&!openOnScreen&&typeof window!=='undefined'&&typeof window.setTimeout==='function';
+    syncLineBudget=20;
     const rows=shown();
     const groups=groupsOf(rows);visible=leavesOf(groups);
     // A conflict shows once, under the first of its two rules drawn (CONTRACT §6): the server's sentence and line numbers.
@@ -849,7 +921,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const olders=olderListed();
     if(olders.length)sections.push(el('section',{class:'rt-q'},el('ul',{class:'rt-list','aria-label':plural(olders.length,'older rule')+' waiting for approval'},...olders.map(olderItem))));
     // Active non-catalogue rules (e.g. legacy / combined rules still in force) are shown inline and searchable on Rules.
-    const kept=captured?[]:keptRules(ctx),keptVisible=keptListed();
+    const kept=keptAll,keptVisible=keptListed();
     if(keptVisible.length){
       const keptHead='rt-q-other-in-force';
       sections.push(el('section',{class:'rt-q','aria-labelledby':keptHead},
@@ -858,22 +930,28 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     }
     const n=rows.reduce((a,x)=>a+x.lines.length,0);
     const listed=all.filter(current).length+olderShown(older,tree()).length+(tree()?0:kept.length),shownCount=rows.length+olders.length+keptVisible.length;
-    count.textContent=(shownCount===listed?plural(listed,'rule'):`${shownCount} of ${listed} rules`)+(s.q?` · ${plural(n,'line')}`:'')
-      +(sourceLabel?` · ${sourceLabel}`:'');toolbar.shown(shownCount,listed,['rule','rules']);
+    const nextCount=(shownCount===listed?plural(listed,'rule'):`${shownCount} of ${listed} rules`)+(s.q?` · ${plural(n,'line')}`:'')
+      +(sourceLabel?` · ${sourceLabel}`:'');
+    if(count.textContent!==nextCount)count.textContent=nextCount;
+    toolbar.shown(shownCount,listed,['rule','rules']);
     const filtered=!!s.q.trim()||!!normalSearch(s.search_options)?.reference||Object.values(s.filters).some(v=>v.length)||!!s.conditions;
     // One list, no table and no columns: nothing is empty and nothing scrolls sideways.
     body.replaceChildren(shownCount?el('div',{class:'table-scroll rt-scroll',tabindex:0,'aria-label':'Rules and their lines'},header(rows),...sections)
       :v2&&!filtered?empty('No rules in use',canEdit?'Add rule starts one, from its first line.':'',null,'rules')
       :empty(all.length?'No matching rules':'No rules',all.length?searchWords(s.search_options)||'Clear the search or a filter.':'',null,'search'));
     selectionShown();
+    if(deferredSteps.length)scheduleHydrate();
   }
+  const keptItemCache=new Map<string,HTMLElement>();
   function keptItem(p:Row):HTMLElement{
+    const id=String(p.id),cached=keptItemCache.get(id);if(cached)return cached;
     const run=()=>o.openRule?.(p);
     const title=el('div',{class:'rt-title'},button(labelOf(p),run,'',{class:'link-button rt-rule-link'}),
       levelBadge(String(p.effective_severity??p.definition?.severity??'mandatory'),p.severity_reason),
       badge('In force · non-catalogue','neutral','rt-older'));
-    return marks.stamp(el('li',{class:'rt-item','data-kept-rule':p.id},el('div',{class:'rt-row'},el('span',{}),el('span',{}),el('span',{}),
-      el('div',{class:'rt-main'},title,el('div',{class:'rt-meta'},olderEffect(ctx,p))))));
+    const node=marks.stamp(el('li',{class:'rt-item','data-kept-rule':p.id},el('div',{class:'rt-row'},el('span',{}),el('span',{}),el('span',{}),
+      el('div',{class:'rt-main'},title,el('div',{class:'rt-meta'},effectOfOlder(p))))));
+    keptItemCache.set(id,node);return node;
   }
   /** An older-kind proposal: its name opens the decision panel Other pending rules' Review opens (check, Activate,
    *  Decline), with the same permissions; one who cannot check reads its rule sheet, as that panel's name link does. */
@@ -883,7 +961,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       badge('Older rule','neutral','rt-older'),badge(WAITING,'info','rt-waiting-chip',{icon:'clock','data-rule-mark':'waiting'}));
     // The row's columns (box, toggle, switch) stay empty: it has no lines and changes only through its decision.
     return marks.stamp(el('li',{class:'rt-item','data-older-rule':p.id},el('div',{class:'rt-row'},el('span',{}),el('span',{}),el('span',{}),
-      el('div',{class:'rt-main'},title,el('div',{class:'rt-meta'},olderEffect(ctx,p))))));
+      el('div',{class:'rt-main'},title,el('div',{class:'rt-meta'},effectOfOlder(p))))));
   }
   /** The rules and lines picked, per rule (only rules that can change). */
   function chosen():Chosen{
@@ -892,6 +970,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const pickedRules=()=>all.filter(e=>editable(e)&&leaves(e).some(isPicked));
   function selectionShown(){
     if(s.mode!=='rules')return;
+    if(!selected.size){bar.show(null);return;}
     const rules=pickedRules(),lineCount=chosen().reduce((a,g)=>a+g.ids.size,0),count=[...selected].filter(isPicked).length;
     const hidden=count<selected.size?all.filter(editable).flatMap(leaves).filter(k=>selected.has(k)&&!visible.has(k)).length:0;
     const after=()=>{for(const g of chosen())keepDraft(g.e,g.draft);redraw();};
@@ -1154,13 +1233,20 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(key&&!a!.isConnected)requestAnimationFrame(()=>{if(document.activeElement&&document.activeElement!==document.body)return;
       body.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"],[aria-label="${CSS.escape(key)}"]`)?.focus({preventScroll:true});});
   }
+  let lastPaint='';
   function paint(){
-    const n=totalChanges(),on=all.filter(e=>isOn(e)).length,activeLine=(l:RuleLine)=>!v2||effective(l)==='active',inUse=all.filter(e=>isOn(e)&&linesOf(e).some(activeLine)),lineCount=all.filter(isOn).reduce((a,e)=>a+linesOf(e).filter(activeLine).length,0);
-    relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);const held=n?bench?.held():'';if(held)disabledWhy(proposeBtn,held);proposeTip(proposeBtn,n);discardBtn.hidden=!n;simplify?.drafting(n>0);
-    // The same count as the Rules view button (one predicate); how many of them are in force only when that differs.
-    // What needs attention is said once, on the saved-view button (F-R1), not again here.
-    const listed=all.filter(current).length;
-    status.textContent=[...(v2?[inUse.length!==listed?`${inUse.length} in force`:'']:[`${on} on`]),plural(lineCount,'line'),n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');
+    const n=totalChanges(),held=n?bench?.held()||'':'';
+    const paintKey=`${draftVersion()}|${n}|${held}`;
+    if(paintKey!==lastPaint){
+      lastPaint=paintKey;
+      const on=all.filter(e=>isOn(e)).length,activeLine=(l:RuleLine)=>!v2||effective(l)==='active',inUse=all.filter(e=>isOn(e)&&linesOf(e).some(activeLine)),lineCount=all.filter(isOn).reduce((a,e)=>a+linesOf(e).filter(activeLine).length,0);
+      relabel(proposeBtn,n?`Propose ${plural(n,'change')}`:'Propose');disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);if(held)disabledWhy(proposeBtn,held);proposeTip(proposeBtn,n);discardBtn.hidden=!n;simplify?.drafting(n>0);
+      // The same count as the Rules view button (one predicate); how many of them are in force only when that differs.
+      // What needs attention is said once, on the saved-view button (F-R1), not again here.
+      const listed=all.filter(current).length;
+      const nextStatus=[...(v2?[inUse.length!==listed?`${inUse.length} in force`:'']:[`${on} on`]),plural(lineCount,'line'),n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');
+      if(status.textContent!==nextStatus)status.textContent=nextStatus;
+    }
     toolbar.sync();
   }
   toolbar=build();

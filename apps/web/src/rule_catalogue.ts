@@ -667,18 +667,74 @@ export type RuleMarkKey=keyof typeof RULE_MARKS;
 const HUED=new Set(['person','group','place']);
 /** A key for a view whose table draws, pages, groups, filters and opens rows itself (the shared `legend`), shown after that view: marks are stamped as they are drawn (`mark`, by their entry in
  *  `marks`: swatch, words); the key follows what the view draws now (dom.ts legend `follow`). */
-export function tableKey(marks:Record<string,[()=>HTMLElement,string]>){
-  const key=legend('Key'),swatches=new Map<string,HTMLElement>();
-  const mark=<T extends Element>(n:T,k:string):T=>{const [sw,words]=marks[k];if(!swatches.has(k))swatches.set(k,sw());return key.mark(n,k,swatches.get(k)!,words);};
+export function tableKey(marks:Record<string,[()=>HTMLElement,string]>,deferred=false){
+  const key=legend('Key'),swatches=new Map<string,HTMLElement>(),id=key.root.dataset.lgKey||'';
+  let watching=deferred;
+  const swatch=(k:string)=>{let s=swatches.get(k);if(!s)swatches.set(k,s=marks[k][0]());return s;};
+  const stampOnly=<T extends Element>(n:T,k:string):T=>{
+    const was=n.getAttribute('data-lg')||'',me=`${id}:${k}`;
+    if(was!==me&&(!was||!was.split(' ').includes(me)))n.setAttribute('data-lg',was?`${was} ${me}`:me);
+    return n;
+  };
+  const mark=<T extends Element>(n:T,k:string):T=>watching?stampOnly(n,k):key.mark(n,k,swatch(k),marks[k][1]);
   // A pill behind "+N" counts only while its column is wrapped and shows it.
   const shown=(n:Element)=>!n.closest('[hidden]')&&(!n.closest('.pill-over')||!!n.closest('.dt-wrap'));
   return {root:key.root,mark,
     /** Keep the key to what `views` draw now (dom.ts legend `follow`); returns the key (placed outside them). */
-    watch(...views:HTMLElement[]){return key.follow(views,shown);}};
+    watch(...views:HTMLElement[]){
+      if(!deferred||typeof MutationObserver!=='function'||typeof window==='undefined'||typeof window.requestAnimationFrame!=='function'){
+        return key.follow(views,shown);
+      }
+      watching=true;
+      const prefix=id+':';
+      let lastKeys='',savedWidth:string|null=null,raf=0,timer=0,mounted=false;
+      const sync=()=>{
+        raf=0;timer=0;
+        const connected=key.root.isConnected||views.some(v=>v.isConnected);
+        if(!connected){if(mounted)o.disconnect();return;}
+        mounted=true;
+        if(!key.root.isConnected)return;
+        const found=new Set<string>();
+        for(const v of views){
+          for(const n of v.querySelectorAll('[data-lg]')){
+            const raw=n.getAttribute('data-lg');if(!raw)continue;
+            if(!raw.includes(' ')){
+              if(!raw.startsWith(prefix))continue;
+              const k=raw.slice(prefix.length);
+              if(found.has(k)||!(k in marks))continue;
+              if(shown(n))found.add(k);
+            }else{
+              const parts=raw.split(' ');let need=false;
+              for(const p of parts){if(p.startsWith(prefix)){const k=p.slice(prefix.length);if(k in marks&&!found.has(k)){need=true;break;}}}
+              if(need&&shown(n))for(const p of parts){if(p.startsWith(prefix)){const k=p.slice(prefix.length);if(k in marks)found.add(k);}}
+            }
+          }
+        }
+        const nextKeys=[...found].sort().join('\0');
+        if(nextKeys===lastKeys){
+          if(!found.size){key.root.hidden=true;delete key.root.dataset.lgWidth;savedWidth=null;}
+          else if(!key.root.dataset.lgWidth&&savedWidth!==null){key.root.dataset.lgWidth=savedWidth;savedWidth=null;}
+          return;
+        }
+        lastKeys=nextKeys;savedWidth=null;
+        key.clear();
+        for(const k of found)key.laidOut(k,swatch(k),marks[k][1]);
+      };
+      const scheduleSync=()=>{
+        if(savedWidth===null&&key.root.dataset.lgWidth){savedWidth=key.root.dataset.lgWidth;delete key.root.dataset.lgWidth;}
+        if(key.root.hidden&&views.some(v=>!!v.querySelector('[data-lg]')))key.root.hidden=false;
+        if(raf||timer)return;
+        raf=window.requestAnimationFrame(()=>{raf=0;timer=window.setTimeout(sync,0);});
+      };
+      const o=new MutationObserver(scheduleSync);
+      for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
+      scheduleSync();
+      return key.root;
+    }};
 }
 /** A rule view's key (the Rules list, a rule's page, Needs attention): `pills`, `numbersNode` and `numberCell` take it. */
-export function ruleViewKey(){
-  const k=tableKey(RULE_MARKS);
+export function ruleViewKey(deferred=false){
+  const k=tableKey(RULE_MARKS,deferred);
   return {...k,
     /** A numbers element (numbersEl): its strengths, inherited numbers and, where it reads min – max → target, its notation. */
     numbers(n:HTMLElement,notation=true){if(notation&&/[≥≤→]| – /.test(n.textContent||''))k.mark(n,'numbers');
@@ -704,12 +760,14 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const saved=linesOf(e),draft=pageDraft(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
   learnRunOut(dateNotices,[e],own);
   const rows:LineRow[]=[];
-  // The draft's changes are worked out once per change (draftEdits, which changed() moves), not per number cell: every cell
+  // The draft's changes are worked out once per change (pageRev, which changed() moves), not per number cell: every cell
   // asked, each comparing every line (a 331-line rule took 3 s to open and 3 s per Keep change).
-  let known=-1,count=0,lineCount=draft.lines.length;
-  const changes=()=>{if(!editable)return 0;if(known!==draftEdits){count=changesIn(e,draft);known=draftEdits;}return count;};
-  // A saved line's text, once: whether a line still reads as the saved one is asked per cell.
-  const savedJSON=new Map(saved.map(l=>[l.id,JSON.stringify(l)]));
+  let pageEdits=0,known=-1,count=0,lineCount=draft.lines.length,pristine=drafts.get(e.id)!==draft;
+  const pageRev=()=>draftEdits+pageEdits;
+  const changes=()=>{if(!editable)return 0;const rev=pageRev();if(known!==rev){count=pristine?0:changesIn(e,draft);known=rev;}return count;};
+  // A saved line's text, lazily built once when this rule actually has draft edits.
+  let savedJSONCache:Map<string,string>|null=null;
+  const savedJSONOf=()=>savedJSONCache??=new Map(saved.map(l=>[l.id,JSON.stringify(l)]));
   o.setLeave?.(()=>{const n=changes();return n>0&&`${plural(n,'change')} not yet proposed. Propose ${n===1?'it':'them'}, or leave again (the Rules page keeps ${n===1?'it':'them'} until you discard ${n===1?'it':'them'}).`;});
   const proposeBtn=proposeButton(()=>proposeDraft());
   const blocked=!canEdit||editable?'':sending?`A change to ${e.name} is being proposed`:`${e.name} already has a change waiting for approval`;
@@ -782,7 +840,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   // Worked out once per answer and draft: the table, the bar and the Propose button each ask for every line.
   let issuesAt=-1,issuesFound:Check|null=null,issuesBy=new Map<string,LineIssue[]>();
   const issuesOf=(id:string):LineIssue[]=>{if(!found&&!savedWarnings().length)return [];
-    if(issuesAt!==draftEdits||issuesFound!==found){issuesBy=lineIssues();issuesAt=draftEdits;issuesFound=found;}
+    if(issuesAt!==pageRev()||issuesFound!==found){issuesBy=lineIssues();issuesAt=pageRev();issuesFound=found;}
     const own=issuesBy.get(id)||[],general=issuesBy.get('');
     return general&&!draft.lines.some(l=>l.id===id)?[...general,...own]:own;};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
@@ -821,7 +879,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(blocked||refusedWhy)disabledWhy(proposeBtn,blocked||refusedWhy,openIt());else disabledWhy(proposeBtn,n?'':TERMS.nothingToPropose);
     status.textContent=[n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');};
   /** After any change: the draft is kept (it counts on the Rules page too), the table, the check and the panel follow. */
-  const changed=(keep=true,notifyBench=true)=>{draftEdits++;
+  const changed=(keep=true,notifyBench=true)=>{
+    if(keep){pristine=false;draftEdits++;}else pageEdits++;
     // The first line of a rule never in force turns it on (switch it off to keep it off); its last line removed turns
     // it back off, so an empty draft proposes nothing. The Rules list's New line opens its line here too.
     const had=lineCount>0,has=draft.lines.length>0;lineCount=draft.lines.length;
@@ -844,7 +903,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     if(found?.reach&&l.id in found.reach)return found.reach[l.id];
     const checked=found&&checkedReach(found).get(l.id);
     if(checked)return checked.size;
-    const was=savedJSON.get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
+    if(!changes())return e.reach[l.id]??null;
+    const was=savedJSONOf().get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
   // Each line's people as a check says them, by line once per answer: the column's sort, text and cell ask per row.
   const reachedBy=new WeakMap<Check,Map<string,Set<unknown>>>();
   const checkedReach=(c:Check)=>{let by=reachedBy.get(c);if(!by){by=new Map();reachedBy.set(c,by);
@@ -854,11 +914,11 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   // Applied strengths the same way: the check of the draft as it stands, else (no change) the rule in force's.
   const appliedOf=(id:string)=>(found?.applied_strengths??(!changes()?e.applied_strengths:undefined))?.[id];
   const strengthChangesOf=(id:string)=>(found?.strength_changes??(!changes()?primedCheck?.strength_changes:undefined))?.[id];
-  const marks=ruleViewKey();
+  const marks=ruleViewKey(true);
   // each where's lines as an anchor and its exceptions (exceptionTree, as the Rules list): worked out once per draft.
   let shapeAt=-1,shapeFound:unknown,shapes=new Map<string,{under:boolean;always:boolean;instead:string;at:number}>();
   // Again for each draft and each check answer: what a line replaces comes with the check (its line_replaces).
-  const shapeOf=(l:RuleLine)=>{if(shapeAt!==draftEdits||shapeFound!==found){shapes=new Map();shapeAt=draftEdits;shapeFound=found;const by=new Map<string,RuleLine[]>();
+  const shapeOf=(l:RuleLine)=>{if(shapeAt!==pageRev()||shapeFound!==found){shapes=new Map();shapeAt=pageRev();shapeFound=found;const by=new Map<string,RuleLine[]>();
       for(const x of draft.lines){const k=x.where?.conditions?.length?JSON.stringify(x.where):'',at=by.get(k);if(at)at.push(x);else by.set(k,[x]);}
       for(const ls of by.values())exceptionTree(e,ls,x=>x).forEach((s,at)=>shapes.set(s.item.id,{under:s.under,always:s.always,instead:replacedWords(e,s.item,draft.lines,found?.line_replaces??(!changes()?e.line_replaces:undefined),draft.settings),at}));}
     return shapes.get(l.id);};
@@ -950,12 +1010,12 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         list:()=>items.map(label=>el('span',{class:'rp all except','data-negated':'true'},'not '+label))}):null;
     },
     decorate:(r,node)=>{node.dataset.line=r.line.id;node.classList.toggle('is-pointed',r.line.id===pointed);
-      if(!proposedIds.has(r.line.id)&&savedJSON.get(r.line.id)!==JSON.stringify(r.line))node.classList.add('rc-changed');},
+      if(changes()&&!proposedIds.has(r.line.id)&&savedJSONOf().get(r.line.id)!==JSON.stringify(r.line))node.classList.add('rc-changed');},
     panelNumber:r=>r.n+1,onOpen:(r,at)=>proposedIds.has(r.line.id)?decideProposal():panel.open(r.line.id,at),
     where:r=>!onlyAffected||issuesOf(r.line.id).length>0,
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const table:LinesView=o.bench?o.bench.lines({ctx,entry:e,draft,rows,day:data.day,editable,names,marks,proposed:id=>proposedIds.has(id),
-    changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,inherited:inhOf,applied:appliedOf,
+    changedLine:l=>changes()>0&&!proposedIds.has(l.id)&&savedJSONOf().get(l.id)!==JSON.stringify(l),reach:reachOf,inherited:inhOf,applied:appliedOf,
     replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found||(editable&&!!o.bench&&!changes()&&e.warnings!==undefined),unsettled:()=>found||!changes()?'':checkOutcome?.status==='unavailable'?'Not checked':'Being checked',issues:issuesOf,pointed:()=>pointed,check:checkCell,
     open:id=>proposedIds.has(id)?decideProposal():panel.open(id),decide:decideProposal,openTag:o.openTag,edit:change=>{change(draft);changed();},
     add:at=>newLinePicker(ctx,e,at as HTMLButtonElement,draft,changed,id=>panel.open(id)),

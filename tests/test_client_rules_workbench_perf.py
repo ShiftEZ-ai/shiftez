@@ -484,3 +484,138 @@ def test_saved_rule_warnings_match_post_check_on_open_with_zero_checks(client_mo
         assert got['fromCatalogue'][cid]['bar'] == got['fromPostCheck'][cid]['bar'], (cid, got['fromCatalogue'][cid], got['fromPostCheck'][cid])
         assert got['fromCatalogue'][cid]['badges'] == got['fromPostCheck'][cid]['badges'], (cid, got['fromCatalogue'][cid], got['fromPostCheck'][cid])
         assert got['fromCatalogue'][cid]['badCards'] == got['fromPostCheck'][cid]['badCards'], (cid, got['fromCatalogue'][cid], got['fromPostCheck'][cid])
+
+
+def test_typing_in_rules_search_skips_toolbar_fit_fields_and_nav_rebuild(client_modules):
+    """#5293: Typing in Rules search keeps toolbar tabs out of getBoundingClientRect(), skips host.fields() when no
+    filter conditions are active, patches .wr-nav in place without nav.replaceChildren(), preserves cached rule nodes,
+    and matches v2 rules (by name or line person/clinic), link-opened rules, and older-form rules identically."""
+    got = _run_node(
+        client_modules,
+        r"""
+        // Give FAKE_DOM a real insertBefore/firstChild/nextSibling and mounted ResizeObserver so viewTabs fits once on mount.
+        Object.defineProperty(N.prototype,'firstChild',{get(){return this.kids[0]??null;}});
+        Object.defineProperty(N.prototype,'nextSibling',{get(){const p=this.parentElement;if(!p)return null;const i=p.kids.indexOf(this);return i>=0?p.kids[i+1]??null:null;}});
+        N.prototype.insertBefore=function(node,ref){
+          if(node.parentElement){const pi=node.parentElement.kids.indexOf(node);if(pi>=0)node.parentElement.kids.splice(pi,1);}
+          node.parentElement=this;
+          const idx=ref?this.kids.indexOf(ref):-1;
+          if(idx<0)this.kids.push(node);else this.kids.splice(idx,0,node);
+          return node;
+        };
+        N.prototype.remove=function(){const p=this.parentElement;if(!p)return;const i=p.kids.indexOf(this);if(i>=0)p.kids.splice(i,1);this.parentElement=null;};
+        globalThis.ResizeObserver=class{
+          constructor(cb){this.cb=cb;}
+          observe(target){setTimeout(()=>this.cb([{target,contentRect:{width:1000,height:32}}]),0);}
+          unobserve(){}disconnect(){}
+        };
+        N.prototype.getBoundingClientRect=function(){return {left:0,right:80,top:0,bottom:24,width:80,height:24};};
+
+        const entries=['workload_limit','days_in_a_row','team_leads'].map((id,i)=>{
+          const tmpl=gen.RULE_CATALOGUE_V2.find(e=>e.id===id);
+          const numKey=id==='team_leads'?'min':'max';
+          const lines=id==='workload_limit'
+            ?[
+              {id:'l-wl-all',who:null,where:null,numbers:{max:{value:5,level:'mandatory'}},weekdays:[0,1,2,3,4,5,6],settings:{}},
+              {id:'l-wl-p1',who:{match:'all',conditions:[{field:'person_ids',op:'any',values:['p-1']}]},where:{match:'all',conditions:[{field:'service_ids',op:'any',values:['svc-1']}]},numbers:{max:{value:3,level:'mandatory'}},weekdays:[0,1,2,3,4,5,6],settings:{}},
+            ]
+            :[{id:`l-${id}`,who:null,where:null,numbers:{[numKey]:{value:2,level:'mandatory'}},weekdays:[0,1,2,3,4,5,6],settings:{}}];
+          return {
+            ...tmpl,catalogue_version:2,
+            rule:{id:`pol-${i+1}`,revision:1,status:'active',definition:{rule:{kind:'catalogue',id,catalogue_version:2,on:true,settings:{},lines}}},
+            proposed:null,
+            applied_strengths:Object.fromEntries(lines.map(l=>[l.id,{[numKey]:['mandatory']}])),
+            line_specificity:Object.fromEntries(lines.map(l=>[l.id,l.who?3:1])),
+            line_validity:Object.fromEntries(lines.map(l=>[l.id,{effective:'active',starts_on:null,ends_on:null}])),
+            reach:Object.fromEntries(lines.map(l=>[l.id,2])),people:2,overlaps:0,line_overlaps:{},line_replaces:{},inherited:{},warnings:[],
+          };
+        });
+        const olderPolicy={
+          id:'old-1',name:'Legacy ward cap',kind:'max_duties',status:'active',revision:1,
+          effective_severity:'mandatory',
+          definition:{rule:{kind:'max_duties',maximum:4,window:'week'},scope:{service_ids:['svc-1']},severity:'mandatory'},
+        };
+        globalThis.fetch=async(path)=>{
+          const p=String(path);
+          if(p.startsWith('/api/rules/catalogue?'))return new Response(JSON.stringify({
+            families:[...new Map(entries.map(e=>[e.family,{id:e.family,name:e.family}])).values()],
+            entries,day:'2026-11-20',catalogue_version:2,attention:[],rule_notices:[],
+          }),{status:200,headers:{'Content-Type':'application/json'}});
+          if(p.startsWith('/api/rules-explained'))return new Response(JSON.stringify({at:'2026-11-20',groups:[],rules:[],conflicts:[]}),{status:200});
+          if(p.startsWith('/api/table-views'))return new Response(JSON.stringify({views:[]}),{status:200});
+          if(p.startsWith('/api/rules/catalogue/conversions'))return new Response(JSON.stringify({records:[]}),{status:200});
+          if(p.startsWith('/api/policies/capabilities'))return new Response(JSON.stringify({definition_schema:{properties:{rule:{discriminator:{mapping:{}}}}},$defs:{}}),{status:200});
+          if(p.startsWith('/api/catalogues'))return new Response(JSON.stringify({services:[{id:'svc-1',name:'Harbour Clinic'}],locations:[],assignment_types:[]}),{status:200});
+          return new Response(JSON.stringify({}),{status:200});
+        };
+        const ctx={
+          me:{identity_id:'id-1',roles:['coordinator'],catalogue_version:2,
+            organisation:{id:'org-1',week_start:0,timezone:'UTC'},
+            department:{id:'dept-1',display_settings:{rule_catalogue:true}}},
+          catalogues:{
+            people:[{id:'p-1',display_name:'Dr Nightingale'}],
+            policies:[olderPolicy],exceptions:[],
+            services:[{id:'svc-1',name:'Harbour Clinic'}],
+            locations:[],assignment_types:[],categories:[],tags:[],memberships:[],
+          },
+          permits:(...k)=>k.some(x=>dom.hasAccess(['coordinator'],x)),
+          refresh:async()=>{},navigate(){},ready:async()=>{},
+        };
+        const target=document.createElement('div');body.replaceChildren(target);
+        await wb.rulesPage(ctx,target,{parts:['workload_limit'],openTag(){},navigate(){}});
+        await wait(20);
+
+        const nav=target.querySelector('.wr-nav');
+        const tabs=target.querySelector('.wb-tabs');
+        const search=target.querySelector('.wb-search input');
+        const wlBtnBefore=target.querySelector('.wr-item[data-rule="workload_limit"]');
+        let navReplaces=0,tabRects=0;
+        const origReplace=nav.replaceChildren.bind(nav);
+        nav.replaceChildren=(...a)=>{navReplaces++;return origReplace(...a);};
+        const origRect=N.prototype.getBoundingClientRect;
+        N.prototype.getBoundingClientRect=function(){
+          if(tabs&&(this===tabs||tabs.contains(this)))tabRects++;
+          return origRect?origRect.call(this):{left:0,right:100,top:0,bottom:20,width:100,height:20};
+        };
+
+        const typeValue=async(v,settle=290)=>{
+          search.value=v;
+          search.dispatchEvent(new Event('input'));
+          await wait(settle);
+        };
+        const listed=()=>[...nav.querySelectorAll('.wr-item')].map(b=>b.getAttribute('data-rule')||b.getAttribute('data-key'));
+
+        const results={};
+        for(const ch of ['w','wo','wor'])await typeValue(ch,10);
+        await typeValue('work',290);
+        results.work=listed();
+        const wlSameAfterWork=target.querySelector('.wr-item[data-rule="workload_limit"]')===wlBtnBefore;
+        const openAfterWork=target.querySelector('.wr-item[aria-current="true"]')?.getAttribute('data-rule')||null;
+
+        await typeValue('Nightingale',290);
+        results.person=listed();
+
+        await typeValue('Legacy ward',290);
+        results.older=listed();
+
+        await typeValue('zzzz-no-match',290);
+        results.empty=listed();
+        results.emptyText=(nav.textContent||'').trim();
+
+        await typeValue('',290);
+        results.cleared=listed();
+        const wlSameAfterClear=target.querySelector('.wr-item[data-rule="workload_limit"]')===wlBtnBefore;
+
+        console.log(JSON.stringify({navReplaces,tabRects,wlSameAfterWork,wlSameAfterClear,openAfterWork,results}));
+        """,
+    )
+    assert got['navReplaces'] == 0, f"Expected 0 nav.replaceChildren calls during search typing, got {got}"
+    assert got['tabRects'] == 0, f"Expected 0 .wb-tabs getBoundingClientRect calls during search typing, got {got}"
+    assert got['wlSameAfterWork'] is True and got['wlSameAfterClear'] is True, got
+    assert got['openAfterWork'] == 'workload_limit', got
+    assert got['results']['work'] == ['workload_limit'], got
+    assert got['results']['person'] == ['workload_limit'], got
+    assert got['results']['older'] == ['older:old-1'], got
+    assert got['results']['empty'] == [], got
+    assert 'No rule matches' in got['results']['emptyText'], got
+    assert got['results']['cleared'] == ['workload_limit', 'days_in_a_row', 'team_leads', 'older:old-1'], got

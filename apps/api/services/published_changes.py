@@ -660,14 +660,13 @@ def pending(db, actor, publication_id, *, settings=None):
             if notes.get(c['workspace_id']) and c['status'] in {'submitted', 'approved'} else c for c in row.changes])
     from .common import visible_rota_name
     from .rota_summary import live_amendment, workspace_validation
+    from .series_conflicts import finding_actions
     validation, workspace_record = None, None
     cache = {}
     if row:
         validation = (workspace_validation(db, workspace) if live_amendment(workspace)
                       else former_staff.checked(db, workspace.validation))
-        validation = with_older_problems_setting(workspace, validation)
-        from .finding_privacy import redact_validation
-        validation = redact_validation(db, actor, validation, cache=cache)
+        validation = finding_actions(db, actor, with_older_problems_setting(workspace, validation))
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
     changes = public_changes(projected, validation, db=db, actor=actor, cache=cache)

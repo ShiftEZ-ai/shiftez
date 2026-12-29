@@ -21,7 +21,7 @@ def projection(workspace, validation=None, *, summary=None, db=None, actor=None)
     return projected
 
 
-def require_accepted(workspace, result, *, reviewed=False, changed_rules=(), db=None, actor=None):
+def require_accepted(db, actor, workspace, result, *, reviewed=False, changed_rules=()):
     require(not result.get('scope') or bool(workspace.base_publication_id), 'PARTIAL_CHECK',
             'A partial check cannot qualify a whole rota; check the complete rota before review or publication', 422)
     raw_value = projection(workspace, result)
@@ -34,7 +34,7 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=(), db=
     cache = {}
     value = raw_value
     if db is not None and actor is not None:
-        from .finding_privacy import redact_fix_list, redact_validation
+        from .finding_privacy import redact_fix_list
         value = redact_fix_list(db, actor, raw_value, cache=cache)
     message = ('A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
                if refresh else 'Fix safety findings and acknowledge each remaining mandatory cause with a reason')
@@ -53,9 +53,11 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=(), db=
     if (result.get('fix_list_state') or {}).get('assignment_limits'):
         message = 'Fix the mandatory conflicts found after saving the draft assignment, or undo the edit.'
     if blocked:
+        # The other rota's duty is named in the details only: a refused swap keeps the message, and its staff read that.
         from packages.contracts.schemas import INTERNAL_CHECK_KEYS
+        from .series_conflicts import finding_actions
         public_result = {k: v for k, v in result.items() if k not in INTERNAL_CHECK_KEYS}
-        projected_result = redact_validation(db, actor, public_result, cache=cache) if db is not None and actor is not None else public_result
+        projected_result = finding_actions(db, actor, public_result)
         require(False, 'VALIDATION_FAILED', message, 422,
                 {**projected_result, 'fix_list': value, **({'refresh_baseline': True} if refresh else {})})
     if reviewed:
@@ -66,7 +68,7 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=(), db=
 
 def submit(db, actor, workspace, result, acknowledgements, reason, *, changed_rules=()):
     if (result.get('fix_list_state') or {}).get('assignment_limits'):
-        return require_accepted(workspace, result, changed_rules=changed_rules, db=db, actor=actor)
+        return require_accepted(db, actor, workspace, result, changed_rules=changed_rules)
     value = projection(workspace, result)
     by_id = {c['id']: c for c in value['causes'] if c['level'] == 'must'}
     selected = [a.cause_id for a in acknowledgements]
@@ -80,18 +82,18 @@ def submit(db, actor, workspace, result, acknowledgements, reason, *, changed_ru
         before = workspace_content(db, workspace)
         replaced = {key for cid in selected for key in by_id[cid]['finding_keys']}
         at = m.now().isoformat()
-        workspace.accepted_issues = [a for a in retained if a['key'] not in replaced] + [
+        workspace.accepted_issues = [a for a in retained if a['key'] not in replaced and a.get('cause_id') not in selected] + [
             {'key': key, 'cause_id': item.cause_id, 'evidence_hash': by_id[item.cause_id]['evidence_hash'],
              'reason': item.reason, 'by': actor.identity_id, 'at': at,
              'content_revision': workspace.content_revision, 'decisions': []}
             for item in acknowledgements for key in by_id[item.cause_id]['finding_keys']]
         db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
             resulting_content_revision=workspace.content_revision, actor_id=actor.identity_id, reason=reason))
-    return require_accepted(workspace, result, changed_rules=changed_rules, db=db, actor=actor)
+    return require_accepted(db, actor, workspace, result, changed_rules=changed_rules)
 
 
-def require_gap_decisions(workspace, result, value, *, db=None, actor=None):
-    current = require_accepted(workspace, result, db=db, actor=actor)
+def require_gap_decisions(db, actor, workspace, result, value):
+    current = require_accepted(db, actor, workspace, result)
     must = [c for c in current['causes'] if c['level'] == 'must']
     accepted = {d.item_id for d in value.decisions if d.kind == 'gap' and d.accept}
     require(accepted == {c['id'] for c in must}, 'GAP_DECISION_REQUIRED',

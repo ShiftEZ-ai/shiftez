@@ -85,11 +85,19 @@ def test_workload_counts_only_duties_inside_dated_scope(h, kind, rule, shifts, b
                 'values': candidate['shifts'][0]['service_ids'], 'count': 'each'})
         candidate['policies'] = [policy(candidate, rule, scope)]
         findings = [f for f in evaluate(candidate)['findings'] if f.get('rule_id') == POLICY]
-        assert findings == [], (nested, membership, findings)
+        if kind == 'travel':
+            # Either duty names a travel pair, so both a programme join and leave keep the pair in scope.
+            assert [f['code'] for f in findings] == ['TRAVEL_BUFFER'], (nested, membership, findings)
+        else:
+            assert findings == [], (nested, membership, findings)
         for shift in candidate['shifts']:
             shift['participants'] = []
-        solved = finished_run(generate, candidate, 2, case=(nested, membership), feasibility_only=True)
-        assert not [f for f in solved['validation']['findings'] if f.get('rule_id') == POLICY]
+        if kind == 'travel':
+            solved = finished_run(generate, candidate, 0, ends=LEFT_OPEN, case=(nested, membership), feasibility_only=True)
+            assert solved['status'] == 'requirements_conflict'
+        else:
+            solved = finished_run(generate, candidate, 2, case=(nested, membership), feasibility_only=True)
+            assert not [f for f in solved['validation']['findings'] if f.get('rule_id') == POLICY]
 
 
 @pytest.mark.parametrize('membership', ['join', 'leave'])

@@ -449,12 +449,161 @@ def test_seeded_policy_cache_avoids_db_queries_and_supports_stub_db(h):
     assert stub_projected[0]['findings'][0]['rule_id'] is None
     assert PRIVATE_RULE not in json.dumps(stub_projected)
     assert stub_projected[0]['findings'][1]['rule_id'] == own_policy['id']
-    # Unknown policy ID with stub db does not crash.
+    # Unknown policy ID with stub db does not crash and fails closed.
     unseeded_stub = redact_findings(stub_db, actor, [{
-        'code': 'MIN_REST', 'severity': 'error', 'message': 'Synthetic', 'rule_id': 'missing-id', 'detail': {},
+        'code': 'MIN_REST', 'severity': 'error', 'message': f'{PRIVATE_RULE}: 8h rest',
+        'rule_id': 'missing-id', 'outside_rota': True, 'detail': {'other_duty': 'Secret Ward'},
     }])
-    assert unseeded_stub[0]['rule_id'] == 'missing-id'
+    assert unseeded_stub[0]['rule_id'] is None
+    assert PRIVATE_RULE not in json.dumps(unseeded_stub)
+    assert 'missing-id' not in json.dumps(unseeded_stub)
+    assert 'other_duty' not in unseeded_stub[0]['detail']
+    assert 'Rest rule of another department' in unseeded_stub[0]['message']
     assert workspace['id']
+
+
+def test_deleted_or_unresolved_sibling_policy_fails_closed(h):
+    from sqlalchemy import delete
+    from apps.api.services.finding_privacy import (
+        is_other_department_rest_finding,
+        redact_candidates,
+        redact_cause_summary,
+        redact_findings,
+        redact_fix_list,
+        redact_validation,
+        redact_why,
+        seed_policy_cache,
+    )
+
+    workspace, code, foreign_id, _ = _cross_department_case(h, 'rest')
+    own_policy = h.policy({'kind': 'min_rest', 'hours': 10})
+    own_rule = own_policy['name']
+    org_policy_id = 'org-wide-snapshot-rest-policy'
+
+    # Remove the sibling policy row from the live policies table (simulating deleted / snapshot-only rule).
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.Policy).where(m.Policy.id == foreign_id))
+
+    # Every API read surface on the stored workspace validation MUST still fail closed.
+    for path in (
+        f"/api/workspaces/{workspace['id']}",
+        f"/api/workspaces/{workspace['id']}/fix-list?view=lean",
+        f"/api/workspaces/{workspace['id']}/fix-list?view=full",
+        f"/api/workspaces/{workspace['id']}/summary?view=full",
+        f"/api/workspaces/{workspace['id']}/summary?view=causes",
+    ):
+        reply = h.client('coordinator').get(path)
+        assert reply.status_code == 200, (path, reply.text)
+        blob = json.dumps(reply.json())
+        assert PRIVATE_RULE not in blob, (path, blob)
+        assert foreign_id not in blob, (path, blob)
+        assert 'other_duty' not in blob, (path, blob)
+        if path.endswith(workspace['id']):
+            assert 'Rest rule of another department' in blob, blob
+
+    # Unresolved rule_id with db=None fails closed across every redaction surface and helper.
+    actor = SimpleNamespace(department_id=h.seed['department_id'])
+    deleted_id = 'deleted-sibling-id'
+    deleted_finding = {
+        'code': 'MIN_REST',
+        'severity': 'error',
+        'message': f'Sibling private rule: insufficient rest',
+        'rule_id': deleted_id,
+        'rule_name': 'Sibling private rule',
+        'outside_rota': True,
+        'issue_key': f'MIN_REST|{deleted_id}|shift-1|person-1|2026-10-10T12:00:00+00:00',
+        'detail': {'other_duty': 'Secret Sibling Ward'},
+    }
+    assert is_other_department_rest_finding(deleted_finding, {}, actor.department_id) is True
+
+    proj_findings = redact_findings(None, actor, [deleted_finding])
+    assert proj_findings[0]['rule_id'] is None
+    assert 'Sibling private rule' not in json.dumps(proj_findings)
+    assert deleted_id not in json.dumps(proj_findings)
+    assert 'other_duty' not in proj_findings[0]['detail']
+    assert 'Rest rule of another department' in proj_findings[0]['message']
+
+    proj_validation = redact_validation(None, actor, {
+        'findings': [deleted_finding],
+        'score': {
+            'score': 59,
+            'gate': {'code': 'MIN_REST', 'message': 'Sibling private rule: insufficient rest'},
+            'why': [{'component': 'gate', 'rule_id': deleted_id,
+                     'text': 'Capped at 59: not publishable until the rota check errors are fixed (Sibling private rule)'}],
+            'contributions': [{'component': 'gate', 'rule_id': deleted_id,
+                               'text': 'Capped at 59: not publishable until the rota check errors are fixed (Sibling private rule)'}],
+            'people': {'p1': {'issues': [{'points': 41.0,
+                                          'text': 'Capped at 59: not publishable until the rota check errors are fixed (Sibling private rule)'}]}},
+        },
+        'fix_list_context': {
+            'sources': {
+                json.dumps([deleted_id, None, None]): {'kind': 'min_rest', 'name': 'Sibling private rule'},
+                deleted_id: {'kind': 'min_rest', 'name': 'Sibling private rule'},
+            },
+        },
+    })
+    assert 'Sibling private rule' not in json.dumps(proj_validation)
+    assert deleted_id not in json.dumps(proj_validation)
+
+    proj_fix = redact_fix_list(None, actor, {
+        'causes': [{
+            'id': 'cause-deleted',
+            'rule_id': deleted_id,
+            'sentence': 'Staff 01 blocked by Sibling private rule',
+            'meta': '11–17 Oct 2026 · Sibling private rule',
+            'finding_keys': [deleted_finding['issue_key']],
+            'evidence': [deleted_finding],
+        }],
+    })
+    assert 'Sibling private rule' not in json.dumps(proj_fix)
+    assert deleted_id not in json.dumps(proj_fix)
+
+    proj_summary = redact_cause_summary(None, actor, {
+        'findings': [deleted_finding],
+        'fix_list': {
+            'causes': [{
+                'id': 'cause-deleted',
+                'rule_id': deleted_id,
+                'sentence': 'Staff 01 blocked by Sibling private rule',
+                'meta': '11–17 Oct 2026 · Sibling private rule',
+                'evidence': [deleted_finding],
+            }],
+        },
+    })
+    assert 'Sibling private rule' not in json.dumps(proj_summary)
+    assert deleted_id not in json.dumps(proj_summary)
+
+    proj_candidates = redact_candidates(None, actor, [{
+        'person_id': 'p1',
+        'reason_short': 'Blocked by Sibling private rule',
+        'findings': [deleted_finding],
+    }])
+    assert 'Sibling private rule' not in json.dumps(proj_candidates)
+    assert deleted_id not in json.dumps(proj_candidates)
+
+    proj_why = redact_why(None, actor, {'sessions': [{'shift_id': 's1', 'rows': [{'findings': [deleted_finding]}]}]})
+    assert 'Sibling private rule' not in json.dumps(proj_why)
+    assert deleted_id not in json.dumps(proj_why)
+
+    # Snapshot-seeded own-department and org-wide rules stay visible even when deleted from live DB,
+    # while snapshot-seeded foreign rules redact with their captured name.
+    snapshot_cache = {}
+    seed_policy_cache(snapshot_cache, [
+        {'id': own_policy['id'], 'department_id': h.seed['department_id'], 'name': own_rule,
+         'definition': {'rule': {'kind': 'min_rest', 'hours': 10}}},
+        {'id': org_policy_id, 'department_id': None, 'name': 'Organisation rest rule',
+         'definition': {'rule': {'kind': 'min_rest', 'hours': 9}}},
+        {'id': foreign_id, 'department_id': 'other-dept', 'name': PRIVATE_RULE,
+         'definition': {'rule': {'kind': 'min_rest', 'hours': 11}}},
+    ])
+    mixed = redact_findings(None, actor, [
+        {'code': 'MIN_REST', 'severity': 'error', 'message': own_rule, 'rule_id': own_policy['id'], 'detail': {}},
+        {'code': 'MIN_REST', 'severity': 'error', 'message': 'Organisation rest rule', 'rule_id': org_policy_id, 'detail': {}},
+        {'code': 'MIN_REST', 'severity': 'error', 'message': PRIVATE_RULE, 'rule_id': foreign_id, 'detail': {}},
+    ], cache=snapshot_cache)
+    assert mixed[0]['rule_id'] == own_policy['id'] and mixed[0]['message'] == own_rule
+    assert mixed[1]['rule_id'] == org_policy_id and mixed[1]['message'] == 'Organisation rest rule'
+    assert mixed[2]['rule_id'] is None and PRIVATE_RULE not in mixed[2]['message']
 
 
 def test_malformed_legacy_finding_shapes_do_not_crash_redaction():

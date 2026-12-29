@@ -3710,8 +3710,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.finding_privacy import redact_validation, seed_policy_cache
             pub_cache = {}
             if can_read_team:
-                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'),
-                                  visible_to_department=actor.department_id)
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'))
             suffix = fast_json_bytes({
                 "snapshot": data,
                 "publication": {**record(pub, exclude=("snapshot", "validation")),
@@ -3829,8 +3828,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.finding_privacy import redact_validation, seed_policy_cache
             cache = {}
             entry = live_check(db, actor, pub, workspace, tag)
-            seed_policy_cache(cache, (pub.snapshot or {}).get('policies'),
-                              visible_to_department=actor.department_id)
+            seed_policy_cache(cache, (pub.snapshot or {}).get('policies'))
             result = redact_validation(db, actor, without_round_evidence(dict(entry["evaluation"])), cache=cache)
             note = result.pop("rules_note", None)
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
@@ -3910,8 +3908,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.former_staff import checked
                 from .services.finding_privacy import redact_validation, seed_policy_cache
                 pub_cache = {}
-                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'),
-                                  visible_to_department=actor.department_id)
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'))
                 check = redact_validation(
                     db, actor, checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people')),
                     cache=pub_cache)

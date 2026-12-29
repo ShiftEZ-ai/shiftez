@@ -7,6 +7,7 @@ by another department (``policy.department_id != actor.department_id`` and
 (``department_id=None``) rules retain their exact names and IDs.
 """
 import json
+import re
 
 from sqlalchemy import select
 
@@ -108,15 +109,17 @@ def _generic_label(code=None, definition=None):
 
 
 def _source_key_policy_id(key):
-    if not isinstance(key, str):
+    if not isinstance(key, str) or not key:
         return None
-    try:
-        parsed = json.loads(key)
-    except (TypeError, ValueError):
+    if key.startswith("["):
+        try:
+            parsed = json.loads(key)
+        except (TypeError, ValueError):
+            return None
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], str) and parsed[0]:
+            return parsed[0]
         return None
-    if isinstance(parsed, list) and parsed and isinstance(parsed[0], str) and parsed[0]:
-        return parsed[0]
-    return None
+    return key
 
 
 def _issue_key_rule_id(key):
@@ -161,13 +164,11 @@ def _extract_policy_meta(policy):
     return pid, None, meta
 
 
-def seed_policy_cache(target, policies, *, visible_to_department=None):
-    """Populate a privacy cache dict or SQLAlchemy Session from already-loaded in-memory policies.
+_UNKNOWN_POLICY = ("__unknown__", None, None)
 
-    When `visible_to_department` is given (e.g., from a frozen publication snapshot), only policies
-    owned by that department or org-wide (`department_id is None`) are seeded; other-department
-    policies stay unseeded so live metadata is still queried if referenced.
-    """
+
+def seed_policy_cache(target, policies):
+    """Populate a privacy cache dict or SQLAlchemy Session from already-loaded in-memory policies."""
     if target is None or not policies:
         return None
     if isinstance(target, dict):
@@ -181,8 +182,6 @@ def seed_policy_cache(target, policies, *, visible_to_department=None):
     for policy in items:
         pid, source_pid, meta = _extract_policy_meta(policy)
         if not pid or meta is None:
-            continue
-        if visible_to_department is not None and meta[0] not in (None, visible_to_department):
             continue
         store[pid] = meta
         if source_pid and source_pid != pid:
@@ -238,6 +237,17 @@ def _lookup_policies(db, policy_ids, *, cache=None, policies=None):
                 store[row.id] = meta
                 if session_store is not None and session_store is not store:
                     session_store[row.id] = meta
+        still_missing = [pid for pid in missing if pid not in store]
+        if still_missing:
+            for batch in _chunks(still_missing):
+                for row in db.execute(
+                    select(m.SchedulingFact.id, m.SchedulingFact.department_id)
+                    .where(m.SchedulingFact.id.in_(batch))
+                ):
+                    meta = (row.department_id, None, None)
+                    store[row.id] = meta
+                    if session_store is not None and session_store is not store:
+                        session_store[row.id] = meta
         for pid in missing:
             store.setdefault(pid, None)
             if session_store is not None and session_store is not store:
@@ -246,36 +256,42 @@ def _lookup_policies(db, policy_ids, *, cache=None, policies=None):
 
 
 def _hidden_policies(db, actor, policy_ids, *, cache=None, policies=None):
-    """Policies owned by another department (department_id is not None and != actor.department_id).
+    """Policies owned by another department, or whose ownership cannot be proven.
 
-    Own-department policies and org-wide policies (department_id is None) are never hidden.
+    Own-department policies (`department_id == actor.department_id`) and org-wide
+    policies (`department_id is None`) are visible. Any policy owned by another
+    department OR unavailable/deleted from both cache and DB fails closed.
     """
-    if (db is None and cache is None and policies is None) or actor is None or not policy_ids:
+    if actor is None or not policy_ids:
         return {}
     dept_id = getattr(actor, "department_id", None)
     if not dept_id:
         return {}
     resolved = _lookup_policies(db, policy_ids, cache=cache, policies=policies)
-    return {
-        pid: info
-        for pid, info in resolved.items()
-        if info[0] is not None and info[0] != dept_id
-    }
+    hidden = {}
+    for pid in policy_ids:
+        if not isinstance(pid, str) or not pid:
+            continue
+        info = resolved.get(pid)
+        if info is None:
+            hidden[pid] = _UNKNOWN_POLICY
+        elif info[0] is not None and info[0] != dept_id:
+            hidden[pid] = info
+    return hidden
 
 
 def is_other_department_rest_finding(finding, policies_by_id, department_id):
-    """In-memory check when policies are already loaded in a snapshot (zero DB queries)."""
+    """In-memory fail-closed check when policies are already loaded in a snapshot."""
     if (not isinstance(finding, dict)
-            or not isinstance(policies_by_id, dict)
             or _str(finding.get("code")) not in CROSS_DEPARTMENT_CODES
             or not department_id):
         return False
     rule_id = _str(finding.get("rule_id"))
     if not rule_id:
         return False
-    policy = policies_by_id.get(rule_id)
-    if not isinstance(policy, dict):
-        return False
+    policy = policies_by_id.get(rule_id) if isinstance(policies_by_id, dict) else None
+    if not isinstance(policy, dict) or "department_id" not in policy:
+        return True
     owner = policy.get("department_id")
     return owner is not None and owner != department_id
 
@@ -611,7 +627,68 @@ def _redact_fix_actions(cause, hidden_ids, *, all_hidden=False):
     return new_action, new_fixes, changed
 
 
-def _project_cause(cause, hidden):
+def _harvest_finding_names(findings, hidden_ids, names):
+    for row in _seq(findings):
+        if not isinstance(row, dict):
+            continue
+        rid = _str(row.get("rule_id")) or _str(row.get("policy_id"))
+        if rid in hidden_ids:
+            for field in ("rule_name", "policy_name"):
+                if val := _str(row.get(field)):
+                    names.add(val)
+        detail = row.get("detail")
+        if isinstance(detail, dict):
+            if rid in hidden_ids:
+                for field in ("rule_name", "policy_name"):
+                    if val := _str(detail.get(field)):
+                        names.add(val)
+            for line in _seq(detail.get("rule_lines")):
+                if isinstance(line, dict) and (_str(line.get("rule_id")) in hidden_ids
+                                               or _str(line.get("policy_id")) in hidden_ids):
+                    for field in ("name", "rule_name", "policy_name"):
+                        if val := _str(line.get(field)):
+                            names.add(val)
+            _harvest_finding_names(detail.get("derived_findings"), hidden_ids, names)
+
+
+def _harvest_cause_names(cause, hidden_ids, names):
+    if not isinstance(cause, dict):
+        return
+    if _str(cause.get("rule_id")) in hidden_ids or _str(cause.get("policy_id")) in hidden_ids:
+        for field in ("rule_name", "policy_name"):
+            if val := _str(cause.get(field)):
+                names.add(val)
+    for line in _seq(cause.get("rule_lines")):
+        if isinstance(line, dict) and (_str(line.get("rule_id")) in hidden_ids
+                                       or _str(line.get("policy_id")) in hidden_ids):
+            for field in ("name", "rule_name", "policy_name"):
+                if val := _str(line.get(field)):
+                    names.add(val)
+    for fix in (cause.get("action"), *_seq(cause.get("fixes"))):
+        if isinstance(fix, dict) and isinstance(fix.get("scope"), dict):
+            for line in _seq(fix["scope"].get("rule_lines")):
+                if isinstance(line, dict) and (_str(line.get("rule_id")) in hidden_ids
+                                               or _str(line.get("policy_id")) in hidden_ids):
+                    for field in ("name", "rule_name", "policy_name"):
+                        if val := _str(line.get(field)):
+                            names.add(val)
+    _harvest_finding_names(cause.get("evidence"), hidden_ids, names)
+
+
+def _harvest_source_names(context, hidden_ids, names):
+    if not isinstance(context, dict):
+        return
+    sources = context.get("sources")
+    if not isinstance(sources, dict):
+        return
+    for key, source in sources.items():
+        if _source_key_policy_id(key) in hidden_ids and isinstance(source, dict):
+            for field in ("name", "rule_name", "policy_name"):
+                if val := _str(source.get(field)):
+                    names.add(val)
+
+
+def _project_cause(cause, hidden, *, extra_tokens=()):
     if not isinstance(cause, dict) or not hidden:
         return cause
     cause_ids = set()
@@ -631,14 +708,19 @@ def _project_cause(cause, hidden):
         next(iter(codes)) if len(codes) == 1 else None
     )
     label = _generic_label(code_hint, first_def)
+    embedded_names = set()
+    _harvest_cause_names(cause, hidden_ids, embedded_names)
     tokens = sorted(
         {
             *(hidden[pid][1] for pid in hidden_ids if hidden[pid][1]),
+            *embedded_names,
+            *(tok for tok in extra_tokens if isinstance(tok, str) and tok),
             *hidden_ids,
         },
         key=len,
         reverse=True,
     )
+    has_unknown = any(hidden[pid][1] is None for pid in hidden_ids)
 
     raw_lines = cause.get("rule_lines")
     if isinstance(raw_lines, list):
@@ -675,9 +757,19 @@ def _project_cause(cause, hidden):
     for field in ("sentence", "meta", "detail_line", "reason"):
         if field in projected and projected[field] is not None:
             projected[field] = _replace_tokens(projected[field], tokens, label)
+    if all_hidden and has_unknown:
+        meta_val = projected.get("meta")
+        if isinstance(meta_val, str) and label not in meta_val:
+            projected["meta"] = f"{meta_val.split(' · ', 1)[0]} · {label}" if " · " in meta_val else label
+        for field in ("sentence", "reason"):
+            val = projected.get(field)
+            if isinstance(val, str) and label not in val and "another department" not in val:
+                projected[field] = generic_message(code_hint or "MIN_REST")
     for field in ("rule_name", "policy_name"):
         if field in projected and projected[field] is not None:
-            projected[field] = _replace_tokens(projected[field], tokens, label)
+            projected[field] = label if (all_hidden or _str(cause.get("rule_id")) in hidden_ids) else _replace_tokens(
+                projected[field], tokens, label
+            )
     if _str(projected.get("rule_id")) in hidden_ids or _str(projected.get("policy_id")) in hidden_ids:
         for field in ("rule_id", "policy_id", "line_id", "line", "slot", "policy_revision", "rule_version"):
             if field in projected:
@@ -704,14 +796,19 @@ def _redact_source_context(context, hidden):
     return {**context, "sources": projected} if changed else context
 
 
-def _redact_score(score, hidden):
+def _redact_score(score, hidden, *, extra_tokens=()):
     if not isinstance(score, dict) or not hidden:
         return score
     tokens = sorted(
-        {*(info[1] for info in hidden.values() if info[1]), *hidden.keys()},
+        {
+            *(info[1] for info in hidden.values() if info[1]),
+            *(tok for tok in extra_tokens if isinstance(tok, str) and tok),
+            *hidden.keys(),
+        },
         key=len,
         reverse=True,
     )
+    has_unknown = any(info[1] is None for info in hidden.values())
     gate = score.get("gate")
     gate_code = _str(gate.get("code")) if isinstance(gate, dict) else None
     fallback_def = next(iter(hidden.values()))[2]
@@ -721,7 +818,11 @@ def _redact_score(score, hidden):
 
     if isinstance(gate, dict):
         msg = gate.get("message")
-        if isinstance(msg, str) and any(tok and tok in msg for tok in tokens):
+        gate_rid = _str(gate.get("rule_id"))
+        if isinstance(msg, str) and (
+            any(tok and tok in msg for tok in tokens)
+            or (gate_code in CROSS_DEPARTMENT_CODES and (has_unknown or gate_rid in hidden))
+        ):
             new_msg = (generic_message(gate_code) if gate_code in CROSS_DEPARTMENT_CODES
                        else _replace_tokens(msg, tokens, label))
             out = {**out, "gate": {**gate, "message": new_msg}}
@@ -742,12 +843,20 @@ def _redact_score(score, hidden):
             for field in ("rule_id", "rule_source_id", "line_id", "line", "slot"):
                 if field in projected:
                     projected[field] = None
+        matched = hidden[rid] if rid in hidden else (hidden[rsid] if rsid in hidden else None)
+        row_label = _generic_label(
+            gate_code if row.get("component") == "gate" and gate_code in CROSS_DEPARTMENT_CODES else None,
+            matched[2] if matched is not None else fallback_def,
+        )
         if has_token:
-            row_label = (
-                _generic_label(gate_code if row.get("component") == "gate" and gate_code in CROSS_DEPARTMENT_CODES else None,
-                               hidden[rid][2] if rid in hidden else (hidden[rsid][2] if rsid in hidden else fallback_def))
-            )
             projected["text"] = _replace_tokens(text, tokens, row_label)
+        elif is_hidden and isinstance(text, str) and (matched is None or matched[1] is None):
+            if row.get("component") == "gate" and score.get("score") is not None:
+                projected["text"] = (
+                    f"Capped at {score['score']}: not publishable until the rota check errors are fixed ({row_label})"
+                )
+            else:
+                projected["text"] = row_label
         return projected
 
     for key in ("contributions", "why"):
@@ -769,6 +878,9 @@ def _redact_score(score, hidden):
                 for issue in entry["issues"]:
                     if isinstance(issue, dict) and isinstance(issue.get("text"), str):
                         replaced = _replace_tokens(issue["text"], tokens, label)
+                        if (replaced == issue["text"] and has_unknown and gate_code in CROSS_DEPARTMENT_CODES
+                                and "Capped at " in replaced):
+                            replaced = re.sub(r"\([^()]*\)\s*$", f"({label})", replaced)
                         if replaced != issue["text"]:
                             new_issues.append({**issue, "text": replaced})
                             issues_changed = True
@@ -796,6 +908,10 @@ def _redact_score(score, hidden):
 def _project_validation_with_hidden(validation, hidden):
     if not isinstance(validation, dict) or not hidden:
         return validation
+    extra_names = set()
+    _harvest_finding_names(validation.get("findings"), hidden, extra_names)
+    _harvest_finding_names(validation.get("change_findings"), hidden, extra_names)
+    _harvest_source_names(validation.get("fix_list_context"), hidden, extra_names)
     out = validation
     changed = False
     if any(key in out for key in INTERNAL_CHECK_KEYS):
@@ -812,7 +928,7 @@ def _project_validation_with_hidden(validation, hidden):
             out = {**out, "change_findings": change_findings}
             changed = True
     if isinstance(validation.get("score"), dict):
-        score = _redact_score(validation["score"], hidden)
+        score = _redact_score(validation["score"], hidden, extra_tokens=extra_names)
         if score is not validation["score"]:
             out = {**out, "score": score}
             changed = True
@@ -824,7 +940,7 @@ def _project_validation_with_hidden(validation, hidden):
     for key in ("fix_list", "fix_list_delta"):
         node = validation.get(key)
         if isinstance(node, dict) and isinstance(node.get("causes"), list):
-            causes = [_project_cause(cause, hidden) for cause in node["causes"]]
+            causes = [_project_cause(cause, hidden, extra_tokens=extra_names) for cause in node["causes"]]
             if any(a is not b for a, b in zip(causes, node["causes"])):
                 out = {**out, key: {**node, "causes": causes}}
                 changed = True
@@ -925,15 +1041,22 @@ def _project_cause_summary_with_hidden(summary, hidden):
             out = {**out, "cause_groups": new_groups}
             changed = True
 
+    extra_names = set()
+    _harvest_finding_names(summary.get("findings"), hidden, extra_names)
+    _harvest_finding_names(summary.get("observations"), hidden, extra_names)
+    if isinstance(summary.get("fix_list"), dict):
+        for cause in _seq(summary["fix_list"].get("causes")):
+            _harvest_cause_names(cause, hidden, extra_names)
+
     if isinstance(summary.get("score"), dict):
-        score = _redact_score(summary["score"], hidden)
+        score = _redact_score(summary["score"], hidden, extra_tokens=extra_names)
         if score is not summary["score"]:
             out = {**out, "score": score}
             changed = True
 
     fix = summary.get("fix_list")
     if isinstance(fix, dict) and isinstance(fix.get("causes"), list):
-        causes = [_project_cause(cause, hidden) for cause in fix["causes"]]
+        causes = [_project_cause(cause, hidden, extra_tokens=extra_names) for cause in fix["causes"]]
         if any(a is not b for a, b in zip(causes, fix["causes"])):
             out = {**out, "fix_list": {**fix, "causes": causes}}
             changed = True
@@ -957,17 +1080,42 @@ def _hidden_tokens(hidden):
 def _project_candidates_with_hidden(candidates, hidden):
     if not isinstance(candidates, list) or not candidates or not hidden:
         return candidates
-    tokens = _hidden_tokens(hidden)
+    base_tokens = _hidden_tokens(hidden)
 
     def project_row(row):
         if not isinstance(row, dict) or not isinstance(row.get("findings"), list):
             return row
-        projected = _map_list(row["findings"], lambda f: _project_finding(f, hidden))
-        if projected is row["findings"]:
+        raw_findings = row["findings"]
+        projected = _map_list(raw_findings, lambda f: _project_finding(f, hidden))
+        if projected is raw_findings:
             return row
         updated = {**row, "findings": projected}
         if isinstance(updated.get("reason_short"), str):
-            updated["reason_short"] = _replace_tokens(updated["reason_short"], tokens, _generic_label())
+            row_names = set()
+            _harvest_finding_names(raw_findings, hidden, row_names)
+            row_tokens = (
+                sorted({*base_tokens, *row_names}, key=len, reverse=True)
+                if row_names else base_tokens
+            )
+            first_code = next(
+                (
+                    code
+                    for f in raw_findings
+                    if isinstance(f, dict)
+                    and (_str(f.get("rule_id")) in hidden or _str(f.get("policy_id")) in hidden)
+                    and (code := _str(f.get("code"))) in CROSS_DEPARTMENT_CODES
+                ),
+                None,
+            )
+            label = _generic_label(first_code)
+            replaced = _replace_tokens(updated["reason_short"], row_tokens, label)
+            if replaced == updated["reason_short"] and any(
+                hidden[rid][1] is None
+                for f in raw_findings
+                if isinstance(f, dict) and (rid := (_str(f.get("rule_id")) or _str(f.get("policy_id")))) in hidden
+            ):
+                replaced = label
+            updated["reason_short"] = replaced
         return updated
 
     return _map_list(candidates, project_row)

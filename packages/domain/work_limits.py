@@ -166,6 +166,7 @@ class _Limit:
         self.mandatory = copy['definition']['severity'] == 'mandatory'
         self.cross_department = cross_department
         self.department_id = copy['department_id']
+        self.rule = rule
         self.scope, self.tree, self.named = scope, scope_tree(scope), named_people(scope)
         # Every duty in its scope counts: no overtime, participation or fixed schedule is left out.
         counts_all = not (rule.get('include_overtime') is False or rule.get('overtime', 'include') != 'include'
@@ -223,16 +224,11 @@ class WorkLimits:
         self.policies, self.department_id, self.zone = data['policies'], department_id, data['organisation']['timezone']
         self.a, self.b = (local_midnight(str(day), self.zone) for day in (first, last))
         cache, week_start = {}, data['organisation'].get('week_start', 0)
-        from .validation import cross_department_workload_policy, type_department
+        self.week_start = week_start
+        from .validation import cross_department_workload_policy
 
         def owning_work(copy):
-            if copy['department_id'] == department_id:
-                return False
-            if not cross_department_workload_policy(data, copy):
-                return False
-            return any(type_department(data, shift) == copy['department_id']
-                       and aware(shift['end']) > self.a and aware(shift['start']) < self.b
-                       for shift in data.get('shifts', ()) if not shift.get('cancelled'))
+            return copy['department_id'] != department_id and cross_department_workload_policy(data, copy)
 
         found = []
         for copy in self.policies:
@@ -253,7 +249,9 @@ class WorkLimits:
                     a, b = (local_midnight(str(row[field]), self.zone) for field in ('starts_on', 'ends_on'))
                     if a < self.b and self.a < b:
                         limit.waived.setdefault(row['person_id'], []).append((a, b))
-        self.everyone = _tiled([x for x in self.limits if x.everyone and not x.waived], self.a, self.b)
+        # A cross-department rule is conditional on the person's owning-department work. It can never answer coverage for
+        # everybody in this department just because its scope is universal.
+        self.everyone = _tiled([x for x in self.limits if x.everyone and not x.cross_department and not x.waived], self.a, self.b)
         found_by_key = {}
         for limit in found:
             found_by_key.setdefault(limit.key, []).append(limit)
@@ -294,8 +292,30 @@ class WorkLimits:
     def _person(self, person_id, end, rule_points, type_ids):
         from .validation import department_memberships
         mine = [limit for limit in self.limits if limit.named is None or person_id in limit.named]
+        cross = [limit for limit in mine if limit.cross_department]
+        if cross and not any(self._cross_department_work(limit, person_id, self.a, self.b) for limit in cross):
+            mine = [limit for limit in mine if not limit.cross_department]
+            if not mine:
+                return None
         before = self.a - LOOK_BACK  # a change shortly before these days leaves the first of them a shorter period
         points = {self.a, *change_points(self.data, person_id, before, end), *(p for p in rule_points if before < p < end)}
+        if cross:
+            # A cross-department anchor is evaluated against the applicable counting window. Existing duties provide
+            # the finite set of possible dates and windows, including the weekly boundaries used by max-hours rules.
+            from .validation import workload_windows
+            for shift in self.data.get('shifts', ()):
+                if shift.get('cancelled'):
+                    continue
+                start, stop = aware(shift['start']), aware(shift['end'])
+                window_end = min(end, self.b)
+                if stop <= self.a or start >= window_end:
+                    continue
+                points.update(local_midnight(str(moment.astimezone(zone_info(self.zone)).date()), self.zone)
+                              for moment in (start, stop) if self.a < moment < end)
+                for limit in cross:
+                    if limit.rule.get('window') in {'day', 'week', 'rolling'}:
+                        points.update(edge for window in workload_windows(start, stop, limit.rule, self.zone, self.week_start)
+                                      for edge in window)
         if self.data.get('_current_safety_scope_inputs'):
             # A safety rule reads today's dates of a cohort, programme or rotation, not those the draft was made with.
             live = safety_scope_inputs(self.data, {'_current_safety_scope': True})
@@ -355,15 +375,35 @@ class WorkLimits:
                 return 'partly'
         return ('covered' if some else 'without') if seen else None
 
+    def _cross_department_work(self, limit, person_id, lo, hi):
+        """Whether this person has owning-department work in a window that can count against this duty window."""
+        from .validation import type_department, workload_windows
+
+        rule = limit.rule
+        if rule.get('window') in {'day', 'week', 'rolling'}:
+            # An open-ended WorkLimits read can extend to year 9999. Derive finite windows from the dated duties in
+            # that case instead of materialising millions of empty calendar weeks.
+            if hi - lo > timedelta(days=366):
+                windows = {window for shift in self.data.get('shifts', ())
+                           if not shift.get('cancelled')
+                           for window in workload_windows(aware(shift['start']), aware(shift['end']),
+                                                         rule, self.zone, self.week_start)
+                           if window[1] > lo and window[0] < hi}
+            else:
+                windows = workload_windows(lo, hi, rule, self.zone, self.week_start)
+        else:
+            windows = ((lo, hi),)
+        return any(type_department(self.data, shift) == limit.department_id
+                   and any(row['person_id'] == person_id for row in shift.get('participants', ()))
+                   and any(aware(shift['end']) > a and aware(shift['start']) < b for a, b in windows)
+                   for shift in self.data.get('shifts', ()) if not shift.get('cancelled'))
+
     def _holds(self, limit, person_id, type_id, lo, hi, surely, held):
         """Whether the limit holds for the person throughout [lo, hi): `surely`, whatever the duty (of this type); else
         on some duty."""
-        from .validation import categories_for, category_scope_ids, person_scope_ids, scope_intervals_exist, type_department
+        from .validation import categories_for, category_scope_ids, person_scope_ids, scope_intervals_exist
         if limit.cross_department:
-            if not any(type_department(self.data, shift) == limit.department_id
-                       and any(row['person_id'] == person_id for row in shift.get('participants', ()))
-                       and aware(shift['end']) > self.a and aware(shift['start']) < self.b
-                       for shift in self.data.get('shifts', ()) if not shift.get('cancelled')):
+            if not self._cross_department_work(limit, person_id, lo, hi):
                 return False
         scope = limit.scope
         if limit.types is not None and type_id not in limit.types:

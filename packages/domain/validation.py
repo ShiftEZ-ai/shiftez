@@ -1541,13 +1541,15 @@ def cross_department_workload_policy(data, policy):
     return not policy_org or not data_org or policy_org == data_org
 
 
-def workload_focal_entries(data, policy, person_id, entries, focus):
+def workload_focal_entries(data, policy, person_id, entries, focus, *, matcher=None, reaches=None):
     """Return focused workload anchors plus eligible owning-department anchors."""
     focus = set(focus)
     cross_department = cross_department_workload_policy(data, policy)
+    matcher = matcher or policy_applies
     return [row for row in entries
             if (row[0]['id'] in focus or cross_department and type_department(data, row[0]) == policy['department_id'])
-            and policy_applies(data, policy, person_id, row[0], row[2], row[3])]
+            and (reaches is None or reaches(policy, row[0], row[2], row[3]))
+            and matcher(data, policy, person_id, row[0], row[2], row[3])]
 
 
 def _policy_applies(data, policy, person_id, shift, a, b):

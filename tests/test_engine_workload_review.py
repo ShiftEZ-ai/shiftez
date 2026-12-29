@@ -5,9 +5,11 @@ import pytest
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate
+from packages.domain.generation import generate as bounded_generate
 from packages.domain.rule_lines import scope_of
 from packages.domain.time import aware, overlaps
 from packages.domain.validation import PERSON_ROWS, _focal_workload_windows, evaluate, workload_windows
+from packages.domain.work_limits import WorkLimits
 from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 
 
@@ -180,6 +182,65 @@ def test_shared_department_workload_does_not_anchor_filtered_or_advisory_policy(
                                {'assignment_type_id': first_type['id']}, severity='advisory')]
 
     assert not [f for f in evaluate(data)['findings'] if f.get('rule_id') == POLICY]
+
+
+def _shared_department_case(h, rule):
+    first_type = h.configure('assignment_types', {'name': 'Synthetic shared A duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    second_type = h.configure('assignment_types', {'name': 'Synthetic shared B duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    shared, foreign_only = h.seed['people'][:2]
+    workspace = h.workspace(end='2026-10-11')
+    workspace = h.shift(workspace, typ=first_type['id'], start='2026-10-05T08:00:00+02:00',
+                         end='2026-10-05T12:00:00+02:00', people=[shared])['workspace']
+    workspace = h.shift(workspace, typ=second_type['id'], start='2026-10-06T08:00:00+02:00',
+                         end='2026-10-06T12:00:00+02:00', people=[])['workspace']
+    data = h.snapshot(workspace)
+    data['types'][second_type['id']]['department_id'] = 'synthetic-other-department'
+    data['organisation']['share_people_between_departments'] = True
+    data['people'] = {shared: data['people'][shared], foreign_only: data['people'][foreign_only]}
+    category = data['memberships'][0]['category_id']
+    data['memberships'].extend({'person_id': person, 'department_id': 'synthetic-other-department', 'category_id': category,
+                                'starts_on': '2020-01-01', 'ends_on': None} for person in (shared, foreign_only))
+    data['policies'] = [policy(data, rule)]
+    return data, shared, foreign_only, first_type, second_type
+
+
+@pytest.mark.parametrize('engine', [generate, bounded_generate], ids=['cp_sat', 'bounded_greedy'])
+def test_shared_department_workload_limits_assign_foreign_only_people(engine, h):
+    data, shared, foreign_only, _first_type, second_type = _shared_department_case(
+        h, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
+    result = engine(copy.deepcopy(data), 5, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    additions = [row for row in result['additions'] if row['shift_id'] == data['shifts'][1]['id']]
+    assert [row['participant']['person_id'] for row in additions] == [foreign_only]
+    assert shared not in {row['participant']['person_id'] for row in additions}
+    assert data['types'][second_type['id']]['department_id'] == 'synthetic-other-department'
+
+
+def test_work_limits_scope_cross_department_admission_per_person(h):
+    data, shared, foreign_only, _first_type, second_type = _shared_department_case(
+        h, {'kind': 'max_hours', 'hours': 4, 'window': 'week'})
+    foreign_department = 'synthetic-other-department'
+    data['shifts'][1]['participants'] = [{'id': 'synthetic-foreign-only', 'person_id': foreign_only,
+        'participation': 'staff', 'start': data['shifts'][1]['start'], 'end': data['shifts'][1]['end'],
+        'supervisor_person_id': None, 'overtime': False, 'override_reason': ''}]
+    limits = WorkLimits(data, foreign_department, '2026-10-05', '2026-10-11')
+    foreign_result = limits.read(data, people=[foreign_only])
+    shared_result = limits.read(data, people=[shared])
+    assert foreign_result['people'] == 0 and foreign_result['without'] == 0
+    assert shared_result['people'] == 1 and shared_result['without'] == 0
+    assert data['types'][second_type['id']]['department_id'] == foreign_department
+
+
+def test_shared_department_workload_healthy_base_has_no_findings(h):
+    data, _shared, foreign_only, _first_type, _second_type = _shared_department_case(
+        h, {'kind': 'max_duties', 'maximum': 2, 'window': 'week'})
+    data['organisation']['share_people_between_departments'] = False
+    data['shifts'][1]['participants'] = [{'id': 'synthetic-foreign-only', 'person_id': foreign_only,
+        'participation': 'staff', 'start': data['shifts'][1]['start'], 'end': data['shifts'][1]['end'],
+        'supervisor_person_id': None, 'overtime': False, 'override_reason': ''}]
+    assert not [finding for finding in evaluate(data)['findings'] if finding.get('rule_id') == POLICY]
 
 
 @pytest.mark.parametrize('exception', ['expired', 'declined', 'revision_stale', 'applicable', 'partially_applicable'])

@@ -20,6 +20,7 @@ def parse_added_lines(diff: str) -> dict[str, set[int]]:
         elif line.startswith("--- "):
             in_file_header = True
         elif line.startswith("+++ ") and in_file_header:
+            in_file_header = False
             target = line[4:]
             if target == "/dev/null":
                 current_file = None

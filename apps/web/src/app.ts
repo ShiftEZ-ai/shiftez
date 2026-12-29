@@ -1168,7 +1168,7 @@ function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while t
   plannerPutBack.end();
   trackStatusFooter(null);
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;saveError='';saveUnconfirmed=false;forgetNames();queueMicrotask(paintSave);
-  inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
+  inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;pendingInboxRead=null;
   connectionInterrupted=false;reconnectQueued=false;
   deferredPulse=null;heldUntold=false;burst=null;pulseOwed=false;seenActivity=null;seenAt='';ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=streamBack=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
@@ -15378,7 +15378,9 @@ document.addEventListener('visibilitychange',()=>{
 // The live stream carries the unread count: the bell follows it, and a new arrival shows a message in the app, or a
 // desktop alert when the tab is in the background and alerts are on (Account menu).
 let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=false;
-function setUnreadBaseline(unread:number|null){setInboxBaseline(inboxAlerts,unread);seenUnread=inboxAlerts.seen;}
+type PendingInboxRead={session:number;alerts:typeof inboxAlerts;promise:Promise<{notifications:Row[];unread_total?:number}>;latest:{seq:number;unread:number;before:number}};
+let pendingInboxRead:PendingInboxRead|null=null;
+function setUnreadBaseline(unread:number|null){pendingInboxRead=null;setInboxBaseline(inboxAlerts,unread);seenUnread=inboxAlerts.seen;}
 /** The bell says the server's unread total (unreadCount); the app icon mirrors it while server push is enabled (D30). */
 function showUnread(unread:number){
   unreadShown++;if(unread)navBadges.inbox=unreadCount(unread);else delete navBadges.inbox;
@@ -15390,15 +15392,27 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
   const session=sessionKey();
   tabPushEnabled=pushEnabled;
   showUnread(unread);
-  const alerts=inboxAlerts,rise=beginInboxRise(alerts,unread);seenUnread=alerts.seen;
+  const alerts=inboxAlerts,before=alerts.seen,rise=beginInboxRise(alerts,unread);seenUnread=alerts.seen;
+  if(before===null||unread<before)pendingInboxRead=null;
   if(!rise)return;
-  // A rise never reuses an older notification read; a failed read leaves the rise unseen for the next pulse.
-  const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications').catch(e=>{
-    if(session===sessionKey()){failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;}
+  // Coalesce pulses while one notification read is in flight. Only the newest rise may consume its reply, so an
+  // older continuation cannot toast stale state or settle a newer sequence. The session and alert object keep tenants
+  // isolated when a sign-in or account switch replaces the app state.
+  const read:PendingInboxRead=pendingInboxRead&&pendingInboxRead.session===session&&pendingInboxRead.alerts===alerts
+    ?pendingInboxRead
+    :(()=>{const next:PendingInboxRead={session,alerts,promise:freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications'),latest:{seq:rise.seq,unread,before:rise.before}};pendingInboxRead=next;return next;})();
+  read.latest={seq:rise.seq,unread,before:rise.before};
+  const reply=await read.promise.catch(e=>{
+    if(pendingInboxRead===read&&read.latest.seq===rise.seq){
+      pendingInboxRead=null;
+      if(session===sessionKey()){failInboxRise(alerts,read.latest.seq,read.latest.unread,read.latest.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;}
+    }
     throw e;
   });
+  if(pendingInboxRead===read&&read.latest.seq===rise.seq)pendingInboxRead=null;
+  if(rise.seq!==read.latest.seq)return;
   if(inboxAlerts!==alerts||session!==sessionKey())return;
-  const arrivals=takeInboxArrivals(alerts,rise.seq,unread,reply);
+  const arrivals=takeInboxArrivals(alerts,rise.seq,read.latest.unread,reply);
   seenUnread=alerts.seen;
   if(!arrivals.length)return;
   if(document.hidden&&tabAlertsOn(pushEnabled&&tabPushEnabled)){

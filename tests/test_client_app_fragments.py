@@ -147,6 +147,7 @@ const LEAST_ALERT='Open the app.';
 let getRegistration=async()=>worker;
 const navigator={setAppBadge:async n=>badges.push(n),clearAppBadge:async()=>badges.push(0),
   serviceWorker:{getRegistration:()=>getRegistration()}};
+let pendingInboxRead=null;
 """ + '\n'.join([show_unread, inbox_pulse, tab_alerts, set_badge]) + r"""
 function applyPulse(pulse){""" + apply_pulse + r"""}
 """)
@@ -1907,9 +1908,9 @@ console.log(JSON.stringify({
     }, got
 
 
-def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(client_modules):
-    """Issue 2427: boot records the initial unread count from /api/pulse, and inboxPulse uses freshBackground
-    so back-to-back rises never lose a toast or duplicate one."""
+def test_inbox_pulse_coalesces_delayed_rises_and_keeps_the_newest_state(client_modules):
+    """Issue 2427: boot records the initial unread count from /api/pulse, and delayed rises share one read while
+    only the newest sequence consumes its reply."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     boot_src = cut(source, r'\n(async function boot\(card, shown\) \{.*?\n\})\n')
     assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
@@ -1930,22 +1931,22 @@ const showUnread = count => shownCounts.push(count);
 const tabAlertsOn = () => false, runShown = () => false, navigate = () => {};
 const notify = title => toasts.push(title);
 const freshBackground = path => new Promise(resolve => calls.push({path, resolve}));
+let pendingInboxRead = null;
 """ + inbox_pulse + r"""
-// Start-up baseline recorded at 0, then two rises arrive before the first /api/notifications read resolves.
+// Start-up baseline recorded at 0, then ten rises arrive before the delayed /api/notifications read resolves.
 setInboxBaseline(inboxAlerts, 0);
 seenUnread = inboxAlerts.seen;
-const p1 = inboxPulse(1, true);
-const p2 = inboxPulse(2, true);
+const pulses = Array.from({length: 10}, (_, i) => inboxPulse(i + 1, true));
 const sentWhilePending = calls.map(({path}) => path);
-calls[0].resolve({notifications: [{id: '1', title: 'First'}], unread_total: 1});
-calls[1].resolve({notifications: [{id: '2', title: 'Second'}, {id: '1', title: 'First'}], unread_total: 2});
-await Promise.all([p1, p2]);
+const notifications = Array.from({length: 10}, (_, i) => ({id: String(10 - i), title: 'Note ' + (10 - i)}));
+calls[0].resolve({notifications, unread_total: 10});
+await Promise.all(pulses);
 console.log(JSON.stringify({sentWhilePending, toasts, shownCounts, seenUnread}));""")
     assert got == {
-        'sentWhilePending': ['/api/notifications', '/api/notifications'],
-        'toasts': ['First', 'Second'],
-        'shownCounts': [1, 2],
-        'seenUnread': 2,
+        'sentWhilePending': ['/api/notifications'],
+        'toasts': [f'Note {i}' for i in range(1, 11)],
+        'shownCounts': list(range(1, 11)),
+        'seenUnread': 10,
     }, got
 
 

@@ -13,7 +13,7 @@ import logging
 from .conditions import (INHERITED_LEVEL, INTERNAL, OUTRANKED, OVERRIDDEN, SESSION_FIELDS, ScopeContextLimit, _line_values,
                          _source_points, absolute_values, active_rules, change_points, evaluate, has_session_lines, is_universal_scope,
                          outranking_source, rule_holds, safety_scope_inputs, scope_tree, selector_sources)
-from .time import local_midnight, zone_info
+from .time import aware, local_midnight, zone_info
 from packages.contracts.schemas import safety_rule
 
 logger = logging.getLogger(__name__)
@@ -159,11 +159,13 @@ def _looks_at_duty(scope):
 class _Limit:
     """One copy of a rule, with what it leaves open read once."""
 
-    def __init__(self, copy, first, last, share, week_start, zone, policies, cache):
+    def __init__(self, copy, first, last, share, week_start, zone, policies, cache, *, cross_department=False):
         from .validation import named_people
         rule, scope = copy['definition']['rule'], copy['definition']['scope']
         self.starts, self.ends = (local_midnight(str(day), zone) if day else None for day in (first, last))
         self.mandatory = copy['definition']['severity'] == 'mandatory'
+        self.cross_department = cross_department
+        self.department_id = copy['department_id']
         self.scope, self.tree, self.named = scope, scope_tree(scope), named_people(scope)
         # Every duty in its scope counts: no overtime, participation or fixed schedule is left out.
         counts_all = not (rule.get('include_overtime') is False or rule.get('overtime', 'include') != 'include'
@@ -221,11 +223,27 @@ class WorkLimits:
         self.policies, self.department_id, self.zone = data['policies'], department_id, data['organisation']['timezone']
         self.a, self.b = (local_midnight(str(day), self.zone) for day in (first, last))
         cache, week_start = {}, data['organisation'].get('week_start', 0)
-        found = [_Limit(copy, *piece, week_start, self.zone, self.policies, cache) for copy in self.policies
-                 if copy['department_id'] == department_id and copy['status'] == 'active' and copy.get('active', True)
-                 and limits_work(copy['definition']['rule'])
-                 and (copy['definition']['rule']['kind'] in RUNS or _share(copy['definition']['rule']) < 1)
-                 for piece in _pieces(copy, *_in_force(copy), week_start)]
+        from .validation import cross_department_workload_policy, type_department
+
+        def owning_work(copy):
+            if copy['department_id'] == department_id:
+                return False
+            if not cross_department_workload_policy(data, copy):
+                return False
+            return any(type_department(data, shift) == copy['department_id']
+                       and aware(shift['end']) > self.a and aware(shift['start']) < self.b
+                       for shift in data.get('shifts', ()) if not shift.get('cancelled'))
+
+        found = []
+        for copy in self.policies:
+            cross = owning_work(copy)
+            if (copy['status'] != 'active' or not copy.get('active', True)
+                    or (copy['department_id'] != department_id and not cross)
+                    or not limits_work(copy['definition']['rule'])
+                    or (copy['definition']['rule']['kind'] not in RUNS and _share(copy['definition']['rule']) >= 1)):
+                continue
+            found.extend(_Limit(copy, *piece, week_start, self.zone, self.policies, cache,
+                                cross_department=cross) for piece in _pieces(copy, *_in_force(copy), week_start))
         found = [x for x in found if (x.starts is None or x.starts < self.b) and (x.ends is None or x.ends > self.a)]
         self.limits = [x for x in found if x.mandatory]
         self.advised = any(not x.mandatory for x in found)
@@ -340,7 +358,13 @@ class WorkLimits:
     def _holds(self, limit, person_id, type_id, lo, hi, surely, held):
         """Whether the limit holds for the person throughout [lo, hi): `surely`, whatever the duty (of this type); else
         on some duty."""
-        from .validation import categories_for, category_scope_ids, person_scope_ids, scope_intervals_exist
+        from .validation import categories_for, category_scope_ids, person_scope_ids, scope_intervals_exist, type_department
+        if limit.cross_department:
+            if not any(type_department(self.data, shift) == limit.department_id
+                       and any(row['person_id'] == person_id for row in shift.get('participants', ()))
+                       and aware(shift['end']) > self.a and aware(shift['start']) < self.b
+                       for shift in self.data.get('shifts', ()) if not shift.get('cancelled')):
+                return False
         scope = limit.scope
         if limit.types is not None and type_id not in limit.types:
             return False

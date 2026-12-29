@@ -130,6 +130,58 @@ def test_external_workload_counts_known_dated_membership(h, membership, external
         finished_run(generate, candidate, ends=LEFT_OPEN if external_matches else COMPLETE, feasibility_only=True)
 
 
+@pytest.mark.parametrize('kind,rule,expected', [
+    ('max_hours', {'kind': 'max_hours', 'hours': 4, 'window': 'week'}, 'MAX_HOURS'),
+    ('max_duties', {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, 'MAX_DUTIES'),
+    ('max_consecutive_days', {'kind': 'max_consecutive_days', 'maximum': 1}, 'CONSECUTIVE_DAYS'),
+    ('max_consecutive_weekends', {'kind': 'max_consecutive_weekends', 'maximum': 1,
+                                  'weekend_start': 4, 'weekend_days': 2}, 'CONSECUTIVE_WEEKENDS'),
+])
+def test_shared_department_workload_is_anchored_by_policy_department(h, kind, rule, expected):
+    first_type = h.configure('assignment_types', {'name': 'Synthetic department A duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    second_type = h.configure('assignment_types', {'name': 'Synthetic department B duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    pid = h.seed['people'][0]
+    weekend = kind == 'max_consecutive_weekends'
+    workspace = h.workspace(end='2026-10-18' if weekend else '2026-10-11')
+    first_day, second_day = ('2026-10-09', '2026-10-16') if weekend else ('2026-10-05', '2026-10-06')
+    workspace = h.shift(workspace, typ=first_type['id'], start=f'{first_day}T08:00:00+02:00',
+                         end=f'{first_day}T12:00:00+02:00', people=[pid])['workspace']
+    workspace = h.shift(workspace, typ=second_type['id'], start=f'{second_day}T08:00:00+02:00',
+                         end=f'{second_day}T12:00:00+02:00', people=[pid])['workspace']
+    data = one_person(h.snapshot(workspace), pid)
+    data['types'][second_type['id']]['department_id'] = 'synthetic-other-department'
+    data['organisation']['share_people_between_departments'] = True
+    data['focus_ids'] = {data['shifts'][1]['id']}
+    data['policies'] = [policy(data, rule)]
+
+    findings = [f for f in evaluate(data)['findings'] if f.get('rule_id') == POLICY]
+    assert any(f['code'] == expected for f in findings), findings
+    assert all(f.get('rule_id') == POLICY for f in findings)
+
+
+def test_shared_department_workload_does_not_anchor_filtered_or_advisory_policy(h):
+    first_type = h.configure('assignment_types', {'name': 'Synthetic filtered A duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    second_type = h.configure('assignment_types', {'name': 'Synthetic filtered B duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    pid = h.seed['people'][0]
+    workspace = h.workspace()
+    workspace = h.shift(workspace, typ=first_type['id'], start='2026-10-05T08:00:00+02:00',
+                         end='2026-10-05T12:00:00+02:00', people=[pid])['workspace']
+    workspace = h.shift(workspace, typ=second_type['id'], start='2026-10-06T08:00:00+02:00',
+                         end='2026-10-06T12:00:00+02:00', people=[pid])['workspace']
+    data = one_person(h.snapshot(workspace), pid)
+    data['types'][second_type['id']]['department_id'] = 'synthetic-other-department'
+    data['organisation']['share_people_between_departments'] = True
+    data['focus_ids'] = {data['shifts'][1]['id']}
+    data['policies'] = [policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
+                               {'assignment_type_id': first_type['id']}, severity='advisory')]
+
+    assert not [f for f in evaluate(data)['findings'] if f.get('rule_id') == POLICY]
+
+
 @pytest.mark.parametrize('exception', ['expired', 'declined', 'revision_stale', 'applicable', 'partially_applicable'])
 def test_unrelated_exception_does_not_change_advisory_run_penalty(h, exception):
     typ = h.configure('assignment_types', {'name': 'Synthetic exception penalty', 'starts_on': '2020-01-01',

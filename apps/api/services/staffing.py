@@ -3,6 +3,7 @@
 import copy
 import math
 from collections import OrderedDict, defaultdict
+from contextlib import contextmanager
 from hashlib import sha256
 from threading import Lock
 from weakref import ref
@@ -1303,11 +1304,28 @@ def fill_options_job_scope(db, actor, value: s.FillOptionsInput, *, reuse_projec
     return workspace, source['fingerprint']
 
 
+@contextmanager
+def _ephemeral_snapshot(index):
+    """Wrap `index['fast']` in an ephemeral EvaluationSnapshot for the duration of a call so cached
+    indexes stay plain dicts and zero EvaluationSnapshot instances survive after the call returns."""
+    from packages.domain.conditions import EvaluationSnapshot
+    orig = index['fast']
+    if type(orig) is EvaluationSnapshot:
+        yield orig
+        return
+    snap = EvaluationSnapshot(orig)
+    index['fast'] = snap
+    try:
+        yield snap
+    finally:
+        index['fast'] = orig
+
+
 def people_index(source):
     """What check_people reads about everyone, worked out once per rota: the live sessions and their times, each
     person's duties in session order with their times, each person's dated records and the active rules. Resolve
     issues' Replace checks many places on one rota and keeps the index current with `move_seat`."""
-    from packages.domain.conditions import EvaluationSnapshot, has_session_lines
+    from packages.domain.conditions import has_session_lines
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.time import aware
     from packages.domain.quotas import MAX_POLICIES, MAX_ROWS, active_absence_closure_policies, applicable_policies
@@ -1333,7 +1351,8 @@ def people_index(source):
     fast['_date_set_cache'] = prepare_date_sets(fast)
     fast['_rotation_leave_findings'] = rotation_leave_findings(fast)
     leadership.prepare(fast)
-    fast = EvaluationSnapshot(fast)
+    # Neither caller-owned nor leadership.prepare's default _scope_interval_cache may leak into resolver trials.
+    fast.pop('_scope_interval_cache', None)
     source = fast
     live = [row for row in source['shifts'] if not inactive(row)]
     duties = {}
@@ -1441,7 +1460,12 @@ def move_seat(index, shift, seat, person_id, supervisor_person_id=None, team_lea
         old_list = comm.get(old)
         if old_list is not None and item in old_list:
             old_list.remove(item)
+            if not old_list:
+                comm.pop(old, None)
         comm[person_id].append(item)
+        if len(comm[person_id]) > 1:
+            order = index['order']
+            comm[person_id].sort(key=lambda c: order.get(c[0], len(order)))
     else:
         from packages.domain.validation import supervision_commitments
         index['fast']['_supervision_commitments'] = supervision_commitments(index['fast'])
@@ -2011,6 +2035,22 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     `nobody`: a dict that receives who may supervise the trainees of the person replaced if nobody comes (published duties only).
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
+    if index is None:
+        index = people_index(source)
+        # All trials for this session keep reservation times and planned presence, including across pairings.
+        index['fast']['_assignment_presence_cache'] = {}
+    with _ephemeral_snapshot(index):
+        return _check_people(
+            source, shift, replaced, candidates, best=best, index=index, retain_assignment=retain_assignment,
+            finding=finding, supervisor_person_id=supervisor_person_id, include_reason_short=include_reason_short,
+            session_safety=session_safety, prohibits_override=prohibits_override, progress=progress,
+            cancelled=cancelled, holds=holds, own_role=own_role, nobody=nobody,
+        )
+
+
+def _check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
+                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
+                  progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware, zone_info
@@ -2021,10 +2061,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
-    if index is None:
-        index = people_index(source)
-        # All trials for this session keep reservation times and planned presence, including across pairings.
-        index['fast']['_assignment_presence_cache'] = {}
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = fill_slot(shift, replaced)

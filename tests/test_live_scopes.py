@@ -7,6 +7,7 @@ import multiprocessing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import get_args
+from urllib.parse import quote
 from uuid import uuid4
 
 import pytest
@@ -175,6 +176,30 @@ def test_eviction_reconnect_and_scope_wide_changes(history):
     assert len(history._changes) == len(history._versions) == history._history_topics
     history._bump('department', {'scope': 'inbox', 'id': None})
     assert history.changes_since('department', seen) is None
+
+
+def test_stream_cursor_replays_each_topic_and_fails_closed_across_epoch_or_forgery(history):
+    department, job = 'department', 'job:department:job-a'
+    history._bump(department, {'scope': 'feedback', 'id': 'feedback-a'})
+    history._bump(job, {'scope': 'jobs', 'id': 'job-a'})
+    cursor = history.positions((department, job))
+
+    history._bump(department, {'scope': 'role', 'id': 'role-a'})
+    history._bump(job, {'scope': 'catalogue', 'id': 'catalogue-a'})
+    assert history.continued((department, job), cursor) == [
+        {'scope': 'role', 'id': 'role-a'}, {'scope': 'catalogue', 'id': 'catalogue-a'}]
+
+    # A job list may grow on reconnect.  Its new private topic starts at the
+    # current version, while existing topics continue from their saved versions.
+    new_job = 'job:department:job-b'
+    cursor = history.positions((department, job))
+    history._bump(new_job, {'scope': 'jobs', 'id': 'job-b'})
+    assert history.continued((department, job, new_job), cursor) == []
+
+    history.invalidate()
+    assert history.continued((department, job), cursor) is None
+    assert history.continued((department, job), '{"epoch":"bad","sequence":0,"topics":{}}') is None
+    assert history.continued((department, job), '{"epoch":1,"sequence":0,"topics":{}}') is None
 
 
 def test_first_event_evicted_before_stream_read_is_not_silently_lost(history):
@@ -656,6 +681,20 @@ def test_sse_delivers_repeated_scopes_and_safe_fallbacks_without_counter_changes
         finally:
             await iterator.aclose()
     asyncio.run(scenario())
+
+
+def test_api_stream_cursor_replays_empty_and_missed_changes_without_a_full_read(h, history):
+    def pulse(response):
+        return json.loads(next(line[6:] for line in response.text.splitlines() if line.startswith('data: ')))
+
+    first = pulse(h.client('coordinator').get('/api/events?once=true'))
+    cursor = first['cursor']
+    caught_up = pulse(h.client('coordinator').get(f'/api/events?once=true&since={quote(cursor, safe="")}'))
+    assert caught_up['changes'] == []
+
+    history._bump(h.seed['department_id'], {'scope': 'role', 'id': 'synthetic-role'})
+    missed = pulse(h.client('coordinator').get(f'/api/events?once=true&since={quote(cursor, safe="")}'))
+    assert missed['changes'] == [{'scope': 'role', 'id': 'synthetic-role'}]
 
 
 def test_sse_exposes_a_command_key_only_to_its_writer(h, history):

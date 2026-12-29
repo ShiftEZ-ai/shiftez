@@ -1203,7 +1203,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
-                     job_id: list[s.ID] = Query(default=[]), since: str | None = None):
+                     job_id: list[s.ID] = Query(default=[]), since: str | None = Query(None, max_length=4096)):
         """Live updates: the pulse is pushed the moment something in the department changes (see apps/api/live.py),
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself.
@@ -1220,7 +1220,8 @@ def create_app(settings: Settings | None = None, engine=None):
             with transaction(engine) as db:
                 actor = actor_for(request, db)
                 authorize_live_scope(db, actor, workspace_id, job_ids)
-                return {'department_id': actor.department_id, 'roles': sorted(actor.roles)}
+                return {'organisation_id': actor.organisation_id, 'department_id': actor.department_id,
+                        'roles': sorted(actor.roles)}
         actor_state = await run_in_threadpool(authorize_stream)
         NL = chr(10)
         identity = request.state.identity_id
@@ -1241,21 +1242,20 @@ def create_app(settings: Settings | None = None, engine=None):
         cursor_key = purpose_key(settings, b'live-stream-position:v1')
 
         def whose(state):
-            return json.dumps([identity, state['department_id'], state['roles']])
+            return json.dumps([identity, state.get('organisation_id', actor_state['organisation_id']),
+                               state['department_id'], state['roles']])
 
         def cursor(place, state):
             """`place`, opaque to the page and bound to this person, department and roles: only they go on from it."""
             return encrypt_secret(place, whose(state), settings, cursor_key)
 
         def continues(topics):
-            """What changed since the cursor. Every stream listens to its department; of any other topic the cursor says
-            nothing, so only the jobs followed may join it: one that has ended is named below, whenever that was."""
-            followed = tuple(live_updates.job_topic(actor_state['department_id'], job) for job in job_ids)
-            if not isinstance(since, str) or topics != (actor_state['department_id'], *followed):
+            """What changed since the cursor, fail-closed when continuity is unproven."""
+            if not isinstance(since, str) or not topics or topics[0] != actor_state['department_id']:
                 return None
             try:
                 place = decrypt_secret(since, whose(actor_state), settings, cursor_key)
-            except RuntimeError:  # not given to this person for this department and these roles
+            except (RuntimeError, ValueError, TypeError):  # not given to this person for this department and roles
                 return None
             changes = live_updates.continued(topics, place)
             # Access changed meanwhile, if only to what it was: the page starts from what may be read now.
@@ -1274,7 +1274,7 @@ def create_app(settings: Settings | None = None, engine=None):
             for _ in range(3):
                 # Captured together before reading, as in the loop below. A change heard during the read has moved its
                 # counters already: read again, so that a stream that goes on names what they count.
-                changes, place, initial_version = continues(topics), live_updates.position(topics[0]), live_updates.sequence()
+                changes, place, initial_version = continues(topics), live_updates.positions(topics), live_updates.sequence()
                 heard = live_updates.version(topics)
                 state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
                 if changes is None or live_updates.version(topics) == heard:
@@ -1321,7 +1321,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_seen = live_updates.version(topics)
                 advanced = current_seen != seen
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
-                seen, place = current_seen, live_updates.position(topics[0])  # Capture before reading so concurrent commits wake the next wait.
+                seen, place = current_seen, live_updates.positions(topics)  # Capture before reading so concurrent commits wake the next wait.
                 try:
                     state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
                                                     tuple(job for job in job_ids if job not in ended), kept=True)

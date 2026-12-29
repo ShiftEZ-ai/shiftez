@@ -100,22 +100,50 @@ def position(topic):
     return f'{_process}.{_sequence:020}.{commit:>20}'
 
 
+def positions(topics):
+    """Return an opaque, process-epoch-bound position for every subscribed topic.
+
+    The stream cursor is encrypted by the API before it reaches the browser.  Keeping each
+    topic's version here lets a reconnect replay private job changes as well as department
+    changes, while a topic added to a later stream starts at its current version and cannot
+    disclose its older history.
+    """
+    return json.dumps({'epoch': _process, 'sequence': _sequence,
+                       'topics': {topic: version(topic) for topic in topics}}, separators=(',', ':'))
+
+
 def continued(topics, position):
     """The changes on these topics, the department's first, since `position`; None where nothing proves that they are all
     known: another start of the server, a commit not heard here (yet), a gap in the history, a connection lost now or since."""
-    if _deaf:
+    if _deaf or not isinstance(position, str):
         return None
-    process, number, commit = position.split('.')
-    if process == _process and int(number) <= _sequence:
-        start = int(number)
-    else:
-        # Before the first change heard of that commit: one is named twice, never missed. Not from the oldest change kept:
-        # one before it, of the same commit, may be missing here.
-        kept = _changes.get(topics[0], ())
-        start = next((at - 1 for _, at, _, heard in kept if heard and heard == commit.strip()), None)
-        if start is None or start < kept[0][1]:
+    try:
+        value = json.loads(position)
+    except (TypeError, ValueError):
+        value = None
+    if isinstance(value, dict) and isinstance(value.get('epoch'), str) and isinstance(value.get('topics'), dict):
+        # A cursor from a restarted process is deliberately unusable.  The encrypted
+        # wrapper binds it to the account and department, and this epoch binds it to
+        # the retained in-memory history that can prove continuity.
+        sequence_number = value.get('sequence')
+        if (value['epoch'] != _process or _deaf or type(sequence_number) is not int
+                or sequence_number < 0 or sequence_number > _sequence):
             return None
-    return changes_since(topics, tuple(min(start, value) for value in version(topics)))
+        saved = value['topics']
+        if any(not isinstance(topic, str) or type(number) is not int or number < 0
+               for topic, number in saved.items()):
+            return None
+        try:
+            seen = tuple(int(saved[topic]) if topic in saved else version(topic) for topic in topics)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        current = version(topics)
+        if any(number < 0 or number > end for number, end in zip(seen, current)):
+            return None
+        return changes_since(topics, seen, current)
+    # Cursors minted before the per-topic format remain fail-closed.  They cannot
+    # prove continuity for private job topics or a restarted process.
+    return None
 
 
 def version(department_id):

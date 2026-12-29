@@ -1170,7 +1170,7 @@ function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while t
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;saveError='';saveUnconfirmed=false;forgetNames();queueMicrotask(paintSave);
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
   connectionInterrupted=false;reconnectQueued=false;
-  deferredPulse=null;heldUntold=false;burst=null;pulseOwed=false;seenActivity=null;seenAt='';ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=streamBack=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;heldUntold=false;burst=null;pulseOwed=false;seenActivity=null;seenAt='';ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamCursor='';streamLost=streamBack=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;pendingMembershipPreset=null;
@@ -14800,7 +14800,7 @@ function followAccess(now:Row|Me):boolean{
     return true;
   }
   if(!fewer)return false;  // a new role waits for whoever is typing or has a window open (onPulse)
-  if(planOnly){stream?.close();stream=null;streamJobs=new Set();}
+  if(planOnly){stream?.close();stream=null;streamJobs=new Set();streamCursor='';}
   // Home's groups are its cards (one set per role): losing one of two roles that read the same closes no window.
   // An account left with plans and billing alone keeps none: what is open may be anyone's page.
   drawForRoles(has,planOnly||lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])])?key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]):undefined);
@@ -14946,14 +14946,15 @@ let streamBack=false;
 const staleAfterOutage=()=>refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]');
 let stream:EventSource|null=null,streamJobs=new Set<string>(),streamCursor='',streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
 function listen(){
-  // A stream that only makes way for one with a new job: the next one goes on from the last pulse of it that came here.
-  const since=stream&&!streamLost?streamCursor:'';streamCursor=since;
+  // A reconnect or a changed job subscription continues from the last applied pulse.
+  // The server validates the cursor against this account, department, role set and epoch.
+  const since=streamCursor;
   stream?.close();stream=null;streamJobs=new Set();if(!me||billingOnly()||resuming()||typeof EventSource==='undefined')return;  // it waits with the page
   const query=new URLSearchParams();for(const id of watchedJobs()){query.append('job_id',id);streamJobs.add(id);}
   // EventSource cannot send headers: the stream's unread count names the notice kinds this tab shows in its query.
   query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);if(since)query.set('since',since);
   const renew=sessionRecovery(),source=new EventSource('/api/events?'+query);stream=source;let opening=true;
-  source.addEventListener('pulse',e=>{if(stream!==source)return;streamSeen=Date.now();streamFailures=0;const pulse=JSON.parse((e as MessageEvent).data);streamCursor=typeof pulse.cursor==='string'?pulse.cursor:'';
+  source.addEventListener('pulse',e=>{if(stream!==source)return;streamSeen=Date.now();streamFailures=0;const hadCursor=!!streamCursor;const pulse=JSON.parse((e as MessageEvent).data);streamCursor=typeof pulse.cursor==='string'?pulse.cursor:'';
     // A running auto-schedule reported progress (planners only): its panel reads the job at once (polling is the fallback).
     if(pulse.generation_progress!==undefined)seenGeneration=pulse.generation_progress;
     noteDriftInputs(pulse.changes,pulse.input_revision);
@@ -14961,6 +14962,10 @@ function listen(){
     // A job changed (or anything may have): a wait on a job (api.ts awaitJob) reads its status now.
     const jobs=(pulse.changes as LiveChange[]|null)?.filter(c=>c.scope==='jobs');
     const resumed=streamLost;
+    // A resumed stream with an earlier cursor and no replay has a genuine gap
+    // (restart or eviction).  Mark it so onPulse performs one recovery refresh,
+    // including changes that do not move the activity counter.
+    if(opening&&resumed&&hadCursor&&pulse.changes===null)pulse.__stream_gap=true;
     streamResumed=resumed;streamLost=false;
     const ids=!jobs||jobs.some(c=>!c.id)?null:jobs.map(c=>c.id);
     if(!ids||ids.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:ids}));
@@ -15185,6 +15190,9 @@ async function onPulse(given?:Row){
     const streamNow=streamBack&&!again.trying();streamBack=false;
     if((onlineWake||streamNow&&!document.hidden||!given&&pulseDown)&&(reconnecting||!connected||staleAfterOutage()))againBack();if(!given)pulseDown=false;
     if(session!==sessionKey()||drop!==drops)return;
+    // A reconnect that could not prove continuity must pay one complete refresh.
+    // This covers non-counter commands such as role and feedback changes.
+    if(pulse.__stream_gap===true)redrawOwed=true;
     if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);if(sayLiveChanges(pulse))return;}  // started again for other access: that reads everything, a kept update's too
     // A kept update goes along with the next one this page reads for, which would otherwise replace it (one naming nothing:
     // everything is read).

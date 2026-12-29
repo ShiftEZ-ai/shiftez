@@ -98,3 +98,5 @@ select = [
 # This test intentionally invokes the local Ruff executable to prove the gate
 # rejects a real violation. The subprocess is fixed and local by construction.
 "tests/test_ruff_config.py" = ["S603"]
+# This CI helper invokes fixed local git and Ruff commands with shell=False.
+"scripts/check_changed_python_lint.py" = ["S603", "S607"]

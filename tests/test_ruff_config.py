@@ -6,8 +6,31 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.check_changed_python_lint import (
+    filter_added_line_findings,
+    parse_added_lines,
+)
+
 
 class RuffConfigTests(unittest.TestCase):
+    def test_changed_line_filter_matches_absolute_ruff_paths(self) -> None:
+        diff = """\
+diff --git a/apps/api/example.py b/apps/api/example.py
+--- a/apps/api/example.py
++++ b/apps/api/example.py
+@@ -1,1 +1,2 @@
+"""
+        added_lines = parse_added_lines(diff)
+        root = Path(__file__).resolve().parents[1]
+        findings = [
+            {"filename": str(root / "apps/api/example.py"), "location": {"row": 1}},
+            {"filename": str(root / "apps/api/example.py"), "location": {"row": 9}},
+        ]
+
+        self.assertEqual(
+            filter_added_line_findings(findings, added_lines, root), findings[:1]
+        )
+
     def test_repo_passes_and_real_violation_is_rejected(self) -> None:
         root = Path(__file__).resolve().parents[1]
         clean = subprocess.run(

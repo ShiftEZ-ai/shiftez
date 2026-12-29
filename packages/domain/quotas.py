@@ -1501,6 +1501,11 @@ def _scope_counts(data, policy, pid, shift, start, end):
             return False
     at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
     readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
+    if policy.get('_outrank_whole_window') and shift is not None:
+        from .validation import outrank_window
+        window = outrank_window(data, rule, start, end)
+        if window is not None:
+            shift = {**shift, '_outrank_window': window}
     for reading in readings:  # A loop, not any(): every person and duty comes here.
         if scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading):
             return True

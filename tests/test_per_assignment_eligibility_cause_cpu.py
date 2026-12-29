@@ -421,3 +421,20 @@ def test_zero_lingering_evaluation_snapshots_after_evaluate():
         assert not lingering()
     finally:
         gc.enable()
+
+
+def test_applicable_policies_omitted_policies_key_does_not_raise_keyerror():
+    """Minimal snapshots omitting both 'policies' and '_active_policies' must not treat None is None as a cache hit."""
+    from packages.domain import quotas
+
+    minimal = {'workspace': {'department_id': 'dept-1', 'starts_on': '2026-10-19', 'ends_on': '2026-10-26'}}
+    assert quotas.applicable_policies(minimal) == []
+
+
+def test_evaluate_accepts_resolved_rule_context_without_person_rows():
+    """resolved_rule_context() sets _active_policies without _person_rows; evaluate() must still index person rows."""
+    data, meta = _multi_clinic_department(n_people=6, n_days=3, n_clinics=2)
+    place(data, data['shifts'][0]['id'], [meta['people'][0]])
+    ctx = conditions.resolved_rule_context(data)
+    assert '_active_policies' in ctx and '_person_rows' not in ctx
+    assert validation.evaluate(ctx)['findings'] == validation.evaluate(data)['findings']

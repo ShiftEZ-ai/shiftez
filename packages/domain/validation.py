@@ -3658,8 +3658,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Immutable swap trials change participants only; their snapshot already projected recurring-session state.
     src_data = data
     has_active_policies = '_active_policies' in data
+    has_prepared_state = has_active_policies and ('_person_rows' in data or '_series_state_cache' in data)
     incoming_token = data.fact_token if type(data) is EvaluationSnapshot and has_active_policies else None
-    data = dict(data if has_active_policies else with_series_state(data))
+    data = dict(data if has_prepared_state else with_series_state(data))
     raw_policies = data['policies']
     person_shifts = (data.get('_partial') or previous_scope or {}).get('person_shifts')
     policies = data.get('_active_policies')
@@ -3679,7 +3680,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     _categories = bound_fact_cache(data.get("_categories_cache"), cache_source) if has_active_policies else None
     _capabilities = bound_fact_cache(data.get("_capabilities_cache"), cache_source) if has_active_policies else None
     data_payload = {**data, "policies": policies, "_active_policies": policies,
-            "_person_rows": data["_person_rows"] if "_series_state_cache" in data or has_active_policies else index_person_rows(data),
+            "_person_rows": data["_person_rows"] if "_person_rows" in data else index_person_rows(data),
             "_policy_applies_cache": data.get("_policy_applies_cache", {}),
             "_policy_applies_people": True,
             "_workload_matches_cache": data.get("_workload_matches_cache", {}),

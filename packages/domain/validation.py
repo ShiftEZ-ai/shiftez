@@ -2381,6 +2381,74 @@ def workload_windows(a, b, rule, zone, week_start):
     return _workload_windows(aware(a), aware(b), rule['window'], rule.get('window_days'), zone, week_start)
 
 
+class Deciding(list):
+    """Rows of work where a replacement limit supplies its number."""
+    others, alone, through = None, frozenset(), ()
+
+
+def deciding(data, policy, pid, entries, *placed, beside=False):
+    if '_counted_scope' not in policy:
+        return None
+    rule, own, entries = policy['definition']['rule'], Deciding(), week_parts(data, policy, entries)
+    whole = rule['kind'] == 'max_consecutive_days'
+    for shift, participant, a, b, *rest in entries:
+        if rule.get('include_overtime', True) or not participant.get('overtime', False):
+            own.extend((shift, participant, lo, hi, *rest)
+                       for lo, hi in _hours_of(data, policy, pid, shift, a, b, whole))
+    outside = []
+    for row in person_rows(data, 'availability', pid) if data.get('availability') else ():
+        if row['person_id'] == pid and row['kind'] == 'external_commitment':
+            known = {'id': 'external:' + row['id'], 'location_id': None, 'service_ids': [],
+                     'assignment_type_id': None, 'start': row['start'], 'end': row['end']}
+            outside.append((known, {'person_id': pid, 'overtime': False, 'start': row['start']},
+                            aware(row['start']), aware(row['end']), *placed))
+            own.extend((*outside[-1][:2], lo, hi, *placed)
+                       for lo, hi in own_hours(data, policy, pid, known, *outside[-1][2:4], whole=whole))
+    if not beside and ('_others' in policy or '_beside' in policy):
+        own.others = [row for other in numbers_beside(data, policy, pid)
+                      for row in deciding(data, other, pid, entries, *placed, beside=True)]
+        work = [(shift['id'], shift, *(shift[COUNTED][1:] if COUNTED in shift else (a, b)))
+                for shift, _, a, b, *_ in entries]
+        work += [(known['id'], None, a, b) for known, _, a, b, *_ in outside]
+        held = {row[0]['id'] for row in own}
+        own.through = [row for row in (*entries, *outside) if row[0]['id'] in held]
+        if '_own_scope' in policy:
+            alone = policy['_own_scope'] if policy['definition'].get('severity') != 'mandatory' else without_level(policy['_own_scope'])
+            own.alone = {ident for ident, shift, a, b in work if scope_applies(data, alone, pid, shift, a, b)}
+    return own
+
+
+def counted_in(rule, decide, rows, a, b):
+    """Return the work a replaced limit counts in this period."""
+    if decide is None:
+        return rows
+    if not (own := deciding_in(rule, decide, a, b)):
+        return its_work(decide, rows, (), ()) if deciding_in(rule, decide.through, a, b) else []
+    if decide.others is None:
+        return rows
+    others = deciding_in(rule, decide.others, a, b)
+    last = max(own_end(rule, row, b) for row in own) >= max((own_end(rule, row, b) for row in others), default=a)
+    return its_work(decide, rows, own, others if last else ())
+
+
+def its_work(decide, rows, own, others):
+    counted = decide.alone | {row[0]['id'] for row in (*own, *others)}
+    return [row for row in rows if row[0]['id'] in counted]
+
+
+def deciding_in(rule, rows, a, b):
+    return [row for row in rows if row[2] < b and a < row[3]
+            and (rule['kind'] != 'max_duties' or begins_in(row, a, b))]
+
+
+def gives_number(rule, decide, a, b):
+    return decide is None or bool(deciding_in(rule, decide, a, b) or deciding_in(rule, decide.through, a, b))
+
+
+def own_end(rule, row, b):
+    return aware(row[1].get('end') or row[0]['end']) if rule['kind'] == 'max_duties' else min(row[3], b)
+
+
 def outrank_window(data, rule, start, end):
     """The complete counting window used to decide whether an outranked line may be replaced."""
     zone = data['organisation']['timezone']

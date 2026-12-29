@@ -245,15 +245,30 @@ def draft_covered_slots(saved, live, *, bound):
 
 
 def live_safety_input(data, live, *, review=False):
+    from .rule_lines import without_other_department_unreadable
+    dept = (data.get('workspace') or {}).get('department_id')
     # Keep governance even where a stricter captured rule masks a live change.
-    policies = sorted(live.get('policies') or (), key=lambda row: (row['id'], row.get('revision', 1)))
+    policies = sorted(without_other_department_unreadable(live.get('policies') or (), dept),
+                      key=lambda row: (row['id'], row.get('revision', 1)))
     bound = bound_policy_ids(data) | bound_policy_ids(live) | multiple_versions(policies)
     if review:
         # Resolve pending proposals as active but fingerprint their actual status.
+        # Unreadable unapproved proposals in another department are not active safety rules.
+        from pydantic import ValidationError
         policies = [p for p in policies if p['status'] in ('active', 'proposed')]
-        candidates = [p if p['status'] == 'active' and p.get('active', True)
-                      else {**p, 'status': 'active', 'active': True} for p in policies]
-        copies = active_rules(candidates, overrides=False)
+        candidates = []
+        for p in policies:
+            if p['status'] == 'active' and p.get('active', True):
+                candidates.append(p)
+            else:
+                promoted = {**p, 'status': 'active', 'active': True}
+                if dept is not None and p.get('department_id') not in (None, dept):
+                    try:
+                        active_rules([promoted], overrides=False)
+                    except (ValidationError, ValueError, KeyError, TypeError, AttributeError):
+                        continue
+                candidates.append(promoted)
+        copies = active_rules(candidates, overrides=False, department_id=dept)
         mandatory = [p for p in copies if p['definition']['severity'] == 'mandatory']
         live = {**live, 'selectors': _review_selectors(copies, mandatory, {})}
         by_version = {}

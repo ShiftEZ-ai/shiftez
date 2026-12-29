@@ -36,7 +36,7 @@ from .conditions import (EvaluationSnapshot, counting_views, cover_trigger_ids, 
                          safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
 from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
-from .validation import coverage_boundaries, coverage_boundary_inputs, duty_requirements
+from .validation import DoubleBooked, coverage_boundaries, coverage_boundary_inputs, duty_requirements
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
 from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
@@ -957,6 +957,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                      '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
+    # A limit's excuse reads the duty that reports an overlap; cover reads both overlapping bookings, as the check does.
+    data['_kept_double_booked'] = DoubleBooked([s for s in protected['shifts'] if not inactive(s)])
     data['_kept_overlap_pairs'] = {(f['shift_id'], f['person_id']) for f in kept_findings if f['code'] == 'TIME_OVERLAP'}
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
                              for p in s['participants'] if not (assignment_fixed(s, p) or protects_existing(data, s, p))}
@@ -1481,7 +1483,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # New choices already passed canonical whole-duty evidence. Kept work uses the duty type that holds for the draft now,
         # matching the rota check rather than the stale issued definition.
         covering = {p['person_id'] for p in rule_coverage_people(
-            data, shift, a, b, definition=None, overlap_pairs=data['_kept_overlap_pairs'])}
+            data, shift, a, b, definition=None, overlap_pairs=data['_kept_double_booked'])}
         return [pid for pid in present_people(sid, a, b, False) if (sid, pid) in decisions or pid in covering]
 
     def distinct(terms):

@@ -7,7 +7,7 @@ from weakref import WeakKeyDictionary
 
 from sqlalchemy.exc import DBAPIError
 
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, is_transient_database_error
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy, is_transient_database_error
 from apps.api.errors import Problem
 from .failure_logging import failure_code
 
@@ -26,7 +26,7 @@ _lock = threading.Lock()
 def database_fault(exc):
     """A busy writer or a lost database, which every organisation meets. A timeout counts, even if one organisation's own
     work was slow: the two cannot be told apart, and going on would wait as long again for each of the others."""
-    return isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout)) or is_transient_database_error(exc)
+    return isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy)) or is_transient_database_error(exc)
 
 
 def _refusing(exc):

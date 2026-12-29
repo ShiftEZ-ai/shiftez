@@ -22,10 +22,11 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only, beside_facts, bind_level_window, evaluate as matches_conditions,
-                         freeze_key, has_session_lines, read_once, reported_rule_id, scope_tree, counting_key, counting_views, numbers_beside, flat_scope_values,
-                         personal_count_bucket, personal_scope_visible, read_for,
-                         quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, witness_scope_key, unchanged_stretch, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
+from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, evaluate as matches_conditions,
+                         freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
+                         duty_date_possible, personal_count_bucket, personal_scope_visible,
+                         quota_target_scope, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, witness_scope_key,
+                         ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, dated_span, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
@@ -128,10 +129,7 @@ def dated(policy, **window):
     return {**policy, 'definition': {**policy['definition'], 'rule': rule,
             'scope': bind_level_window(policy['definition']['scope'], rule['starts_on'], rule['ends_on'])},
             **({'_count_scope': bind_level_window(policy['_count_scope'], rule['starts_on'], rule['ends_on'])}
-               if '_count_scope' in policy else {}),
-            **({'_window': (rule['starts_on'], rule['ends_on'])} if '_others' in policy or '_beside' in policy else {}),
-            **{field: bind_level_window(policy[field], rule['starts_on'], rule['ends_on']) for field in ('_counted_scope', '_own_scope') if field in policy},
-            **({'_read_as': (dated(policy['_read_as'][0], **window), policy['_read_as'][1])} if '_read_as' in policy else {})}
+               if '_count_scope' in policy else {})}
 
 
 def quota_loss_terms(comparison, difference):
@@ -240,7 +238,7 @@ def _counting_conditions(tree, person):
 def quota_bound(policy, person=None):
     """Identify an expanded quota's counting obligation independently of its citation and measured load."""
     rule = policy['definition']['rule']
-    scope = policy.get('_counted_scope', policy.get('_count_scope', policy['definition']['scope']))
+    scope = policy.get('_count_scope', policy['definition']['scope'])
     # A finding already binds its person. A broad and a named line can count exactly the same duties for them.
     flat_scope = {key: sorted(value) if isinstance(value, list) else value
                   for key, value in scope.items() if key not in {'conditions', 'person_id', 'person_ids'}}
@@ -301,10 +299,8 @@ def applicable_policies(data, *, active=None):
         rule = policy['definition']['rule']
         repeat = rule.get('repeat', False)
         if repeat:
-            # Its own dates end a limit's periods, unless it counts the work of others beside it: then they say whether it holds.
-            held = (None, None) if '_counted_scope' in policy else (policy.get('starts_on'), policy.get('ends_on'))
-            first = max(rule['starts_on'], held[0] or rule['starts_on'])
-            ends = [end for end in (rule.get('ends_on'), held[1]) if end]
+            first = max(rule['starts_on'], policy.get('starts_on') or rule['starts_on'])
+            ends = [end for end in (rule.get('ends_on'), policy.get('ends_on')) if end]
             last = min(ends) if ends else None
             if last and (first >= last or last <= w['starts_on']):
                 continue
@@ -853,6 +849,96 @@ def rounded_quota_amount(raw, rounding, metric):
     return math.floor(raw) if rounding == 'down' else math.ceil(raw) if rounding == 'up' else math.floor(raw + Fraction(1, 2))
 
 
+def planned_amount(amount, days, full_days, rounded, *, earlier=0, horizon=None, freed=None, prefer_int=False):
+    """The one proration of a configured amount: (exact share, amount for these days, amount given to earlier days).
+
+    Shares are rounded on the running total of the period. The parts of a period split across rotas therefore add up
+    to the amount of the whole period, where rounding every part up on its own would ask for more. Without days to
+    divide by there is no share; no part is negative and all parts together never pass the configured amount.
+    """
+    if full_days <= 0 or horizon and horizon[1] <= 0:
+        return Fraction(0), 0, 0
+    amount, days, earlier = max(amount, 0), max(days, 0), max(earlier, 0)
+
+    def through(count):
+        share = Fraction(min(count, full_days), full_days)
+        if horizon:
+            share *= min(max(Fraction(*horizon), 0), 1)
+        share *= _left(freed)
+        raw = Fraction(str(amount)) * share
+        # Explicit exports keep the rounded int on a tie (`1`, not `1.0`); legacy preserves `amount`'s type.
+        capped = min(max(0, rounded(raw)), amount) if prefer_int else min(amount, max(0, rounded(raw)))
+        return raw, amount if share == 1 else capped
+
+    raw, total = through(earlier + days)
+    if not earlier:
+        return raw, total, 0
+    before, given = through(earlier)
+    part = Fraction(str(total)) - Fraction(str(given))
+    return raw - before, int(part) if part.denominator == 1 else float(part), given
+
+
+def quota_duty_dates(data, scope, lo, hi, cache):
+    """The dates in [lo, hi) on which this rule can count a duty, or None when it names no weekdays or dates."""
+    key = ('quota_duty_dates', lo, hi, id(scope))
+    known = cache.get(key)
+    if known is None or known[0] is not scope:
+        weekdays, tree, dates = scope.get('weekdays'), scope.get('conditions'), None
+        weekdays = set(range(7) if weekdays is None else weekdays)  # an empty list names no day at all
+        dated_tree = tree if has_session_lines(tree, {'date', 'date_set_ids'}) else None
+        if len(weekdays) < 7 or dated_tree is not None:
+            days = (lo + timedelta(days=n) for n in range((hi - lo).days))
+            dates = frozenset(day for day in days if day.weekday() in weekdays
+                              and (dated_tree is None or duty_date_possible(data, dated_tree, day)))
+        known = cache[key] = scope, dates
+    return known[1]
+
+
+def _day_scope(policy, cache):
+    """The scope that decides a person's presence, with its text as a cache key: prepared once for all people."""
+    from .conditions import quota_day_scope
+    scope = policy['definition']['scope']
+    known = cache.get(('day_scope', id(scope)))
+    if known is None or known[0] is not scope:
+        projected = quota_day_scope(scope)
+        known = cache['day_scope', id(scope)] = scope, projected, json.dumps(projected, sort_keys=True)
+    return known[1:]
+
+
+def proration_dates(data, policy, lo, hi, cache, *, allow_empty=False):
+    """The working days a department or rotation basis divides by: (dates, calendar, duty dates, facts to report).
+
+    The rule's own weekdays and dates limit them when the full window has at least one matching date, so a partial
+    slice without such a day asks for nothing while an unreachable full period keeps its shortfall finding. Chosen
+    proration weekdays are the department's alternative basis: they are kept, and the days on which the rule counts
+    no duty are reported.
+    """
+    chosen = policy['definition']['rule'].get('proration_weekdays')
+    scope = policy['definition']['scope']
+    duty = quota_duty_dates(data, scope, lo, hi, cache)
+    working, calendar_id = department_working_dates(data, lo, hi, cache,
+                                                    allow_empty=allow_empty or chosen is None and bool(duty))
+    if chosen is not None:
+        working = {day for day in working if day.weekday() in chosen}
+        unmatched = len(working - duty) if duty is not None else 0
+        return working, calendar_id, None, {'weekdays': chosen, **({'unmatched_days': unmatched} if unmatched else {})}
+    if not duty:
+        return working, calendar_id, None, {}
+    named = sorted(set(scope.get('weekdays') or ()))
+    # A rule naming closed weekdays (e.g. Fri–Sat or Fri–Sun on a Sun–Thu calendar) counts those named days too,
+    # while still respecting calendar closures on normally open weekdays.
+    if 0 < len(named) < 7:
+        if calendar_id is None:
+            closed = set(data.get('department', {}).get('weekend_days', [4, 5]))
+        else:
+            week = data['operating_calendars'][calendar_id]['definition']['week']
+            closed = set(range(7)) - {d['weekday'] for d in week if d['windows']}
+        counted = (working & duty) | {day for day in duty if day.weekday() in closed}
+        return counted or set(duty), calendar_id, duty, {'weekdays': named}
+    # A dated rule without a weekday restriction divides by its working days, or its closed days if none are open.
+    return working & duty or set(duty), calendar_id, duty, {}
+
+
 def explicit_proration(rule):
     """A rule version that chose a per-bound proration policy; every other rule keeps the legacy reading."""
     return rule.get('proration_bounds') is not None
@@ -981,29 +1067,27 @@ def _date_lines(node):
 
 def _explicit_days(data, policy, pid, cache, budget):
     """Counted and full working/session days of a bound's planned period, shared by both bounds of one line."""
-    from .conditions import quota_day_scope
     rule = policy['definition']['rule']
     first, last = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
     start = max(first, rule['starts_on'], policy.get('starts_on') or first)
     stop = min(last, rule['ends_on'], policy.get('ends_on') or last)
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
     weekdays = rule.get('proration_weekdays')
-    if '_counted_scope' in policy and '_others' not in policy:  # a share of the work it counts: what another rule replaces takes no day away
-        policy = {**policy, 'definition': {**policy['definition'], 'scope': policy['_counted_scope']}}
-    scope = quota_day_scope(policy['definition']['scope'])
+    scope, scope_text = _day_scope(policy, cache)
     spans = planned_spans(data, start, stop)
     session_based = basis in {'countable_session_days', 'eligible_duty_days'}
+    lo, hi = date.fromisoformat(first), date.fromisoformat(last)
     session_key = (
         rule['metric'], tuple(rule['assignment_type_ids']), tuple(rule['participation']), rule['overtime'],
         policy.get('starts_on'), policy.get('ends_on'), bool(policy.get('_live_zero')),
         json.dumps(policy['definition']['scope'], sort_keys=True),
     ) if session_based else None
-    key = ('explicit_proration', pid, json.dumps(scope, sort_keys=True), first, last, tuple(spans), basis,
+    key = ('explicit_proration', pid, scope_text, first, last, tuple(spans), basis,
            tuple(weekdays) if weekdays is not None else None, session_key,
+           None if session_based else quota_duty_dates(data, policy['definition']['scope'], lo, hi, cache),
            json.dumps(policy['definition']['scope'], sort_keys=True))
     if key in cache:
         return cache[key]
-    lo, hi = date.fromisoformat(first), date.fromisoformat(last)
     reasons, present = {}, set()
     for a, b in spans:
         present.update(departmental_dates(data, pid, scope, a, b, budget=budget, reasons=reasons))
@@ -1052,15 +1136,17 @@ def _explicit_days(data, policy, pid, cache, budget):
             excluded.append((day, reasons.get(day, 'out_of_scope') if planned_day else 'outside_planned_period'))
         cache[key] = ([day.isoformat() for day in sorted(counted)], len(full_dates),
                       [{'date': day.isoformat(), 'reason': reason} for day, reason in sorted(excluded)],
-                      calendar_id, first, last, horizon, None)
+                      calendar_id, first, last, horizon, {'weekdays': weekdays} if weekdays is not None else {}, None)
         return cache[key]
     # A calendar that resolves to no working days is a verified zero-day period; a missing one stays unresolved.
-    working, calendar_id = department_working_dates(data, lo, hi, cache, allow_empty=True)
+    working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache, allow_empty=True)
     excluded = []
     if weekdays is not None:
         nominal = (lo + timedelta(days=n) for n in range((hi - lo).days))
         excluded = [(day, 'calendar_closed') for day in nominal if day.weekday() in weekdays and day not in working]
-        working = {day for day in working if day.weekday() in weekdays}
+    elif duty is not None:
+        excluded = [(day, 'calendar_closed') for day in duty - working]
+        present &= duty
     if basis == 'rotation_weekdays':
         if weekdays is not None:
             present &= working
@@ -1074,7 +1160,7 @@ def _explicit_days(data, policy, pid, cache, budget):
     # Both exact sides and their findings share the same read-only date evidence.
     cache[key] = ([day.isoformat() for day in sorted(counted)], len(working),
                   [{'date': day.isoformat(), 'reason': reason} for day, reason in sorted(excluded)],
-                  calendar_id, first, last, None, left)
+                  calendar_id, first, last, None, facts, left)
     return cache[key]
 
 
@@ -1087,7 +1173,8 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
     reads dated records only (calendar, membership, rotation, leave, scope, nominal sessions), never solver choices.
     """
     rule = policy['definition']['rule']
-    counted, full, excluded, calendar_id, first, last, horizon, freed = _explicit_days(data, policy, pid, cache, budget)
+    counted, full, excluded, calendar_id, first, last, horizon, facts, freed = _explicit_days(
+        data, policy, pid, cache, budget)
     days = len(counted)
     configured = Fraction(str(amount))
     if not prorated_bound(rule):
@@ -1099,20 +1186,17 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
     elif not horizon and days >= full and _left(freed) == 1:
         status, raw, effective = 'full', configured, amount  # Full periods retain even fractional amounts.
     else:
-        share = Fraction(min(days, full), full)
-        if horizon:
-            share *= Fraction(*horizon)
-        raw = configured * share * _left(freed)
-        status, effective = 'prorated', min(max(0, rounded_quota_amount(raw, rule['rounding'], rule['metric'])), amount)
+        status = 'prorated'
+        raw, effective, _ = planned_amount(
+            amount, days, full, lambda raw: rounded_quota_amount(raw, rule['rounding'], rule['metric']),
+            horizon=horizon, freed=freed, prefer_int=True)
     exact = rule.get('workload_mode') == 'exact'
     side = rule['comparison']
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
-    weekdays = rule.get('proration_weekdays')
     return effective, {
         'configured_amount': amount, 'amount': effective, 'working_days': days, 'full_working_days': full,
         'starts_on': first, 'ends_on': last, 'calendar_id': calendar_id, 'rounding': rule['rounding'],
-        **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}),
-        **({'weekdays': weekdays} if weekdays is not None else {}),
+        **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}), **facts,
         **({'planned_days': horizon[0], 'window_days': horizon[1]} if horizon else {}),
         **_freed_fields(freed),
         'status': status, 'bounds': rule['proration_bounds'], **({'workload_mode': 'exact'} if exact else {}),
@@ -1122,9 +1206,16 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
         **({'effective_maximum': effective} if exact or side == 'maximum' else {})}
 
 
+def _present_dates(data, policy, pid, first, last, cache, budget):
+    scope, scope_text = _day_scope(policy, cache)
+    key = ('proration_scope', pid, scope_text, first, last)
+    if key not in cache:
+        cache[key] = departmental_dates(data, pid, scope, first, last, budget=budget)
+    return cache[key]
+
+
 def window_proration(data, policy, pid, amount, cache, budget):
     """Resolve a person's lower bound once, before any scheduler consumes the report."""
-    from .conditions import quota_day_scope
     data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
     if explicit_proration(rule):
@@ -1137,11 +1228,7 @@ def window_proration(data, policy, pid, amount, cache, budget):
     start, stop = max(first, rule['starts_on'], w['starts_on']), min(last, rule['ends_on'], w['ends_on'])
     start = max(start, policy.get('starts_on') or start)
     stop = min(stop, policy.get('ends_on') or stop)
-    scope = quota_day_scope(policy['definition']['scope'])
-    key = ('proration_scope', pid, json.dumps(scope, sort_keys=True), start, stop)
-    if key not in cache:
-        cache[key] = departmental_dates(data, pid, scope, start, stop, budget=budget)
-    present = cache[key]
+    present = _present_dates(data, policy, pid, start, stop, cache, budget)
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
     weekdays = rule.get('proration_weekdays')
     freed = None
@@ -1154,14 +1241,32 @@ def window_proration(data, policy, pid, amount, cache, budget):
             present, freed = freed
     if not freed and weekdays is None and basis == DEFAULT_QUOTA_PRORATION_BASIS and len(present) == (hi-lo).days:
         return amount, None  # Full windows retain even fractional configured amounts.
-    working, calendar_id = None, None
+    # A minimum counts the neighbouring rotas' work, so their days need no share of their own. A target counts this
+    # rota alone: contiguous earlier planned days immediately before this rota already carry their running-total share.
+    window_start = max(first, rule['starts_on'], policy.get('starts_on') or first)
+    window_stop = min(last, rule['ends_on'], policy.get('ends_on') or last)
+    before = ()
+    if rule['comparison'] == 'target':
+        prior_spans = planned_spans(data, window_start, start)
+        if prior_spans and prior_spans[-1][1] == start:
+            before = _present_dates(data, policy, pid, *prior_spans[-1], cache, budget)
+    working, calendar_id, facts = None, None, {}
     session_based = basis in {'countable_session_days', 'eligible_duty_days'}
     if weekdays is not None or not session_based:
-        working, calendar_id = department_working_dates(data, lo, hi, cache)
-        if weekdays is not None:
-            working = {day for day in working if day.weekday() in weekdays}
-            present = tuple(day for day in present if day in working)
+        working, calendar_id, duty, facts = proration_dates(data, policy, lo, hi, cache)
+        # Only a department or rotation basis reads the rule's own days here: matching sessions already follow them.
+        kept = working if weekdays is not None else duty
+        if kept is not None:
+            present, before = (tuple(day for day in days if day in kept) for days in (present, before))
+            # A minimum counts work from published/context rotas in the same period; when this draft holds none of the
+            # rule's own days but those neighbouring rotas do, keep their days so a completed period never erases a shortfall.
+            if rule['comparison'] == 'minimum' and weekdays is None and not session_based and not present:
+                spans = planned_spans(data, window_start, window_stop)
+                if spans != [(start, stop)]:
+                    planned = tuple(day for a, b in spans for day in _present_dates(data, policy, pid, a, b, cache, budget))
+                    present = tuple(day for day in planned if day in kept)
     if session_based:
+        facts.pop('unmatched_days', None)
         eligible = basis == 'eligible_duty_days'
         planned = planned_quota_days(data, lo, hi, cache, working)
         nominal = (hi - lo).days if working is None else len(working)
@@ -1186,11 +1291,17 @@ def window_proration(data, policy, pid, amount, cache, budget):
         # Presence already includes calendar selection, scope and absence. For a
         # partial plan, resolve_zero has also required evidence for zero credit.
         zero_confirmed = not present or (horizon is not None and days == 0)
+        earlier = countable_session_days(data, policy, pid, before, lo, hi, cache, budget, working=working,
+                                         eligible=eligible)[0] if before else 0
         return prorated_window(amount, days, full_days, first, last, calendar_id, basis, horizon=horizon,
-                               weekdays=weekdays, zero_confirmed=zero_confirmed)
-    days = (len(rotation_working_days(data, pid, present, lo, hi, working, cache)) if basis == 'rotation_weekdays'
-            else len(working.intersection(present)))
-    return prorated_window(amount, days, len(working), first, last, calendar_id, basis, weekdays=weekdays,
+                               chosen_days=weekdays is not None, facts=facts, earlier=earlier, zero_confirmed=zero_confirmed)
+
+    def counted(dates):
+        return len(rotation_working_days(data, pid, dates, lo, hi, working, cache) if basis == 'rotation_weekdays'
+                   else working.intersection(dates))
+
+    return prorated_window(amount, counted(present), len(working), first, last, calendar_id, basis,
+                           chosen_days=weekdays is not None, facts=facts, earlier=counted(before),
                            zero_confirmed=not working, freed=freed)
 
 
@@ -1221,22 +1332,19 @@ def _freed_fields(freed):
     return {'kept_days': freed[0], 'counted_days': freed[1]} if freed and freed[0] < freed[1] else {}
 
 
-def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *, zero_confirmed, horizon=None, weekdays=None, freed=None):
-    prorated = amount
+def prorated_window(amount, days, full_days, first, last, calendar_id, basis, *, zero_confirmed, facts, chosen_days,
+                    earlier=0, horizon=None, freed=None):
+    prorated, given = amount, 0
     if zero_confirmed:
         prorated = 0
-    elif weekdays is None and basis != 'eligible_duty_days' and not horizon and days >= full_days and _left(freed) == 1:
+    elif not chosen_days and basis != 'eligible_duty_days' and not horizon and not earlier and days >= full_days and _left(freed) == 1:
         return amount, None
-    elif full_days and (horizon or days < full_days or freed):
-        share = Fraction(min(days, full_days), full_days)
-        if horizon:
-            share *= Fraction(*horizon)
-        share *= _left(freed)
-        prorated = min(amount, max(0, math.ceil(Fraction(str(amount)) * share)))
+    elif full_days and (horizon or earlier or days < full_days or freed):
+        _, prorated, given = planned_amount(amount, days, full_days, math.ceil, earlier=earlier, horizon=horizon, freed=freed)
     return prorated, {'configured_amount': amount, 'amount': prorated, 'working_days': days,
         'full_working_days': full_days, 'starts_on': first, 'ends_on': last, 'calendar_id': calendar_id, 'rounding': 'up',
-        **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}),
-        **({'weekdays': weekdays} if weekdays is not None else {}),
+        **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}), **facts,
+        **({'earlier_days': earlier, 'earlier_amount': given} if earlier and not zero_confirmed else {}),
         **({'planned_days': horizon[0], 'window_days': horizon[1]} if horizon else {}), **_freed_fields(freed)}
 
 
@@ -1272,8 +1380,7 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
                     not nominal and v._effective_type_definition_view(data, shift).get('extra_cover', False)),
                 'team_lead': rule['metric'] == 'lead_turns'}
 
-    # A booking with breaks is this person's own, and what one of several numbers counts depends on who they are.
-    if offers is not None and not (original and original.get('segments')) and '_counted_scope' not in policy:
+    if offers is not None and not (original and original.get('segments')):  # A booking with breaks is this person's own.
         key = id(policy), id(shift), a, b
         if key not in offers:  # Holds the rule and the duty, so their ids cannot be reused meanwhile.
             offers[key] = policy, shift, v.shared_participation(role_data, shift), {}
@@ -1323,8 +1430,6 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     callers cannot accidentally treat malformed source data as zero contribution.
     """
     counted = _counted_window(data, policy, shift, participant, a, b)
-    if counted is not None and '_counted_scope' in policy:
-        return _number_credit(data, policy, pid, shift, participant, (a, b), *counted)
     if counted is None or not _scope_counts(data, policy, pid, shift, *counted[2:]):
         return None
     return _quota_credit(data, policy, shift, participant, *counted)
@@ -1333,7 +1438,7 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 def _counted_window(data, policy, shift, participant, a, b, *, role=None):
     """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it when `role` is given."""
     ancestor_ids = _val().ancestor_ids
-    rule, scope = policy['definition']['rule'], _val().counted_scope(policy)
+    rule, scope = policy['definition']['rule'], policy['definition']['scope']
     # An explicit per-bound policy counts every bound like a legacy minimum: this rota's days, plus published work and
     # the context draft across the window, so both bounds of an exact line measure the same period.
     explicit = explicit_proration(rule)
@@ -1347,10 +1452,8 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
                                 for source in data.get('quota_context', {}).get('publications', []))):
                 return None
             first, last = rule['starts_on'], rule['ends_on']
-        # Of numbers one after the other the last counts all of the period, whenever its line begins or ends.
-        held = {} if '_others' in policy or '_beside' in policy else policy
-        a = max(a, local_midnight(date.fromisoformat(max(first, held.get('starts_on') or first)), zone))
-        b = min(b, local_midnight(date.fromisoformat(min(last, held.get('ends_on') or last)), zone))
+        a = max(a, local_midnight(date.fromisoformat(max(first, policy.get('starts_on') or first)), zone))
+        b = min(b, local_midnight(date.fromisoformat(min(last, policy.get('ends_on') or last)), zone))
         if a >= b:
             return None
     p = participant
@@ -1374,6 +1477,7 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
 
 def _scope_counts(data, policy, pid, shift, start, end):
     """Whether the rule's scope has this person in this duty."""
+    rule, scope = policy['definition']['rule'], policy['definition']['scope']
     # A duty counts whole, on the day it starts. What makes a limit stricter is read when the duty starts; what makes it
     # milder counts only when it holds for the whole duty. So a maximum counts the duty for what the person is at its start,
     # and a minimum or a target gives credit for a rank, group or skill only if it lasts through the duty. Nobody stops
@@ -1382,163 +1486,39 @@ def _scope_counts(data, policy, pid, shift, start, end):
     # them, does not take that night from everyone.
     # This decides which duties count against a limit, never how large a limit given as a share is: a day of a share, for
     # every bound and every line, is one on which everything holds for the whole duty (`_throughout`).
-    for reading in _readings(policy):  # A loop, not any(): every person and duty comes here.
-        if scope_matches_throughout(data, policy['definition']['scope'], pid, shift, start, end, rotation_at=start, at_start=reading):
+    if policy.get('_throughout') and scope.get('weekdays') is not None:
+        if start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
+            return False
+    at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
+    readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
+    for reading in readings:  # A loop, not any(): every person and duty comes here.
+        if scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading):
             return True
     return False
 
 
-def _readings(policy):
-    at_start = NOTHING if policy.get('_throughout') else PERSON if policy['definition']['rule'].get('comparison') == 'maximum' else LINES
-    return (PERSON, NOTHING) if at_start == PERSON else (at_start,)
-
-
 def _quota_credit(data, policy, shift, participant, a, b, start, end):
     """What the counted duty earns."""
-    return _amounts(data, policy, shift, participant, a, b, start, end)(a, b)
-
-
-def _amounts(data, policy, shift, participant, first, last, start, end):
-    """(a, b) -> what the duty adds between these times, of what is counted by time; whether it is a duty of [first, last) in any case."""
     rule = policy['definition']['rule']
     try:
         presence = presence_intervals(participant)
     except ValidationError as error:
         raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
+    windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
     definition = shift['type_snapshot']['definition']
-    duty = first <= start < last
-
-    def amounts(a, b):
-        windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
-        units = definition.get('session_units', 1) if duty else 0
-        if definition.get('session_unit_basis', 'fixed') == 'proportional':
-            units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
-                aware(shift['start']), aware(shift['end']))
-        intervals = windows if rule['metric'] != 'reserved_hours' else [(max(a, start), min(b, end))] if overlaps(a, b, start, end) else []
-        credits = (union_hours(windows) * definition.get(
-            rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
-                   if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
-        weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
-                    if rule['metric'] == 'weekends' else ())
-        return {'duty': duty, 'session_units': units, 'intervals': intervals, 'presence': windows, 'credits': credits, 'weekends': weekends}
-    return amounts
-
-
-def _number_credit(data, policy, pid, shift, participant, period, a, b, start, end):
-    """What a duty earns for a maximum that another one replaces or follows, and whether some of it is this one's own."""
-    rule, scope, readings = policy['definition']['rule'], _val().counted_scope(policy), _readings(policy)
-    timed = rule['metric'] not in {'duties', 'lead_turns'} and (
-        rule['metric'] != 'session_units' or shift['type_snapshot']['definition'].get('session_unit_basis', 'fixed') == 'proportional')
-
-    def holds(scope):
-        return any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings)
-
-    def begins():
-        """A duty over the midnight at which one number follows another is the work of the number it starts under, and what is
-        counted by time that of the numbers under which it is worked."""
-        return any(lo < b and a < hi if timed else lo <= start < hi for lo, hi in _val()._hours_of(data, policy, pid, shift, start, end, True, rotation_at=start))
-    # Numbers of which one follows another (`_others`, `_beside`): it counts for this one, or for one of the others.
-    turns = '_others' in policy or '_beside' in policy
-    mine = its_own = theirs = whole = None
-    if turns and not policy.get('_throughout'):
-        parts = _parts(data, start, end) if timed else [(start, end)]
-
-        def of(number, scope=None):
-            return _span_of(data, number, pid, shift, start, end, parts, a, b, scope)
-        mine = its_own = of(policy)
-        if not mine and '_own_scope' in policy and holds(policy['_own_scope']):
-            # Work of these days, of which a looser number for a clinic would speak alone. A rule counts all work of its scope.
-            its_own = of(policy, policy['_own_scope']) if isinstance(policy['_lines_together'], dict) else (start, end, None)
-        spans = [span for other in numbers_beside(data, policy, pid) if (span := of(other))]
-        theirs = max((last for _, _, last in spans if last), default=None)
-        if not holds(scope) or not its_own and not spans:
-            return None
-        spans += [its_own] if its_own else []
-        whole = min(lo for lo, _, _ in spans), max(hi for _, hi, _ in spans)
-    # A night into the days of another rule is not left out: it counts for the number it starts under (`begins`).
-    elif not holds(policy['definition']['scope'] if turns else scope) and (policy.get('_throughout') or not begins()):
-        return None
-    amounts = _amounts(data, policy, shift, participant, a, b, start, end)
-    counted = amounts(*((max(a, whole[0]), min(b, whole[1])) if whole else (a, b)))
-
-    def decides():
-        """Where one maximum replaces another, both count all the work, and this one holds once some of it is its own."""
-        begun = {'duties': counted['duty'], 'lead_turns': counted['duty'], 'session_units': counted['session_units'], 'weekends': counted['weekends']}.get(rule['metric'], True)
-        if not begun or not _applies_flat(data, policy, shift) or not _val().within_dates(policy, *period, data['organisation']['timezone']):
-            return False
-        return begins()
-    if not whole:
-        return {**counted, 'decides': decides, 'alone': counted}
-    # `last`: when its last work here ends, and that of the numbers beside it. `alone`: what it counts by itself.
-    return {**counted, 'decides': lambda: bool(mine), 'last': (its_own and its_own[2], theirs),
-            'alone': its_own and amounts(max(a, its_own[0]), min(b, its_own[1]))}
-
-
-def _parts(data, start, end):
-    """A duty by days. What is counted by time belongs to the day on which it is worked, a duty to the day it starts."""
-    zone, parts = data['organisation']['timezone'], [start]
-    day = start.astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
-    while (midnight := local_midnight(day, zone)) < end:
-        parts.append(midnight)
-        day += timedelta(days=1)
-    return list(zip(parts, [*parts[1:], end]))
-
-
-def _span_of(data, policy, pid, shift, start, end, parts, a, b, scope=None):
-    """(from, to, the end of its last part in this period or None): the time of a duty that a number counts by itself, or None.
-    From the first part on one of its days until its last date: a night that begins under a number without dates stays with it."""
-    own = _own_parts(data, policy, pid, shift, start, end, parts, scope)
-    here = [hi if len(parts) > 1 else lo for lo, hi in own if lo < b and a < hi and (len(parts) > 1 or a <= lo)]
-    if not own or own[0][0] != start and not here:
-        return None
-    until = local_midnight(date.fromisoformat(policy['ends_on']), data['organisation']['timezone']) if policy.get('ends_on') and len(parts) > 1 else end
-    return own[0][0], min(end, until), max(here, default=None)
-
-
-def _own_parts(data, policy, pid, shift, start, end, parts, scope):
-    """The parts of a duty that are work of this number (`_of_number`). Each number of a person asks this about all the others, for
-    every duty and period, so an answer is kept: one for all duties of the same hours if the number does not ask the kind of duty, and
-    one for all people of whom the same is recorded, as far as it asks (`PERSON_FACTS`). It holds as long as the dates on which people
-    change, beside which it is kept."""
-    cache, answer = data.get('_person_dates_cache'), None
-    if cache is not None:
-        entry = cache.get(('own_parts', id(policy), id(scope)))
-        if entry is None:
-            read = scope or policy['definition']['scope']
-            entry = cache['own_parts', id(policy), id(scope)] = (  # with both of them: no id is used again
-                policy, scope, asks_only(data, read), asked_of_people(data, {'definition': {'scope': read}}), {}, {}, {})
-        _, _, asks, asked, answers, facts, kinds = entry
-        who, duty = pid, id(shift)
-        if asks and not shift.get('_date_projection'):
-            of_person, of_duty = asks
-            duty = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')) if of_duty else None
-            stretch = unchanged_stretch(data, pid, start, end) if of_person and asked is not None else None
-            if stretch is not None and (pid, stretch) not in facts:
-                held = tuple(PERSON_FACTS[line['field']](data, pid, line, start, end) for line in asked)
-                facts[pid, stretch] = kinds.setdefault(held, (len(kinds),))
-            who = None if not of_person else pid if stretch is None else facts[pid, stretch]
-        key = who, duty, start, end, len(parts)
-        answer = answers.get(key)
-    if answer is None:
-        answer = shift, [(lo, hi) for lo, hi in parts if _of_number(data, policy, pid, shift, start, end, lo, hi, scope)]
-        if cache is not None:
-            answers[key] = answer
-    return answer[1]
-
-
-def _of_number(data, policy, pid, shift, start, end, lo, hi, scope=None):
-    """Whether this part of a duty is work of this number, by what holds when the part begins. `scope`: another one than its own."""
-    v = _val()
-    return (v.within_dates(policy, lo, lo + timedelta(microseconds=1), data['organisation']['timezone']) and _applies_flat(data, policy, shift)
-            and (any(scope_matches_throughout(data, scope or policy['definition']['scope'], pid, shift, lo, hi, rotation_at=start, at_start=reading)
-                     for reading in (PERSON, NOTHING))
-                 or not scope and any(x <= lo < y for x, y in v._hours_of(data, policy, pid, shift, start, end, True, rotation_at=start))))
-
-
-def _applies_flat(data, policy, shift):
-    scope = policy['definition']['scope']
-    return ((not scope.get('service_id') or scope['service_id'] in shift['service_ids'])
-            and (not scope.get('location_id') or scope['location_id'] in _val().ancestor_ids(data, shift['location_id'])))
+    duty = a <= start < b
+    units = definition.get('session_units', 1) if duty else 0
+    if definition.get('session_unit_basis', 'fixed') == 'proportional':
+        units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
+            aware(shift['start']), aware(shift['end']))
+    intervals = [(max(a, start), min(b, end))] if rule['metric'] == 'reserved_hours' else windows
+    credits = (union_hours(windows) * definition.get(
+        rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
+               if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
+    weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
+                if rule['metric'] == 'weekends' else ())
+    return {'duty': duty, 'session_units': units, 'intervals': intervals,
+            'presence': windows, 'credits': credits, 'weekends': weekends}
 
 
 def _contributions(data, policy, pid, pairs, members, a, b):
@@ -1547,22 +1527,14 @@ def _contributions(data, policy, pid, pairs, members, a, b):
     intervals, credits, duties, invalid = [], 0.0, set(), False
     session_units, weekends = {}, set()
     attributions = []
-    decided, found = '_counted_scope' not in policy, []
     for shift, p in pairs:
         try:
             contribution = quota_contribution(data, policy, pid, shift, p, members, a, b)
         except ValueError:
             invalid = True
             continue
-        if contribution is not None:
-            found.append((shift, p, contribution))
-    if '_others' in policy and not policy.get('_throughout'):
-        # Of numbers one after the other, the one of the last work counts all of it and the others what they count alone.
-        ends = [[end for end in ends if end] for ends in zip(*(c['last'] for _, _, c in found if adds_to_count(metric, c)))] or [[], []]
-        if not ends[0] or max(ends[0]) < max(ends[1], default=max(ends[0])):
-            found = [(shift, p, {**c, **c['alone']}) for shift, p, c in found if c['alone']]
-    for shift, p, contribution in found:
-        decided = decided or contribution['decides']()
+        if contribution is None:
+            continue
         if contribution['duty']:
             duties.add((shift['id'], p['id']))
         session_units[(shift['id'], p['id'])] = contribution['session_units']
@@ -1581,8 +1553,6 @@ def _contributions(data, policy, pid, pairs, members, a, b):
             piece = round(union_hours(contribution['intervals']), 4)
         if piece > 0:
             attributions.append((shift['start'], shift['id'], p['id'], piece))
-    if not decided:  # none of the work is this maximum's own: another one has the whole period
-        return [], 0.0, set(), invalid, {}, set(), ()
     contributing = tuple(
         {'shift_id': sid, 'assignment_id': aid, 'contribution': value}
         for _, sid, aid, value in sorted(attributions)
@@ -1659,6 +1629,16 @@ def _kept_words(proration):
     return f"{proration['kept_days']} of {proration['counted_days']} days this rule counts"
 
 
+def proration_notes(proration):
+    """What the day counts alone do not show: days already shared out, and chosen days without a duty to count."""
+    notes = ''
+    if earlier := proration.get('earlier_days'):
+        notes += f", after {earlier} earlier with {proration['earlier_amount']:g}"
+    if unmatched := proration.get('unmatched_days'):
+        notes += f", {unmatched} without a duty this rule counts"
+    return notes
+
+
 def explicit_display(actual, proration, metric):
     """The row text under an explicit policy: the effective amount and, when prorated, the arithmetic behind it."""
     amount = proration['amount']
@@ -1668,6 +1648,7 @@ def explicit_display(actual, proration, metric):
         days += f", {proration['planned_days']} of {proration['window_days']} planned days"
     if proration.get('counted_days') is not None:
         days += f", {_kept_words(proration)}"
+    days += proration_notes(proration)
     if proration['status'] == 'prorated':
         raw = Fraction(proration['numerator'], proration['denominator'])
         value = str(proration['unrounded_amount'])
@@ -1724,7 +1705,7 @@ def _invalid_exact_pairs(policies):
     groups = defaultdict(list)
     for policy in policies:
         rule = policy['definition']['rule']
-        groups[policy['id'], _quota_line_identity(policy), counting_key(policy), policy.get('_by_rank'),
+        groups[policy['id'], _quota_line_identity(policy), counting_key(policy),
                rule['starts_on'], rule['ends_on']].append(policy)
     invalid = set()
     for group in groups.values():
@@ -1829,7 +1810,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     requested = None if requested is None else set(requested)
     dept = data["workspace"]["department_id"]
     subject_context_budget = [MAX_SUBJECT_CONTEXTS]
-    data = beside_facts(data, {'_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}})
+    data = {**data, '_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}}
     proration_cache = data.get('_quota_cache', {})
     if person_shifts is None:
         person_shifts = data.get('_quota_person_shifts')
@@ -1857,8 +1838,6 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         data.get('_check_budget', lambda: None)()
         source_kind, reported_id = _quota_source_identity(policy)
         policy_id = policy["id"] if data.get('_quota_evaluation_ids') else reported_id
-        unequal = id(policy) in invalid_pairs
-        policy, takes = read_for(policy)
         rule, scope = policy["definition"]["rule"], policy["definition"]["scope"]
         quality = policy.get('_apply_quality') if measure_quality else None
         quality_key = _quality_key(quality, rule['metric']) if quality is not None else None
@@ -1871,12 +1850,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         if context_start > needed_start or context_end < needed_end:
             unresolved("QUOTA_CONTEXT_MISSING", "The complete configured quota interval was not loaded", policy)
             continue
-        if '_counted_scope' in policy and not _val().within_dates(policy, a, b, report['timezone']):
-            continue  # a line with dates holds on no day of this period
         competing = explicit_proration(rule) and (
             rule.get('prorate_department_days') or rule.get('target_calculation') is not None
             or policy.get('target_calculation') is not None)
-        if competing or unequal:
+        if competing or id(policy) in invalid_pairs:
             line = policy.get('template_line') or {}
             unresolved('QUOTA_PRORATION_UNRESOLVED',
                        'The quota bound conflicts with a separate target calculation' if competing else
@@ -1889,12 +1866,6 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             continue
         # Cache individual witnesses across assignment-only trials. A bounded check can stop mid-audience;
         # only the people whose checks finished can be reused by a later report.
-        people_scope = scope
-        if '_counted_scope' in policy:
-            kept = proration_cache.get(('people', id(scope)))
-            if kept is None or kept[0] is not scope:
-                kept = proration_cache['people', id(scope)] = scope, replaced_people(data, scope)
-            people_scope = kept[1]
         cache_key = (id(scope), rule["starts_on"], rule["ends_on"])
         known = proration_cache.get(cache_key)
         if known is not None and known[0] is scope:
@@ -1908,7 +1879,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             eligible = {m["person_id"] for m in members if named is None or m["person_id"] in named}
             witnesses = {}
             proration_cache[cache_key] = (scope, members, eligible, witnesses)
-        audience = set(filter(takes, eligible if requested is None else eligible & requested))
+        audience = eligible if requested is None else eligible & requested
         if rule.get('exclude_fixed_schedule'):
             if fixed_people is None:
                 fixed_people = fixed_schedule_people(data)
@@ -1918,8 +1889,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         try:
             for pid in sorted(audience):
                 if pid not in witnesses:
-                    witnesses[pid] = bool(scope_intervals(data, people_scope, pid, a, b)) and duty_witness(
-                        data, people_scope, pid, a, b, dept, budget=subject_context_budget)
+                    witnesses[pid] = bool(scope_intervals(data, scope, pid, a, b)) and duty_witness(
+                        data, scope, pid, a, b, dept, budget=subject_context_budget)
         except ScopeContextLimit:
             unresolved('QUOTA_SCOPE_LIMIT', 'Clinic-scoped quota conditions exceed the bounded scope check; '
                        'narrow the rule scope or separately reconcile this quota before claiming compliance', policy)
@@ -2093,6 +2064,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     days += ' on selected weekdays'
                 if proration.get('counted_days') is not None:
                     days += f", {_kept_words(proration)}"
+                days += proration_notes(proration)
                 if not proration['full_working_days'] and amount == proration['configured_amount']:
                     row['display'] += f" ({days}, configured amount retained)"
                 elif ('weekdays' in proration or proration.get('basis') == 'eligible_duty_days') and amount == proration['configured_amount']:
@@ -2169,10 +2141,6 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     report["rows"].sort(key=lambda row: (row["display_name"].casefold(), row["person_id"], row["policy_id"], counting_key(row)))
     if quality_measurements:
         report['_allocation_quality_measurements'] = list(quality_measurements.values())
-    if not include_evaluation_policy:  # Auto-schedule limits each reading of a rule: which one binds depends on its choices
-        # A line changed for some days of a rota has one identity and two numbers: two limits, not one read twice.
-        report['rows'] = read_once(policies, report['rows'], lambda row: (
-            quota_identity(row), row['person_id'], (row.get('proration') or {}).get('configured_amount', row['amount'])))
     return report
 
 
@@ -2230,7 +2198,7 @@ EXPLICIT_PRORATION_COLUMNS = ('status', 'workload_mode', 'bounds', 'basis', 'wee
                               'numerator', 'denominator', 'unrounded_amount', 'rounding', 'amount', 'effective_minimum',
                               'effective_maximum', 'commitments', 'remaining', 'eligible_dates', 'excluded_dates',
                               'starts_on', 'ends_on')
-SPLIT_PRORATION_COLUMNS = ('tentative_commitments',)
+SPLIT_PRORATION_COLUMNS = ('tentative_commitments', 'earlier_days', 'earlier_amount', 'unmatched_days')
 
 
 def _csv_proration(proration, key):

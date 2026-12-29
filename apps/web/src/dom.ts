@@ -3613,7 +3613,7 @@ const guards=new WeakMap<HTMLDialogElement,ReturnType<typeof guard>>();
  *  click on the backdrop go through the unsaved-changes guard (`tryClose`). `onClose` runs once, as it closes by any
  *  way (Cancel, Escape, the browser, leaving the page): the native `close` event comes a task later, after the next
  *  page may already own the state a dialog puts back. */
-export function showDialog(title: string, description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
+export function showDialog(title: Child | Child[], description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
   const opener=openerOf(document.activeElement as HTMLElement|null);
   const titleId=`dialog-title-${++fieldSequence}`;
   const dialog=el('dialog',{class:'dialog','aria-labelledby':titleId});
@@ -3919,7 +3919,7 @@ export function historyDialog(title:string,valueLabel:string,read:(offset:number
     body.append(out,problem,more);void page().catch(failed);});
 }
 type RefusalAction=(error:unknown,close:()=>void)=>HTMLButtonElement|undefined;
-export function formDialog(title: string, description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
+export function formDialog(title: Child | Child[], description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
   return showDialog(title,description,(body,close,tryClose)=>formInto(body,close,tryClose,build,submitLabel,refusalAction));
 }
 /** A refusal in the server's own words. A schema refusal ("Review the highlighted fields") names no field this form can
@@ -4157,7 +4157,7 @@ function addStepRail(form:HTMLFormElement,body:HTMLElement){
 }
 /** Confirm an action. Governed decisions need a typed reason; routine ones (`routine`) take an optional note.
  *  `final` (irreversible, e.g. publish) also makes the last button a two-step armed() confirm. */
-export function confirmAction(title: string, description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
+export function confirmAction(title: Child | Child[], description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
   const d=formDialog(title,description,form=>{if(intro)form.append(intro);const reason=area(reasonLabel,'',routine?2:3);reason.input.maxLength=500;
     // An optional note says so once: markFields' cue when the intro has required fields, else its placeholder.
     if(!routine){reason.input.required=true;reason.input.minLength=3;}else if(!form.querySelector('[required]'))reason.input.placeholder='Optional note, recorded in the history';

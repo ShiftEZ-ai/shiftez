@@ -25,7 +25,7 @@ from packages.domain.fix_list_facts import candidate_reason_short
 from packages.domain.participation import depends_on, hand_over
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
-from packages.domain.validation_scope import edit_scope
+from packages.domain.validation_scope import edit_scope, reason_peers
 from .common import scoped, expected
 from .planner_tools import PLANNER_ROLES, assignment_stamp
 
@@ -2410,8 +2410,14 @@ def why(source, options, value: s.WhyInput) -> dict:
                 base_score = schedule_score(source, validation, options, limit=0)
             start, end = index['times'][shift['id']]
             # Recheck simultaneous cover/supervision peers; every person and department report stays complete.
+            # Whoever comes or goes here may also be kept elsewhere at this time with a typed reason: that duty's peers too.
+            moved = {**shift, 'participants': [*shift['participants'], *(
+                {'person_id': pid, 'start': shift['start'], 'end': shift['end']} for pid in scored)]}
+            spans = [(start, end), *(index['times'][peer['id']] for peer in reason_peers(source['shifts'], [moved])
+                                     if peer['id'] in index['times'])]
             trial_source = {**source, '_partial': {
-                'shifts': {sid for sid, (a, b) in index['times'].items() if sid in focus and a < end and start < b},
+                'shifts': {sid for sid, (a, b) in index['times'].items()
+                           if sid in focus and any(a < hi and lo < b for lo, hi in spans)},
                 'people': set(source['people']), 'complete': True, 'previous': validation}}
             # With everyone's findings indexed, a score trial rechecks only the person it moves.
             own_seat = _reusable_parts(validation) is not None and not source.get('operational')

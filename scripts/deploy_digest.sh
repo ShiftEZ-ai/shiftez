@@ -216,9 +216,9 @@ check_service_health_url() {
     log "Service health URL probe failed (HTTP '${code:-err}')."
     return 1
   fi
-  if ! "${PYTHON_BIN}" -c 'import json, sys; sys.exit(json.loads(sys.argv[1])["status"] != "ready")' \
+  if ! "${PYTHON_BIN}" -c 'import json, sys; payload=json.loads(sys.argv[1]); sys.exit(payload.get("status") != "ready" or bool(payload.get("faults")))' \
     "${response%$'\n'*}" </dev/null 2>/dev/null; then
-    log "Service health URL did not report status 'ready'."
+    log "Service health URL did not report status 'ready' or reported non-empty faults."
     return 1
   fi
 }

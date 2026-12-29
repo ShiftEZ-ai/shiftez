@@ -50,7 +50,7 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
-from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
+from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
@@ -409,7 +409,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     getattr(request.state, "error_code", "LOGIN_REJECTED"), correlation,
                     window=settings.password_login_window_seconds),
                     context={"route": "auth.login", "phase": "fallback_audit"})
-            except (SQLAlchemyError, DatabaseWriteTimeout):
+            except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": correlation})
         # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
         # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
@@ -463,7 +463,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.error("problem", exc_info=exc, extra={"correlation_id": request.state.correlation_id, "error_code": exc.code})
         retry = (exc.details.get("retry_after")
                  if isinstance(exc.details, dict)
-                 and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY"}) else None)
+                 and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY", s.DATABASE_WRITER_BUSY}) else None)
         if exc.code == "RULE_CATALOGUE_BUSY" and retry is None:
             retry = getattr(getattr(request.app.state, "settings", None), "catalogue_build_wait_seconds", 1)
         if request.url.path == "/auth/start" and re.search(r"text/html(?!\s*;\s*q=0(\.0*)?\s*(,|$))", request.headers.get("accept", ""), re.I):
@@ -1007,7 +1007,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     db, [digest("oidc-callback"), login_digest("peer:" + peer(request), settings)], outcome,
                     request.state.correlation_id, window=settings.password_login_window_seconds),
                     context={"route": "auth.oidc_callback", "phase": "fallback_audit"})
-            except (SQLAlchemyError, DatabaseWriteTimeout):
+            except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
                           "error_code": outcome})
             response = RedirectResponse("/?signin_error=" + public_error, status_code=303)
@@ -1298,7 +1298,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     # Pulses can suppress ping frames, but must never suppress lease renewal.
                     try:
                         renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
-                    except (DatabaseWriteTimeout, SQLAlchemyError) as exc:
+                    except (DatabaseWriteTimeout, DatabaseWriterBusy, SQLAlchemyError) as exc:
                         stream_failed(exc)
                         renewed = False
                     if not renewed:
@@ -5761,6 +5761,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 .order_by(actor_name, m.Identity.id).limit(2001))) if people else []
             audit_log.mask_balance_details(db, actor, page['events'])
             audit_log.mask_absence_category(db, actor, page['events'])
+            audit_log.bound_input_changes(page['events'])
             return {**page, "events": audit_log.subjects(db, actor.department_id, audit_log.name_departments(db, actor, page['events'])),
                     "offset": offset, "limit": limit,
                     "people": [{"id": i, "display_name": n, "person_id": pid} for i, n, pid in actors[:2000]],
@@ -5818,6 +5819,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/audit.jsonl")
     def audit_jsonl(request: Request, cursor: str | None = Query(None, max_length=1000),
                     f: dict = Depends(audit_filters)):
+        """Stream bounded NDJSON audit records. Split records use shared ``part``/``parts`` markers for readers that
+        reassemble parts in order, while unsplit records retain the ordinary one-line representation."""
         limit_exports(request)
         import tempfile
         from .db import bind_organisation
@@ -5895,6 +5898,25 @@ def create_app(settings: Settings | None = None, engine=None):
         if truncated:
             headers["X-Export-Truncated"] = str(cap)
         return StreamingResponse(stream(), media_type="application/x-ndjson; charset=utf-8", headers=headers)
+
+    @app.get("/api/audit/{event_id}")
+    def audit_event_detail(request: Request, event_id: s.ID, group: s.AuditGroup | None = None):
+        """Read one complete immutable audit event after applying the same scope and permission checks as the log."""
+        from .services import audit_log
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "audit.read")
+            query, reason = chosen_audit_events(db, actor, [event_id], group)
+            rows = list(db.execute(query.add_columns(reason)))
+            require(len(rows) == 1, "NOT_FOUND", "Audit event not found", 404)
+            event, display_name, actor_pid, visible_reason = rows[0]
+            projected = [{**record(event), "reason": visible_reason, "kind": event.action.split('.', 1)[0],
+                          "actor_display_name": display_name, "actor_person_id": actor_pid}]
+            audit_log.mask_balance_details(db, actor, projected)
+            audit_log.mask_absence_category(db, actor, projected)
+            projected = audit_log.name_departments(db, actor, projected)
+            projected = audit_log.subjects(db, actor.department_id, projected)
+            return projected[0]
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)

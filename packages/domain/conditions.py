@@ -3434,10 +3434,33 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
     return found
 
 
+def _override_values(scope):
+    tree = scope_tree(scope)
+    values = []
+    def visit(node):
+        if 'conditions' in node:
+            for child in node.get('conditions') or ():
+                visit(child)
+        elif node.get('field') == OVERRIDDEN:
+            values.extend(absolute_values(node) or ())
+    if tree:
+        visit(tree)
+    return values
+
+
+def _target_only_override(data, scope):
+    values = _override_values(scope)
+    if not values:
+        return False
+    sources = list(selector_policies(data, values))
+    return bool(sources) and all(source.get('definition', {}).get('rule', {}).get('comparison') == 'target'
+                                for source in sources)
+
+
 def _find_duty_witness(data, scope, person_id, a, b, department_id, *, limit, budget, clock=None):
     from .validation import session_matches, session_scope
     view = {**data, '_bucket_keys_cache': None}  # virtual duties must not retain an unbounded identity cache
-    if has_session_lines(scope_tree(scope), {OVERRIDDEN}):
+    if has_session_lines(scope_tree(scope), {OVERRIDDEN}) and not _target_only_override(data, scope):
         view['_override_target_scope'] = scope
         view['_override_clock'] = _scope_clock(scope if clock is None else clock)
         view['_scope_matches_cache'] = None

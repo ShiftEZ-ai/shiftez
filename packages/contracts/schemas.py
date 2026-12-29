@@ -5982,10 +5982,21 @@ class RuleAdjustmentInput(Schema):
         return self
 
 
+class AdjustmentRowEffect(Schema):
+    """Server verdict on whether a rota adjustment clears the row it was opened from."""
+    status: Literal['clears_row', 'does_not_clear_row', 'no_number_clears_row', 'unresolved']
+    clears_row: bool
+    can_clear_with_number: bool
+    message: str | None = None
+    next_step: str | None = None
+
+
 class AdjustmentEffectInput(Schema):
     expected_revision: int = Field(ge=1)
     adjustment: RuleAdjustmentInput
     fit_person_ids: list[ID] = Field(default_factory=list, max_length=500)
+    cause_id: str | None = Field(default=None, max_length=128)
+    finding_keys: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode='after')
     def unique_people(self):

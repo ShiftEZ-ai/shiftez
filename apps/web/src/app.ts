@@ -8722,9 +8722,10 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
     }
     // One person: the rule line panel prefilled from the binding line (B4: Apply to this rota, its effect, or propose).
     if(l?.line_id&&w&&one){void relaxForPerson(referenceContext(),{rule_id:l.rule_id,person_id:one,person_name:name('people',one),binding_line_id:l.line_id,
-      number:l.slot!=null?String(l.slot):undefined,week_from:sc.starts_on||undefined,week_to:sc.ends_on||undefined,workspace_id:w.id,workspace_name:w.name,workspace_revision:w.revision}).catch(reportError);return;}
+      number:l.slot!=null?String(l.slot):undefined,week_from:sc.starts_on||undefined,week_to:sc.ends_on||undefined,workspace_id:w.id,workspace_name:w.name,workspace_revision:w.revision,
+      cause_id:c.id,finding_keys:c.finding_keys}).catch(reportError);return;}
     if(l&&w)adjustForRotaDialog({rule_id:l.rule_id,line_id:l.line_id,slot:l.slot,person_ids:sc.person_ids,starts_on:sc.starts_on,ends_on:sc.ends_on,
-        expected_policy_revision:l.policy_revision,finding_key:c.finding_keys?.[0],evidence_hash:c.evidence_hash},w,
+        expected_policy_revision:l.policy_revision,cause_id:c.id,finding_key:c.finding_keys?.[0],finding_keys:c.finding_keys,evidence_hash:c.evidence_hash},w,
       {ruleName:rid=>String(find('policies',rid)?.name||''),person:pid=>name('people',pid),done:refresh});
     else if(l)openCauseRule(id,l,one);return;}
   // The server's exact fix hints (maintenance scope.prefills): the sessions the rule needs, or who may work them. Several

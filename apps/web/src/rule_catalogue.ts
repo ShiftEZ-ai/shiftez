@@ -11,7 +11,7 @@ import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {SAFETY_RETIREMENT_NOTICE,LINE_ENDING_DAYS,TERMS,coveredBy} from './terms.js';
 import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
-import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,relationText,broaderStrength,broaderStrengthChoice,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
+import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,rowEffectText,relationText,broaderStrength,broaderStrengthChoice,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
 import {setRuleDraftCheck,ruleProposing,anyRuleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRead,forgetInflight,newest,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type KeptReadOptions,type ReadOutcome,type Undone} from './api.js';
 import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
@@ -1425,7 +1425,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   /** B4: relax for one person from a rota blocker. `rota` (D16, the default): the adjustment applies to this draft at once
    *  with its justification and is reviewed with the rota; the department rule change (propose → approve) stays the
    *  secondary path, and the only one when the server sends no adjustment. `done` after either. */
-  relax?:{done:()=>void;rota?:{adjustment:Adjustment;workspace_id:string;name?:string;revision?:number}}}){
+  relax?:{done:()=>void;rota?:{adjustment:Adjustment;workspace_id:string;name?:string;revision?:number;cause_id?:string;finding_keys?:string[]}}}){
   let id:string|null=null,dock:Dock|null=null,position:PanelPosition|undefined;
   let reached:LineReach|null=null,editing:RuleLine|null=null;
   let checkedLine:{key:string;messages:string[];applied:AppliedLine|undefined;changes:StrengthChangesLine|undefined;bare:boolean;holdsAgain:string|null|undefined}|null=null;
@@ -1568,17 +1568,18 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           if(retry){window.clearTimeout(relTimer);relTimer=0;}
           // F-R7: a line without a number yet has no effect to ask for (the server would refuse it with a 422).
           for(const x of numberRead)x();
-          const complete=s.relax?.rota?w.numbers[s.relax.rota.adjustment.number]?.value!=null:staffing&&!!w.numbers.apply||Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
+          const complete=s.relax?.rota?Boolean(s.relax.rota.adjustment.number&&w.numbers[s.relax.rota.adjustment.number]?.value!=null):staffing&&!!w.numbers.apply||Object.values(w.numbers||{}).some(x=>x?.value!=null&&String(x.value)!=='');
           if(!complete){++effectAsked;effectSec.remove();return;}
           const seq=++effectAsked,key=JSON.stringify(w);asking?.abort();const {signal}=asking=new AbortController();
           if(retry){if(!effectSec.isConnected)saysBox.after(effectSec);effectBox.replaceChildren(skeleton('lines','Checking the effect…',{retry:()=>void fetchEffect(true)}));}
           try{
-            const rows=s.relax?.rota?await rotaEffect():await lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
+            const rows=s.relax?.rota?await rotaEffect(signal):await lineEffect(e.id,{expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,
               catalogue_version:e.catalogue_version as 1|2,line:wire([w],linesOf(e))[0]},signal);
             if(seq!==effectAsked||relSession!==sessionKey()||!d.body.isConnected||key!==JSON.stringify(w))return;
             if(!rows?.length){effectSec.remove();if(retry&&(!document.activeElement||document.activeElement===document.body)){saysBox.tabIndex=-1;saysBox.focus({preventScroll:true});}return;}
+            const rowNotice=rows.map(x=>rowEffectText(x.row_effect)).find(Boolean);
             effectList.replaceChildren(...effectRows(rows));
-            effectBox.replaceChildren(effectList);
+            effectBox.replaceChildren(effectList,...(rowNotice?[note(rowNotice,'warning')]:[]));
             if(!effectSec.isConnected)saysBox.after(effectSec);
             if(rows.some(effectRunning))relate(true);
           }catch(err){
@@ -1634,10 +1635,11 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             }).catch(err=>{if(!sessionChanged(err))throw err;});},again?3000:300);};  // a running effect is asked again until it is known
         /** D16: the adjustment's effect on this rota (nothing saved), once it has a number; the justification typed so far
          *  is part of the request, as the command takes it. */
-        async function rotaEffect(){const r=s.relax!.rota!,a=r.adjustment;for(const x of numberRead)x();const amount=w.numbers[a.number]?.value;
+        async function rotaEffect(signal?:AbortSignal){const r=s.relax!.rota!,a=r.adjustment;for(const x of numberRead)x();const amount=a.number?w.numbers[a.number]?.value:null;
           if(amount==null)return null;
           return adjustmentEffect(r.workspace_id,r.name||'This rota',r.revision??await workspaceRevision(r.workspace_id),
-            {...a,...(w.starts_on&&w.ends_on?{starts_on:w.starts_on,ends_on:w.ends_on}:{})},Number(amount),why?.input.value.trim().length!>=3?why!.input.value.trim():'Effect preview');}
+            {...a,...(w.starts_on&&w.ends_on?{starts_on:w.starts_on,ends_on:w.ends_on}:{})},Number(amount),why?.input.value.trim().length!>=3?why!.input.value.trim():'Effect preview',
+            {cause_id:r.cause_id,finding_keys:r.finding_keys},signal);}
         function paintRelation(r:Relation|null){
           const other=r&&draft.lines.find(l=>l.id===r.line_id);
           relation.hidden=!r||!other;saysBox.classList.toggle('is-warn',!!r&&!!other&&!r.overrides);s.point?.(other?other.id:null);
@@ -1735,8 +1737,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         if(!rota)proposeBtn?.prepend(icon('send'));
         /** D16: the new number for this person and dates, in this draft only; its Undo is the draft's (api.ts). */
         async function applyLine(b:HTMLButtonElement):Promise<void>{
-          if(!valid_())return;const a=rota!.adjustment,amount=w.numbers[a.number]?.value;
-          if(amount==null){notify(`Enter the new ${(LONG_LABELS[a.number]||numberLabel(e,a.number)).toLowerCase()}.`,'warning');return;}
+          if(!valid_())return;const a=rota!.adjustment,num=a.number||'',amount=num?w.numbers[num]?.value:null;
+          if(amount==null){notify(`Enter the new ${(LONG_LABELS[num]||numberLabel(e,num)).toLowerCase()}.`,'warning');return;}
           const done=busy(b);
           try{await applyAdjustment(rota!.workspace_id,rota!.revision??await workspaceRevision(rota!.workspace_id),
             {...a,...(w.starts_on&&w.ends_on?{starts_on:w.starts_on,ends_on:w.ends_on}:{})},amount,why!.input.value);}
@@ -1850,7 +1852,7 @@ export function keepSame(box:HTMLElement,kids:(Node|string)[]){
   const next=el('span',{},...kids);if(paintedAs(box.childNodes)!==paintedAs(next.childNodes))box.replaceChildren(...next.childNodes);
 }
 /** One row per overlapping draft: its name and the outcome as a toned badge, or "Waiting to check · 0:14" / "Checking · 0:14" (elapsed, no ETA). */
-function effectRows(rows:Effect[],none='No rota being planned overlaps its dates'):HTMLElement[]{
+export function effectRows(rows:Effect[],none='No rota being planned overlaps its dates'):HTMLElement[]{
   if(!rows.length)return [el('li',{class:'muted'},none)];
   return rows.map(x=>{const w=effectWords(x);
     // A check that has not started (a job in the queue, or one this panel has just asked for: started_at is the asking)
@@ -1860,7 +1862,8 @@ function effectRows(rows:Effect[],none='No rota being planned overlaps its dates
     const plain=x.status==='not_checked'&&!!w&&!x.activation_blocker;
     const end=w?badge(w.text,w.tone,'',{tip:plain&&x.summary||undefined}):elapsed(waitingWord(x.status)||'Checking',since?Date.parse(since):Date.now());
     if(w?.tone==='ok')end.prepend(icon('check'));
-    const more=x.status==='ready'?(x.clears&&(x.new_or_worse_count||x.adds)?`Clears ${plural(x.clears,'problem')}`:'')
+    const hideRowDelta=!!x.row_effect&&x.row_effect.status!=='clears_row';
+    const more=hideRowDelta?'':x.status==='ready'?(x.clears&&(x.new_or_worse_count||x.adds)?`Clears ${plural(x.clears,'problem')}`:'')
       :!plain&&x.summary&&x.summary!==w?.text?x.summary:'';
     let problems:Child='';
     if(x.new_or_worse_count&&x.job_id){
@@ -2992,7 +2995,8 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
 export async function relaxForPerson(ctx:Context,t:RelaxTarget){
   loadActive();const seed=await relaxSeed(t);
   await openSeed(ctx,seed,{done:()=>void ctx.refresh(),
-    ...(seed.adjustment?{rota:{adjustment:seed.adjustment,workspace_id:t.workspace_id,name:t.workspace_name,revision:t.workspace_revision}}:{})});
+    ...(seed.adjustment?{rota:{adjustment:seed.adjustment,workspace_id:t.workspace_id,name:t.workspace_name,revision:t.workspace_revision,
+      ...(t.cause_id?{cause_id:t.cause_id}:{}),...(t.finding_keys?.length?{finding_keys:t.finding_keys}:{})}}:{})});
 }
 /** Make a rota's change the department default (the selection panel): the server's seed opens in the same line panel,
  *  whose one way out is the department proposal (propose → a different approver → activate). */
@@ -3001,7 +3005,7 @@ export async function promoteAdjustment(ctx:Context,policyId:string,workspaceId:
   await openSeed(ctx,seed,{done:()=>void ctx.refresh()});
 }
 /** A line seed (relax or promote) in the rule line panel: the rule's other lines as the draft, the seed's line open. */
-async function openSeed(ctx:Context,seed:{catalogue_id:string;line:RuleLine;lines:RuleLine[]},relax:{done:()=>void;rota?:{adjustment:Adjustment;workspace_id:string;name?:string;revision?:number}}){
+async function openSeed(ctx:Context,seed:{catalogue_id:string;line:RuleLine;lines:RuleLine[]},relax:{done:()=>void;rota?:{adjustment:Adjustment;workspace_id:string;name?:string;revision?:number;cause_id?:string;finding_keys?:string[]}}){
   const d=await get<{entry:Entry;day:string}>(`/api/rules/catalogue/${encodeURIComponent(seed.catalogue_id)}/detail?version=2&day=${departmentToday()}`);
   const e=d.entry,names=namer(ctx);learn(linesOf(e),e.line_specificity);learnValidity(e,d.day);
   const draft:Draft={on:isOn(e),lines:seed.lines.filter(l=>l.id!==seed.line.id),settings:clone(settingsOf(e)),balance:balanceOf(e),

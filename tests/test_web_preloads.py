@@ -64,8 +64,7 @@ def test_current_local_artifact_preloads_the_complete_reachable_graph():
     dist = ROOT / 'apps/web/dist'
     html = (dist / 'index.html').read_text(encoding='utf-8')
     actual = re.findall(r'<link rel="modulepreload" fetchpriority="low" href="/assets/([^"]+)">', html)
-    # The isolated start shell has no static imports. Signed-out pages must not preload app/sign-in code.
-    assert actual == [] and module_names(dist) == []
+    assert actual and [Path(name).name for name in actual] == module_names(dist)
 
 
 def test_the_start_up_recovery_is_requested_before_the_module_graph():

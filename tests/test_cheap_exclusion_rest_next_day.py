@@ -340,8 +340,9 @@ def _check_all_open_shifts(monkeypatch, source, open_shifts, people, *, best):
     orig_eval = staffing.evaluate
 
     def track_eval(data, *args, **kwargs):
-        if (data.get('skip_coverage') and '_staffing_baseline' not in data
-                and '_partial' not in data and data.get('person_rule_subjects')):
+        if ('_staffing_baseline' not in data and '_partial' not in data
+                and not kwargs.get('quota_only') and not data.get('_skip_staffing_quota')
+                and data.get('person_rule_subjects') and data.get('focus_ids')):
             full_trials.append((data['focus_ids'][0], tuple(sorted(data['person_rule_subjects']))))
         return orig_eval(data, *args, **kwargs)
 

@@ -23,7 +23,9 @@ def reached(edges, entry):
 
 def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_modules):
     edges = graph(client_modules)
-    signed_out, app = reached(edges, 'start'), reached(edges, 'app')
+    # start.ts is a dependency-free boot shell. The original startup behavior lives in start_runtime.ts and is loaded
+    # after the shell has painted, so inspect that runtime entry for its signed-out/app static contract.
+    signed_out, app = reached(edges, 'start_runtime'), reached(edges, 'app')
     assert 'sign_in' in signed_out
     assert signed_out.isdisjoint({'app', 'home', 'table_view', 'conditions', 'generated_tables'})
     assert len(signed_out) <= 40, sorted(signed_out)

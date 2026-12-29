@@ -2922,12 +2922,16 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                            if (number := lines[w].get('numbers', {}).get('max'))
                            and named_people(lines[w]) and number.get('level') == 'mandatory'
                            and number.get('value') is not None]
-            # A dated replacement can only split a window when it is looser than the broad cap. Equal or
-            # stricter replacements must be judged against the complete window to prevent 4+4=8 loopholes.
+            # A non-dated conditional replacement must be judged against the complete window to prevent
+            # 4+4=8 loopholes. Explicitly dated lines already get their own proration segments in
+            # ``quotas.py`` and must leave the broad row scoped to its uncovered dates for reporting.
             outrank_whole_window = (current_number.get('level') == 'mandatory'
                                     and tier(line) < min((tier(lines[w]) for w, _ in winners), default=tier(line))
                                     and line.get('starts_on') in (None, policy.get('starts_on'))
                                     and line.get('ends_on') in (None, policy.get('ends_on'))
+                                    and all(lines[w].get('starts_on') in (None, policy.get('starts_on'))
+                                            and lines[w].get('ends_on') in (None, policy.get('ends_on'))
+                                            for w, _ in winners)
                                     and bool(winner_caps) and max(winner_caps) <= current)
         extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
             [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])

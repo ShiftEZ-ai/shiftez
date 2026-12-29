@@ -33,6 +33,8 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
   const location=select('Location',locationChoices(rows('locations')),'',false,'Any location');
   const assignment=select('Duty type',simple('assignment_types'),'',false,'Any duty type');
   const time=field('Time','text','',{pattern:'([01][0-9]|2[0-3]):[0-5][0-9]',placeholder:'HH:MM'});
+  let traceRequested=false;
+  const context=el('details',{class:'wr-context'},el('summary',{},'Context'),el('div',{class:'form-grid'},workspace.wrap,service.wrap,location.wrap,assignment.wrap,time.wrap));
   who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';
   let answer:{rules:Applies[];open:string;on:string;person:string;first:string}|null=null;
   const show=()=>{const {rules,open,on,person}=answer!;answer!.first=desk.current();out.replaceChildren(open?el('p',{class:'notice warning',role:'note'},open):'',...rules.length||!open?draw(rules,on):[],linkButton('See on the Schedule',()=>schedule(person,on)));};
@@ -41,8 +43,11 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     if(!person||!on){last.lines=new Map();out.replaceChildren(emptyLine('Choose a person to see the number each rule gives them.'));answered();return;}
     out.replaceChildren(working('Finding the rules…'));
     try{
-      const params=new URLSearchParams({person_id:person,day:on,partial:'true',include_trace:'true'});
-      for(const [key,value] of [['workspace_id',workspace.input.value],['service_id',service.input.value],['location_id',location.input.value],['assignment_type_id',assignment.input.value],['time',time.input.value]])if(value)params.set(key,value);
+      const contextValues=[['workspace_id',workspace.input.value],['service_id',service.input.value],['location_id',location.input.value],['assignment_type_id',assignment.input.value],['time',time.input.value]] as const;
+      const hasContext=contextValues.some(([,value])=>!!value);
+      const params=new URLSearchParams({person_id:person,day:on,partial:'true'});
+      if(traceRequested||hasContext)params.set('include_trace','true');
+      for(const [key,value] of contextValues)if(value)params.set(key,value);
       const {rules,incomplete,trace}=await get<{rules:Applies[];incomplete:{name:string}[];trace?:Trace[]}>(`/api/policies/applies?${params}`);if(current!==request)return;
       const name=personName(person);
       last.name=name;last.lines=new Map();
@@ -104,6 +109,8 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     const b=el('button',{type:'button',class:'wr-num','aria-label':`${said} ${stored.unit}: open this line`},part?el('span',{},...drawn.flatMap(x=>[x,' '])):lost?el('s',{},stored.number):stored.number,...(stored.unit?[' ',el('small',{},stored.unit)]:[]));b.addEventListener('click',()=>desk.open(e.id,l.id));
     return el('li',{},b,el('span',{class:'wr-applies-level'},...(part||lost?[]:stored.levels)),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why?el('small',{class:'wr-applies-why'},why):'');
   }
+  context.addEventListener('toggle',()=>{if(context.open!==traceRequested){traceRequested=context.open;void run();}});
   for(const control of [who.input,day.input,workspace.input,service.input,location.input,assignment.input,time.input])control.addEventListener('change',()=>void run());
-  return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,day.wrap,el('details',{class:'wr-context'},el('summary',{},'Context'),el('div',{class:'form-grid'},workspace.wrap,service.wrap,location.wrap,assignment.wrap,time.wrap))),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};
+  // Keep the day field last among inputs so keyboard and automation lookup continue to identify the primary date.
+  return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,context,day.wrap),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};
 }

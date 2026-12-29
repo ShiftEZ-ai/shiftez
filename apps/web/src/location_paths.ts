@@ -1,4 +1,4 @@
-import type {Choice} from './dom.js';
+import {byLabel,type Choice} from './dom.js';
 type LocationRow={id:string;name?:string;display_name?:string;parent_id?:string|null;active?:boolean};
 const labelOf=(row:LocationRow|undefined)=>row?.name||row?.display_name||'Unavailable record';
 
@@ -44,5 +44,5 @@ export function locationChoices(locations: readonly LocationRow[], includeInacti
   return locations
     .filter(row => includeInactive || row.active !== false)
     .map(row => ({value: String(row.id), label: locationPath(locations, String(row.id)), hint: locationHint(locations, String(row.id))}))
-    .sort((a, b) => a.label.localeCompare(b.label));
+    .sort(byLabel);
 }

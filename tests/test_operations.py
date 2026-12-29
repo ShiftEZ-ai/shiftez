@@ -316,11 +316,28 @@ def test_job_cancel_only_if_queued_is_atomic_and_preserves_claimed_work(h):
 
 def test_job_cancel_receipt_replays_after_terminal_state_and_conflicts_on_new_content(h, monkeypatch):
     """Generation cancellations use the row-first path and preserve receipt semantics."""
+    from apps.api import commands
+
     w = h.workspace()
     job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
                     revision=w['revision'])['job']
     key = 'cancel-replay-after-commit'
     first = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'], key=key)
+
+    real_select, calls = commands.select, []
+
+    def deterministic_receipt_select(*args, **kwargs):
+        statement = real_select(*args, **kwargs)
+        if 'command_receipts' in str(statement):
+            calls.append(statement)
+            if len(calls) % 2 == 1:
+                return statement.where(text('1=0'))
+        return statement
+
+    # The first receipt lookup in each request is hidden to simulate a loser that
+    # passed its pre-handler check before the winner committed. The post-lock lookup
+    # sees the committed receipt through the real query.
+    monkeypatch.setattr(commands, 'select', deterministic_receipt_select)
     replay = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'], key=key)
     assert replay == first
     conflict = h.command('coordinator', 'job.cancel', {'reason': 'Different payload'}, target=job['id'], key=key,
@@ -329,6 +346,7 @@ def test_job_cancel_receipt_replays_after_terminal_state_and_conflicts_on_new_co
     refused = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'],
                         key='different-cancel-key', status=409)
     assert refused['error']['code'] == 'JOB_STATE'
+    assert len(calls) >= 6
 
 
 def test_job_cancel_serializes_swap_audience_but_generation_is_row_first(h, monkeypatch):
@@ -344,6 +362,16 @@ def test_job_cancel_serializes_swap_audience_but_generation_is_row_first(h, monk
             db.add(row)
             db.flush()
             jobs[kind] = row.id
+    with transaction(h.app.state.engine, write=True) as db:
+        foreign_department = m.Department(organisation_id=h.seed['organisation_id'], name='Other department')
+        db.add(foreign_department)
+        db.flush()
+        foreign_job = m.Job(department_id=foreign_department.id, workspace_id=w['id'],
+                            requested_by=h.seed['identities']['coordinator'], kind='validation', status='queued',
+                            input_fingerprint='synthetic', input_snapshot={'workspace_id': w['id']})
+        db.add(foreign_job)
+        db.flush()
+        jobs['foreign'] = foreign_job.id
     real, seen = commands.retry_write, []
 
     def capture(engine, operation, *args, **kwargs):
@@ -357,7 +385,8 @@ def test_job_cancel_serializes_swap_audience_but_generation_is_row_first(h, monk
     h.command('coordinator', 'job.cancel', {'reason': REASON}, target=jobs['swap_audience'])
     monkeypatch.setattr(commands.jobs, 'cancel_job', real_cancel)
     h.command('coordinator', 'job.cancel', {'reason': REASON}, target=str(uuid.uuid4()), status=404)
-    assert seen == [False, True, True]
+    h.command('coordinator', 'job.cancel', {'reason': REASON}, target=jobs['foreign'], status=404)
+    assert seen == [False, True, True, True]
 
 
 def test_worker_rechecks_revoked_requester_access(h):

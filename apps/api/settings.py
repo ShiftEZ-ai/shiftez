@@ -342,6 +342,8 @@ class Settings:
     db_pool_size: int = 5
     db_max_overflow: int = 10
     db_pool_timeout_seconds: int = 5
+    # Cap waiting serialized writers per process before DB pool checkout so reads and /health/ready stay served.
+    db_max_waiting_writers: int = 6
     db_idle_tx_timeout_minutes: int = 5  # 0 disables the PostgreSQL idle-transaction default.
     # Catalogue fragments are large JSON strings; keep a measured, configurable per-process bound.
     catalogue_cache_entries: int = 256
@@ -477,7 +479,7 @@ class Settings:
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
-                            "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow",
+                            "db_pool_timeout_seconds", "db_pool_size", "db_max_overflow", "db_max_waiting_writers",
                             "db_idle_tx_timeout_minutes", "catalogue_cache_entries", "verified_baseline_cache_entries", "catalogue_build_wait_seconds", "memory_reclaim_threshold_mb",
                             "live_history_size", "live_history_topics",
                             "workspace_read_max_days", "workspace_read_page_size",
@@ -579,6 +581,7 @@ class Settings:
             raise RuntimeError("ROTA_MEMORY_RECLAIM_THRESHOLD_MB must be non-negative")
         for name, minimum, maximum in (("db_pool_size", 1, 100),
                                         ("db_max_overflow", 0, 100),
+                                        ("db_max_waiting_writers", 1, 100),
                                         ("catalogue_cache_entries", 1, 4096),
                                         ("verified_baseline_cache_entries", 1, 4096),
                                         ("catalogue_build_wait_seconds", 1, 600),

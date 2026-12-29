@@ -25,7 +25,7 @@ def _booked_cover(data, shift, people, inputs):
     """The parts of the duty between the check's own cuts, each with those of these booked people who cover it."""
     points = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=inputs))
     return [(a, b, people & {p['person_id'] for p in rule_coverage_people(
-        data, shift, a, b, overlap_pairs=data.get('_kept_overlap_pairs'))}) for a, b in zip(points, points[1:])]
+        data, shift, a, b, overlap_pairs=data.get('_kept_double_booked'))}) for a, b in zip(points, points[1:])]
 
 
 def direct_coverage_shortages(data, evidence, editable):

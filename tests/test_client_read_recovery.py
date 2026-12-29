@@ -52,7 +52,7 @@ ctx.permits=(...ks)=>ks.some(k=>dom.hasAccess(ctx.me.roles,k));
 """ + case + """
 await settle();assert.deepEqual(failures,[]);process.exit(0);
 """
-    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(['node', '--expose-gc', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
 
 

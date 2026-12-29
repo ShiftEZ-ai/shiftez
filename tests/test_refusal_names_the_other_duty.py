@@ -15,10 +15,6 @@ from tests.test_client_refusal_next_step import said
 from tests.test_cross_rota_scoped_rest_safety import A, B, LATE, LIMITS, MORNING, REASON, breaches, limited, published_elsewhere, replan, rota, scope_and_rule
 from tests.test_older_problems_stop import switch_older_problems
 
-pytestmark = pytest.mark.invariant(guards=(
-    'tests/conftest.py', 'tests/test_cross_rota_scoped_rest_safety.py', 'packages/domain/', 'apps/api/services/series_conflicts.py',
-    'apps/api/services/acknowledged_gaps.py', 'apps/api/services/published_changes.py', 'apps/api/services/planning.py'))
-
 
 def names(finding, other):
     named = finding['detail']['other_duty']
@@ -149,13 +145,13 @@ BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=
 
 @contextmanager
 def before_the_update(monkeypatch):
-    """Checks as engine 111 made them: a finding stood on the duty the limit names, else on the first that was read."""
+    """Checks as engine 113 made them: a finding stood on the duty the limit names, else on the first that was read."""
     def placed(data, focus, *duties, named=()):
         return max(duties, key=lambda row: (row['id'] in named, row['id'] in focus)), {}
     with monkeypatch.context() as patch:
         patch.setattr('packages.domain.validation.stands_on', placed)
-        patch.setattr('packages.domain.validation.ENGINE_VERSION', 'manual-core-111')
-        patch.setattr('apps.api.snapshots.ENGINE_VERSION', 'manual-core-111')
+        patch.setattr('packages.domain.validation.ENGINE_VERSION', 'manual-core-113')
+        patch.setattr('apps.api.snapshots.ENGINE_VERSION', 'manual-core-113')
         yield
 
 

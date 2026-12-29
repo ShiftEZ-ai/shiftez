@@ -65,9 +65,11 @@ ROLE_WITH_ARTICLE: dict[RoleName, str] = {
     role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
 DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
+DATABASE_WRITER_BUSY = 'DATABASE_WRITER_BUSY'
 DATABASE_TIMEOUT_MESSAGES = {
     COMMAND_WRITE_TIMEOUT: 'The system is busy. We could not confirm whether this change was saved.',
     DATABASE_READ_TIMEOUT: 'The system is busy. Try again.',
+    DATABASE_WRITER_BUSY: 'The system is busy, so this change was not saved. Try again.',
 }
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.
 UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
@@ -77,6 +79,7 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'DATABASE_NOT_READY': 'definite',
     DATABASE_READ_TIMEOUT: 'definite',
     'DATABASE_UNAVAILABLE': 'unknown',
+    DATABASE_WRITER_BUSY: 'definite',
     'IDENTITY_PROVIDER_UNAVAILABLE': 'unknown',
     'LOGIN_UNCONFIGURED': 'definite',
     'MIGRATION_REQUIRED': 'definite',
@@ -10594,6 +10597,9 @@ _JOB_STOPS = (
     # The answer lost may be the one to a save of the run's own record, so this speaks of the rota, which no run writes.
     (('DATABASE_UNAVAILABLE', COMMAND_WRITE_TIMEOUT), 'run_again',
      '{It} got no answer from the database in time, and the rota was not changed.', _AGAIN_THEN_REPORT,
+     'Temporarily unavailable — run again'),
+    ((DATABASE_WRITER_BUSY,), 'run_again',
+     'The database was too busy for {it}, and nothing was changed.', _AGAIN_THEN_REPORT,
      'Temporarily unavailable — run again'),
     (('CHECK_NOT_STARTED',), 'run_again', '{It} did not start in time and nothing was changed.', _AGAIN_THEN_REPORT,
      'Did not start in time — run again'),

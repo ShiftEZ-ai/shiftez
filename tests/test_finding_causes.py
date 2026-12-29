@@ -8,7 +8,7 @@ from packages.contracts.schemas import FindingCause, FindingFixHint, PolicyDefin
 from packages.domain.validation import evaluate, finding_observations
 from packages.domain import quotas, validation
 from packages.domain.time import aware
-from packages.domain.finding_causes import approved_leave_duty_ids
+from packages.domain.finding_causes import FindingCauses, approved_leave_duty_ids, session_prefill_scope
 from packages.domain.quota_capacity import DutyCapacity
 
 
@@ -69,6 +69,35 @@ def away(data, pid, first, last):
         'department_id': data['workspace']['department_id'], 'cohort_id': uid('cohort'),
         'rotation_type_id': uid('rotation-type'), 'service_id': data['shifts'][0]['service_ids'][0],
         'starts_on': first, 'ends_on': last, 'department_available': False})
+
+
+def _internal_keys(value):
+    if isinstance(value, dict):
+        return {key for key, item in value.items() if isinstance(key, str) and key.startswith('_')} | {
+            key for item in value.values() for key in _internal_keys(item)}
+    if isinstance(value, (list, tuple, set)):
+        return {key for item in value for key in _internal_keys(item)}
+    return set()
+
+
+def test_fix_hint_prefills_strip_internal_scope_markers_without_changing_matching_scope():
+    scope = {'_current_safety_scope': True, 'conditions': {'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'any', 'values': ['service-1'], '_current_safety_scope': True},
+    ]}}
+    policy = {'id': uid('mandatory'), 'definition': {'scope': scope, 'rule': {}}}
+    projected = session_prefill_scope(scope)
+    assert projected['_current_safety_scope'] is True
+    assert projected['conditions']['conditions'][0]['_current_safety_scope'] is True
+
+    defaults = FindingCauses.series_defaults(policy)
+    assert not _internal_keys(defaults)
+
+    advice = FindingCauses.series_defaults({
+        **policy, 'id': uid('advice'), 'definition': {'scope': {
+            'conditions': {'match': 'all', 'conditions': [
+                {'field': 'service_ids', 'op': 'any', 'values': ['service-1']},
+            ]}}, 'rule': {}}})
+    assert defaults['scope'] == advice['scope']
 
 
 def test_approved_leave_duty_classification_only_marks_overlapping_active_duties():

@@ -6824,8 +6824,40 @@ class RuleReply(Schema):
     reply: Literal['full', 'compact', 'incremental'] = 'full'
 
 
+class PolicyReply(Schema):
+    """Replies supported by the general policy checker.
+
+    Incremental catalogue patches are intentionally scoped to the catalogue
+    endpoint and are rejected here instead of silently changing policy output.
+    """
+    reply: Literal['full', 'compact'] = 'full'
+
+
+class RuleCatalogueIncrementalBase(Schema):
+    # Raw line objects are already validated by the catalogue check's request
+    # boundary. Keeping this contract structural avoids embedding the complete
+    # recursive condition schema in the public reply schema.
+    lines: list[dict[str, Any]]
+    changed_line_ids: list[ID] = Field(min_length=1)
+    checked_lines: list[dict[str, Any]] | None = None
+    check_revision: dict[str, Any] | None = None
+    check_fingerprint: str | None = None
+    check_inputs: dict[str, Any] | None = None
+
+
+class RuleCatalogueIncrementalReply(Schema):
+    applied: bool
+    changed_line_ids: list[ID]
+    reason: Literal['base_mismatch'] | None
+
+
 class RuleCatalogueCheckContext(RuleReply):
     day: date | None = None
+    incremental_base: RuleCatalogueIncrementalBase | None = None
+    incremental: RuleCatalogueIncrementalReply | None = None
+    check_revision: dict[str, Any] | None = None
+    check_fingerprint: str | None = None
+    check_inputs: dict[str, Any] | None = None
 
 
 class RuleCatalogueCounts(Schema):

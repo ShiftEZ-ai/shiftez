@@ -2440,60 +2440,43 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
     # fails closed to a normal compact reply.
     incremental_base = body.get('incremental_base') if incremental else None
     given_lines = body.get('lines') if isinstance(body.get('lines'), list) else []
+    # The check route accepts a raw JSON object. Reject malformed line arrays
+    # before any helper assumes a mapping and would otherwise raise HTTP 500.
+    if not isinstance(body.get('lines'), list) or not all(isinstance(line, dict) for line in given_lines):
+        raise Problem(422, 'INVALID_RULE_LINES', 'Each rule line must be an object')
     base_lines = incremental_base.get('lines') if isinstance(incremental_base, dict) else None
     changed_ids = incremental_base.get('changed_line_ids') if isinstance(incremental_base, dict) else None
     valid_incremental = (isinstance(base_lines, list) and isinstance(changed_ids, list) and changed_ids
                          and all(isinstance(x, str) for x in changed_ids)
-                         and [x.get('id') for x in base_lines if isinstance(x, dict)] == [x.get('id') for x in given_lines if isinstance(x, dict)]
+                         and all(isinstance(x, dict) for x in base_lines)
+                         and len(base_lines) == len(given_lines)
+                         and [x.get('id') for x in base_lines] == [x.get('id') for x in given_lines]
+                         and len({x.get('id') for x in base_lines}) == len(base_lines)
+                         and len({x.get('id') for x in given_lines}) == len(given_lines)
                          and len(changed_ids) == 1
-                         and changed_ids[0] in [x.get('id') for x in given_lines if isinstance(x, dict)]
-                         and all(isinstance(x, dict) and x.get('id') for x in base_lines)
+                         and changed_ids[0] in [x.get('id') for x in given_lines]
+                         and all(x.get('id') for x in base_lines)
                          and sum(a != b for a, b in zip(base_lines, given_lines)) == 1
                          and given_lines[[x.get('id') for x in given_lines].index(changed_ids[0])] !=
                          base_lines[[x.get('id') for x in base_lines].index(changed_ids[0])])
     if incremental and not valid_incremental:
         incremental = False
     want_reach = reach_preview and (preview is not None or bool(body.get('reach_preview', True)))
-    reach_line_id = (changed_ids[0] if valid_incremental and want_reach else
+    # A focused reach projection is allowed only with the server-issued base
+    # metadata. Missing or stale metadata must receive the complete compact
+    # reach response, while reach_preview=false still omits reach entirely.
+    stamped_base = (isinstance(incremental_base, dict) and incremental_base.get('check_revision') is not None
+                    and incremental_base.get('check_fingerprint') is not None)
+    reach_line_id = (changed_ids[0] if valid_incremental and stamped_base and want_reach else
                      body.get('reach_line_id')
                      if want_reach and isinstance(body.get('reach_line_id'), str) and body.get('reach_line_id') else None)
     result = _check(db, actor, entry, body, reach_preview=want_reach, reach_refusals=not want_reach,
                     strength_context=context, reach_line_id=reach_line_id)
     if context is not None and context.reply in ('compact', 'incremental') and 'reach_details' in result:
         result['reach_details'] = _compact_reach(result['reach_details'])
-    if body.get('reply') == 'incremental':
-        if valid_incremental:
-            # The checked, dated line bodies are useful to proposal callers but
-            # are not read by the live editor. Keep only the focused updates in
-            # this reply. All aggregate findings remain complete below.
-            result['lines'] = [line for line in result.get('lines', []) if line.get('id') in changed_ids]
-            def touches(value):
-                if isinstance(value, dict):
-                    return any(value.get(key) in changed_ids for key in ('id', 'line_id', 'other_id', 'line_ids', 'winner_ids')) or any(touches(item) for item in value.values())
-                if isinstance(value, list):
-                    return any(item in changed_ids for item in value if isinstance(item, str)) or any(touches(item) for item in value)
-                return False
-            for key in ('duplicates', 'overlaps', 'warnings', 'counting_attention'):
-                if isinstance(result.get(key), list):
-                    result[key] = [item for item in result[key] if touches(item)]
-            if isinstance(result.get('relations'), dict):
-                result['relations'] = {line_id: value for line_id, value in result['relations'].items()
-                                      if line_id in changed_ids or touches(value)}
-            for key in ('reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces'):
-                if isinstance(result.get(key), dict):
-                    if key in ('reach', 'dated', 'applied_strengths', 'line_specificity'):
-                        result[key] = {line_id: value for line_id, value in result[key].items() if line_id in changed_ids}
-                    else:
-                        result[key] = {line_id: value for line_id, value in result[key].items()
-                                       if line_id in changed_ids or touches(value)}
-        result['incremental'] = {
-            'applied': bool(valid_incremental),
-            'changed_line_ids': changed_ids if valid_incremental else [],
-            'reason': None if valid_incremental else 'base_mismatch',
-        }
     if preview is not None:
         return {**result, **preview}
-    if reach_preview:  # asked while somebody edits, not again at the save
+    if reach_preview or body.get('reply') == 'incremental':  # incremental still needs the complete safety leaver finding
         current = catalogue_version(db, actor, catalogue_id, 'active')
         _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
             'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
@@ -2518,6 +2501,72 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
          'message': f'Line {n + 1}: weekly rounds and individual spread settings are read-only in this version, '
                     'so this rule cannot be changed here. Keep the existing rule as it is'}
         for n, line in enumerate(body.get('lines') or []) if incompatible_supervision(line))]
+    current = catalogue_version(db, actor, catalogue_id, 'active')
+    department = db.get(m.Department, actor.department_id)
+    organisation = db.get(m.Organisation, department.organisation_id) if department else None
+    revision = {
+        'department_revision': department.revision if department else None,
+        'catalogue_revision': department.catalogue_revision if department else None,
+        'organisation_revision': organisation.revision if organisation else None,
+        'input_revision': organisation.input_revision if organisation else None,
+        'availability_revision': organisation.availability_revision if organisation else None,
+        'policy_id': current.id if current else None,
+        'policy_revision': current.revision if current else None,
+    }
+    inputs = {'catalogue_version': body.get('catalogue_version', 1), 'day': body.get('day'),
+              'on': body.get('on', True), 'settings': body.get('settings') or {},
+              'balance_between_people': body.get('balance_between_people', True),
+              'legacy_effective_on': body.get('legacy_effective_on'),
+              'reach_preview': bool(want_reach)}
+    fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+    result['check_revision'] = revision
+    result['check_fingerprint'] = fingerprint
+    result['check_inputs'] = inputs
+    if body.get('reply') == 'incremental':
+        # Evaluate the complete rule first. Only this final projection is
+        # incremental, so global findings and cross-line cascades cannot be
+        # lost when a focused line is edited.
+        base_revision = incremental_base.get('check_revision') if isinstance(incremental_base, dict) else None
+        base_fingerprint = incremental_base.get('check_fingerprint') if isinstance(incremental_base, dict) else None
+        applied = bool(valid_incremental and base_revision == revision and base_fingerprint == fingerprint)
+        if applied:
+            base = incremental_base or {}
+            patch = {'maps': {}, 'lines': {'changed': [], 'cleared': []}}
+            fresh_lines = {line.get('id'): line for line in result.get('lines', [])
+                           if isinstance(line, dict) and line.get('id')}
+            old_lines = {line.get('id'): line for line in base.get('checked_lines', base.get('lines', []))
+                         if isinstance(line, dict) and line.get('id')}
+            patch['lines'] = {'changed': [line for ident, line in fresh_lines.items()
+                                         if old_lines.get(ident) != line],
+                              'cleared': sorted(set(old_lines) - set(fresh_lines))}
+            result['lines'] = patch['lines']['changed']
+            for key in ('reach', 'reach_details', 'applied_strengths', 'inherited',
+                        'relations', 'line_replaces', 'dated', 'line_specificity'):
+                if key == 'reach_details':
+                    if key not in result:
+                        continue
+                    old_rows = {row.get('line_id'): row for row in (base.get(key) or {}).get('lines', [])
+                                if isinstance(row, dict) and row.get('line_id')}
+                    fresh_rows = {row.get('line_id'): row for row in (result.get(key) or {}).get('lines', [])
+                                  if isinstance(row, dict) and row.get('line_id')}
+                    detail_patch = {'changed': [row for ident, row in fresh_rows.items()
+                                                if old_rows.get(ident) != row],
+                                    'cleared': sorted(set(old_rows) - set(fresh_rows)),
+                                    'ids': (result.get(key) or {}).get('ids', [])}
+                    patch['maps'][key] = detail_patch
+                    result[key] = {'ids': detail_patch['ids'], 'lines': detail_patch['changed']}
+                    continue
+                old_map = base.get(key) if isinstance(base.get(key), dict) else {}
+                fresh_map = result.get(key) if isinstance(result.get(key), dict) else {}
+                changed = {ident: value for ident, value in fresh_map.items()
+                           if old_map.get(ident) != value}
+                patch['maps'][key] = {'changed': changed,
+                                      'cleared': sorted(set(old_map) - set(fresh_map))}
+                result[key] = changed
+            result['incremental_patch'] = patch
+        result['incremental'] = {'applied': applied,
+                                 'changed_line_ids': changed_ids if applied else [],
+                                 'reason': None if applied else 'base_mismatch'}
     return result
 
 

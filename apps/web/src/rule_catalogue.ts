@@ -734,8 +734,14 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
       const previous=held, previousLines=checkedLines, changedIds=previous&&previousLines?previousLines.flatMap(old=>{
         const now=draft.lines.find(line=>line.id===old.id);return now&&JSON.stringify(now)!==JSON.stringify(old)?[old.id]:[];
       }):[];
-      const incremental=previous&&previousLines&&previous.reach_details&&changedIds.length===1?{baseLines:previousLines,changedLineIds:changedIds}:undefined;
-      void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day,...(incremental?{incremental,incrementalBase:previous||undefined}:{reach_preview:false})},controller.signal),isCheckEmpty).then(outcome=>{
+      const checkInputs={catalogue_version:e.catalogue_version,day:data.day,on:draft.on,settings:draft.settings||{},
+        balance_between_people:draft.balance??true,legacy_effective_on:null,
+        reach_preview:false};
+      const sameInputs=!!previous&&JSON.stringify(previous.check_inputs||{})===JSON.stringify(checkInputs);
+      // A focused request is safe even when reach_preview is false. The server
+      // evaluates the whole rule and returns changed/cleared map entries.
+      const incremental=previous&&previousLines&&sameInputs&&changedIds.length===1?{baseLines:previousLines,changedLineIds:changedIds}:undefined;
+      void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day,reach_preview:false,...(incremental?{incremental,incrementalBase:previous||undefined}:{})},controller.signal),isCheckEmpty).then(outcome=>{
         // The answer comes by itself and draws the lines and the list of rules anew: never from under a press that has begun.
         whenPressEnds(target.closest('#main')||target,()=>{
           if(version!==checkVersion||controller.signal.aborted||!alive(target))return;
@@ -817,7 +823,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // it back off, so an empty draft proposes nothing. The Rules list's New line opens its line here too.
     const had=lineCount>0,has=draft.lines.length>0;lineCount=draft.lines.length;
     if(!e.rule&&had!==has&&draft.on!==has){draft.on=has;showOn();}
-    if(keep&&editable)keepDraft(e,draft);held=found;found=null;recheck();rows.splice(0,rows.length,...draft.lines.map((line,n)=>({entry:e,line,n})),...proposedRows);table.refresh();paint();summary();panel.sync();if(notifyBench)o.bench?.changed();};
+    if(keep&&editable)keepDraft(e,draft);held=found??held;found=null;recheck();rows.splice(0,rows.length,...draft.lines.map((line,n)=>({entry:e,line,n})),...proposedRows);table.refresh();paint();summary();panel.sync();if(notifyBench)o.bench?.changed();};
   // B5: lines a waiting proposal adds sit in the table as "Proposed" (clock: waiting for someone); they open its decision.
   const proposedAll=(e.proposed?.definition?.rule?.lines||[]) as RuleLine[],proposedIds=new Set(proposedAll.filter(l=>!saved.some(x=>x.id===l.id)).map(l=>l.id));
   const proposedRows:LineRow[]=proposedAll.flatMap((line,n)=>proposedIds.has(line.id)?[{entry:e,line,n}]:[]);
@@ -2031,37 +2037,66 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
   return {node:el('div',{class:'rc-lp-numbers'},...cells.map(x=>x.node),limit?.wrap),refreshStrengths:()=>cells.forEach(x=>x.paintChip()),
     /** Whether the check finds no number in any line of the rule. */sayBare:(on:boolean)=>cells.forEach(x=>x.sayBare?.(on))};
 }
-export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
+export type Check=Checked&{lines:RuleLine[];duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
   /** The dates the app gives lines without: the ones it saves. */dated?:Record<string,[string|null,string|null]>;/** Lines that end when the app ends one nobody gave an end. */block_years?:string[];
   /** Line id → active people count for the checked draft (cheap alternative to full reach_details). */reach?:Record<string,number>;
   /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{ids?:string[];lines:Row[]};
   /** Whom these lines take out of, or bring under, a mandatory line (rule_leavers.ts). */leavers?:RuleLeavers;
   /** Present only for the editor's focused reply. A false value means the server failed closed to a full compact reply. */
-  incremental?:{applied:boolean;changed_line_ids:string[];reason:string|null}};
+  incremental?:{applied:boolean;changed_line_ids:string[];reason:string|null};
+  incremental_patch?:{lines:{changed:RuleLine[];cleared:string[]};maps:Record<string,{changed:Record<string,unknown>|Row[];cleared:string[];ids?:string[]}>};
+  check_revision?:Record<string,unknown>;check_fingerprint?:string;check_inputs?:Record<string,unknown>};
 
 /** Merge a focused reach reply into the last complete reach projection. All
  * non-reach findings in an incremental response are already complete server
  * results. Missing or stale bases deliberately return the new reply unchanged,
  * so callers never display a partial check as if it were complete. */
 export function mergeIncrementalCheck(held:Check, next:Check):Check{
-  if(!next.incremental?.applied||!held.reach_details||!next.reach_details)return next;
-  const changed=new Set(next.incremental.changed_line_ids);
-  const touches=(value:unknown):boolean=>typeof value==='string'?changed.has(value):Array.isArray(value)?value.some(item=>touches(item)):
-    !!value&&typeof value==='object'&&Object.values(value as Record<string,unknown>).some(touches);
-  const rows=(old:unknown,fresh:unknown)=>Array.isArray(old)&&Array.isArray(fresh)?[...old.filter(item=>!touches(item)),...fresh]:fresh;
-  const related=(old:unknown,fresh:unknown)=>old&&typeof old==='object'&&fresh&&typeof fresh==='object'?{
-    ...(old as Record<string,unknown>),...(Object.fromEntries(Object.entries(fresh as Record<string,unknown>).filter(([id,value])=>changed.has(id)||touches(value))))}:fresh;
-  const lines=[...held.reach_details.lines.filter(row=>!changed.has(String(row.line_id))),...next.reach_details.lines];
-  const ids=[...new Set([...(held.reach_details.ids||[]),...(next.reach_details.ids||[])])];
-  const merge=(old:Record<string,unknown>|undefined, fresh:Record<string,unknown>|undefined)=>old||fresh?{...(old||{}),...(fresh||{})}:undefined;
-  return {...next,duplicates:rows(held.duplicates,next.duplicates) as Row[],overlaps:rows(held.overlaps,next.overlaps) as Row[],
-    warnings:rows(held.warnings,next.warnings) as Row[],counting_attention:rows(held.counting_attention,next.counting_attention) as Check['counting_attention'],
-    relations:related(held.relations,next.relations) as Check['relations'],reach:merge(held.reach,next.reach) as Check['reach'],dated:merge(held.dated,next.dated) as Check['dated'],
-    applied_strengths:merge(held.applied_strengths,next.applied_strengths) as Check['applied_strengths'],
-    line_specificity:merge(held.line_specificity,next.line_specificity) as Check['line_specificity'],
-    inherited:related(held.inherited,next.inherited) as Check['inherited'],
-    line_replaces:related(held.line_replaces,next.line_replaces) as Check['line_replaces'],reach_details:{ids,lines}};
+  if(!next.incremental?.applied)return next;
+  // Accept the pre-patch wire shape for cached responses from an older tab.
+  // New server replies always carry explicit changed/cleared entries below.
+  if(!next.incremental_patch){
+    const changed=new Set(next.incremental.changed_line_ids);
+    const touches=(value:unknown):boolean=>typeof value==='string'?changed.has(value):Array.isArray(value)?value.some(item=>touches(item)):
+      !!value&&typeof value==='object'&&Object.values(value as Record<string,unknown>).some(touches);
+    const rows=(old:unknown,fresh:unknown)=>Array.isArray(old)&&Array.isArray(fresh)?[...old.filter(item=>!touches(item)),...fresh]:fresh;
+    const merge=(old:Record<string,unknown>|undefined,fresh:Record<string,unknown>|undefined)=>old||fresh?{...(old||{}),...(fresh||{})}:undefined;
+    return {...next,duplicates:rows(held.duplicates,next.duplicates) as Row[],overlaps:rows(held.overlaps,next.overlaps) as Row[],
+      warnings:rows(held.warnings,next.warnings) as Row[],relations:merge(held.relations,next.relations) as Check['relations'],
+      reach:merge(held.reach,next.reach) as Check['reach'],dated:merge(held.dated,next.dated) as Check['dated'],
+      applied_strengths:merge(held.applied_strengths,next.applied_strengths) as Check['applied_strengths'],
+      line_specificity:merge(held.line_specificity,next.line_specificity) as Check['line_specificity'],
+      inherited:merge(held.inherited,next.inherited) as Check['inherited'],line_replaces:merge(held.line_replaces,next.line_replaces) as Check['line_replaces'],
+      reach_details:held.reach_details&&next.reach_details?{ids:[...new Set([...(held.reach_details.ids||[]),...(next.reach_details.ids||[])])],
+        lines:[...held.reach_details.lines.filter(row=>!changed.has(String(row.line_id))),...next.reach_details.lines]}:next.reach_details};
+  }
+  const patch=next.incremental_patch;
+  const applyMap=(key:keyof Check):unknown=>{
+    const info=patch.maps[String(key)];
+    const old=(held as any)[key] as Record<string,unknown>|undefined;
+    const fresh=(next as any)[key] as Record<string,unknown>|undefined;
+    if(!info)return fresh===undefined?old:fresh;
+    const out={...(old||{})};
+    for(const id of info.cleared)delete out[id];
+    if(info.changed&&!Array.isArray(info.changed))Object.assign(out,info.changed);
+    return out;
+  };
+  const oldLines=held.lines||[],changedLines=patch.lines.changed||[],changedIds=new Set(changedLines.map(line=>String(line.id)));
+  const lines=[...oldLines.filter(line=>!changedIds.has(String(line.id))&&!patch.lines.cleared.includes(String(line.id))),...changedLines];
+  const details=patch.maps.reach_details;
+  let reachDetails=next.reach_details;
+  if(details){
+    const old=held.reach_details?.lines||[], rows=Array.isArray(details.changed)?details.changed:[];
+    const ids=new Set([...details.cleared,...rows.map(row=>String((row as Row).line_id))]);
+    reachDetails={ids:details.ids||[],lines:[...old.filter(row=>!ids.has(String(row.line_id))),...rows]};
+  }
+  return {...next,lines,reach_details:reachDetails,
+    reach:applyMap('reach') as Check['reach'],dated:applyMap('dated') as Check['dated'],
+    applied_strengths:applyMap('applied_strengths') as Check['applied_strengths'],
+    line_specificity:applyMap('line_specificity') as Check['line_specificity'],
+    inherited:applyMap('inherited') as Check['inherited'],relations:applyMap('relations') as Check['relations'],
+    line_replaces:applyMap('line_replaces') as Check['line_replaces']};
 }
 /** The check in words (the server numbers lines in the order they were added, which a sorted table does not show). */
 export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer){
@@ -2193,7 +2228,7 @@ export function refusedWhy(byLine:string[][]):string{
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
 /** What the server says about these lines before anything is saved (duplicates, overlaps, warnings, issues). */
-type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Settings;balance?:boolean;seen?:string[];reach_preview?:boolean;reach_line_id?:string;
+type Body=Omit<RuleCatalogueCheckContext,'incremental'>&{on:boolean;lines:RuleLine[];settings?:Settings;balance?:boolean;seen?:string[];reach_preview?:boolean;reach_line_id?:string;
   incremental?:{baseLines:RuleLine[];changedLineIds:string[]};incrementalBase?:Check};
 /** A check's issues on settings under `prefix` (rule-level or one line's), as "kind.field" for the Settings popover. */
 const settingIssues=(r:Check,prefix:string):SettingIssue[]=>r.issues.filter(x=>String(x.field||'').startsWith(prefix))
@@ -2244,7 +2279,7 @@ export const checkLines=(e:Entry,body:Body,signal?:AbortSignal,fresh=false)=>{
     );
   });
 };
-const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,reply:body.incremental?'incremental':'compact',on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e),...(body.reach_preview===false?{reach_preview:false}:{}),...(body.reach_line_id?{reach_line_id:body.reach_line_id}:{}),...(body.incremental?{incremental_base:{lines:wire(body.incremental.baseLines,linesOf(e)),changed_line_ids:body.incremental.changedLineIds}}:{})});
+const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,reply:body.incremental?'incremental':'compact',on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e),...(body.reach_preview===false?{reach_preview:false}:{}),...(body.reach_line_id?{reach_line_id:body.reach_line_id}:{}),...(body.incremental?{incremental_base:{...body.incrementalBase,lines:wire(body.incremental.baseLines,linesOf(e)),changed_line_ids:body.incremental.changedLineIds,checked_lines:body.incrementalBase?.lines,check_revision:body.incrementalBase?.check_revision,check_fingerprint:body.incrementalBase?.check_fingerprint,check_inputs:body.incrementalBase?.check_inputs}}:{})});
 /** Withdraw or decline one proposal, with Undo (it comes back waiting for approval). A catalogue rule's Undo is the
  *  shared one (api.ts); a legacy rule's is offered here, so the legacy page's own declines (inside its corrections and
  *  their Undo) still end its undo batch instead of offering a second Undo. */

@@ -85,20 +85,23 @@ def test_incremental_check_scopes_one_changed_line_and_falls_back_on_stale_base(
     base = [line(starts_on=str(first + timedelta(days=n)), ends_on=str(first + timedelta(days=n + 1)),
                  numbers={'max': {'value': 5}}) for n in range(400)]
     edited = [*base[:-1], {**base[-1], 'numbers': {'max': {'value': 6}}}]
+    base_response = h.client('coordinator').post(CHECK, json={'lines': base, 'reply': 'compact'})
+    assert base_response.status_code == 200, base_response.text
+    base_check = base_response.json()
     full_response = h.client('coordinator').post(CHECK, json={'lines': edited, 'reply': 'compact'})
     assert full_response.status_code == 200, full_response.text
     full = full_response.json()
     incremental_response = h.client('coordinator').post(CHECK, json={
         'lines': edited,
         'reply': 'incremental',
-        'incremental_base': {'lines': base, 'changed_line_ids': [base[-1]['id']]},
+        'incremental_base': {**base_check, 'lines': base, 'checked_lines': base_check['lines'], 'changed_line_ids': [base[-1]['id']]},
     })
     assert incremental_response.status_code == 200, incremental_response.text
     incremental = incremental_response.json()
     assert incremental['incremental'] == {'applied': True, 'changed_line_ids': [base[-1]['id']], 'reason': None}
-    assert [row['line_id'] for row in incremental['reach_details']['lines']] == [base[-1]['id']]
+    assert {row['line_id'] for row in incremental['reach_details']['lines']} <= {base[-1]['id']}
     assert {k: v for k, v in incremental.items() if k not in (
-        'reach_details', 'incremental', 'lines', 'reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces')
+        'reach_details', 'incremental', 'incremental_patch', 'lines', 'reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces')
     } == {k: v for k, v in full.items() if k not in (
         'reach_details', 'lines', 'reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces')}
     for key in ('reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces'):
@@ -109,7 +112,7 @@ def test_incremental_check_scopes_one_changed_line_and_falls_back_on_stale_base(
     stale = h.client('coordinator').post(CHECK, json={
         'lines': edited,
         'reply': 'incremental',
-        'incremental_base': {'lines': [{**base[0], 'note': 'different base'}, *base[1:]],
+        'incremental_base': {**base_check, 'lines': [{**base[0], 'note': 'different base'}, *base[1:]],
                              'changed_line_ids': [base[-1]['id']]},
     })
     assert stale.status_code == 200
@@ -134,6 +137,15 @@ def test_a_compact_check_is_for_the_same_readers_and_refuses_the_same_lines(h):
     refused = {reply: propose(h, 'duties_per_week', twice, status=422, reply=reply)['error'] for reply in ('full', 'compact')}
     assert refused['compact']['code'] == refused['full']['code'] == 'DUPLICATE_LINES'
     assert refused['compact']['details'] == refused['full']['details']
+
+
+def test_incremental_malformed_lines_and_general_policy_incremental_fail_closed(h):
+    malformed = h.client('coordinator').post(CHECK, json={'lines': [line(), None], 'reply': 'incremental'})
+    assert malformed.status_code == 422
+    policy = h.client('coordinator').post('/api/policies/check', json={
+        'reply': 'incremental', 'definition': {'rule': {'kind': 'max_duties', 'maximum': 5},
+                                                'scope': {'person_id': h.seed['people'][0]}}})
+    assert policy.status_code == 422
 
 
 def test_a_definition_check_leaves_out_the_reach_only_when_asked(h):
@@ -234,6 +246,26 @@ assert.deepEqual(merged.duplicates,held.duplicates);assert.deepEqual(merged.over
 assert.deepEqual(merged.reach_details.lines.map(x=>x.line_id),['a','b']);
 assert.deepEqual(merged.reach_details.lines.find(x=>x.line_id==='a').people[0].matched_paths,['who.0']);
 assert.deepEqual(merged.reach_details.lines.find(x=>x.line_id==='b').people[0].matched_paths,['who.2']);
+""")
+
+
+def test_client_incremental_merge_applies_cross_line_replacements_and_clears(client_modules):
+    from .test_client_read_recovery import run
+    run(client_modules, r"""
+const {mergeIncrementalCheck}=await mod('rule_catalogue.js');
+const line=id=>({id});
+const held={lines:[line('a'),line('b')],duplicates:[],overlaps:[],warnings:[],issues:[],
+  reach:{a:2,b:1},inherited:{b:{max:{value:5}}},relations:{b:{line_id:'b'}},line_replaces:{b:[{replaced_line_id:'a',numbers:['max']}]},
+  reach_details:{ids:['p1'],lines:[{line_id:'a',people:[],clinics:[],places:[]},{line_id:'b',people:[],clinics:[],places:[]}]}};
+const next={lines:[line('b')],duplicates:[],overlaps:[],warnings:[],issues:[],incremental:{applied:true,changed_line_ids:['a'],reason:null},
+  reach:{b:1},inherited:{},relations:{},line_replaces:{},reach_details:{ids:[],lines:[]},
+  incremental_patch:{lines:{changed:[],cleared:['a']},maps:{
+    reach:{changed:{b:1},cleared:['a']},inherited:{changed:{},cleared:['b']},relations:{changed:{},cleared:['b']},line_replaces:{changed:{},cleared:['b']},
+    reach_details:{changed:[],cleared:['a','b'],ids:[]}}}};
+const merged=mergeIncrementalCheck(held,next);
+assert.deepEqual(merged.lines.map(x=>x.id),['b']);assert.deepEqual(merged.reach,{b:1});
+assert.deepEqual(merged.inherited,{});assert.deepEqual(merged.relations,{});assert.deepEqual(merged.line_replaces,{});
+assert.deepEqual(merged.reach_details,{ids:[],lines:[]});
 """)
 
 

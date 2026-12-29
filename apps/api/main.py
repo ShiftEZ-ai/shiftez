@@ -3563,6 +3563,9 @@ def create_app(settings: Settings | None = None, engine=None):
             data["wishes"] = ([{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in wishes]
                               if workspace.status == 'draft' else wishes)
             data["shifts"] = project_draft_type_labels(db, workspace, projected)
+            if workspace.status in ('published', 'superseded') and not actor.permits(*s.PERMISSIONS['publications.read_team']):
+                from .services.leadership import qualified_lead_marks
+                data['shifts'] = qualified_lead_marks(db, actor.department_id, data['shifts'], workspace_id=workspace.id)
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
                                         issued=workspace.status in ('published', 'superseded'))
@@ -3615,7 +3618,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
                                       "has_quota_report": labels[p.id][1], "archived": archived} for p, archived in rows]}
 
-    def public_projection(actor, publication, db):
+    def public_projection(actor, publication, db, *, qualify_leads=False):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)
         if owner_workspace is not None and owner_workspace.archived_at is not None:
             require(actor.permits(*s.PERMISSIONS['publications.read_team']), 'NOT_FOUND', 'Publication not found', 404)
@@ -3663,6 +3666,10 @@ def create_app(settings: Settings | None = None, engine=None):
             data['workspace'].pop('accepted_issues', None)
             data["shifts"] = [sh for sh in data["shifts"] if any(p["person_id"] == actor.person_id for p in sh["participants"])]
             require(bool(data["shifts"]), "NOT_FOUND", "Publication not found", 404)
+            if qualify_leads:
+                from .services.leadership import qualified_lead_marks
+                data['shifts'] = qualified_lead_marks(db, actor.department_id, data['shifts'],
+                                                      publications=[publication], workspace_id=publication.workspace_id)
             from apps.api.services.schedule_view import staff_shift
             data['shifts'] = [staff_shift(shift, actor.person_id) for shift in data['shifts']]
             shown = {p["person_id"] for sh in data["shifts"] for p in sh["participants"]}
@@ -3671,6 +3678,10 @@ def create_app(settings: Settings | None = None, engine=None):
             visible_services = {sid for sh in data["shifts"] for sid in sh["service_ids"]}
             data["locations"] = {key: row for key, row in data["locations"].items() if key in visible_locations}
             data["services"] = {key: row for key, row in data["services"].items() if key in visible_services}
+        elif qualify_leads:
+            from .services.leadership import qualified_lead_marks
+            data['shifts'] = qualified_lead_marks(db, actor.department_id, data['shifts'],
+                                                  publications=[publication], workspace_id=publication.workspace_id)
         from .services.people import duty_ranks
         data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'], issued=True,
                                     roles=actor.permits(*s.PERMISSIONS['publications.read_team']))
@@ -3691,7 +3702,7 @@ def create_app(settings: Settings | None = None, engine=None):
             can_read_team = actor.permits(*s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor,
                          options=() if can_read_team else (defer(m.Publication.validation),))
-            data = public_projection(actor, pub, db)
+            data = public_projection(actor, pub, db, qualify_leads=not can_read_team)
             from .services.schedule_view import publication_session_flags
             organisation = db.get(m.Organisation, actor.organisation_id)
             zone = data.get('timezone') or organisation.timezone
@@ -3893,7 +3904,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor, options=(defer(m.Publication.validation),))
-            projection = public_projection(actor, pub, db)
+            projection = public_projection(actor, pub, db, qualify_leads=format in {'print', 'assignments', 'ics'})
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
             if own_only:
                 require(person_id in {None, actor.person_id}, "FORBIDDEN", "Personal exports are limited to your identity binding", 403)

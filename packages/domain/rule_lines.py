@@ -2439,8 +2439,10 @@ def line_relations(policy, would=None, *, only=None, _include_subsumption=False)
     return out
 
 
-def default_line_strengths(rule, given, previous_ids=(), would=None):
-    """New lines inherit omitted settings and levels; explicit measures and historical lines keep their meaning."""
+def default_line_strengths(rule, given, previous_ids=(), would=None, *, today=None):
+    """New lines inherit omitted settings and unambiguous constant levels; changing broader strengths stay blank (None)."""
+    from .conditions import effective_severity
+
     lines = deepcopy(given)
     new = {line['id'] for line in lines if line['id'] not in previous_ids}
     if not new:
@@ -2449,7 +2451,6 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
     policy = {'id': 'preview', 'definition': {'rule': {**rule, 'lines': normalized}},
               'starts_on': None, 'ends_on': None}
     relations = line_relations(policy, would, only=new)
-    changed = False
     for n, line in enumerate(lines):
         relation = relations.get(line['id'])
         if (line['id'] not in previous_ids and not line.get('settings')
@@ -2458,16 +2459,79 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
             line['settings'] = deepcopy(relation['default_settings'])
             if line['settings'] != normalized[n]['settings']:
                 normalized[n] = RuleLine.model_validate(line).model_dump(mode='json')
-                changed = True
-    if changed:
-        relations = line_relations(policy, would, only=new)
-    for line in lines:
-        relation = relations.get(line['id'])
-        if line['id'] in previous_ids or not relation or relation['reason'] not in (None, 'strength_differs'):
-            continue
-        for key, number in line['numbers'].items():
-            if number.get('level') is None and key in relation['default_severity']:
-                number['level'] = relation['default_severity'][key]
+    # Resolve blank or omitted levels on new lines across their effective date span (from today onward when undated).
+    # Fill one constant level when the broader lines give the same strength on every date; keep None when it changes.
+    blank = [(n, key) for n, line in enumerate(lines) if line['id'] in new
+             for key, number in (line.get('numbers') or {}).items() if number.get('level') is None]
+    if blank:
+        probe_lines = deepcopy(normalized)
+        source_rule_lines = rule.get('lines') or []
+        if len(source_rule_lines) == len(probe_lines) and all(a.get('id') == b.get('id') for a, b in zip(source_rule_lines, probe_lines)):
+            for probe, tagged in zip(probe_lines, source_rule_lines):
+                if 'who' in tagged:
+                    probe['who'] = deepcopy(tagged['who'])
+                if 'where' in tagged:
+                    probe['where'] = deepcopy(tagged['where'])
+        for n, key in blank:
+            probe_lines[n]['numbers'][key]['level'] = None
+        probe_rule = {**rule, 'lines': probe_lines}
+        probe_policy = {'id': 'preview', 'definition': {'rule': probe_rule}, 'starts_on': None, 'ends_on': None}
+        entry = _entry(probe_rule)
+        broader = _broader_levels(probe_lines, _by_number(probe_rule))
+        sources = _source_lines(probe_policy)
+        keys = [source_key(probe_policy, line) for line in probe_lines]
+        today_str = None if today is None else str(today)
+        for n, key in blank:
+            mine = sources[keys[n]]
+            eff_start = mine['starts_on'] or (today_str if today_str and (not mine['ends_on'] or today_str < mine['ends_on']) else None)
+            span = (eff_start, mine['ends_on'])
+            mine_people = None if would is None else would.get(probe_lines[n]['id'])
+            candidates = tuple(
+                w for w in broader.get((n, key), ())
+                if _overlap(span, (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on']))
+                and (mine_people is None or not mine_people or tier(probe_lines[w]) == 1
+                     or not mine_people.isdisjoint(would.get(probe_lines[w]['id'], ())))
+            )
+            if not candidates:
+                continue
+            slot = _slot(entry, key, probe_rule, probe_lines[n], list(probe_lines[n]['numbers']))
+            if effective_severity(slot['kind'], None, advisory_slot=slot['advisory']) == 'mandatory':
+                lines[n]['numbers'][key]['level'] = 'mandatory'
+                continue
+            fallback = _fallback_level(entry, key, slot)
+            cuts = sorted({
+                bound for w in candidates
+                for bound in (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on'])
+                if bound and (span[0] is None or str(bound) > str(span[0])) and (span[1] is None or str(bound) < str(span[1]))
+            })
+            points = [span[0], *cuts, span[1]]
+            levels_seen = set()
+            for a_day, b_day in zip(points, points[1:]):
+                active = [w for w in candidates if _overlap((a_day, b_day), (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on']))]
+                if not active:
+                    levels_seen.add(fallback)
+                    continue
+                remaining = set(mine_people) if mine_people else None
+                covered = False
+                for t in sorted({tier(probe_lines[w]) for w in active}, reverse=True):
+                    at_tier = [w for w in active if tier(probe_lines[w]) == t]
+                    if remaining is not None and t > 1:
+                        matching = [w for w in at_tier if not remaining.isdisjoint(would.get(probe_lines[w]['id'], ()))]
+                        if not matching:
+                            continue
+                        levels_seen.update(strength_of(probe_lines[w]['numbers'][key]) for w in matching)
+                        remaining -= set().union(*(would.get(probe_lines[w]['id'], ()) for w in matching))
+                        if not remaining:
+                            covered = True
+                            break
+                    else:
+                        levels_seen.update(strength_of(probe_lines[w]['numbers'][key]) for w in at_tier)
+                        if t == 1:
+                            covered = True
+                            break
+                if not covered:
+                    levels_seen.add(fallback)
+            lines[n]['numbers'][key]['level'] = next(iter(levels_seen)) if len(levels_seen) == 1 else None
     return lines
 
 

@@ -501,8 +501,10 @@ def test_a_blank_strength_that_is_advice_is_never_told_as_the_line_that_wins(h, 
         ('person', 6, None, who('person_ids', h.seed['people'][0])))]
     found = h.client('coordinator').post('/api/rules/catalogue/workload_limit/check', json={'catalogue_version': 2, 'lines': lines}).json()
     assert found['issues'] == [] and found['duplicates'] == []
-    # The check of a new line first writes its blank strength out, as that of the line it narrows: the rank's, whenever that begins.
-    assert found['lines'][2]['numbers']['max']['level'] == middle
+    # When the rank line is already active, a new blank strength fills in as that constant level; when the rank line
+    # begins later with a different strength, the blank strength stays None so it follows everyone until then (#4644).
+    expected_level = None if since is not None and since > 0 and middle != 'mandatory' else middle
+    assert found['lines'][2]['numbers']['max']['level'] == expected_level
     assert (2 in {w for x in found['overlaps'] if x['line'] == 0 for w in x['winners']}) is (middle == 'mandatory')
     assert (lines[0]['id'] in str(found['line_replaces'].get(lines[2]['id']))) is (middle == 'mandatory')
     policy = {**rule(*lines, entry='workload_limit'), 'department_id': h.seed['department_id']}

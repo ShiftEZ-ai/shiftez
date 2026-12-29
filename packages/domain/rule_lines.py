@@ -2344,6 +2344,112 @@ def winning_today(policy, would, by_number=None, *, always=False):
     return out
 
 
+def _first_uncovered(spans, first, last):
+    """Earliest date in [first, last) not covered by any [start, end) in `spans`, or None when all of [first, last) is covered."""
+    if first >= last:
+        return None
+    for start, end in sorted(spans):
+        if start > first:
+            return first
+        if end > first:
+            first = end
+            if first >= last:
+                return None
+    return first if first < last else None
+
+
+def shadowed_lines(policy, would, today, *, by_number=None, outranked=None):
+    """{line index: {'winners': [w, ...], 'numbers': [key, ...], 'permanent': bool, 'holds_again_from': 'YYYY-MM-DD' | None}}
+    for each active line whose every number is replaced for all its people on `today`.
+
+    A line is `permanent` ONLY when, for every number it sets and every person it reaches today, active winning lines
+    (with always-applicable strengths and no narrower calendar entry) cover every remaining date of the line from
+    `today` until its end. Otherwise `permanent` is False and `holds_again_from` names the earliest date the line holds
+    again when provable, or None."""
+    rule = policy['definition']['rule']
+    lines = rule.get('lines') or []
+    if len(lines) < 2:
+        return {}
+    today_str = str(today)
+    ids = [line['id'] for line in lines]
+    people = [would.get(ident, set()) for ident in ids]
+    active = [line_validity(policy, line, today)['effective'] == 'active' for line in lines]
+    spans = _spans(rule, lines, policy)
+    beaten = outranking_by_number(policy) if by_number is None else by_number
+    taken_always = winning_today(policy, would, beaten, always=True) if outranked is None else outranked
+    has_blank = any(strength_of(number) is None for line in lines for number in (line.get('numbers') or {}).values())
+    taken_today = winning_today(policy, would, beaten, always=False) if has_blank else taken_always
+    whos = [json.dumps(_canonical_tree(line.get('who')), sort_keys=True, default=str) for line in lines]
+    out = {}
+    for n, line in enumerate(lines):
+        keys = sorted(line.get('numbers') or {})
+        if not (active[n] and people[n] and keys):
+            continue
+        if not all(people[n] <= set().union(*(found for w, found in taken_today.get((n, key), {}).items() if active[w])) for key in keys):
+            continue
+        winners_today = sorted({w for key in keys for w, found in taken_today[(n, key)].items() if active[w] and found})
+        if not all(people[n] <= set().union(*(found for w, found in taken_always.get((n, key), {}).items() if active[w])) for key in keys):
+            # Replaced today only via a blank strength that can weaken on another date (#4577): never permanently dead.
+            out[n] = {'winners': winners_today, 'numbers': keys, 'permanent': False, 'holds_again_from': None}
+            continue
+        first_n, last_n = max(spans[n][0], today_str), spans[n][1]
+        if first_n >= last_n:
+            continue
+        earliest = None
+        cal_n = line.get('calendar_entry_id')
+        active_by_key = {}
+        for key in keys:
+            valid_w = [w for w, found in taken_always.get((n, key), {}).items()
+                       if active[w] and found and lines[w].get('calendar_entry_id') in (None, cal_n)]
+            active_by_key[key] = valid_w
+            for person in people[n]:
+                covered = [spans[w] for w in valid_w if person in taken_always[(n, key)][w]]
+                uncovered = _first_uncovered(covered, first_n, last_n)
+                if uncovered is not None and (earliest is None or uncovered < earliest):
+                    earliest = uncovered
+        if earliest is None:
+            winners = sorted({w for key in keys for w, found in taken_always[(n, key)].items() if active[w] and found})
+            out[n] = {'winners': winners, 'numbers': keys, 'permanent': True, 'holds_again_from': None}
+            continue
+        holds_again = None
+        if earliest > first_n:
+            # Confirm no later winning line overlaps `earliest`; if identical-scope or reach-known future winners
+            # continue from `earliest`, advance past them to find when line `n` provably holds again.
+            future_by_key = {key: [u for u in beaten.get((n, key), ()) if not active[u] and spans[u][1] > first_n] for key in keys}
+            blocked = any(spans[u][0] <= earliest < spans[u][1] for key in keys for u in future_by_key[key])
+            if not blocked:
+                holds_again = earliest
+            else:
+                later = None
+                unresolved = False
+                for key in keys:
+                    valid_w = active_by_key[key]
+                    future_u = future_by_key[key]
+                    for person in people[n]:
+                        own_w = [w for w in valid_w if person in taken_always[(n, key)][w]]
+                        own_whos = {whos[w] for w in own_w}
+                        covered = [spans[w] for w in own_w]
+                        unknown = []
+                        for u in future_u:
+                            u_same_cal = lines[u].get('calendar_entry_id') in (None, cal_n)
+                            u_always = (strength_of(lines[u]['numbers'][key]) is not None
+                                        or person in taken_always.get((n, key), {}).get(u, ()))
+                            if u_same_cal and u_always and (person in taken_always.get((n, key), {}).get(u, ()) or whos[u] in own_whos):
+                                covered.append(spans[u])
+                            else:
+                                unknown.append(u)
+                        uncovered = _first_uncovered(covered, first_n, last_n)
+                        if uncovered is not None:
+                            if any(spans[u][0] <= uncovered < spans[u][1] for u in unknown):
+                                unresolved = True
+                            elif later is None or uncovered < later:
+                                later = uncovered
+                if later is not None and not unresolved and later > first_n:
+                    holds_again = later
+        out[n] = {'winners': winners_today, 'numbers': keys, 'permanent': False, 'holds_again_from': holds_again}
+    return out
+
+
 def outranking(policy, *, by_number=None):
     """{line index: [winning line indexes]} — the lines a more specific line takes at least one number from."""
     out = {}
@@ -2439,8 +2545,10 @@ def line_relations(policy, would=None, *, only=None, _include_subsumption=False)
     return out
 
 
-def default_line_strengths(rule, given, previous_ids=(), would=None):
-    """New lines inherit omitted settings and levels; explicit measures and historical lines keep their meaning."""
+def default_line_strengths(rule, given, previous_ids=(), would=None, *, today=None):
+    """New lines inherit omitted settings and unambiguous constant levels; changing broader strengths stay blank (None)."""
+    from .conditions import effective_severity
+
     lines = deepcopy(given)
     new = {line['id'] for line in lines if line['id'] not in previous_ids}
     if not new:
@@ -2449,7 +2557,6 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
     policy = {'id': 'preview', 'definition': {'rule': {**rule, 'lines': normalized}},
               'starts_on': None, 'ends_on': None}
     relations = line_relations(policy, would, only=new)
-    changed = False
     for n, line in enumerate(lines):
         relation = relations.get(line['id'])
         if (line['id'] not in previous_ids and not line.get('settings')
@@ -2458,16 +2565,79 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
             line['settings'] = deepcopy(relation['default_settings'])
             if line['settings'] != normalized[n]['settings']:
                 normalized[n] = RuleLine.model_validate(line).model_dump(mode='json')
-                changed = True
-    if changed:
-        relations = line_relations(policy, would, only=new)
-    for line in lines:
-        relation = relations.get(line['id'])
-        if line['id'] in previous_ids or not relation or relation['reason'] not in (None, 'strength_differs'):
-            continue
-        for key, number in line['numbers'].items():
-            if number.get('level') is None and key in relation['default_severity']:
-                number['level'] = relation['default_severity'][key]
+    # Resolve blank or omitted levels on new lines across their effective date span (from today onward when undated).
+    # Fill one constant level when the broader lines give the same strength on every date; keep None when it changes.
+    blank = [(n, key) for n, line in enumerate(lines) if line['id'] in new
+             for key, number in (line.get('numbers') or {}).items() if number.get('level') is None]
+    if blank:
+        probe_lines = deepcopy(normalized)
+        source_rule_lines = rule.get('lines') or []
+        if len(source_rule_lines) == len(probe_lines) and all(a.get('id') == b.get('id') for a, b in zip(source_rule_lines, probe_lines)):
+            for probe, tagged in zip(probe_lines, source_rule_lines):
+                if 'who' in tagged:
+                    probe['who'] = deepcopy(tagged['who'])
+                if 'where' in tagged:
+                    probe['where'] = deepcopy(tagged['where'])
+        for n, key in blank:
+            probe_lines[n]['numbers'][key]['level'] = None
+        probe_rule = {**rule, 'lines': probe_lines}
+        probe_policy = {'id': 'preview', 'definition': {'rule': probe_rule}, 'starts_on': None, 'ends_on': None}
+        entry = _entry(probe_rule)
+        broader = _broader_levels(probe_lines, _by_number(probe_rule))
+        sources = _source_lines(probe_policy)
+        keys = [source_key(probe_policy, line) for line in probe_lines]
+        today_str = None if today is None else str(today)
+        for n, key in blank:
+            mine = sources[keys[n]]
+            eff_start = mine['starts_on'] or (today_str if today_str and (not mine['ends_on'] or today_str < mine['ends_on']) else None)
+            span = (eff_start, mine['ends_on'])
+            mine_people = None if would is None else would.get(probe_lines[n]['id'])
+            candidates = tuple(
+                w for w in broader.get((n, key), ())
+                if _overlap(span, (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on']))
+                and (mine_people is None or not mine_people or tier(probe_lines[w]) == 1
+                     or not mine_people.isdisjoint(would.get(probe_lines[w]['id'], ())))
+            )
+            if not candidates:
+                continue
+            slot = _slot(entry, key, probe_rule, probe_lines[n], list(probe_lines[n]['numbers']))
+            if effective_severity(slot['kind'], None, advisory_slot=slot['advisory']) == 'mandatory':
+                lines[n]['numbers'][key]['level'] = 'mandatory'
+                continue
+            fallback = _fallback_level(entry, key, slot)
+            cuts = sorted({
+                bound for w in candidates
+                for bound in (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on'])
+                if bound and (span[0] is None or str(bound) > str(span[0])) and (span[1] is None or str(bound) < str(span[1]))
+            })
+            points = [span[0], *cuts, span[1]]
+            levels_seen = set()
+            for a_day, b_day in zip(points, points[1:]):
+                active = [w for w in candidates if _overlap((a_day, b_day), (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on']))]
+                if not active:
+                    levels_seen.add(fallback)
+                    continue
+                remaining = set(mine_people) if mine_people else None
+                covered = False
+                for t in sorted({tier(probe_lines[w]) for w in active}, reverse=True):
+                    at_tier = [w for w in active if tier(probe_lines[w]) == t]
+                    if remaining is not None and t > 1:
+                        matching = [w for w in at_tier if not remaining.isdisjoint(would.get(probe_lines[w]['id'], ()))]
+                        if not matching:
+                            continue
+                        levels_seen.update(strength_of(probe_lines[w]['numbers'][key]) for w in matching)
+                        remaining -= set().union(*(would.get(probe_lines[w]['id'], ()) for w in matching))
+                        if not remaining:
+                            covered = True
+                            break
+                    else:
+                        levels_seen.update(strength_of(probe_lines[w]['numbers'][key]) for w in at_tier)
+                        if t == 1:
+                            covered = True
+                            break
+                if not covered:
+                    levels_seen.add(fallback)
+            lines[n]['numbers'][key]['level'] = next(iter(levels_seen)) if len(levels_seen) == 1 else None
     return lines
 
 
@@ -3355,8 +3525,12 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                     'facts': facts or {}, 'fixes': _ranked(list(fixes))}
         for x in cannot_be_met(row, data or {}, today):
             # A person decides which number is right, so neither is recommended.
-            at = [x['line'], *(o['line'] for o in x['others'])]
-            out.append(issue('impossible', at, {'number': x['number'], 'need': x['need'], 'limits': [o['limit'] for o in x['others']], **({'from': x['first_day']} if x['later'] else {})}, fixes=[
+            mins = [m['line'] for m in x['needs']] if 'needs' in x else [x['line']]
+            at = [*mins, *(o['line'] for o in x['others'])]
+            facts = {'number': x['number'], 'need': x['need'], 'limits': [o['limit'] for o in x['others']],
+                     **({'needs': [{'number': m['number'], 'need': m['need']} for m in x['needs']]} if 'needs' in x else {}),
+                     **({'from': x['first_day']} if x['later'] else {})}
+            out.append(issue('impossible', at, facts, fixes=[
                 _fix(c['kind'], False, [{'line_id': ids[l['line']], 'numbers': l['numbers']} for l in c['lines']],
                      lines=[{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}} for l in c['lines']])
                 for c in x['choices']] or [_fix('change', line_id=ids[x['line']])]))
@@ -3372,14 +3546,10 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
             taken = winning_today(row, would, beaten)
             out.extend(issue('uncounted_elsewhere', [n, k], count=len(found), fixes=[_fix('acknowledge')])
                        for n, k in uncounted if (found := taken[(k, 'max')][n]))
-        outranked = winning_today(row, would, beaten, always=True)  # said, with an offer to remove the line, only where it holds on every date
-        for n, line in enumerate(lines):
-            keys = sorted(line.get('numbers') or {})
-            if active[n] and people[n] and keys and all(
-                    people[n] <= set().union(*(found for w, found in outranked.get((n, key), {}).items() if active[w]))
-                    for key in keys):
-                winners = sorted({w for key in keys for w, found in outranked[(n, key)].items() if active[w] and found})
-                out.append(issue('shadowed', [n], {'winners': [ids[w] for w in winners], 'numbers': keys}, count=len(people[n]),
+        for n, info in shadowed_lines(row, would, today, by_number=beaten).items():
+            if info['permanent']:
+                out.append(issue('shadowed', [n], {'winners': [ids[w] for w in info['winners']], 'numbers': info['numbers']},
+                                 count=len(people[n]),
                                  fixes=[_fix('acknowledge', True), _fix('remove', False,
                                      [{'line_id': ids[n], 'remove': True}], line_id=ids[n])]))
         same_lines = duplicates(rule)

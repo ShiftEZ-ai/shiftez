@@ -131,7 +131,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
         ending(l),
         faulty?r.check(faulty):'',
         fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),asked.name):'',
-        lineState(l,r.day)||(show.reach?reachMark(reach):'')),
+        lineState(l,r.day)||(show.reach?reachMark(reach,g.length===1?r.holdsAgain?.(l.id):g.every(x=>r.holdsAgain?.(x.id)!==undefined)?(g.every(x=>r.holdsAgain?.(x.id)===r.holdsAgain?.(l.id))?r.holdsAgain?.(l.id):null):undefined):'')),
       proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1)),
       said?el('small',{class:'wr-said muted',...(facts.length>4?{'data-tip':facts.join(' · ')}:{})},said):'');
     press.addEventListener('click',()=>openOne(g,press));

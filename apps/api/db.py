@@ -674,6 +674,10 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
             session.info.get('_request_authority', {}).clear()
         if isinstance(row, m.OrganisationSettings):
             session.info.pop('_organisation_settings_cache', None)
+        if isinstance(row, m.PublicationChangeList) and (
+                row in session.new or row in session.deleted
+                or inspect(row).attrs.publication_id.history.has_changes()):
+            session.info.pop('_published_change_cache', None)
         spec = specs.get(type(row))
         if spec is None:
             continue
@@ -790,12 +794,15 @@ def stamp_snapshot_input_statement(execution):
     from .snapshots import snapshot_input_specs
     statement, session = execution.statement, execution.session
     table = getattr(statement, 'table', None)
-    from .models import Department, Identity, Organisation, OrganisationSettings, RoleBinding, SelfApprovalPermission
+    from .models import (Department, Identity, Organisation, OrganisationSettings, PublicationChangeList,
+                         RoleBinding, SelfApprovalPermission)
     if table is not None and getattr(table, 'name', None) in (
             Department.__tablename__, Organisation.__tablename__, RoleBinding.__tablename__,
             SelfApprovalPermission.__tablename__):
         session.info.get('_request_parents', {}).clear()
         session.info.get('_request_authority', {}).clear()
+    if table is not None and getattr(table, 'name', None) == PublicationChangeList.__tablename__:
+        session.info.pop('_published_change_cache', None)
     if table is not None and getattr(table, 'name', None) == OrganisationSettings.__tablename__:
         session.info.pop('_organisation_settings_cache', None)
         if execution.is_insert or not execution.is_orm_statement or execution.execution_options.get('synchronize_session') is False:
@@ -1940,6 +1947,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('_conversion_receipts', None)
     session.info.pop('_planning_group_authority_contexts', None)
     session.info.pop('_organisation_settings_cache', None)
+    session.info.pop('_published_change_cache', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
         state['general'], state['availability'], keys = state['savepoints'].pop(previous_transaction)
@@ -1970,6 +1978,7 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_read_projection_memo', None)
         session.info.pop('_conversion_receipts', None)
         session.info.pop('_organisation_settings_cache', None)
+        session.info.pop('_published_change_cache', None)
 
 
 # Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only

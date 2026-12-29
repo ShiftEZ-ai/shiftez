@@ -183,7 +183,7 @@ def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
     if not series_placement_allowed(data, shift, person_id):
         return False
-    definition = effective_type_definition(data, shift)
+    definition = _effective_type_definition_view(data, shift)
     return (qualified(data, person_id, shift, definition,
                       aware(shift['start']), aware(shift['end']))
             and candidate_evidence(data, person_id, shift)['eligible_and_available'])
@@ -230,11 +230,12 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
         definition = _effective_type_definition_view(data, shift)
     evidence_cache = (data.get('_candidate_evidence_cache')
                       if '_candidate_evidence_policy_source' in data else None)
-    cache_key = (id(data.get('_candidate_evidence_policy_source', data.get('policies'))), shift['id'], person_id, a, b)
+    policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
+    cache_key = (id(policy_source), shift['id'], person_id, a, b)
     if evidence_cache is not None:
         known = evidence_cache.get(cache_key)
-        if known is not None:
-            return {**known, 'exclusions': list(known['exclusions'])}
+        if known is not None and known[0] is policy_source:
+            return {**known[1], 'exclusions': list(known[1]['exclusions'])}
     qualification_cache = data.get('_qualification_evidence_cache')
     known = False
     qualification_key = _qualification_key(data, person_id, shift, definition, a, b)
@@ -264,7 +265,8 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
               'eligible_and_available': not reasons, 'exclusions': reasons,
               'boundary': 'Other assignments, rest, workload and supervision are not checked here.'}
     if evidence_cache is not None:
-        evidence_cache[cache_key] = {**result, 'exclusions': tuple(reasons)}
+        # Retain the policy list beside its address so a later list cannot reuse a dead address.
+        evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
     return result
 
 

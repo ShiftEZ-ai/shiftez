@@ -835,11 +835,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Existing publication content and explicitly protected work are never rebalanced.
     editable = {s['id'] for s in shifts if s['id'] in focus & selected and not s['locked']
                 and not period.get('base_publication_id')}
+    population_allowed_cache = {}
+
+    def allowed_population(target_shift, person_id):
+        key = (target_shift['id'], person_id)
+        if key not in population_allowed_cache:
+            population_allowed_cache[key] = population_allows(data, target_shift, person_id)
+        return population_allowed_cache[key]
+
     if not feasibility_only and _on_model is None:
         from .validation import record_completeness_issues
         completeness = record_completeness_issues(  # its facts are fixed: identify them once, not once per person and duty
             EvaluationSnapshot(data), [s for s in shifts if s['id'] in selected],
-            population_filter=lambda shift, pid: population_allows(data, shift, pid))
+            population_filter=allowed_population)
         if completeness:
             result['record_completeness_issues'] = completeness
             publish_issues([
@@ -1086,6 +1094,37 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         terms.append(term)
         return terms, term
 
+    def interval_expression_key(expression):
+        """Return a stable key for an interval expression without changing it."""
+        if isinstance(expression, int):
+            return ('constant', expression)
+        flat = cp_model.FlatIntExpr(expression)
+        return ('linear', int(flat.offset), tuple(
+            (variable.index, int(coefficient))
+            for variable, coefficient in zip(flat.vars, flat.coeffs)
+            if coefficient))
+
+    def interval_value_key(value):
+        if isinstance(value, int) or value is None or isinstance(value, str):
+            return value
+        if isinstance(value, (tuple, list, set, frozenset)):
+            return tuple(sorted((interval_value_key(item) for item in value), key=repr))
+        if isinstance(value, dict):
+            return tuple(sorted((key, interval_value_key(item)) for key, item in value.items()))
+        if hasattr(value, 'index'):
+            return ('variable', value.index)
+        return repr(value)
+
+    # A shortfall is shared only within one session.  The cache is cleared at
+    # the beginning of each session below, while all per-piece callers still
+    # add their own constraints, report rows and weighted objective terms.
+    interval_shortfalls = {}
+
+    def shared_interval_shortfall(key, high, name='unfilled_coverage'):
+        if key not in interval_shortfalls:
+            interval_shortfalls[key] = model.new_int_var(0, max(0, high), name)
+        return interval_shortfalls[key]
+
     def penalise(expression, policy, worst=1, bound=1, subject=None, *, unit=1):
         if feasibility_only:
             return
@@ -1129,11 +1168,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
         candidate_data = None
         reports = {}
+        # Admission predicates are invariant between the evidence pass and the
+        # variable pass below.  Memoize per-duty answers while preserving Pass 1's
+        # exact skip guard so feasibility evidence stays complete in every mode.
+        series_allowed_cache = {}
+
+        def allowed_series(person_id):
+            if person_id not in series_allowed_cache:
+                series_allowed_cache[person_id] = series_placement_allowed(
+                    data, shift, person_id, existing_people=original)
+            return series_allowed_cache[person_id]
+
         for pid in candidate_people:
             control.check()
-            if generating and (not population_allows(data, shift, pid)
+            if generating and (not allowed_population(shift, pid)
                     or pid not in fixed_people and (sid not in editable
-                        or not series_placement_allowed(data, shift, pid, existing_people=original))):
+                        or not allowed_series(pid))):
                 continue
             if _for_reconciliation and (pid in fixed_people or not qualified(
                     data, pid, shift, effective_definition, a, b)):
@@ -1171,12 +1221,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             evidence.append(report)
         for pid in candidate_people if sid in editable else original:
             control.check()
-            if (pid not in original and not population_allows(data, shift, pid)
-                    or not series_placement_allowed(data, shift, pid, existing_people=original)):
+            if (pid not in original and not allowed_population(shift, pid)
+                    or not allowed_series(pid)):
                 continue
             fixed = pid in fixed_people
             if sid in editable and not fixed:
-                if not population_allows(data, shift, pid):
+                if not allowed_population(shift, pid):
                     continue
                 if _for_reconciliation and pid not in reports:
                     continue
@@ -1537,7 +1587,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if editable_cover and policy['definition']['rule']['kind'] == 'minimum_cover':
                 strict_constraints.add(len(model.proto.constraints) - 1)
             return
-        deficit = model.new_int_var(0, max(0, capacity), 'preference_deficit')
+        shortfall_key = ('limit', interval_expression_key(expression), bound, capacity,
+                         reported_rule_id(policy), policy['definition']['rule']['kind'],
+                         policy['definition']['severity'], kept_gap, editable_cover,
+                         subject, tuple(sorted(sessions)), tuple(sorted(people)),
+                         record_objective, diagnostic_cover, variable_minima, _round_check)
+        deficit = shared_interval_shortfall(shortfall_key, capacity, 'preference_deficit')
         if mandatory:
             # Keep the dormant deficit in a linear bound so unchanged outside-scope gaps can be tolerated.
             constraint = model.add(expression - deficit <= bound).with_name(name)
@@ -1619,7 +1674,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     def coverage_floor(expression, minimum, sid, minutes, open_extra=False, staffed=None, code='COVERAGE_GAP',
                        start=None, end=None, lead_requirement=None):
         may_keep_gap = open_extra or diagnostic_proposal or sid in retained_gap_sessions
-        deficit = model.new_int_var(0, minimum, 'unfilled_coverage') if may_keep_gap or variable_minima else 0
+        lead_source = leadership.reading(lead_requirement) if lead_requirement else None
+        shortfall_key = ('floor', interval_expression_key(expression), minimum, sid, code,
+                         interval_value_key(lead_source), interval_value_key(staffed),
+                         may_keep_gap, variable_minima, _round_check)
+        deficit = (shared_interval_shortfall(shortfall_key, minimum)
+                   if may_keep_gap or variable_minima else 0)
         if _round_check or (not feasibility_only and not open_extra and sid not in retained_gap_sessions):
             diagnostic_domains[deficit.index] = minimum
         floor = model.add(expression + deficit >= minimum).with_name('duty:' + sid)
@@ -1926,6 +1986,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     for shift in shifts:
         control.check()
         sid = shift['id']
+        interval_shortfalls.clear()
         if sid not in focus and sid not in editable:
             continue
         start, end = aware(shift['start']), aware(shift['end'])
@@ -2267,7 +2328,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     # Scoped trainees have a weekly floor across services in compile_rounds.
                     booked = {p['person_id'] for p in shift['participants']
                               if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))}
-                    for cohort in (set(available) - round_members.keys(), supervisors):
+                    for cohort in ([pid for pid in available if pid not in round_members], supervisors):
                         minimum = len(booked.intersection(cohort))
                         if minimum:
                             strict_constraints.add(model.add(sum(choices[sid, pid] for pid in cohort) >= minimum).index)
@@ -2670,7 +2731,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     place_shifts, place_pairs = {}, {}
     place_rows = []
     if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
-        place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+        place_shifts = {sid: shift_lookup[sid] for sid in sorted(focus) if sid in shift_lookup}
         place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
         # A retained breach can survive generation. Keep the pairing constraints
         # intact, but do not count ineligible links in the weekly matching.
@@ -2889,7 +2950,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             # the first stage by that repair's value and hints its placements.
             place_bound = snapshot.get('_repair_first_stage_bound')
             if any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
-                repair_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+                repair_shifts = {sid: shift_lookup[sid] for sid in sorted(focus) if sid in shift_lookup}
                 repair_pairs = trainee_place_pairs(data, repair_shifts, {
                     key: pair if place_bound is not None else 0
                     for key, pair in pairings.items() if key[0] in repair_shifts}, editable)
@@ -2930,6 +2991,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     invalid = model.validate()
     if invalid:
         return {**result, 'status': 'model_invalid', 'message': invalid}
+    if deterministic:
+        from .cp_sat_determinism import observe_deterministic_build
+        build_summary, drift = observe_deterministic_build(
+            snapshot, options, model, evidence,
+            feasibility_only=feasibility_only,
+            diagnostic_proposal=diagnostic_proposal,
+            for_reconciliation=_for_reconciliation,
+            round_check=_round_check,
+            ranked_check=_ranked_check,
+        )
+        if build_summary is not None:
+            result['deterministic_build'] = build_summary
+        if drift is not None:
+            result['determinism_drift'] = drift
     if _on_objectives is not None:
         control.check()
         _on_objectives(model, tier_list)

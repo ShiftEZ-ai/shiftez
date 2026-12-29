@@ -12,8 +12,8 @@ import math
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
-from .conditions import EvaluationSnapshot
-from .time import aware, duration_hours, local_midnight, overlaps, union_hours
+from .conditions import EvaluationSnapshot, _session_answer, cover_trigger_ids, snapshot_with_token
+from .time import aware, duration_hours, local_midnight, overlaps, union_hours, zone_info
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
 from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
@@ -374,6 +374,40 @@ class PotentialRoles(dict):
         return self[person_id]
 
 
+def _apply_open_place_limits(row, shifts, evaluate_place):
+    """Attach or clear `limit_blocks` on one finding and any nested derived findings without closure cycles."""
+    changed = False
+    out = row
+    cause = row.get('cause')
+    if (row.get('code') in COVERAGE_CODES and isinstance(cause, dict)
+            and cause.get('code') == 'unfilled' and cause.get('eligible_people', 0) > 0
+            and row.get('shift_id') in shifts):
+        blocks = evaluate_place(row)
+        if blocks is not None:
+            if cause.get('limit_blocks') != blocks:
+                out = {**out, 'cause': {**cause, 'limit_blocks': blocks}}
+                changed = True
+        elif 'limit_blocks' in cause:
+            out = {**out, 'cause': {k: v for k, v in cause.items() if k != 'limit_blocks'}}
+            changed = True
+    detail = out.get('detail')
+    if isinstance(detail, dict) and detail.get('derived_findings'):
+        updated_derived = []
+        derived_changed = False
+        for child in detail['derived_findings']:
+            child_row = child if {'shift_id', 'person_id', 'rule_id'} <= child.keys() else {**row, **child}
+            updated_child_full = _apply_open_place_limits(child_row, shifts, evaluate_place)
+            if updated_child_full is not child_row:
+                updated_derived.append({**child, 'cause': updated_child_full['cause']})
+                derived_changed = True
+            else:
+                updated_derived.append(child)
+        if derived_changed:
+            out = {**out, 'detail': {**detail, 'derived_findings': updated_derived}}
+            changed = True
+    return out if changed else row
+
+
 class FindingCauses:
     def __init__(self, data, *, coverage_availability=None):
         # Cause explanations are one evaluation. Keep their availability answers
@@ -402,6 +436,8 @@ class FindingCauses:
         self.quota_facts = {}
         self._leave_duty_ids = {}
         self._unfilled_coverage = {}
+        self._series_defaults_cache = {}
+        self._policy_pf = {}
         self.shifts = {s['id']: s for s in data['shifts']}
 
     @cached_property
@@ -481,10 +517,17 @@ class FindingCauses:
         return self.candidates[key]
 
     def prefill(self, policy, a, b, pid=None, shifts=()):
-        zone = ZoneInfo(self.data['organisation']['timezone'])
-        defaults = self.series_defaults(policy)
-        locations = defaults.pop('location_ids')
-        return {**defaults, 'location_id': next(iter(locations)) if len(locations) == 1 else None,
+        zone = zone_info(self.data['organisation']['timezone'])
+        pkey = id(policy) if policy is not None else None
+        cached = self._series_defaults_cache.get(pkey)
+        if cached is None or cached[0] is not policy:
+            base = self.series_defaults(policy)
+            locations = base.pop('location_ids')
+            base['location_id'] = next(iter(locations)) if len(locations) == 1 else None
+            cached = self._series_defaults_cache[pkey] = (policy, base)
+        base = cached[1]
+        return {**base, 'assignment_type_ids': list(base['assignment_type_ids']),
+                'service_ids': list(base['service_ids']), 'scope': dict(base['scope']),
                 'starts_on': a.astimezone(zone).date().isoformat(),
                 'ends_on': ((b - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat(),
                 'person_id': pid, 'shift_ids': [s['id'] for s in shifts]}
@@ -658,22 +701,38 @@ class FindingCauses:
                  for action in actions]
         return {'cause': cause, 'fix_hints': hints}
 
+    @cached_property
+    def _val(self):
+        from . import validation
+        return validation
+
     def capacity(self, shift, a, b):
         """Configured upper headcount, never a minimum masquerading as a maximum."""
-        from .validation import _effective_type_definition_view, policy_session_scope, scope_matches_throughout, within_dates
-        key = shift['id'], a, b
+        v = self._val
+        sid = shift['id']
+        key = sid, a, b
         if key in self.capacities:
             return self.capacities[key]
-        definition = _effective_type_definition_view(self.data, shift)
+        definition = self.definitions.get(sid)
+        if definition is None:
+            definition = self.definitions[sid] = v._effective_type_definition_view(self.data, shift)
         start = aware(shift['start'])
         maxima = [r['maximum'] for r in definition['requirements'] if r.get('maximum') is not None
                   and overlaps(a, b, start + timedelta(minutes=r['from_minute']),
                                start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else aware(shift['end']))]
+        zone = self.data['organisation']['timezone']
+        is_snap = type(self.data) is EvaluationSnapshot
         for policy in self.ceilings(shift):
-            if (within_dates(policy, a, b, self.data['organisation']['timezone'])
-                    and scope_matches_throughout(self.data, policy_session_scope(self.data, policy), None, shift, a, b)):
-                rule = policy['definition']['rule']
-                maxima.append(rule['maximum'] + rule.get('overflow_maximum', 0))
+            if v.within_dates(policy, a, b, zone):
+                sel = v.policy_session_scope(self.data, policy)
+                if is_snap:
+                    ans = _session_answer(self.data, sel, shift, a, b)
+                    ok = ans if ans is not None else v.scope_matches_throughout(self.data, sel, None, shift, a, b)
+                else:
+                    ok = v.scope_matches_throughout(self.data, sel, None, shift, a, b)
+                if ok:
+                    rule = policy['definition']['rule']
+                    maxima.append(rule['maximum'] + rule.get('overflow_maximum', 0))
         self.capacities[key] = min(maxima) if maxima else None
         return self.capacities[key]
 
@@ -811,21 +870,42 @@ class FindingCauses:
         return result
 
     def coverage(self, code, sid, a, b, detail, policy=None):
-        from .conditions import cover_trigger_ids
-        from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for,
-                                 every_day_all_day, is_trainee, named_people, policy_session_scope,
-                                 restricted_intervals, restriction_blocks, scope_intervals, scope_people,
-                                 staffing_credit, staffing_peers, matching_size, qualified_supervisor,
-                                 trainee_cap, within_dates)
+        v = self._val
+        _effective_type_definition_view = v._effective_type_definition_view
+        _prepared_draft_type = v._prepared_draft_type
+        applicable_restriction_intervals = v.applicable_restriction_intervals
+        capabilities_for = v.capabilities_for
+        every_day_all_day = v.every_day_all_day
+        exception_for = v.exception_for
+        is_trainee = v.is_trainee
+        named_people = v.named_people
+        policy_session_scope = v.policy_session_scope
+        restricted_intervals = v.restricted_intervals
+        scope_intervals = v.scope_intervals
+        scope_people = v.scope_people
+        staffing_credit = v.staffing_credit
+        staffing_peers = v.staffing_peers
+        matching_size = v.matching_size
+        qualified_supervisor = v.qualified_supervisor
+        trainee_cap = v.trainee_cap
+        within_dates = v.within_dates
         data, shift = self.data, self.shifts[sid]
         peers = staffing_peers(data, policy, a, b) if policy and policy['definition']['rule'].get('aggregation') == 'service_group' else [shift]
         if code == 'LEAD_GAP' and detail.get('affected_shift_ids'):
             peers = [self.shifts[peer_id] for peer_id in detail['affected_shift_ids'] if peer_id in self.shifts] or [shift]
         eligible, population, qualified_population, places = set(), set(), set(), 0
         unbounded = False
-        definition = _effective_type_definition_view(data, shift)
+        definition = self.definitions.get(sid)
+        if definition is None:
+            definition = self.definitions[sid] = _effective_type_definition_view(data, shift)
         for peer in peers:
-            peer_definition = definition if peer is shift else _effective_type_definition_view(data, peer)
+            if peer is shift:
+                peer_definition = definition
+            else:
+                psid = peer['id']
+                peer_definition = self.definitions.get(psid)
+                if peer_definition is None:
+                    peer_definition = self.definitions[psid] = _effective_type_definition_view(data, peer)
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
             # Shifts sharing type, services, location, window, programme requirements and usual assignees
             # share the same hypothetical pool; keep coverage_roles keyed by canonical (shift_id, a, b).
@@ -848,6 +928,7 @@ class FindingCauses:
                     pool = {pid: 1 for pid in present if pid in able}
                     # A restriction reads the person, the duty's setup and the time, never who else is on it.
                     zone = data['organisation']['timezone']
+                    is_snap = type(data) is EvaluationSnapshot
                     active_restrictions = [
                         r_policy for r_policy in self.restrictions(peer)
                         if r_policy['definition']['severity'] == 'mandatory'
@@ -855,15 +936,60 @@ class FindingCauses:
                         and (r_policy['definition']['rule'].get('leave_buffer_days')
                              or restricted_intervals(data, r_policy, a, b))
                         and (every_day_all_day(r_sel := policy_session_scope(data, r_policy))
-                             or scope_intervals(data, r_sel, None, a, b))
+                             or (_session_answer(data, r_sel, peer, a, b) is not False if is_snap
+                                 else scope_intervals(data, r_sel, None, a, b)))
                     ] if pool else []
                     if not active_restrictions:
                         self.coverage_pools[key] = pool
                     else:
-                        named = [named_people(r_policy['definition']['scope']) for r_policy in active_restrictions]
-                        self.coverage_pools[key] = {
-                            pid: 1 for pid in pool if not any(people is None or pid in people for people in named)
-                            or not restriction_blocks(data, pid, peer, a, b)}
+                        blocked_pids = set()
+                        _clock_all_day = v._clock_all_day
+                        _CLOCK_KEYS = v._CLOCK_KEYS
+                        _snapshot_scope_answer = v._snapshot_scope_answer
+                        for r_policy in active_restrictions:
+                            r_scope = r_policy['definition']['scope']
+                            r_named = named_people(r_scope)
+                            targets = (pool.keys() & r_named) if r_named is not None else pool.keys()
+                            if not targets:
+                                continue
+                            r_any_scope = None
+                            if is_snap and not r_policy['definition']['rule'].get('leave_buffer_days'):
+                                if _clock_all_day(r_scope):
+                                    r_any_scope = r_scope
+                                else:
+                                    pmeta = data.policy_meta.get(('rclock', id(r_scope)))
+                                    if pmeta is None or pmeta[0] is not r_scope:
+                                        r_clock = {k: r_scope[k] for k in _CLOCK_KEYS if k in r_scope}
+                                        wds = r_clock.get('weekdays', v._ALL_WEEKDAYS)
+                                        if wds is not None:
+                                            ckey = (tuple(wds), r_clock.get('start_time', '00:00'), r_clock.get('end_time', '24:00'))
+                                            clock_dict = data.clock_matches.setdefault(ckey, {})
+                                        else:
+                                            clock_dict = None
+                                        any_s = {k: val for k, val in r_scope.items() if k not in _CLOCK_KEYS}
+                                        pmeta = (r_scope, r_clock, clock_dict, any_s)
+                                        if len(data.policy_meta) < v._EVAL_CACHE_LIMIT:
+                                            data.policy_meta[('rclock', id(r_scope))] = pmeta
+                                    _, r_clock, clock_dict, r_any_scope = pmeta
+                                    if clock_dict is not None:
+                                        c_ans = clock_dict.get((a, b))
+                                        if c_ans is None:
+                                            c_ans = bool(scope_intervals(data, r_clock, None, a, b))
+                                            if len(clock_dict) < v._SCOPE_CACHE_LIMIT:
+                                                clock_dict[(a, b)] = c_ans
+                                        if not c_ans:
+                                            continue
+                            for pid in targets:
+                                if pid in blocked_pids:
+                                    continue
+                                if (r_any_scope is not None
+                                        and _snapshot_scope_answer(data, r_any_scope, pid, peer, a, b) is False):
+                                    continue
+                                if any(not exception_for(data, r_policy, pid, x, y)
+                                       for x, y in applicable_restriction_intervals(data, r_policy, pid, peer, a, b)):
+                                    blocked_pids.add(pid)
+                        self.coverage_pools[key] = ({pid: 1 for pid in pool if pid not in blocked_pids}
+                                                    if blocked_pids else pool)
             elif key in self._coverage_roles_by_pool and role_key not in self.coverage_roles:
                 self.coverage_roles[role_key] = self._coverage_roles_by_pool[key]
             candidates = self.coverage_pools[key]
@@ -874,12 +1000,30 @@ class FindingCauses:
                     supervision = peer_definition.get('supervision')
                     candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
                         {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
-                candidates = staffing_credit(data, policy, peer, a, b, candidates)
-            if code == 'LEAD_GAP':
-                if candidates and leadership.summary(data, peer, a, b):
-                    candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}
+                p_rule = policy['definition']['rule']
+                pf_entry = self._policy_pf.get(id(policy))
+                if pf_entry is None or pf_entry[0] is not policy:
+                    pf_ok = (v.person_free(policy['definition']['scope'])
+                             and p_rule.get('companion_count') != 'supervisor'
+                             and not p_rule.get('when_person_ids') and not p_rule.get('when_conditions')
+                             and not p_rule.get('selection_order')
+                             and not (p_rule.get('credit_conditions') and p_rule.get('credit_minimum_others', 0)))
+                    pf_entry = self._policy_pf[id(policy)] = (policy, pf_ok)
+                if pf_entry[1] and candidates:
+                    if type(data) is EvaluationSnapshot:
+                        ans = _session_answer(data, policy_session_scope(data, policy), peer, a, b)
+                        if ans is True:
+                            pass
+                        elif ans is False:
+                            candidates = {}
+                        else:
+                            candidates = staffing_credit(data, policy, peer, a, b, candidates)
+                    else:
+                        candidates = staffing_credit(data, policy, peer, a, b, candidates)
                 else:
-                    candidates = {}
+                    candidates = staffing_credit(data, policy, peer, a, b, candidates)
+            if code == 'LEAD_GAP':
+                candidates = leadership.coverage_qualified_people(data, candidates, peer, a, b)
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,
                     {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)}
@@ -940,19 +1084,20 @@ class FindingCauses:
         reuses the canonical validator and candidate-finding comparison, never mutates caller
         snapshots or retained findings, and never exposes personal-record or cross-department content.
         """
-        def _has_unfilled(rows):
-            for row in rows:
-                cause = row.get('cause')
-                if (row.get('code') in COVERAGE_CODES and isinstance(cause, dict)
-                        and cause.get('code') == 'unfilled' and cause.get('eligible_people', 0) > 0
-                        and row.get('shift_id') in self.shifts):
-                    return True
-                derived = (row.get('detail') or {}).get('derived_findings')
-                if derived and _has_unfilled(derived):
-                    return True
-            return False
-
-        if not _has_unfilled(findings):
+        stack = list(findings)
+        has_unfilled = False
+        while stack:
+            row = stack.pop()
+            cause = row.get('cause')
+            if (row.get('code') in COVERAGE_CODES and isinstance(cause, dict)
+                    and cause.get('code') == 'unfilled' and cause.get('eligible_people', 0) > 0
+                    and row.get('shift_id') in self.shifts):
+                has_unfilled = True
+                break
+            derived = (row.get('detail') or {}).get('derived_findings')
+            if derived:
+                stack.extend(derived)
+        if not has_unfilled:
             return findings
 
         from .candidate_evidence import (
@@ -982,7 +1127,7 @@ class FindingCauses:
         check = self.data.get('_check_budget', lambda: None)
         check()
         data = self.data
-        zone = ZoneInfo(data['organisation']['timezone'])
+        zone = zone_info(data['organisation']['timezone'])
         workspace_dept_id = (data.get('workspace') or {}).get('department_id')
 
         policy_by_id = {}
@@ -1019,22 +1164,39 @@ class FindingCauses:
                 policy_by_id[rid] = pol
 
         # Prepare a lightweight local snapshot without mutating caller data; heavy trial structures stay lazy.
+        is_snap = isinstance(data, EvaluationSnapshot)
         fast_dict = prepare_assignment_trials(dict(data))
         for transient_key in ('_partial', '_published_session_checks', '_on_scoped_cover_gap',
                               '_overlap_witness', '_round_launch', '_skip_staffing_quota',
                               'skip_coverage', 'quota_subjects', 'quota_dates',
-                              'person_rule_subjects', '_assignment_presence_cache',
-                              '_scope_interval_cache'):
+                              'person_rule_subjects', '_assignment_presence_cache'):
             fast_dict.pop(transient_key, None)
+        if '_resolver_clock_cache' in fast_dict:
+            fast_dict.pop('_scope_interval_cache', None)
         for cache_key in ('_restriction_interval_cache', '_scope_matches_cache', '_workload_matches_cache',
                           '_coverage_availability_cache', '_candidate_absence_cache',
                           '_qualification_failures_cache', '_participation_cache',
-                          '_categories_cache', '_capabilities_cache', '_series_candidate_cache',
-                          '_staffing_selection_cache'):
-            fast_dict[cache_key] = {}
+                          '_categories_cache', '_capabilities_cache', '_series_candidate_cache'):
+            if is_snap and isinstance(data.get(cache_key), dict):
+                fast_dict[cache_key] = data[cache_key]
+            else:
+                fast_dict[cache_key] = {}
+        fast_dict['_staffing_selection_cache'] = {}
         if '_person_rows' not in fast_dict or fast_dict['_person_rows'] is None:
             fast_dict['_person_rows'] = index_person_rows(fast_dict)
-        fast = EvaluationSnapshot(fast_dict)
+
+        def _wrap_fast(payload):
+            if not is_snap:
+                return payload
+            same_policies = payload.get('policies') is data.get('policies')
+            wrapped = snapshot_with_token(
+                type(data), payload, data.fact_token if same_policies else None,
+            )
+            if same_policies and isinstance(wrapped, EvaluationSnapshot):
+                data.share_answers(wrapped)
+            return wrapped
+
+        fast = _wrap_fast(fast_dict)
 
         live = [row for row in fast_dict['shifts'] if not inactive(row)]
         live_order = {row['id']: i for i, row in enumerate(live)}
@@ -1175,9 +1337,11 @@ class FindingCauses:
             fast_dict['_trial_boundary_inputs'] = coverage_boundary_inputs(fast_dict)
             fast_dict['_date_set_cache'] = fast_dict.get('_date_set_cache') or prepare_date_sets(fast_dict)
             fast_dict['_rotation_leave_findings'] = rotation_leave_findings(fast_dict)
-            leadership.prepare(fast_dict)
-            fast_dict.pop('_scope_interval_cache', None)
-            fast = EvaluationSnapshot(fast_dict)
+            if not (is_snap and '_leadership_policies' in fast_dict and '_leadership_cache' in fast_dict):
+                leadership.prepare(fast_dict)
+            if '_resolver_clock_cache' in fast_dict:
+                fast_dict.pop('_scope_interval_cache', None)
+            fast = _wrap_fast(fast_dict)
             q_cache = {}
             q_facts = {
                 name: fast_dict[name]
@@ -1193,12 +1357,15 @@ class FindingCauses:
                     _date_set_cache=fast_dict['_date_set_cache'],
                     _quota_participant_count=sum(len(row['participants']) for row in all_shifts),
                 )
+            trial_cache = {}
+            if is_snap and isinstance(fast, EvaluationSnapshot) and isinstance(fast_dict.get('_qualification_failures_cache'), dict):
+                trial_cache['qualification_failures'] = (fast.fact_token, fast_dict['_qualification_failures_cache'])
             trial_state = {
                 'quotas': quotas,
-                'trial_cache': {},
+                'trial_cache': trial_cache,
                 'session_cache': {},
                 'quota_cache': q_cache,
-                'policy_applies_cache': {},
+                'policy_applies_cache': fast_dict.get('_policy_applies_cache') if is_snap else {},
                 'quota_facts': q_facts,
                 'setup_cache': {sid: () for sid in live_order},
             }
@@ -1445,7 +1612,7 @@ class FindingCauses:
                         '_quota_participant_count': quota_facts['_quota_participant_count'] + 1,
                     }
                 skip_cov = not needs_session_check
-                trial_view = fast.view(
+                trial_overrides = dict(
                     focus_ids=[sid, *before, *after],
                     person_rule_subjects={pid},
                     quota_subjects={pid},
@@ -1460,6 +1627,7 @@ class FindingCauses:
                     _reuse_supervision_commitments=True,
                     shifts=[target if row['id'] == sid else row for row in keep],
                 )
+                trial_view = fast.view(**trial_overrides) if hasattr(fast, 'view') else {**fast, **trial_overrides}
                 trial = evaluate(
                     trial_view,
                     quota_source=quota_source,
@@ -1483,7 +1651,7 @@ class FindingCauses:
                             unchanged = {row['id']: row for row, _, _, _ in duties.get(subject, ())}
                             return (unchanged[shift_id] for shift_id in sorted(unchanged, key=live_order.__getitem__))
                         unchanged_quota_source = {**quota_facts, '_quota_person_shifts': base_person_shifts}
-                    unchanged_view = fast.view(
+                    unchanged_overrides = dict(
                         focus_ids=[sid, *before, *after],
                         person_rule_subjects={pid},
                         quota_subjects={pid},
@@ -1498,6 +1666,8 @@ class FindingCauses:
                         _reuse_supervision_commitments=True,
                         shifts=keep,
                     )
+                    unchanged_view = (fast.view(**unchanged_overrides) if hasattr(fast, 'view')
+                                      else {**fast, **unchanged_overrides})
                     unchanged_check = evaluate(
                         unchanged_view,
                         quota_source=unchanged_quota_source,
@@ -1626,39 +1796,7 @@ class FindingCauses:
             place_cache[cache_key] = result
             return result
 
-        def _update_row(row):
-            changed = False
-            out = row
-            cause = row.get('cause')
-            if (row.get('code') in COVERAGE_CODES and isinstance(cause, dict)
-                    and cause.get('code') == 'unfilled' and cause.get('eligible_people', 0) > 0
-                    and row.get('shift_id') in self.shifts):
-                blocks = _evaluate_place(row)
-                if blocks is not None:
-                    if cause.get('limit_blocks') != blocks:
-                        out = {**out, 'cause': {**cause, 'limit_blocks': blocks}}
-                        changed = True
-                elif 'limit_blocks' in cause:
-                    out = {**out, 'cause': {k: v for k, v in cause.items() if k != 'limit_blocks'}}
-                    changed = True
-            detail = out.get('detail')
-            if isinstance(detail, dict) and detail.get('derived_findings'):
-                updated_derived = []
-                derived_changed = False
-                for child in detail['derived_findings']:
-                    child_row = child if {'shift_id', 'person_id', 'rule_id'} <= child.keys() else {**row, **child}
-                    updated_child_full = _update_row(child_row)
-                    if updated_child_full is not child_row:
-                        updated_derived.append({**child, 'cause': updated_child_full['cause']})
-                        derived_changed = True
-                    else:
-                        updated_derived.append(child)
-                if derived_changed:
-                    out = {**out, 'detail': {**detail, 'derived_findings': updated_derived}}
-                    changed = True
-            return out if changed else row
-
-        updated = [_update_row(row) for row in findings]
+        updated = [_apply_open_place_limits(row, self.shifts, _evaluate_place) for row in findings]
         return updated if any(a is not b for a, b in zip(updated, findings)) else findings
 
     def allocation_order(self, detail, place, filled):

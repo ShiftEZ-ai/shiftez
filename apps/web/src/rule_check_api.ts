@@ -12,6 +12,8 @@ export type Relation={line_id:string;line_no:number;overrides:boolean;both_apply
   fix:null|'match_strength'|'match_settings';default_severity?:Record<string,string>;
   /** The stricter value that applies to this line when both lines remain active. */
   effective_numbers?:Record<string,number|null>;
+  /** When this line overrides a broader line for all its people only until an end date, the day that broader line holds again. */
+  holds_again_from?:string|null;
   /** maintenance: with `fix: match_settings`, the broader line's effective settings this line may take (copied as they are). */default_settings?:Record<string,unknown>};
 /** One draft whose dates overlap the line: what problems the change adds or clears. `status` and `started_at` come from the
  *  check job (elapsed time only, never an estimate). */
@@ -262,10 +264,10 @@ export const effectRecheckable=(x:Effect)=>x.activation_blocker!=='RULE_INTRODUC
  *  `subject`: who this line names ("Marta Turner"); `broader`: the broader line in words ("Internship ≥ 1"); `strength`: the
  *  number whose strength differs, both strengths in words; `differs`: what else keeps them apart (the reason `where_differs`
  *  stands for place, days and hours alike); `still`: what the broader line still asks ("Marta Turner still needs 1 duty"). */
-export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;differs?:string;still?:string}):
+export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;differs?:string;still?:string;holdsAgain?:string}):
   {warn:boolean;lead:string;link:string;tail:string;fix:string|null}{
   const link=`line ${r.line_no}`;
-  if(r.overrides)return {warn:false,lead:'Overrides ',link,tail:` for ${o.subject} · ${o.broader} at the same clinics`,fix:null};
+  if(r.overrides)return {warn:false,lead:'Overrides ',link,tail:` for ${o.subject} · ${o.broader} at the same clinics${o.holdsAgain?` (${link} holds again from ${o.holdsAgain})`:''}`,fix:null};
   if(r.reason==='safety')return {warn:true,lead:'Does not override ',link,tail:': safety lines all apply, so the stricter number binds.',fix:null};
   const why=r.reason==='strength_differs'&&o.strength?`its ${o.strength.label} is ${o.strength.theirs}, this one ${o.strength.mine}`
     :r.reason==='settings_differ'?'its settings differ':r.reason==='where_differs'&&o.differs||'they differ';
@@ -273,15 +275,31 @@ export function relationText(r:Relation,o:{subject:string;broader:string;strengt
   return {warn:true,lead:'Does not override ',link,tail:`: ${why}. Both apply${o.still?`, so ${o.still}`:''}.`,fix};
 }
 
-/** D8: the strength a new line's number starts with — the most specific broader line with the same where, days and hours
- *  that sets that number (the server applies the same default to an omitted level: rule_lines.default_line_strengths). */
-export function broaderStrength(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
+const datesOverlap=(a:Pick<RuleLine,'starts_on'|'ends_on'>,b:Pick<RuleLine,'starts_on'|'ends_on'>)=>
+  !(a.ends_on&&b.starts_on&&a.ends_on<=b.starts_on)&&!(b.ends_on&&a.starts_on&&b.ends_on<=a.starts_on);
+const coversDates=(a:Pick<RuleLine,'starts_on'|'ends_on'>,b:Pick<RuleLine,'starts_on'|'ends_on'>)=>
+  (!a.starts_on||!!b.starts_on&&a.starts_on<=b.starts_on)&&(!a.ends_on||!!b.ends_on&&b.ends_on<=a.ends_on);
+
+/** D8: the strength a new line's number starts with — the single constant strength of overlapping broader lines with
+ *  the same where, days and hours that cover all of this line's dates; 'inherit' when overlapping broader lines vary
+ *  across dates or do not cover every date; null when no overlapping broader line sets that number. */
+export function broaderStrengthChoice(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
   const same=(a:RuleLine,b:RuleLine)=>JSON.stringify(a.where||null)===JSON.stringify(b.where||null)
     &&JSON.stringify([...(a.weekdays?.length?a.weekdays:[0,1,2,3,4,5,6])].sort())===JSON.stringify([...(b.weekdays?.length?b.weekdays:[0,1,2,3,4,5,6])].sort())
     &&(a.start_time||'00:00')===(b.start_time||'00:00')&&(a.end_time||'24:00')===(b.end_time||'24:00');
   const t=tier(line);
-  const broader=lines.filter(l=>l.id!==line.id&&tier(l)<t&&l.numbers?.[key]&&same(l,line)).sort((a,b)=>tier(b)-tier(a));
-  return broader[0]?(broader[0].numbers[key].level??'mandatory'):null;
+  const broader=lines.filter(l=>l.id!==line.id&&tier(l)<t&&l.numbers?.[key]&&(key==='apply'||l.numbers[key].value!=null)&&same(l,line)&&datesOverlap(l,line));
+  if(!broader.length)return null;
+  const levels=new Set(broader.map(l=>l.numbers[key].level===undefined?'mandatory':l.numbers[key].level));
+  if(levels.has(null)||levels.size>1)return 'inherit';
+  const only=[...levels][0]!;
+  if(!broader.some(l=>coversDates(l,line)))return 'inherit';
+  return only;
+}
+
+export function broaderStrength(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
+  const chosen=broaderStrengthChoice(line,lines,key,tier);
+  return chosen==='inherit'?null:chosen;
 }
 
 // ---- Reach over the line's own dates (B3) ----

@@ -2405,14 +2405,22 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post('/api/planner/supervisor-options', response_model=s.SupervisorOptionsResult)
     def planner_supervisor_options(value: s.SupervisorOptionsInput, request: Request):
         from .services import supervisor_options as service
+        admit_before_writer(request, csrf=True)
         postgres = engine.dialect.name == 'postgresql'
-        # Pure read-only evaluation on one consistent snapshot: no writer lock, no trial write, no rollback.
+        prepared = None
+        if value.move_assignment_id is None:
+            # The editor's proposal is the session save's own write, rolled back in one short pass. PostgreSQL keeps
+            # it off the instance-wide writer (row locks only); SQLite needs its writer for this pass alone.
+            trial = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
+            with transaction(trial, write=True, serialize=not postgres) as db:
+                prepared = service.editor_proposal(db, actor_for(request, db, write=True), value)
+        # Candidate trials are pure computation on one consistent read: no writer and no row locks while they run.
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if postgres else engine)
         with transaction(reader) as db:
             if not postgres:
                 db.execute(text('BEGIN'))
-            return service.evaluate_options(db, actor_for(request, db, write=True), value)
+            return service.evaluate_options(db, actor_for(request, db, write=True), value, prepared)
 
     continuation_slot = Lock()
 

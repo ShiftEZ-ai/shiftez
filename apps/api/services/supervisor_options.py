@@ -4,23 +4,18 @@
 and Move) and a Move that names a supervisor both call it on the same proposed draft content, so an option that
 is offered is one the save accepts, apart from unrelated whole-rota problems the save still checks.
 """
-from operator import itemgetter
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
-from sqlalchemy.orm import defer
 
 from apps.api import models as m
-from apps.api.auth import can_read_catalogue, department_person
+from apps.api.auth import can_read_catalogue
 from apps.api.errors import require
-from apps.api.serialization import json_value, record
-from apps.api.snapshots import domain_snapshot, workspace_content
+from apps.api.snapshots import domain_snapshot, shift_records, workspace_content
 from packages.contracts import schemas as s
 from packages.domain import supervisor_reasons as reasons
-from packages.domain.assignment_override import retained_override_reason
-from packages.domain.serialization import json_default
 from packages.domain.time import aware
-from packages.domain.validation import _effective_type_definition_view, stored_role, trainee_intervals
+from packages.domain.validation import _effective_type_definition_view, trainee_intervals
 from .planner_tools import PLANNER_ROLES
 from .staffing import (MAX_SCOPE_SHIFTS, QUALIFICATION_TEXT, blocker_text, cached_supervisor_context, people_index,
                        supervision_plan, supervision_pool_context)
@@ -71,7 +66,7 @@ def local_day(db, actor, shift, *, organisation=None):
     return aware(shift['start']).astimezone(ZoneInfo(organisation.timezone)).date()
 
 
-def destination_people(db, actor, person_ids, shift, *, retained=(), organisation=None):
+def destination_people(db, actor, person_ids, shift, *, retained=()):
     """Who of `person_ids` the acting department may name on `shift`'s local start day.
 
     Strict by default, and always for a new, redirected or carried association: a current local member active that
@@ -84,7 +79,7 @@ def destination_people(db, actor, person_ids, shift, *, retained=(), organisatio
     if not ids:
         return set()
     from .people import active_people_on, department_people_on, organisation_members_on, shared_people_matches
-    organisation = organisation or db.get(m.Organisation, actor.organisation_id)
+    organisation = db.get(m.Organisation, actor.organisation_id)
     day = local_day(db, actor, shift, organisation=organisation)
     allowed = set(db.scalars(select(m.Person.id).where(m.Person.id.in_(ids), *department_people_on(actor, day))))
     rest = ids - allowed
@@ -122,13 +117,12 @@ def require_destination_people_by_day(db, actor, requests):
         require_destination_people(db, actor, person_ids, shift)
 
 
-def configured_sessions(db, actor, workspace, rows, *, organisation=None, live_types=None):
+def configured_sessions(db, actor, workspace, rows):
     """`_configured` keyed by session id."""
-    return {row['id']: configured for row, configured in zip(
-        rows, _configured(db, actor, workspace, rows, organisation=organisation, live_types=live_types))}
+    return {row['id']: configured for row, configured in zip(rows, _configured(db, actor, workspace, rows))}
 
 
-def _configured(db, actor, workspace, rows, *, organisation=None, live_types=None):
+def _configured(db, actor, workspace, rows):
     """[whether each resolves a supervision definition] for these session records of `workspace`, by the
     validator's own rule (`validation.supervision_configured` with `prepare_draft_type_safety`): the definition each
     session was issued with, which a draft with a captured baseline tightens from the captured and the live type, in
@@ -138,27 +132,29 @@ def _configured(db, actor, workspace, rows, *, organisation=None, live_types=Non
     from packages.domain.validation import supervision_configured
     if not rows:
         return []
-    data, records = _issued(db, actor, workspace, rows, organisation=organisation, live_types=live_types)
+    data, records = _issued(db, actor, workspace, rows)
     return [supervision_configured(data, row) for row in records]
 
 
-def _issued(db, actor, workspace, rows, *, organisation=None, live_types=None):
+def _issued(db, actor, workspace, rows):
     """`_configured`'s type resolution for these session records: (the types and draft safety the validator reads,
     each record with the type snapshot it resolves: its own issued one when it matches its type, else the live type
     as the save issues it, which a captured baseline tightens)."""
-    from apps.api.workspace_baselines import CAPTURED_GENERATION_STATES, _draft_catalogue_limits, captured_type, latest
+    from apps.api.serialization import record
+    from apps.api.workspace_baselines import CAPTURED_GENERATION_STATES, _draft_catalogue_limits, latest
     from packages.domain.validation import prepare_draft_type_safety
     from .common import scoped
-    organisation = organisation or db.get(m.Organisation, actor.organisation_id)
+    organisation = db.get(m.Organisation, actor.organisation_id)
     baseline = (latest(db, workspace.id, include_payload=False)
                 if workspace.status in CAPTURED_GENERATION_STATES else None)
     types, records = {}, []
     for row in rows:
         type_id = row['assignment_type_id']
         if type_id not in types:
-            live = (live_types or {}).get(type_id) or record(scoped(db, m.AssignmentType, type_id, actor))
+            live = record(scoped(db, m.AssignmentType, type_id, actor))
             if baseline is not None:
-                captured = captured_type(db, baseline, actor.organisation_id, type_id)
+                captured = db.scalar(select(m.WorkspaceBaseline.canonical_payload['types'][type_id])
+                                     .where(m.WorkspaceBaseline.id == baseline.id))
                 live = _draft_catalogue_limits('types', live, captured, live)
             types[type_id] = live
         issued = row.get('type_snapshot')
@@ -172,9 +168,9 @@ def _issued(db, actor, workspace, rows, *, organisation=None, live_types=None):
     return data, records
 
 
-def session_configured(db, actor, workspace, row, *, organisation=None, live_types=None):
+def session_configured(db, actor, workspace, row):
     """`configured_sessions` for one session record."""
-    return configured_sessions(db, actor, workspace, [row], organisation=organisation, live_types=live_types)[row['id']]
+    return configured_sessions(db, actor, workspace, [row])[row['id']]
 
 
 def require_final_pairings(db, actor, workspace, entries):
@@ -288,62 +284,44 @@ def _current_trainees(db, actor, workspace, requests):
 
 
 def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_person_id, retained=frozenset(),
-                       configured=None, target_shift=None, is_new_target=False, organisation=None, live_types=None):
+                       configured=None):
     """Who may be named as `trainee_person_id`'s supervisor on `shift_id` in `proposed` draft content.
 
-    `proposed` is a `workspace_content` dictionary of the after-state (for Move: `planning.propose_move`), or None
-    when the caller passes `target_shift` directly for a single-session editor proposal so warm caches skip
-    re-reading the whole workspace's sessions; neither is mutated. The caller has checked the draft, its expected
-    revision and the actor's authority. The trainee's own link is cleared on a copy, then the shared validator
-    decides: `staffing.supervision_plan` (attendance, eligibility, restrictions, independent commitments, dated
-    grants, rank limits, attachments, capacity and the whole-rota pairing trial). Returns `is_trainee`,
-    `eligible_ids` and per-interval `decisions` for each visible proposed participant. No decisions are returned
-    when the participation needs no named supervisor. Authority is strict unless the caller passes `retained` ids
-    from the same session's saved state (see `destination_people`); Move passes none.
+    `proposed` is a `workspace_content` dictionary of the after-state (for Move: `planning.propose_move`); it is not
+    mutated. The caller has checked the draft, its expected revision and the actor's authority. The trainee's own
+    link is cleared on a copy, then the shared validator decides: `staffing.supervision_plan` (attendance,
+    eligibility, restrictions, independent commitments, dated grants, rank limits, attachments, capacity and the
+    whole-rota pairing trial). Returns `is_trainee`, `eligible_ids` and per-interval `decisions` for each visible
+    proposed participant. No decisions are returned when the participation needs no named supervisor.
+    Authority is strict unless the caller passes `retained` ids from the same session's saved state (see
+    `destination_people`); Move passes none.
 
     A session that resolves no supervision (`configured_sessions`, or the caller's `configured` from it) is answered
     after the trainee's destination check and before the whole-rota snapshot, its session bound or any trial:
     `supervision_configured` false and no choices, however large the draft."""
-    if proposed is not None:
-        raw_shifts = proposed['shifts']
-        target = next((row for row in raw_shifts if row['id'] == shift_id), None)
-    else:
-        raw_shifts = None
-        target = target_shift if target_shift is not None and target_shift['id'] == shift_id else None
+    raw_shifts = proposed['shifts']
+    target = next((row for row in raw_shifts if row['id'] == shift_id), None)
     require(target is not None, 'NOT_FOUND', 'Session not found in this draft', 404)
     seat = next((p for p in target['participants'] if p['person_id'] == trainee_person_id), None)
     require(seat is not None, 'TRAINEE_MISMATCH', 'The proposed session does not include this trainee', 422)
     # Destination-day authority first (one batched read): the trainee, and who may be listed at all.
-    allowed = destination_people(db, actor, {p['person_id'] for p in target['participants']}, target,
-                                 retained=retained, organisation=organisation)
+    allowed = destination_people(db, actor, {p['person_id'] for p in target['participants']}, target, retained=retained)
     require(trainee_person_id in allowed, 'NOT_FOUND', 'Person not found', 404)
-    if not (session_configured(db, actor, workspace, target, organisation=organisation, live_types=live_types)
-            if configured is None else configured):
+    if not (session_configured(db, actor, workspace, target) if configured is None else configured):
         return {'supervision_configured': False, 'is_trainee': False, 'eligible_ids': [], 'decisions': []}
     cleared_target = {**target, 'participants': [
         {**p, 'supervisor_person_id': None} if p is seat else p for p in target['participants']]}
-    shifts = [cleared_target if row is target else row for row in raw_shifts] if raw_shifts is not None else None
+    shifts = [cleared_target if row is target else row for row in raw_shifts]
     has_prep = db.info.get('_planning_preparation') is not None
-    cached_ctx = None if has_prep else cached_supervisor_context(
-        db, actor, workspace, shifts, cleared_target,
-        populate=True, index_builder=people_index, is_new_target=is_new_target)
+    cached_ctx = None if has_prep else cached_supervisor_context(db, actor, workspace, shifts, cleared_target)
     if cached_ctx is not None:
         source, prebuilt_index = cached_ctx
         require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',
                 f'Supervisor options are bounded to {MAX_SCOPE_SHIFTS} sessions. Narrow the planning period.', 409)
     else:
         prebuilt_index = None
-        if shifts is None:
-            before = workspace_content(db, workspace)
-            if not is_new_target:
-                shifts = [cleared_target if row['id'] == shift_id else row for row in before['shifts']]
-            else:
-                shifts = [*before['shifts'], cleared_target]
-            shifts.sort(key=lambda row: (aware(row['start']), row['id']))
-        require(len(shifts) <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',
-                f'Supervisor options are bounded to {MAX_SCOPE_SHIFTS} sessions. Narrow the planning period.', 409)
-        source = domain_snapshot(db, workspace, own_shifts=shifts, complete_own_shifts=True,
-                                 include_fairness=False, include_objectives=False, include_manifest=has_prep)
+        source = domain_snapshot(db, workspace, own_shifts=shifts, include_fairness=False, include_objectives=False,
+                                 include_manifest=has_prep)
         from .published_changes import validation_scope
         evidence = {}
         validation_scope(db, workspace, source, evidence=evidence)
@@ -458,228 +436,55 @@ def _choices(source, shift_id, trainee_person_id, visible, disclosure, *, index=
             'eligible_ids': [row['supervisor_person_id'] for row in decisions if row['eligible']]}
 
 
-def _currency(db, actor, workspace, *, organisation=None):
-    organisation = organisation or db.get(m.Organisation, actor.organisation_id)
+def _currency(db, actor, workspace):
+    organisation = db.get(m.Organisation, actor.organisation_id)
     return (workspace.revision, workspace.content_revision, organisation.input_revision,
             organisation.availability_revision)
 
 
-def _require_scoped_services(db, actor, service_ids):
-    if not service_ids:
-        return
-    require(all(service_ids), 'TARGET_REQUIRED', 'A target record is required')
-    found = set(db.scalars(select(m.Service.id).where(
-        m.Service.id.in_(service_ids), m.Service.department_id == actor.department_id)))
-    require(len(found) == len(set(service_ids)), 'NOT_FOUND', 'Record not found', 404)
-
-
-def _require_picker_people(db, actor, references, organisation, day):
-    """Batched read-only equivalent of `write_shift`'s `picker_person_access` checks."""
-    if not references:
-        return
-    local_ids = set(db.scalars(select(m.Person.id).where(
-        m.Person.id.in_(references), department_person(actor.organisation_id, actor.department_id))))
-    rest = set(references) - local_ids
-    if not rest:
-        return
-    if not organisation.share_people_between_departments:
-        require(all(references[pid] for pid in rest), 'NOT_FOUND', 'Person not found', 404)
-    from .people import organisation_people_by_id, shared_people_matches
-    org_people = organisation_people_by_id(db, actor, list(rest))
-    require(rest <= org_people.keys(), 'NOT_FOUND', 'Person not found', 404)
-    unsaved = [pid for pid in rest if not references[pid]]
-    if unsaved:
-        from .search import search_name_key
-        name_keys = {search_name_key(org_people[pid].display_name) for pid in unsaved}
-        matches = shared_people_matches(actor, day, search_name_key(m.Person.display_name).in_(name_keys))
-        allowed = {row.id for row in db.execute(matches.where(matches.selected_columns.id.in_(unsaved)))
-                   if not row.ambiguous}
-        require(set(unsaved) <= allowed, 'NOT_FOUND', 'Person not found', 404)
-
-
-def _in_memory_shift(actor, workspace, proposal, existing, previous, carried, typ, type_snapshot):
-    """Build the proposed shift dict purely in memory, matching `write_shift` + `shift_records` field for field."""
-    if existing is not None:
-        shift_id = existing.id
-        updated = {
-            **record(existing),
-            'revision': existing.revision + 1,
-            'series_modified': True if existing.series_id else existing.series_modified,
-            'assignment_type_id': typ.id,
-            'type_revision': typ.revision,
-            'type_snapshot': type_snapshot,
-            'location_id': proposal.location_id,
-            'start': json_default(proposal.start),
-            'end': json_default(proposal.end),
-            'attributes': json_value(proposal.attributes),
-            'service_ids': sorted(proposal.service_ids),
-        }
-    else:
-        shift_id = m.uid()
-        updated = {
-            'id': shift_id,
-            'created_at': None,
-            'revision': 1,
-            'workspace_id': workspace.id,
-            'lineage_id': None,
-            'assignment_type_id': typ.id,
-            'type_revision': typ.revision,
-            'type_snapshot': type_snapshot,
-            'location_id': proposal.location_id,
-            'start': json_default(proposal.start),
-            'end': json_default(proposal.end),
-            'cancelled': False,
-            'cancellation_reason': None,
-            'closure_source_absences': None,
-            'closure_policy_id': None,
-            'auto_closed': False,
-            'locked': False,
-            'attributes': json_value(proposal.attributes),
-            'series_id': None,
-            'series_revision': None,
-            'series_snapshot': None,
-            'occurrence_on': None,
-            'series_modified': False,
-            'template_skipped': [],
-            'service_ids': sorted(proposal.service_ids),
-        }
-    from .planning import assignment_source
-    participants = []
-    for participant in proposal.participants:
-        fields = participant.model_dump(exclude={'segments'})
-        prior = previous.get(participant.person_id)
-        if 'fixed' not in participant.model_fields_set:
-            fields['fixed'] = prior.fixed if prior else False
-        fields['segments'] = [{'start': part.start.isoformat(), 'end': part.end.isoformat()}
-                              for part in participant.segments]
-        unchanged = prior is not None and all(
-            field == (aware(getattr(prior, key)) if key in {'start', 'end'} else getattr(prior, key))
-            for key, field in fields.items() if key != 'fixed')
-        provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
-                      else assignment_source(actor, 'manual'))
-        fields['participation'] = stored_role(
-            fields['participation'], provenance['source'],
-            prior and {'participation': prior.participation, 'source': prior.source})
-        provenance['override_reason'] = (
-            None if prior and prior.id in carried
-            else retained_override_reason(previous, participant.person_id, participant.start, participant.end))
-        if prior is not None and all(
-            (aware(field) if key in {'start', 'end', 'source_at'} and field is not None else field)
-            == (aware(getattr(prior, key)) if key in {'start', 'end', 'source_at'} and getattr(prior, key) is not None
-                else getattr(prior, key))
-            for key, field in {**fields, **provenance}.items()):
-            participants.append(record(prior))
-        else:
-            participants.append(json_value({
-                'id': m.uid(), 'created_at': None, 'revision': 1, 'shift_id': shift_id,
-                **fields, **provenance,
-            }))
-    participants.sort(key=itemgetter('person_id'))
-    updated['participants'] = participants
-    return updated
-
-
-def _draft(db, actor, workspace_id, revision):
-    """Load and authorise an editable draft without deserializing its unused `validation` blob."""
-    from apps.api.auth import require_role
-    from .common import expected, scoped
-    from .planning import require_open_draft
-    from .workspace_access import require_edit
-    require_role(actor, 'coordinator')
-    workspace = scoped(db, m.Workspace, workspace_id, actor, options=(defer(m.Workspace.validation),))
-    access = require_edit(db, actor, workspace)
-    expected(workspace, revision)
-    require_open_draft(workspace)
-    return workspace, access
-
-
-def _build_editor_proposal(db, actor, value: s.SupervisorOptionsInput, *, workspace=None, access=None,
-                           organisation=None, lazy_content=False) -> dict:
-    """Pure read-only in-memory editor proposal: exact `write_shift` checks and record shape with zero DB writes."""
-    from .common import scoped
-    from .planning import keep_saved_pairings, outside_rota, require_session_setup, starts_in_rota
-    from .planning_groups import require_change_authority, unrestricted
-    from .workspace_access import require_edit
-
-    if workspace is None:
-        workspace, access = _draft(db, actor, value.workspace_id, value.expected_revision)
-    organisation = organisation or db.get(m.Organisation, actor.organisation_id)
-    proposal, existing, previous, saved = value.shift.model_copy(deep=True), None, {}, None
+def editor_proposal(db, actor, value: s.SupervisorOptionsInput) -> dict:
+    """Pass one, short: the session editor's proposed draft content, built by the session save's own write in a
+    savepoint that is always rolled back. Returns plain data and the currency the evaluation pass must still see."""
+    from .planning import draft, keep_saved_pairings, write_shift
+    from .planning_groups import require_change_authority
+    workspace = draft(db, actor, value.workspace_id, value.expected_revision)
+    proposal, existing, saved = value.shift.model_copy(deep=True), None, None
     if value.shift_id is not None:
         existing = db.get(m.Shift, value.shift_id)
         require(existing is not None and existing.workspace_id == workspace.id, 'NOT_FOUND', 'Session not found', 404)
-        require(not existing.locked, 'ASSIGNMENT_LOCKED', 'Explicitly unlock the session before editing', 409)
         seats = list(db.scalars(select(m.Assignment).where(m.Assignment.shift_id == existing.id)))
-        previous = {row.person_id: row for row in seats}
         keep_saved_pairings(proposal.participants,
                             {row.person_id: {'supervisor_person_id': row.supervisor_person_id} for row in seats})
         saved = {'start': aware(existing.start), 'pairs': {row.person_id: row.supervisor_person_id for row in seats}}
-
-    carried = set()
-    if any(p.override_reason for p in previous.values()):
-        from .published_changes import carried_reasons
-        carried = {seat.id for seat in carried_reasons(db, workspace)}
-
-    # Reference, access, timing and duty-type setup checks (same order and errors as `write_shift`).
-    typ = scoped(db, m.AssignmentType, proposal.assignment_type_id, actor)
-    scoped(db, m.Location, proposal.location_id, actor)
-    _require_scoped_services(db, actor, proposal.service_ids)
-    zone = organisation.timezone
-    if proposal.participants:
-        day = proposal.start.astimezone(ZoneInfo(zone)).date()
-        references = {p.person_id: p.person_id in previous for p in proposal.participants}
-        for p in proposal.participants:
-            if sid := p.supervisor_person_id:
-                prior = previous.get(p.person_id)
-                references[sid] = references.get(sid, True) and bool(prior and prior.supervisor_person_id == sid)
-        _require_picker_people(db, actor, references, organisation, day)
-
-    require(starts_in_rota(workspace, proposal.start, zone), 'OUTSIDE_WORKSPACE', outside_rota(workspace))
-    definition = s.TypeDefinition.model_validate(typ.definition)
-    type_snapshot = record(typ)
-    require(all(p.start == proposal.start and p.end == proposal.end for p in proposal.participants),
-            'FULL_ASSIGNMENT_REQUIRED',
-            'Every person must book the complete assignment; configure a separate shorter duty when needed')
-    require_session_setup(typ, definition, proposal.start, proposal.end, zone, proposal.service_ids,
-                          proposal.attributes)
-
-    updated = _in_memory_shift(actor, workspace, proposal, existing, previous, carried, typ, type_snapshot)
-    shift_id = updated['id']
-    currency = _currency(db, actor, workspace, organisation=organisation)
-
-    # Unrestricted editors (admins, private drafts, Rota Coordinators) need not load every shift for group authority.
-    access = access if access is not None else require_edit(db, actor, workspace)
-    if lazy_content and unrestricted(db, actor, access):
-        return {'before': None, 'proposed': None, 'target': updated, 'shift_id': shift_id,
-                'is_new': existing is None, 'saved': saved, 'currency': currency,
-                'live_types': {typ.id: type_snapshot}, 'actor': (actor.identity_id, actor.department_id)}
-
+    currency = _currency(db, actor, workspace)
     before = workspace_content(db, workspace)
-    if existing is not None:
-        proposed_shifts = [updated if row['id'] == shift_id else row for row in before['shifts']]
-    else:
-        proposed_shifts = [*before['shifts'], updated]
-    proposed_shifts.sort(key=lambda row: (aware(row['start']), row['id']))
-    proposed = {'workspace': before['workspace'], 'shifts': proposed_shifts}
-    require_change_authority(db, actor, workspace, before, after=proposed)
-    return {'before': before, 'proposed': proposed, 'target': updated, 'shift_id': shift_id,
-            'is_new': existing is None, 'saved': saved, 'currency': currency,
-            'live_types': {typ.id: type_snapshot}, 'actor': (actor.identity_id, actor.department_id)}
-
-
-def editor_proposal(db, actor, value: s.SupervisorOptionsInput) -> dict:
-    """Build the session editor's proposed draft content purely in memory (read-only; zero DB writes)."""
-    return _build_editor_proposal(db, actor, value, lazy_content=False)
+    savepoint = db.begin_nested()
+    try:
+        # The save's own reference, access, interval and type checks; the row is rolled back below.
+        row = write_shift(db, actor, workspace, proposal, existing)
+        db.flush()
+        updated = shift_records(db, [row])[0]
+        shift_id = row.id
+        if existing is not None:
+            proposed_shifts = [updated if s['id'] == shift_id else s for s in before['shifts']]
+        else:
+            proposed_shifts = [*before['shifts'], updated]
+        proposed_shifts.sort(key=lambda s: (aware(s['start']), s['id']))
+        proposed = {'workspace': before['workspace'], 'shifts': proposed_shifts}
+        # Planning group and session definition authority over this exact edit, as the save requires.
+        require_change_authority(db, actor, workspace, before, after=proposed)
+    finally:
+        savepoint.rollback()
+    return {'before': before, 'proposed': proposed, 'shift_id': shift_id, 'saved': saved, 'currency': currency,
+            'actor': (actor.identity_id, actor.department_id)}
 
 
 def evaluate_options(db, actor, value: s.SupervisorOptionsInput, prepared=None) -> dict:
-    """Evaluate supervisor options on one consistent read without any writer lock or trial write.
-
-    A Move derives its after-state read-only via `propose_move`; an editor request builds its proposed session
-    in-memory in the same read-only transaction (or validates an externally supplied `prepared` proposal)."""
-    workspace, access = _draft(db, actor, value.workspace_id, value.expected_revision)
-    organisation = db.get(m.Organisation, actor.organisation_id)
-    retained, supervisor, target_shift, is_new_target, live_types = set(), None, None, False, None
+    """Pass two, on one consistent read without the writer: the shared verdict for the proposal. A Move derives
+    its after-state here, read-only; an editor proposal comes from `editor_proposal` and must still be current."""
+    from .planning import draft
+    workspace = draft(db, actor, value.workspace_id, value.expected_revision)
+    retained, supervisor = set(), None
     if value.move_assignment_id is not None:
         from .planning import propose_move  # Move's own read-only after-state, owned with Move (not duplicated here)
         _, proposed = propose_move(db, actor, workspace, assignment_id=value.move_assignment_id,
@@ -690,43 +495,29 @@ def evaluate_options(db, actor, value: s.SupervisorOptionsInput, prepared=None) 
                 'The moving assignment belongs to another person', 422)
         shift_id = value.shift_id
     else:
-        if prepared is None:
-            prepared = _build_editor_proposal(db, actor, value, workspace=workspace, access=access,
-                                              organisation=organisation, lazy_content=True)
-            proposed, shift_id, saved = prepared['proposed'], prepared['shift_id'], prepared['saved']
-            target_shift = prepared['target']
-            is_new_target = prepared['is_new']
-            live_types = prepared.get('live_types')
-        else:
-            require(prepared['actor'] == (actor.identity_id, actor.department_id), 'PLANNER_CONTEXT_CHANGED',
-                    'The signed-in department changed; check the options again.', 409)
-            require(prepared['currency'] == _currency(db, actor, workspace, organisation=organisation), 'STALE_INPUTS',
-                    'The rota or its scheduling inputs changed; check the options again.', 409, {'recoverable': True})
-            proposed, shift_id, saved = prepared['proposed'], prepared['shift_id'], prepared['saved']
-            target_shift = prepared.get('target')
-            is_new_target = prepared.get('is_new', False)
-            live_types = prepared.get('live_types')
-            # Authority afresh on this pass's own read of the exact before and after: a grant revoked since pass one
-            # refuses here, before any person is evaluated or explained.
-            from .planning_groups import require_change_authority
-            before_content = prepared.get('before') if prepared.get('before') is not None else workspace_content(db, workspace)
-            require_change_authority(db, actor, workspace, before_content, after=proposed)
-        target = target_shift if target_shift is not None else next(
-            row for row in proposed['shifts'] if row['id'] == shift_id)
-        if saved is not None and local_day(db, actor, saved, organisation=organisation) == local_day(
-                db, actor, target, organisation=organisation):
+        require(prepared['actor'] == (actor.identity_id, actor.department_id), 'PLANNER_CONTEXT_CHANGED',
+                'The signed-in department changed; check the options again.', 409)
+        require(prepared['currency'] == _currency(db, actor, workspace), 'STALE_INPUTS',
+                'The rota or its scheduling inputs changed; check the options again.', 409, {'recoverable': True})
+        proposed, shift_id, saved = prepared['proposed'], prepared['shift_id'], prepared['saved']
+        # Authority afresh on this pass's own read of the exact before and after: a grant revoked since pass one
+        # refuses here, before any person is evaluated or explained.
+        from .planning_groups import require_change_authority
+        before_content = prepared.get('before') if 'before' in prepared else workspace_content(db, workspace)
+        require_change_authority(db, actor, workspace, before_content, after=proposed)
+        target = next(row for row in proposed['shifts'] if row['id'] == shift_id)
+        if saved is not None and local_day(db, actor, saved) == local_day(db, actor, target):
             # Only this session's saved seat and its exact saved pair keep the retained policy (same local day).
             if value.trainee_person_id in saved['pairs']:
                 retained.add(value.trainee_person_id)
             supervisor = saved['pairs'].get(value.trainee_person_id)
     # The proposed session's own effective supervision decides the retained policy and the unconfigured answer.
-    configured = session_configured(db, actor, workspace, target, organisation=organisation, live_types=live_types)
+    target = next(row for row in proposed['shifts'] if row['id'] == shift_id)
+    configured = session_configured(db, actor, workspace, target)
     if supervisor and configured:
         retained.add(supervisor)
     result = supervisor_choices(db, actor, workspace, proposed, shift_id=shift_id, configured=configured,
-                                trainee_person_id=value.trainee_person_id, retained=frozenset(retained),
-                                target_shift=target, is_new_target=is_new_target, organisation=organisation,
-                                live_types=live_types)
+                                trainee_person_id=value.trainee_person_id, retained=frozenset(retained))
     return {'workspace_id': value.workspace_id, 'expected_revision': workspace.revision,
             'trainee_person_id': value.trainee_person_id, **result,
             'can_manage_credentials': actor.permits(*s.PERMISSIONS['grant.create'])}

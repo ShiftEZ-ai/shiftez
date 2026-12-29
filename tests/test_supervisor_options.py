@@ -785,21 +785,18 @@ def test_an_unconfigured_session_is_answered_before_the_whole_rota_bound(h, monk
         w = {'id': workspace.id, 'revision': workspace.revision}
     assert_generic_refusal(ask(h, move_body(w, leaver, assignment_of(h, source, leaver), later['shift_id']),
                                status=404)['error'])
-    # Inputs that change after an externally prepared proposal still refuse as stale, never with a verdict.
+    # Inputs that change between the editor's two passes refuse as stale, never with a verdict.
+    real = supervisor_options.editor_proposal
+
+    def changed_inputs(db, actor, value):
+        prepared = real(db, actor, value)
+        db.get(m.Organisation, actor.organisation_id).input_revision += 1  # committed with pass one
+        return prepared
+    monkeypatch.setattr(supervisor_options, 'editor_proposal', changed_inputs)
     w = h.detail(w)['workspace']
     shifts = {row['id']: row for row in h.detail(w)['shifts'] if row['id'] == source}
-    actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
-                  'Synthetic options reader', frozenset({'coordinator'}), None, '')
-    inp = s.SupervisorOptionsInput.model_validate(
-        body(h, w, h.seed['type'], inputs(shifts[source]), staff, shift_id=source))
-    with transaction(h.app.state.engine) as db:
-        prepared = supervisor_options.editor_proposal(db, actor, inp)
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Organisation, actor.organisation_id).input_revision += 1
-    from apps.api.errors import Problem
-    with transaction(h.app.state.engine) as db, pytest.raises(Problem) as stale:
-        supervisor_options.evaluate_options(db, actor, inp, prepared=prepared)
-    assert (stale.value.status, stale.value.code) == (409, 'STALE_INPUTS')
+    stale = ask(h, body(h, w, h.seed['type'], inputs(shifts[source]), staff, shift_id=source), status=409)
+    assert stale['error']['code'] == 'STALE_INPUTS'
 
 
 def test_a_captured_only_supervised_session_keeps_the_whole_rota_bound(h):
@@ -823,55 +820,53 @@ def test_a_captured_only_supervised_session_keeps_the_whole_rota_bound(h):
     assert answer['supervision_configured'] is False
 
 
-@pytest.mark.parametrize('case', ['allowed', 'denied', 'revoked before request', 'revoked between passes', 'inputs moved'])
+@pytest.mark.parametrize('case', ['allowed', 'denied in pass one', 'revoked between passes', 'inputs moved'])
 def test_options_need_group_authority_over_the_exact_edit_in_both_passes(h, monkeypatch, case):
-    """Each case is its own world. The read-only HTTP route refuses a proposal outside the owner's group and
-    refuses once ownership is revoked. Direct two-pass callers (`editor_proposal` then `evaluate_options`) also
-    re-check currency and group authority on pass two before evaluating any person."""
-    from apps.api.errors import Problem
+    """Each case is its own world. Pass one refuses a proposal outside the owner's group. When ownership is revoked
+    after pass one succeeded and the inputs are held equal, pass two's own authority read refuses before any person is
+    evaluated; recording that change for real moves the inputs, so the currency check refuses first."""
     from .test_planning_groups_drafts import integrated
     own, outsider = h.seed['people'][:2]
     w, shift, group_row = integrated(h, people=[outsider])
     shift = h.detail(w)['shifts'][0]
     span = (shift['start'], shift['end'])
     forbid_whole_rota(monkeypatch)
-    kept = [*inputs(shift), seat(own, span)]  # adds the owner's own person, keeps the other group's seat exactly
-    value = body(h, w, shift['assignment_type_id'], kept if case != 'denied' else [seat(own, span)], own,
-                 shift_id=shift['id'])
+    passes = []
+    real_proposal, real_evaluation = supervisor_options.editor_proposal, supervisor_options.evaluate_options
 
-    def revoke_group_ownership():
-        with transaction(h.app.state.engine, write=True) as db:
+    def proposal(db, actor, value):
+        prepared = real_proposal(db, actor, value)
+        passes.append('pass one')
+        if case in {'revoked between passes', 'inputs moved'}:
             current = db.scalar(select(m.PlanningGroupVersion).where(
                 m.PlanningGroupVersion.group_id == group_row['group_id'])
                 .order_by(m.PlanningGroupVersion.revision.desc()).limit(1))
-            db.add(m.PlanningGroupVersion(
+            db.add(m.PlanningGroupVersion(  # committed with pass one, after its own authority check passed
                 group_id=current.group_id, department_id=current.department_id, revision=current.revision + 1,
                 definition={**current.definition, 'owner_identity_ids': [h.seed['identities']['admin']]},
                 actor_id=h.seed['identities']['admin'], reason='Synthetic ownership change', previous_id=current.id))
+        return prepared
 
+    def evaluation(db, actor, value, prepared=None):
+        passes.append('pass two')
+        return real_evaluation(db, actor, value, prepared)
+    monkeypatch.setattr(supervisor_options, 'editor_proposal', proposal)
+    monkeypatch.setattr(supervisor_options, 'evaluate_options', evaluation)
+    if case == 'revoked between passes':
+        monkeypatch.setattr(supervisor_options, '_currency', lambda db, actor, workspace: ('held',))
+    kept = [*inputs(shift), seat(own, span)]  # adds the owner's own person, keeps the other group's seat exactly
+    value = body(h, w, shift['assignment_type_id'], kept if case != 'denied in pass one' else [seat(own, span)], own,
+                 shift_id=shift['id'])
     before = state(h, w)
     if case == 'allowed':
-        assert ask(h, value)['supervision_configured'] is False
-    elif case == 'denied':
-        assert ask(h, value, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
-    elif case == 'revoked before request':
-        revoke_group_ownership()
-        assert ask(h, value, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
+        assert ask(h, value)['supervision_configured'] is False and passes == ['pass one', 'pass two']
+    elif case == 'denied in pass one':
+        assert ask(h, value, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY' and passes == []
+    elif case == 'inputs moved':
+        assert ask(h, value, status=409)['error']['code'] == 'STALE_INPUTS' and passes == ['pass one', 'pass two']
     else:
-        actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
-                      'Synthetic options reader', frozenset({'coordinator'}), None, '')
-        inp = s.SupervisorOptionsInput.model_validate(value)
-        if case == 'revoked between passes':
-            monkeypatch.setattr(supervisor_options, '_currency', lambda *a, **kw: ('held',))
-        with transaction(h.app.state.engine) as db:
-            prepared = supervisor_options.editor_proposal(db, actor, inp)
-        revoke_group_ownership()
-        with transaction(h.app.state.engine) as db, pytest.raises(Problem) as refused:
-            supervisor_options.evaluate_options(db, actor, inp, prepared=prepared)
-        if case == 'inputs moved':
-            assert (refused.value.status, refused.value.code) == (409, 'STALE_INPUTS')
-        else:
-            assert (refused.value.status, refused.value.code) == (403, 'GROUP_EDIT_AUTHORITY')
+        assert ask(h, value, status=403)['error']['code'] == 'GROUP_EDIT_AUTHORITY'
+        assert passes == ['pass one', 'pass two'], 'Pass one succeeded; pass two refused on its own authority read'
     after = state(h, w)
     # The rota is unchanged: its sessions, revisions and evidence. (A recorded group change itself moves the
     # department's inputs and planning context, which the detail read reports.)

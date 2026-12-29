@@ -184,6 +184,7 @@ TABLES = {
     "oidc_flows": Table(platform("Pending sign-in state")),
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
+    "organisation_compliance_floors": Table(DIRECT, "definition"),
     "organisation_settings": Table(DIRECT, "values"),
     "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
@@ -351,7 +352,9 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
+    "session:_organisation_settings_cache": scoped("organisations"),
     "session:_archived_publications": scoped("publications"),
+    "session:_schedule_archived_workspaces": scoped("publications"),
     "session:swap_steps": scoped("outbox"),
     "session:plan_growth": scoped("people"),
     "session:_finding_privacy_policies": scoped("policies"),

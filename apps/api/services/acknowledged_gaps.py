@@ -41,6 +41,13 @@ def require_accepted(db, actor, workspace, result, *, reviewed=False, changed_ru
     message = ('A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
                if refresh else 'Fix safety findings and acknowledge each remaining mandatory cause with a reason')
     open_causes = [cause for cause in value['causes'] if cause['level'] == 'must' and not cause['acknowledgement']]
+    capacity_messages = list(dict.fromkeys(
+        row['message'] for cause in open_causes for row in cause['evidence']
+        if (row.get('detail') or {}).get('current_capacity') and row.get('message')))
+    if capacity_messages:
+        message = ' '.join(capacity_messages[:3])
+        if len(capacity_messages) > 3:
+            message += f' And {len(capacity_messages) - 3} more in the Fix list.'
     if result.get('scope') == 'published_changes' and open_causes and not refresh and not any(cause['acknowledgeable'] for cause in open_causes):
         # Nothing here can be accepted with a reason, so never offer it: say what is open, also where it was not changed.
         message = ' '.join(['Fix this first.', *dict.fromkeys(cause['sentence'] for cause in open_causes[:3]),

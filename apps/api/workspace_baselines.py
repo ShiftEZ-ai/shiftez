@@ -343,6 +343,8 @@ def with_safety_rules(policies, today):
 
     def part(policy, safety):
         definition = policy["definition"]
+        if policy.get('org_floor'):
+            return policy if safety else None
         if definition["rule"]["kind"] == "catalogue":
             return _catalogue_numbers(policy, lambda slot: binds(slot) is safety)
         advisory = definition["rule"]["kind"] == "minimum_cover" and definition.get("severity") == "advisory"
@@ -1680,27 +1682,43 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     live_departments = {row["id"]: row for row in rows(current.get("departments"))}
     result["departments"] = {ident: {**row, **live_department_settings(live_departments.get(ident, row))}
                              for ident, row in (result.get("departments") or {}).items()}
-    validity_changes = []
+    validity_changes, capacity_increases = [], []
     for key in LIVE_VALIDITY_SOURCES:
         if key in current:
             live = current[key]
             captured = (validity_baseline if validity_baseline is not None else frozen).get(key) or {}
             overlaid = {}
             for ident, row in (result.get(key) or {}).items():
-                after = ({**row, **{field: live[ident].get(field, row.get(field)) for field in LIVE_VALIDITY_FIELDS}}
-                         if ident in live else {**row, "active": False})
+                live_row = live.get(ident)
+                after = ({**row, **{field: live_row.get(field, row.get(field)) for field in LIVE_VALIDITY_FIELDS}}
+                         if live_row is not None else {**row, "active": False})
                 before = captured.get(ident)
                 # Referenced rows may already come from live. Read the previous
                 # limits from the verified capture before comparing them.
-                after = _draft_catalogue_limits(key, after, before, live.get(ident))
+                after = _draft_catalogue_limits(key, after, before, live_row)
                 overlaid[ident] = after
                 if (before and before.get("department_id") == workspace.department_id
                         and any(before.get(field) != after.get(field) for field in LIVE_VALIDITY_FIELDS)):
                     validity_changes.append({"catalogue": key, "record_id": ident, "name": before.get("name", ident),
                         "before": {field: before.get(field) for field in LIVE_VALIDITY_FIELDS},
                         "after": {field: after.get(field) for field in LIVE_VALIDITY_FIELDS}})
+                if (key == "locations" and before and live_row
+                        and before.get("department_id") == workspace.department_id
+                        and live_row.get("department_id") == workspace.department_id
+                        and live_row.get("active", True)
+                        and before.get("capacity") is not None and live_row.get("capacity") is not None
+                        and live_row["capacity"] > before["capacity"]):
+                    capacity_increases.append({
+                        "resource_id": ident,
+                        "resource_name": live_row.get("name") or before.get("name") or ident,
+                        "old_capacity": before["capacity"],
+                        "capacity": live_row["capacity"],
+                    })
             result[key] = overlaid
     result["_live_validity_changes"] = validity_changes
+    if capacity_increases:
+        capacity_increases.sort(key=lambda row: row["resource_id"])
+        result["_live_capacity_increases"] = capacity_increases
     # A person's own qualifications are live facts. The captured rule still says who
     # may lead: its lines bind beside an active replacement, and alone after a
     # retirement without one.

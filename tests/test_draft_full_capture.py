@@ -28,6 +28,7 @@ LIVE_BY_NATURE = {
     "type_lead_ownership": "lead ownership", "programme_calendar_entries": "protected-time facts source",
     "workspaces": "other rotas", "planning_group_versions": "other rotas' planning groups",
     "organisation": "organisation identity", "department_ids": "organisation identity",
+    "organisation_compliance_floors": "organisation compliance floors",
     "publications": "publications", "staff_wishes": "wishes", "wish_overrides": "wishes",
     "rotation_attachments": "rotations", "fairness_ledger": "fairness ledger", "wish_ledger": "wish ledger",
     "availability": "leave", "requests": "leave and other requests", "availability_patterns": "weekly unavailability",

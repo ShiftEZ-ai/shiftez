@@ -1074,6 +1074,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                         captured = []
                         checked = planning.revalidate(db, workspace, store=False, data_out=captured,
                             reuse=command.kind != 'workspace.validate' or command.payload.get('automatic') is True,
+                            current_place_capacity=command.kind == 'workspace.approve',
                             include_internal=True)
                         data = captured[0]
                     context = (actor.identity_id, actor.department_id, workspace.content_revision,
@@ -1607,7 +1608,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     workspace = scoped(db, m.Workspace, command.target_id, actor)
                     since = m.now()
                     current_data = planning.domain_snapshot(db, workspace,
-                                                            current_mandatory=command.kind == 'workspace.submit')
+                                                            current_mandatory=command.kind == 'workspace.submit',
+                                                            current_place_capacity=command.kind in {'workspace.submit', 'workspace.approve'})
                     check_context(db, actor, workspace, current_data)
                     if attempt >= 2:
                         from .services.finding_privacy import redact_validation

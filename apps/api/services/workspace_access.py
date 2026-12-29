@@ -221,6 +221,15 @@ def readable_changes(db, actor, changes, fields):
             {key: value for key, value in change.items() if key not in fields} for change in changes]
 
 
+def check_visible(db, actor, workspace):
+    """Enforce workspace visibility without resolving legacy default integrated-rota purpose."""
+    if workspace.access_version_id is None:
+        return
+    access = access_record(db, workspace)
+    require(access['visibility'] == 'shared' or workspace.created_by == actor.identity_id and actor.permits('coordinator'),
+            'NOT_FOUND', 'Record not found', 404)
+
+
 def require_visible(db, actor, workspace):
     access = access_record(db, workspace)
     require(access['visibility'] == 'shared' or workspace.created_by == actor.identity_id and actor.permits('coordinator'),

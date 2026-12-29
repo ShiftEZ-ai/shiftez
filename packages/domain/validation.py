@@ -1538,8 +1538,9 @@ def _policy_applies(data, policy, person_id, shift, a, b):
     scope = policy["definition"]["scope"]
     a = max(a, _midnight(policy['starts_on'], data['organisation']['timezone'])) if policy.get('starts_on') else a
     b = min(b, _midnight(policy['ends_on'], data['organisation']['timezone'])) if policy.get('ends_on') else b
-    if policy.get('_outrank_whole_window') and shift is not None:
-        window = outrank_window(data, policy['definition']['rule'], a, b)
+    rule = policy.get('definition', {}).get('rule')
+    if policy.get('_outrank_whole_window') and shift is not None and isinstance(rule, dict):
+        window = outrank_window(data, rule, a, b)
         if window is not None:
             shift = {**shift, '_outrank_window': window}
     return scope_applies(data, scope, person_id, shift, a, b)
@@ -2076,11 +2077,11 @@ def workload_matches(data, policy, person_id, shift, a, b):
             if cached is not None and cached[0] is shift:
                 return cached[1]
     counted = counting_policy(policy)
-    rule = counted['definition']['rule']
+    rule = counted.get('definition', {}).get('rule')
     zone = data['organisation']['timezone']
     lo = max(a, _midnight(counted['starts_on'], zone)) if counted.get('starts_on') else a
     hi = min(b, _midnight(counted['ends_on'], zone)) if counted.get('ends_on') else b
-    if policy.get('_outrank_whole_window') and shift is not None:
+    if policy.get('_outrank_whole_window') and shift is not None and isinstance(rule, dict):
         window = outrank_window(data, rule, lo, hi)
         if window is not None:
             shift = {**shift, '_outrank_window': window}

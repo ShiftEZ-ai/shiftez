@@ -365,10 +365,12 @@ def _scope_mentions_person(scope, person_id):
     def leaf_matches(node):
         if node.get('field') not in {'person_id', 'person_ids'}:
             return None
+        if node.get('op', 'any') in {'none', 'is_not'}:
+            return None
         values = set(node.get('values') or ())
         if node.get('field') == 'person_id' and node.get('value') is not None:
             values.add(node['value'])
-        return person_id not in values if node.get('op', 'any') in {'none', 'is_not'} else person_id in values
+        return person_id in values
 
     def walk(node):
         results = [walk(child) if 'conditions' in child else leaf_matches(child)
@@ -440,9 +442,7 @@ def _scope_field_values(scope, field):
 
 def _limit_usage(data, policy, person_id, entries, a, b):
     decide = deciding(data, policy, person_id, entries)
-    original_scope = policy['definition']['scope']
-    has_person_scope = _scope_mentions_person(original_scope, person_id)
-    if decide is not None and not has_person_scope:  # a period without work: only another rule for the person has it, never one for a clinic
+    if decide is not None:
         definition = policy['definition']
         policy = {**policy, 'definition': {**definition, 'scope': replaced_people(data, definition['scope'])}}
     if not _applies_during(data, policy, person_id, a, b):
@@ -507,19 +507,10 @@ def _limits(data, person_id, first, last, *, active_rules_cache=None):
         if _scope_mentions_person_dimension(policy['definition']['scope'])
         and _scope_mentions_person(policy['definition']['scope'], person_id)
     }
-    session_replaced_line_ids = {
-        identifier
-        for policy in resolved
-        if _scope_mentions_session(policy['definition']['scope'])
-        for identifier in _scope_field_values(policy['definition']['scope'], OWN_LINE)
-    }
     for policy in resolved:
         scope = policy['definition']['scope']
         if (_scope_mentions_person_dimension(scope)
                 and not _scope_mentions_person(scope, person_id)):
-            continue
-        if (_scope_mentions_person_dimension(scope)
-                and policy['id'] in session_replaced_line_ids):
             continue
         counted_scope = policy.get('_counted_scope')
         if (_scope_mentions_session(scope)
@@ -725,27 +716,29 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     }
     cache_token = _active_rules_cache().set(active_rules_cache)
     result = []
-    for key, first, last in periods:
-        period_data = _period_data(data, first, last)
-        if key != 'this_rota':
-            period_data['workspace']['target_overrides'] = []
-        period_data['policies'], offers = resolved['rota' if key == 'this_rota' else 'department']
-        if chosen and key == 'this_rota':
-            # The response exposes rule fingerprints on quota rows but no snapshot fingerprint.
-            draft = domain_snapshot(db, chosen, own_shifts=own_shifts, include_fairness=False,
-                                    include_objectives=False, include_manifest=False)
-            quota = evaluate({**draft, 'quota_subjects': {person_id}}, quota_only=True, explain_findings=False)['quota_report']
-        else:
-            period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
-            quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
-        own_period_data = {**period_data, 'shifts': own_sessions}
-        result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
-                       'totals': _totals(own_period_data, person_id, first, last, offers),
-                       'weekends': _weekends(own_period_data, person_id, first, last),
-                       'quotas': project_report(quota, person_id)['rows'] if quota else [],
-                       'limits': _limits(own_period_data, person_id, first, last),
-                       'complete': quota['complete'] if quota else True})
-    _active_rules_cache().reset(cache_token)
+    try:
+        for key, first, last in periods:
+            period_data = _period_data(data, first, last)
+            if key != 'this_rota':
+                period_data['workspace']['target_overrides'] = []
+            period_data['policies'], offers = resolved['rota' if key == 'this_rota' else 'department']
+            if chosen and key == 'this_rota':
+                # The response exposes rule fingerprints on quota rows but no snapshot fingerprint.
+                draft = domain_snapshot(db, chosen, own_shifts=own_shifts, include_fairness=False,
+                                        include_objectives=False, include_manifest=False)
+                quota = evaluate({**draft, 'quota_subjects': {person_id}}, quota_only=True, explain_findings=False)['quota_report']
+            else:
+                period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
+                quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
+            own_period_data = {**period_data, 'shifts': own_sessions}
+            result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
+                           'totals': _totals(own_period_data, person_id, first, last, offers),
+                           'weekends': _weekends(own_period_data, person_id, first, last),
+                           'quotas': project_report(quota, person_id)['rows'] if quota else [],
+                           'limits': _limits(own_period_data, person_id, first, last),
+                           'complete': quota['complete'] if quota else True})
+    finally:
+        _active_rules_cache().reset(cache_token)
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
                      'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '

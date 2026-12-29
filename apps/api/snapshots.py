@@ -27,7 +27,7 @@ from packages.domain.recurrence import SERIES_STATE_FIELDS, with_series_state
 from packages.domain.overlap import overlap_dates
 from packages.domain.serialization import json_default
 from packages.domain.supervision_continuity import history_needs
-from packages.domain.validation import TYPE_LABEL_FIELDS, prepare_draft_type_safety
+from packages.domain.validation import ENGINE_VERSION, TYPE_LABEL_FIELDS, prepare_draft_type_safety
 from .settings import Settings, quota_policy_limit
 
 

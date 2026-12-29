@@ -2288,7 +2288,8 @@ def workload_matches(data, policy, person_id, shift, a, b):
     # A split overnight part uses its own period for dated applicability and arithmetic. The condition that names
     # the person is evaluated against the whole duty, as authored, so a rank or person line cannot change halfway
     # through a duty merely because the quota window was split.
-    matched = within_dates(counted, a, b, zone) and lo < hi and scope_applies(data, scope, person_id, shift, scope_a, scope_b)
+    matched = within_dates(counted, a, b, zone) and lo < hi and scope_matches_throughout(
+        data, scope, person_id, shift, scope_a, scope_b)
     if cache is not None and not entry[3]:
         entry[2][key] = (original_shift, matched)
     return matched

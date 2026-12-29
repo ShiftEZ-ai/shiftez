@@ -635,11 +635,6 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
 
     def kept_finding(f):
         shift = by_id.get(f.get('shift_id'))
-        if (shift and shift.get('locked') and f.get('code') == 'QUOTA_ABOVE_MAXIMUM'
-                and all(by_id.get(sid, {}).get('locked') for sid in (f.get('detail') or {}).get('affected_shift_ids', ()))):
-            # A locked booking cannot be removed. Keep an existing maximum breach
-            # as context while the solver constrains only new workload.
-            return True
         if (shift and shift.get('locked') and f.get('code') == 'SUPERVISOR_SCOPED_CAPACITY'
                 and _mandatory_supervision_finding(data, f)):
             return False
@@ -962,11 +957,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     protected_validation = evaluate({**protected, '_supervision_commitments': commitments,
                                      '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
-    kept_findings = [f for f in finding_observations(protected_validation or {})
-                     if f['severity'] == 'error' and not (
-                         f.get('code') == 'QUOTA_ABOVE_MAXIMUM'
-                         and all(next((s.get('locked') for s in shifts if s['id'] == sid), False)
-                                 for sid in (f.get('detail') or {}).get('affected_shift_ids', ())))]
+    kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
     # A limit's excuse reads the duty that reports an overlap; cover reads both overlapping bookings, as the check does.
     data['_kept_double_booked'] = DoubleBooked([s for s in protected['shifts'] if not inactive(s)])
     from .overlap import overlap_pair_keys
@@ -1023,9 +1014,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         and in_scope(f) and not repairable_spread(f) and (
         f.get('person_id') and f['code'] not in fillable or f['code'] in assignment_limits
         or f.get('shift_id') in selected - editable)
-        and not (f['code'] == 'QUOTA_ABOVE_MAXIMUM'
-                 and all(next((s.get('locked') for s in shifts if s['id'] == sid), False)
-                         for sid in (f.get('detail') or {}).get('affected_shift_ids', ())))
         and not (f['code'] == 'ATTACHMENT_PAIRING'
                  and (f['shift_id'], f['person_id']) in repairable_attachments)]
     if protected_conflicts or protected_handovers:

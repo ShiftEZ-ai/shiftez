@@ -9,7 +9,7 @@ import pytest
 from apps.api import models as m
 from apps.api.auth import Actor
 from apps.api.db import transaction
-from apps.api.services.person_workload import _limits, _rota_display_end, _totals, read
+from apps.api.services.person_workload import _limits, _rota_display_end, _scope_mentions_person, _totals, read
 from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.quotas import METRIC_VERSION as QUOTA_METRIC_VERSION
 from packages.domain.time import aware, local_midnight
@@ -52,6 +52,15 @@ def test_workload_shows_overridden_general_limit_when_person_has_zero_shifts():
     rows = _limits(data, uid('p0'), date(2027, 6, 14), date(2027, 6, 21))
     assert {(row['policy_name'], row['maximum'], row['actual']) for row in rows} == {
         ('general max hours', 40.0, 0), ('clinic max hours', 48.0, 0)}
+
+
+def test_negative_person_selector_does_not_make_a_scope_person_specific():
+    """A selector excluding Bob still describes the general population for Alice's workload."""
+    scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'person_ids', 'op': 'none', 'values': [uid('bob')]},
+    ]}}
+    assert not _scope_mentions_person(scope, uid('alice'))
+
 
 
 def test_person_workload_does_not_mutate_the_input_snapshot():

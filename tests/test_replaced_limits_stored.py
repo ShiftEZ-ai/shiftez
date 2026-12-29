@@ -24,6 +24,26 @@ def earlier_build(patch):
     with numbered(patch, 'manual-core-80', 'cp-sat-80', 'bounded-greedy-58') as past:
         past.setattr(quotas, 'replaced_people', lambda data, scope: scope, raising=False)
         past.setattr(conditions, '_beside', lambda *_: None)
+        original_lines_count_together = conditions._lines_count_together
+
+        def legacy_lines_count_together(copies, *args, **kwargs):
+            result = original_lines_count_together(copies, *args, **kwargs)
+            return [{**copy, '_legacy_replacement_read': True}
+                    if copy['definition']['rule'].get('kind') == 'block_quota'
+                    and copy['definition']['rule'].get('comparison') == 'maximum' else copy
+                    for copy in result]
+
+        past.setattr(conditions, '_lines_count_together', legacy_lines_count_together)
+        original_evaluate_quotas = quotas.evaluate_quotas
+
+        def legacy_evaluate_quotas(data, *args, **kwargs):
+            policies = [policy for policy in data.get('policies', ())
+                        if not policy.get('_legacy_replacement_read')]
+            if len(policies) != len(data.get('policies', ())):
+                data = {**data, 'policies': policies}
+            return original_evaluate_quotas(data, *args, **kwargs)
+
+        past.setattr(quotas, 'evaluate_quotas', legacy_evaluate_quotas)
         yield
 
 

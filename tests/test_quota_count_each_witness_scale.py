@@ -43,7 +43,7 @@ def each_clinic(ids, kind=BLOCK, **settings):
     return skilled((2, 2, 5), any_of('service_ids', *ids, count='each'), kind=kind, **settings)
 
 
-def plainly(data, scope, person, a, b, department_id, *, limit=4096, budget=None):
+def plainly(data, scope, person, a, b, department_id, *, limit=4096, budget=None, clock=None):
     """conditions.scope_has_duty_witness without anything shared between the choices."""
     requirements = conditions._requirements(scope)
     if requirements and not conditions.evaluate({'conditions': requirements}, lambda field, values=(): {person} if field == 'person_ids' else None):
@@ -53,6 +53,10 @@ def plainly(data, scope, person, a, b, department_id, *, limit=4096, budget=None
     if profile is not None and profile in cache:
         return cache[profile]
     view = {**{key: value for key, value in data.items() if key != '_quota_witness_cache'}, '_bucket_keys_cache': None}
+    if conditions.has_session_lines(conditions.scope_tree(scope), {conditions.OVERRIDDEN}):
+        view['_override_target_scope'] = scope
+        view['_override_clock'] = conditions._scope_clock(scope if clock is None else clock)
+        view['_scope_matches_cache'] = None
     setup, opportunity = session_scope(scope), False
     calendar = not conditions.has_session_lines(conditions.scope_tree(setup), {'date', 'date_set_ids'})
     found = False

@@ -81183,13 +81183,134 @@
     "type": "object"
   },
   "RuleCatalogueCheckContext": {
+    "$defs": {
+      "RuleCatalogueIncrementalBase": {
+        "additionalProperties": false,
+        "properties": {
+          "lines": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "changed_line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Changed Line Ids",
+            "type": "array"
+          },
+          "checked_lines": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checked Lines"
+          },
+          "check_revision": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Revision"
+          },
+          "check_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Fingerprint"
+          },
+          "check_inputs": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Inputs"
+          }
+        },
+        "required": [
+          "lines",
+          "changed_line_ids"
+        ],
+        "title": "RuleCatalogueIncrementalBase",
+        "type": "object"
+      },
+      "RuleCatalogueIncrementalReply": {
+        "additionalProperties": false,
+        "properties": {
+          "applied": {
+            "title": "Applied",
+            "type": "boolean"
+          },
+          "changed_line_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Changed Line Ids",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "const": "base_mismatch",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "applied",
+          "changed_line_ids",
+          "reason"
+        ],
+        "title": "RuleCatalogueIncrementalReply",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "reply": {
         "default": "full",
         "enum": [
           "full",
-          "compact"
+          "compact",
+          "incremental"
         ],
         "title": "Reply",
         "type": "string"
@@ -81206,6 +81327,66 @@
         ],
         "default": null,
         "title": "Day"
+      },
+      "incremental_base": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RuleCatalogueIncrementalBase"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "incremental": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RuleCatalogueIncrementalReply"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "check_revision": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Check Revision"
+      },
+      "check_fingerprint": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Check Fingerprint"
+      },
+      "check_inputs": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Check Inputs"
       }
     },
     "title": "RuleCatalogueCheckContext",
@@ -97927,6 +98108,19 @@
         "default": true,
         "title": "Background",
         "type": "boolean"
+      },
+      "choices": {
+        "additionalProperties": {
+          "enum": [
+            "rota",
+            "yours",
+            "left_out",
+            "not_merged"
+          ],
+          "type": "string"
+        },
+        "title": "Choices",
+        "type": "object"
       }
     },
     "required": [

@@ -54,6 +54,68 @@ def checking_workspaces(db, workspace_ids):
             for row in rows}
 
 
+def reusable_proof(check, *, publication=False, normalized=None):
+    """Compact write-time proof of a check's structural reusability, without retaining findings or coverage."""
+    import hashlib
+    from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
+    from packages.contracts.schemas import ScheduleScore
+    from packages.domain.rota_summary import normalized_check
+    from pydantic import ValidationError
+
+    if not isinstance(check, dict):
+        return None
+    input_manifest = check.get('input_manifest')
+    manifest_components = input_manifest.get('components') if isinstance(input_manifest, dict) else None
+    manifest_valid = (isinstance(input_manifest, dict)
+                      and isinstance(manifest_components, dict)
+                      and input_manifest.get('format') == MANIFEST_FORMAT
+                      and isinstance(check.get('fingerprint'), str)
+                      and input_manifest.get('token') == check.get('fingerprint')
+                      and all(isinstance(manifest_components.get(key), str)
+                              for key in ('content', 'mandatory_inputs', 'objective_inputs', 'toolchain')))
+    fix_context = check.get('fix_list_context')
+    quota_report = check.get('quota_report')
+    if (check.get('_rounds_pending') or check.get('_ranked_pending') or not manifest_valid
+            or not isinstance(fix_context, dict) or 'sessions' not in fix_context
+            or check.get('scope')
+            or not check.get('evaluated_at') or (not publication and '_session_parts' not in check)
+            or not all(k in check for k in ('valid', 'error_count', 'warning_count', 'findings', 'coverage', 'contracts'))
+            or not isinstance(check['findings'], list) or not isinstance(check['coverage'], list)
+            or (not publication and not isinstance(check.get('_session_parts'), list))
+            or (quota_report is not None and not isinstance(quota_report, dict))
+            or (isinstance(quota_report, dict) and quota_report.get('complete') is False)):
+        return None
+    if not all(isinstance(f, dict) and f.get('severity') in ('error', 'warning', 'info')
+               and isinstance(f.get('code'), str) and f['code'].strip() for f in check['findings']):
+        return None
+    if not all(isinstance(row, dict) and isinstance(row.get('shift_id'), str) and isinstance(row.get('status'), str)
+               for row in check['coverage']):
+        return None
+    if (check['error_count'] != sum(f['severity'] == 'error' for f in check['findings'])
+            or check['warning_count'] != sum(f['severity'] == 'warning' for f in check['findings'])
+            or check['valid'] != (check['error_count'] == 0)):
+        return None
+    try:
+        grouped = normalized if normalized is not None else normalized_check(check)
+        score = ScheduleScore.model_validate(check.get('score'))
+    except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if (grouped['error_count'], grouped['warning_count']) != (check['error_count'], check['warning_count']):
+        return None
+    covered = sorted({row['shift_id'] for row in check['coverage']})
+    return {
+        'fingerprint': check['fingerprint'],
+        'engine_version': check.get('engine_version'),
+        'diagnostic_version': check.get('diagnostic_version'),
+        'contracts': check.get('contracts'),
+        'score_dependencies': check.get('score_dependencies'),
+        'score_version': score.version,
+        'score_settings': score.settings,
+        'coverage_count': len(covered),
+        'coverage_digest': hashlib.sha256('\n'.join(covered).encode('utf-8')).hexdigest(),
+    }
+
+
 def reusable_check(check, current_fingerprint, options, *, publication=False, normalized=None):
     """Legacy causes, partial checks and incomplete scores require a current read-only evaluation."""
     from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
@@ -301,6 +363,41 @@ def current_check(db, workspace, current_fingerprint=None, *, owned_shift_ids=No
     return owned <= covered if workspace.base_publication_id else owned == covered
 
 
+def current_check_from_stored(db, workspace, stored, current_fingerprint=None, *, owned_shift_ids=None):
+    """Verify current_check from stored_check's compact reusable_proof without hydrating Workspace.validation."""
+    if (workspace.base_publication_id or 'validation' in workspace.__dict__
+            or not isinstance(stored, dict) or 'reusable_proof' not in stored):
+        return current_check(db, workspace, current_fingerprint, owned_shift_ids=owned_shift_ids)
+    proof = stored['reusable_proof']
+    if not isinstance(proof, dict):
+        return False
+    import hashlib
+    from packages.domain.finding_causes import DIAGNOSTIC_VERSION
+    from packages.domain.validation import ENGINE_VERSION, check_contracts
+    from pydantic import ValidationError
+
+    current = current_fingerprint or fingerprints(db, [workspace])[workspace.id]
+    if (not current or proof.get('fingerprint') != current
+            or proof.get('engine_version') != ENGINE_VERSION
+            or proof.get('diagnostic_version') != DIAGNOSTIC_VERSION
+            or proof.get('contracts') != check_contracts()
+            or proof.get('score_version') != SCORE_VERSION):
+        return False
+    department = db.get(m.Department, workspace.department_id)
+    options = workspace_generation_defaults(db, workspace, department)
+    try:
+        expected_dependencies = score_dependencies(options)
+        expected_settings = settings_of(options)
+    except (ValidationError, TypeError, ValueError):
+        return False
+    if proof.get('score_dependencies') != expected_dependencies or proof.get('score_settings') != expected_settings:
+        return False
+    owned = (sorted(owned_shift_ids) if owned_shift_ids is not None
+             else sorted(db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id))))
+    return (len(owned) == proof.get('coverage_count')
+            and hashlib.sha256('\n'.join(owned).encode('utf-8')).hexdigest() == proof.get('coverage_digest'))
+
+
 def live_amendment(workspace):
     from .schedule import LIVE
     return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
@@ -480,19 +577,21 @@ def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compa
 
 def workspace_fix_list(db, actor, workspace, *, group_version_id=None):
     """The Fix list of `workspace_summary`, without the session, finding and people projections beside it."""
+    from .finding_privacy import redact_fix_list
     from .leave_disclosure import with_leave_wording
     _, _, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True)
-    return with_leave_wording(db, actor, summary['fix_list'])
+    return with_leave_wording(db, actor, redact_fix_list(db, actor, summary['fix_list']))
 
 
 def workspace_summary(db, actor, workspace, *, group_version_id=None):
+    from .finding_privacy import redact_summary
     from .leave_disclosure import with_leave_wording
     from .operations import worker_heartbeat_max_age_seconds, worker_state
     from .people import current_people_counts
     current_fingerprint, checked_at, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id)
     people = current_people_counts(db, actor)
     liveness = worker_state(db, m.now())
-    summary = with_leave_wording(db, actor, summary)
+    summary = with_leave_wording(db, actor, redact_summary(db, actor, summary))
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
             'worker_liveness': liveness['worker_liveness'],
@@ -609,7 +708,9 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     callers. The cause panel needs only the bounded references below.
     """
     current_fingerprint, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+    from .finding_privacy import redact_cause_summary
     from .leave_disclosure import with_leave_wording
-    projected = with_leave_wording(db, actor, cause_summary(validation, workspace.accepted_issues or []))
+    projected = with_leave_wording(
+        db, actor, redact_cause_summary(db, actor, cause_summary(validation, workspace.accepted_issues or [])))
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
             'fingerprint': current_fingerprint, **projected}

@@ -322,11 +322,12 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
             export_findings = schedule_view.staff_safe_findings(
                 db, actor, check.get("findings", []), own_shift_ids=visible_shift_ids, person_id=person_id)
         else:
-            export_findings = [
+            from .finding_privacy import redact_findings
+            export_findings = redact_findings(db, actor, [
                 f for f in check.get("findings", [])
                 if (not f.get("shift_id") or f.get("shift_id") in visible_shift_ids)
                 and (person_id is None or f.get("person_id") == person_id)
-            ]
+            ])
     filtered = " ".join(value.filtered.split())
     if value.grouping is None:
         body = files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note, dated=draft, filtered=filtered)
@@ -479,7 +480,9 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
         title = f"{own_name} — Reconciled diagnostics" if own_name else "Personal reconciled diagnostics"
         metadata = {"publication_id": pub.id, "sequence": pub.sequence, "person_id": target_pid}
     else:
-        projected_list = with_leave_wording(db, actor, rota_summary(check, projection.get("shifts", []))["fix_list"])
+        from .finding_privacy import redact_fix_list
+        projected_list = with_leave_wording(
+            db, actor, redact_fix_list(db, actor, rota_summary(check, projection.get("shifts", []))["fix_list"]))
         causes = projected_list["causes"]
         safe_name = neutral_rota_name(projection["workspace"]["name"])
         file_label = f"{safe_name}-v{pub.sequence}"

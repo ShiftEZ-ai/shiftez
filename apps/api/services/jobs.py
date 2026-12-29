@@ -807,8 +807,15 @@ def cancel_job(db, actor, command):
     require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
     guard_job_control(db, actor, job)
+    # Every cancellation takes the Job row lock before inspecting state. Generation jobs use the row-first command
+    # path, while swap-audience and other jobs enter the shared writer queue first, preserving one lock order.
+    db.refresh(job, with_for_update=True)
+    lookup = db.info.get('_idempotency_receipt_lookup')
+    if lookup is not None:
+        if replay := lookup():
+            db.info['_idempotency_replay'] = replay
+            return {}
     if job.kind == 'generation':
-        db.refresh(job, with_for_update=True)
         require_frozen_input_shape(job)
         require_saved_search(job)
     if value.only_if_queued:
@@ -823,8 +830,6 @@ def cancel_job(db, actor, command):
             return {'job': job_record(job), 'cancelled': False}
     else:
         # Progress and worker claims change the revision while the confirmation is open.
-        if job.kind != 'generation':
-            db.refresh(job, with_for_update=True)
         require(job.status in {"queued", "running"}, "JOB_STATE", "This run has already finished; review its result", 409)
         completed_before_cancel = job.completed_at is not None
         expired_before_cancel = job.kind == 'generation' and resume_expired(job, generation_resume_days(db))
@@ -938,7 +943,7 @@ def apply_generation(db, actor, command):
             "INCOMPLETE_REPLACEMENT", "Select the matching removal before applying a replacement assignment", 422)
     original_shifts = {r['id']: r for r in before['shifts']}
     from packages.domain.assignment_override import retained_override_reason
-    from packages.domain.proposal_reconciliation import replaced_bookings
+    from packages.domain.proposal_reconciliation import replaced_bookings, written_source
     from packages.domain.recurrence import inactive, series_placement_allowed
     proposed_shifts = {r['id']: r for r in job.input_snapshot['shifts']}
     shift_ids = {r['shift_id'] for r in removals} | {a['shift_id'] for a in additions}
@@ -988,10 +993,10 @@ def apply_generation(db, actor, command):
         parsed = s.ParticipantInput.model_validate({k: p[k] for k in s.ParticipantInput.model_fields if k in p})
         fields = parsed.model_dump()
         fields["segments"] = json_value(fields["segments"])
+        replaced = replaced_bookings(original_shifts[shift.id], removed)
         rows.append({'id': plan['assignment_ids'][index],
-                     'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id),
-                     'override_reason': retained_override_reason(
-                         replaced_bookings(original_shifts[shift.id], removed), parsed.person_id, parsed.start, parsed.end)})
+                     'shift_id': shift.id, **fields, **assignment_source(actor, written_source(replaced, fields), job.id),
+                     'override_reason': retained_override_reason(replaced, parsed.person_id, parsed.start, parsed.end)})
     # One reviewed edit per changed session, including additions without a removal.
     plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
     series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]

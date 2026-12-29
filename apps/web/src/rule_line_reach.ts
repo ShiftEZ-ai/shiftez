@@ -15,6 +15,7 @@ import type {Context} from './forms.js';
 import type {Condition,Conditions,RuleCompactReach,RuleLine,RuleReachGroup} from './generated.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
+import {locationPath,locationHint} from './location_paths.js';
 
 /** A person's load against a line's number: a maximum (how full), or a minimum (`min`: how short). */
 type Load={actual:number;limit:number;min?:boolean}|null;
@@ -25,9 +26,9 @@ export type Reach={people:Map<string,Load>;clinics:Map<string,{kind:'service'|'l
   /** What the counts are of: "Rota name · 4 – 10 Oct", or "today" without counts. */period:string};
 type Side='who'|'where';
 /** The compact reach of a rule check as the rows every reader here takes: one for each line. */
-export function reachRows({ids,lines}:RuleCompactReach):{lines:Row[]}{
+export function reachRows({ids,lines}:RuleCompactReach):{ids:string[];lines:Row[]}{
   const each=(groups:RuleReachGroup[],key:string)=>groups.flatMap(({matched_paths,count,at})=>at.map(n=>({[key]:ids[n],matched_paths,count})));
-  return {lines:lines.map(l=>({line_id:l.line_id,people:each(l.people,'person_id'),clinics:each(l.clinics,'service_id'),places:each(l.places,'location_id')})) as unknown as Row[]};
+  return {ids:[...ids],lines:lines.map(l=>({line_id:l.line_id,people:each(l.people,'person_id'),clinics:each(l.clinics,'service_id'),places:each(l.places,'location_id')})) as unknown as Row[]};
 }
 type Group={label:string;ids:string[]};
 
@@ -123,7 +124,9 @@ export function lineReach(ctx:Context,o:{day:string;line:()=>RuleLine;
   const people=(ids:string[])=>new Map((ctx.catalogues.people||[]).filter(p=>ids.includes(p.id)).map(p=>[p.id,p]));
   const day=o.day,ranks=new Map<string,string>();
   for(const m of ctx.catalogues.memberships||[])if((!m.starts_on||m.starts_on<=day)&&(!m.ends_on||m.ends_on>day))ranks.set(m.person_id,labelOf((ctx.catalogues.categories||[]).find(c=>c.id===m.category_id)));
-  const clinicName=(id:string,kind:string)=>labelOf((ctx.catalogues[kind==='service'?'services':'locations']||[]).find(r=>r.id===id));
+  const clinicName=(id:string,kind:string)=>kind==='location'
+    ?locationPath(ctx.catalogues.locations||[],id)
+    :labelOf((ctx.catalogues.services||[]).find(r=>r.id===id));
   /** Where reaches clinics; places only when it names no clinic (a session's room is not a second clinic). */
   const where=(r:Reach)=>{const all=[...r.clinics.keys()],clinics=all.filter(id=>r.clinics.get(id)!.kind==='service');return clinics.length?clinics:all;};
   const noun=(side:Side)=>{const r=now!;if(side==='who')return plural(r.people.size,'person','people');
@@ -151,7 +154,7 @@ export function lineReach(ctx:Context,o:{day:string;line:()=>RuleLine;
     const ratio=(id:string)=>{const l=load(id);return l?risk(l):-1;};
     const name=(id:string)=>side==='who'?fullNameOf(named.get(id)):clinicName(id,r.clinics.get(id)!.kind);
     const loadText=(l:Load)=>l?`${l.actual} of ${l.limit}${l.min?(l.actual<l.limit?', short':''):l.actual>l.limit?', over the limit':l.actual===l.limit?', at the limit':''}`:'';
-    const hint=(id:string)=>side==='who'?ranks.get(id)||'':r.clinics.get(id)!.each?'Counted for each':'';
+    const hint=(id:string)=>side==='who'?ranks.get(id)||'':r.clinics.get(id)!.each?'Counted for each':r.clinics.get(id)!.kind==='location'?locationHint(ctx.catalogues.locations||[],id):'';
     // The load as a bar (red over the limit, gold at it) beside the same in words: never colour alone.
     const bar=(id:string)=>{const l=side==='who'?load(id):null;if(!l)return null;
       const fill=el('span',{class:'rc-load-fill'});fill.style.setProperty('--fill',`${Math.min(100,l.actual/(l.limit||1)*100)}%`);

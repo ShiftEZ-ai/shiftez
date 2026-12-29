@@ -2380,7 +2380,8 @@ def create_app(settings: Settings | None = None, engine=None):
         reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if engine.dialect.name == 'postgresql' else engine
         with transaction(reader) as db:
             actor = actor_for(request, db, write=True)
-            return disclose_leave(db, actor, suggestions(db, actor, value))
+            from .services.finding_privacy import redact_result
+            return disclose_leave(db, actor, redact_result(db, actor, suggestions(db, actor, value)))
 
     @app.post("/api/planner/fill-options", response_model=s.FillOptionsResult, response_model_exclude_unset=True)
     def fill_options(value: s.FillOptionsInput, request: Request, async_options: bool = Query(False)):
@@ -2517,7 +2518,8 @@ def create_app(settings: Settings | None = None, engine=None):
             require((current_actor.identity_id, current_actor.department_id) == (actor.identity_id, actor.department_id),
                     'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed; open the rota explanation again.', 409)
             require_role(current_actor, *planner_tools.PLANNER_ROLES)
-            return disclose_leave(db, current_actor, result)
+            from .services.finding_privacy import redact_why
+            return disclose_leave(db, current_actor, redact_why(db, current_actor, result, policies=source.get('policies')))
 
     @app.post("/api/planner/preview")
     def planner_preview(command: s.Command, request: Request, async_preview: bool = Query(False)):
@@ -2541,7 +2543,10 @@ def create_app(settings: Settings | None = None, engine=None):
             def operation(db):
                 actor = actor_for(request, db, write=True)
                 result = planner_tools.preview(db, actor, command, plan, replay=replay)
-                return disclose_leave(db, actor, result) if replay else None
+                if not replay:
+                    return None
+                from .services.finding_privacy import redact_result
+                return disclose_leave(db, actor, redact_result(db, actor, result))
             # The trial rolls back its writes. Checks compute between passes, so neither row locks nor the writer
             # wait on them.
             return preview_pass(engine, operation, deadline=deadline)
@@ -2614,6 +2619,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    search_options: s.SearchOptions | None = Depends(parse_search_options)):
 
         with transaction(engine) as db:
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             from .services.conditional_reads import conditional_response
@@ -2623,7 +2629,6 @@ def create_app(settings: Settings | None = None, engine=None):
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
                               copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None,
                               max_days]
-            db.info['_request_parents'] = {}
             tag, today = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
@@ -3316,15 +3321,20 @@ def create_app(settings: Settings | None = None, engine=None):
                           shift_id: list[s.ID] = Query(default=[], max_length=s.LIVE_EDIT_SESSIONS * 2)):
         """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
         from .services.conditional_reads import conditional_json, conditional_response, revision_etag
-        from .services.workspace_reads import fast_etag
+        from .services.workspace_reads import fast_etag, part_etag
         # An edit's sessions, findings and outline are drawn as one: they describe one committed state.
         one_state = query.part == 'edit' and engine.dialect.name == 'postgresql'
         with transaction(engine.execution_options(isolation_level='REPEATABLE READ') if one_state else engine) as db:
             if query.part == 'edit' and not one_state:
                 db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
-            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace, include_job_state=query.part == 'edit'), query.model_dump(mode="json"), sorted(set(shift_id)))
+            if query.part == 'edit':
+                tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace, include_job_state=True),
+                                    query.model_dump(mode="json"), sorted(set(shift_id)))
+            else:
+                tag = part_etag(db, actor, workspace, query, settings)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3427,6 +3437,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(reader) as db:
             if not postgres:
                 db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
             from .services.conditional_reads import conditional_json, conditional_response, revision_etag
@@ -3449,7 +3460,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             if view == 'compact':
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
-                                                  review_progress=review_progress)
+                                                  review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
             # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
             outdated = set()
@@ -3619,10 +3630,13 @@ def create_app(settings: Settings | None = None, engine=None):
             if data.get(key) is not None:
                 data[key] = dict(data[key])
         from .auth import can_read_rules
+        from .services.finding_privacy import redact_validation
+        cache = {}
         for container in (data, data.get('workspace') or {}):
             for key in ('validation', 'original_validation'):
                 if key in container:
-                    container[key] = without_round_evidence(container[key])
+                    container[key] = redact_validation(
+                        db, actor, without_round_evidence(container[key]), cache=cache)
         if not can_read_rules(actor) and 'leadership' in data:
             data['leadership']['policies'] = []
         from .services.people import visible_person
@@ -3666,6 +3680,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def duty_reader():
         """Read the duties, their current attendance and their revision stamps in one snapshot."""
         with transaction(engine, snapshot=True) as db:
+            db.info['_request_parents'] = {}
             yield db
 
     @app.get("/api/publications/{publication_id}")
@@ -3699,13 +3714,19 @@ def create_app(settings: Settings | None = None, engine=None):
                 "current_input_revision": organisation.input_revision,
                 "current_availability_revision": organisation.availability_revision,
             })
+            from .services.finding_privacy import redact_validation, seed_policy_cache
+            pub_cache = {}
+            if can_read_team:
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'))
             suffix = fast_json_bytes({
                 "snapshot": data,
                 "publication": {**record(pub, exclude=("snapshot", "validation")),
                                 "archived": bool(owner_workspace and owner_workspace.archived_at is not None)},
                 **({'summary': issued_counts(db, pub)} if can_read_team else {}),
                 "original_validation": (
-                    with_leave_wording(db, actor, checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people')))
+                    with_leave_wording(db, actor, checked(
+                        db, redact_validation(db, actor, without_round_evidence(pub.validation), cache=pub_cache),
+                        pub.snapshot.get('people')))
                     if can_read_team else {"valid_at_publication": issued_valid(db, pub)}
                 ),
             })
@@ -3811,13 +3832,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(bool(own), "NOT_FOUND", "Publication not found", 404)
                 return published_staffing(pub, own, org)
             from .services.published_coverage import live_check
+            from .services.finding_privacy import redact_validation, seed_policy_cache
+            cache = {}
             entry = live_check(db, actor, pub, workspace, tag)
-            result = without_round_evidence(dict(entry["evaluation"]))
+            seed_policy_cache(cache, (pub.snapshot or {}).get('policies'))
+            result = redact_validation(db, actor, without_round_evidence(dict(entry["evaluation"])), cache=cache)
             note = result.pop("rules_note", None)
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
             from packages.domain.rota_summary import normalized_check
             from .services.former_staff import checked, without_removed_names
-            issued_check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
+            issued_check = redact_validation(
+                db, actor, checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people')), cache=cache)
             issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
                       "valid": issued_check.get("valid")}
             input_changes = without_removed_names(db, entry["input_changes"])
@@ -3888,7 +3913,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(not service_id or service_id in projection['services'], 'NOT_FOUND', 'Service not found in this publication', 404)
                 require(all(sid in projection['services'] for sid in service_ids or []), 'NOT_FOUND', 'Service not found in this publication', 404)
                 from .services.former_staff import checked
-                check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
+                from .services.finding_privacy import redact_validation, seed_policy_cache
+                pub_cache = {}
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'))
+                check = redact_validation(
+                    db, actor, checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people')),
+                    cache=pub_cache)
                 # The department-level score is for planners; personal prints leave it out.
                 score = (check.get('score') or {}).get('score') if not own_only and not person_id else None
                 raw_findings = check.get('findings', [])
@@ -4106,7 +4136,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            form = s.RuleReply.model_validate({'reply': body.get('reply', 'full')})
+            form = s.PolicyReply.model_validate({'reply': body.get('reply', 'full')})
             return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full')
 
     @app.get("/api/policies/groups")
@@ -4320,7 +4350,10 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/policies/applies")
     def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False,
-                          days: int = Query(1, ge=1, le=7)):
+                          days: int = Query(1, ge=1, le=7), workspace_id: str | None = None,
+                          service_id: str | None = None, location_id: str | None = None,
+                          assignment_type_id: str | None = None, time: str | None = None,
+                          include_trace: bool = False):
         """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
         that could not be worked out by name, than a refusal. `days`: instead, which lines hold on each of so many days from
         `day` on, in one answer."""
@@ -4329,9 +4362,17 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
             day = day or independence.today(db, actor.department_id)
+            context = {'service_id': service_id, 'location_id': location_id,
+                       'assignment_type_id': assignment_type_id, 'time': time}
             if days > 1:
-                return week_for_person(db, actor, person_id, day, days)
-            return rules_for_person(db, actor, person_id, day, partial=partial)
+                return week_for_person(db, actor, person_id, day, days,
+                                       workspace_id=workspace_id,
+                                       context=context if any(value is not None for value in context.values()) else None,
+                                       include_trace=include_trace)
+            return rules_for_person(db, actor, person_id, day, partial=partial,
+                                    workspace_id=workspace_id,
+                                    context=context if any(value is not None for value in context.values()) else None,
+                                    include_trace=include_trace)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,
@@ -4967,10 +5008,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale
                 value['check_stale'] = catalogue_proof_stale(db, actor, job.input_snapshot)
+            from .services.finding_privacy import redact_result
             from .services.former_staff import of_run
             from .serialization import fast_json_response
             # Already plain JSON, and megabytes of it: FastAPI's own encoder would walk every value of it once more.
-            return fast_json_response({"job": of_run(db, actor, job.id, disclose_leave(db, actor, json_value(value)))})
+            return fast_json_response({"job": of_run(
+                db, actor, job.id, disclose_leave(db, actor, redact_result(db, actor, json_value(value))))})
 
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),
@@ -4994,9 +5037,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     'This run changed since its evidence was opened. Reopen it to review the current result.', 409)
             page.pop('diagnostic_count', None)
             from .serialization import effective_input_fingerprint
+            from .services.finding_privacy import redact_candidates
             from .services.former_staff import of_run
             from .services.job_reads import metadata
-            return {**page, 'candidates': of_run(db, actor, job.id, disclose_leave(db, actor, page['candidates'])),
+            return {**page, 'candidates': of_run(
+                db, actor, job.id, disclose_leave(db, actor, redact_candidates(db, actor, page['candidates']))),
                     'offset': offset, 'limit': limit, 'has_more': offset + limit < page['total'],
                     'input_fingerprint': effective_input_fingerprint(
                         job, projection=metadata(job, load_legacy=False)), 'job_id': job.id}

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import time
 import uuid
 from packages.contracts.rule_catalogue import GREEDY_NOT_APPLIED
-from packages.contracts.schemas import GENERATION_SCOPE_CAPABILITY, STAFFING_COMBINATION_KIND
+from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, GENERATION_SCOPE_CAPABILITY, STAFFING_COMBINATION_KIND
 from . import leadership
 from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
@@ -63,7 +63,11 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 86: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
-ALGORITHM_VERSION = "bounded-greedy-86"
+# 88: cross-rota travel limits apply when naming either duty (#4866).
+# 89: team leads on leave do not count toward shared concurrent minima (#4904).
+# 90: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
+# 92: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
+ALGORITHM_VERSION = "bounded-greedy-92"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -1034,7 +1038,42 @@ def overtime_role_depends_on_lead(data, shift, pid, participant, *, launch=None)
     return False
 
 
-def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='priority', history=None, *, candidate_overtime=False):
+def _policy_location_ids(policy):
+    scope = policy.get('definition', {}).get('scope') or {}
+    return tuple(scope.get('location_ids') or ((scope.get('location_id'),) if scope.get('location_id') else ()))
+
+
+def allocation_priority_contributions(data, shift, pid, supervisor_id=None, priority_field='priority'):
+    """Trace each matching allocation preference term that contributes to a priority sum."""
+    a, b = aware(shift['start']), aware(shift['end'])
+    zone = data['organisation']['timezone']
+    first = a.astimezone(ZoneInfo(zone)).date()
+    last = (b - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
+    strengths = data.get('_allocation_strengths') or allocation_strengths(data)
+    rows = []
+    for policy in allocation_index(data, first, last)['rules']:
+        rule = policy['definition']['rule']
+        if rule['kind'] != 'allocation_preference' or not allocation_policy_matches(data, policy, shift, pid):
+            continue
+        present = {p['person_id'] for p in shift['participants'] if allocation_supervisor_present(data, shift, p, a, b)}
+        eligible = preferred_supervisors(data, rule, shift, pid, present & {supervisor_id} if supervisor_id else present)
+        if has_supervisor_preference(rule) and not eligible:
+            continue
+        weight = allocation_weight(policy, strengths)
+        value = rule.get(priority_field, 0)
+        rows.append({
+            'policy_id': policy.get('id'),
+            'policy_name': policy.get('name') or 'Allocation preference',
+            'priority': value,
+            'weight': weight,
+            'contribution': weight * value,
+            'location_ids': _policy_location_ids(policy),
+            'combining_operator': COMBINING_OPERATOR_BY_KIND['allocation_preference'],
+        })
+    return rows
+
+
+def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='priority', history=None, *, candidate_overtime=False, trace=None):
     """Reuse rule scopes; permissions must cover the entire reserved duty."""
     a, b = aware(shift['start']), aware(shift['end'])
     priority, overtime = 0, False
@@ -1044,6 +1083,7 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
     first, last = a.astimezone(ZoneInfo(zone)).date(), (b - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
     index = allocation_index(data, first, last)
     offers = []
+    priority_contributions = []
     for policy in index['rules']:
         rule = policy['definition']['rule']
         if not allocation_policy_matches(data, policy, shift, pid):
@@ -1055,7 +1095,17 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
                 continue
             weight = allocation_weight(policy, strengths)
             if priority_field != 'session_priority':
-                priority += weight * rule.get(priority_field, 0)
+                contribution = weight * rule.get(priority_field, 0)
+                priority += contribution
+                priority_contributions.append({
+                    'policy_id': policy.get('id'),
+                    'policy_name': policy.get('name') or 'Allocation preference',
+                    'priority': rule.get(priority_field, 0),
+                    'weight': weight,
+                    'contribution': contribution,
+                    'location_ids': _policy_location_ids(policy),
+                    'combining_operator': COMBINING_OPERATOR_BY_KIND['allocation_preference'],
+                })
             overtime_priority += weight * rule.get('overtime_priority', 0)
             if priority_field == 'priority' and rule.get('balance_by', 'none') != 'none':
                 priority -= float(weight) * rule.get('balance_weight', 1) * preference_load(data, policy, shift, pid, eligible, history)
@@ -1069,6 +1119,8 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
         priority += marginal_priority(data, shift, {
             'person_id': pid, 'start': shift['start'], 'end': shift['end'],
             'overtime': candidate_overtime, 'supervisor_person_id': supervisor_id}, history or [])
+    if trace is not None:
+        trace.extend(priority_contributions)
     return priority, overtime, overtime_priority
 
 

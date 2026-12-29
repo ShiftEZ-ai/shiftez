@@ -112,3 +112,19 @@ def test_a_partial_answer_names_every_rule_that_is_not_complete(h, monkeypatch):
     h.get('coordinator', plain, status=422)
     monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', enough)
     assert set(h.get('coordinator', plain)) == {'person_id', 'day', 'rules'}
+
+
+def test_partial_trace_preserves_unknown_context_candidates(h, monkeypatch):
+    """An unresolved partial candidate is explicit in the trace and cannot win by default."""
+    person, policy_id, _, _ = scoped_policy(h, 'quota', True)
+    monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', 0)
+
+    result = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05&partial=true&include_trace=true')
+    trace = [row for row in result['trace'] if row['policy_id'] == policy_id]
+
+    assert trace
+    unknown = [row for row in trace if row['status'] == 'unknown_context']
+    assert unknown
+    assert all(row['unresolved'] is True for row in unknown)
+    assert all(row['rejected_reason'] == 'applicability is unresolved with the supplied context' for row in unknown)
+    assert not any(row['status'] in {'winning', 'both_apply'} for row in unknown)

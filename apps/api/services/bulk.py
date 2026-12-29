@@ -2025,9 +2025,9 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                     related[command.kind] = [row["id"] for row in reply.get("shifts", [])]
         else:
             workspace = db.get(m.Workspace, workspace_source["workspace_id"])
-            from .issues import stored_findings
-            resolved = workspace_source["issue_key"] not in stored_findings(workspace) or any(
-                row["key"] == workspace_source["issue_key"] for row in workspace.accepted_issues)
+            from .issues import acceptance, accepted_by_key, stored_findings
+            finding = stored_findings(workspace).get(workspace_source["issue_key"])
+            resolved = finding is None or acceptance(accepted_by_key(workspace.accepted_issues), finding) is not None
             before = {**own_before, "resolved": False}
             current = {**own_before, "resolved": resolved}
     changed = {k for k in before.keys() | current.keys() if k not in PRIVATE | {"revision", "created_at"}

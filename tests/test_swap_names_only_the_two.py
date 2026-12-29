@@ -9,7 +9,7 @@ from .test_amendment_supervision import OLD, OTHER, Published
 from .test_older_problems_stop import before_the_duties, store, switch_older_problems  # noqa: F401
 from .test_swap_beside_older_problem import Beside, read_both_ways  # noqa: F401
 
-NOT_ELIGIBLE, NOT_FREE = 'The person taking this duty is not eligible for', 'This colleague is not free at that time.'
+NOT_ELIGIBLE, NOT_FREE = 'The person taking this duty is not eligible for', "Can't take this duty."
 
 
 @pytest.mark.parametrize('stops', [False, True], ids=['older problems pass', 'older problems stop'])
@@ -23,10 +23,15 @@ def test_a_third_persons_absence_is_no_reason_about_the_colleague(store, kind, s
                        if row['person_id'] == swap.colleague and row['service_id'] == store.seed['services'][0])
     store.command('credentialer', 'eligibility.end', {'ends_on': '2026-10-01', 'reason': 'Synthetic end'}, eligibility['id'], eligibility['revision'])
     refused = swap.offer(kind, status=422)['error']
-    assert refused['message'].startswith(NOT_ELIGIBLE) and NOT_FREE not in str(refused)
+    assert refused['message'] == NOT_FREE and 'SWAP_WAITS' not in str(refused)
     row = next(row for row in swap.options(kind=kind)['recipients'] if row['id'] == swap.colleague)
-    assert row['message'].startswith(NOT_ELIGIBLE) and NOT_FREE not in str(row)
-    # Their own absence is one about them, and it is said as before.
+    assert row['message'] == NOT_FREE and 'SWAP_WAITS' not in str(row)
+    # A coordinator reading the same options sees the colleague's own eligibility finding, never the third person's absence.
+    identity(store, 'coordinator_staff', ['staff', 'coordinator'], store.seed['people'][0])
+    exact = next(r for r in store.get('coordinator_staff', f'/api/swaps/options?assignment_id={swap.offered}&kind={kind}')['recipients']
+                 if r['id'] == swap.colleague)
+    assert exact['message'].startswith(NOT_ELIGIBLE) and 'SWAP_WAITS' not in str(exact)
+    # Their own absence is one about them, and staff still read the one neutral answer.
     swap.leave(swap.colleague)
     assert NOT_FREE in str(swap.offer(kind, status=422)['error'])
 

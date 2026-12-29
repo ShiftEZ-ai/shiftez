@@ -1,35 +1,46 @@
 """Exact, reviewed non-safety gaps on the existing accepted-issues state."""
+from sqlalchemy import func, select
 from apps.api import models as m
+from apps.api.change_snapshots import metadata_only_before_snapshot
 from apps.api.errors import require
-from apps.api.snapshots import workspace_content
+from apps.api.snapshots import workspace_content, workspace_snapshot_record
 from packages.domain.rota_summary import rota_summary
 from . import reviews
 from .rota_adjustments import adjustment_review_items, remove_rejected_adjustments
 
 
-def projection(workspace, validation=None, *, summary=None):
+def projection(workspace, validation=None, *, summary=None, db=None, actor=None):
     from .published_changes import with_older_problems_setting
     value = (summary if summary is not None else rota_summary(
         with_older_problems_setting(workspace, validation if validation is not None else workspace.validation),
         accepted_issues=workspace.accepted_issues or []))['fix_list']
     value = {**value, 'summary': {**value['summary'], 'check_status': None, 'check_queued_at': None}}
-    return {**value, 'workspace_id': workspace.id, 'revision': workspace.revision,
-            'review_items': review_items(workspace, current=value)}
+    projected = {**value, 'workspace_id': workspace.id, 'revision': workspace.revision,
+                 'review_items': review_items(workspace, current=value)}
+    if db is not None and actor is not None:
+        from .finding_privacy import redact_fix_list
+        projected = redact_fix_list(db, actor, projected)
+    return projected
 
 
-def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
+def require_accepted(db, actor, workspace, result, *, reviewed=False, changed_rules=()):
     require(not result.get('scope') or bool(workspace.base_publication_id), 'PARTIAL_CHECK',
             'A partial check cannot qualify a whole rota; check the complete rota before review or publication', 422)
-    value = projection(workspace, result)
-    must = [c for c in value['causes'] if c['level'] == 'must']
-    blocked = value['summary']['submit_blocked']
+    raw_value = projection(workspace, result)
+    must = [c for c in raw_value['causes'] if c['level'] == 'must']
+    blocked = raw_value['summary']['submit_blocked']
     refresh = blocked and any(
         row.get('rule_id') in changed_rules or (row.get('detail') or {}).get('refresh_baseline')
         for cause in must if not cause['acknowledgement']
         for row in cause['evidence'])
+    cache = {}
+    value = raw_value
+    if db is not None and actor is not None:
+        from .finding_privacy import redact_fix_list
+        value = redact_fix_list(db, actor, raw_value, cache=cache)
     message = ('A department rule changed since this draft was created. Refresh the draft baseline to review the change.'
                if refresh else 'Fix safety findings and acknowledge each remaining mandatory cause with a reason')
-    open_causes = [cause for cause in must if not cause['acknowledgement']]
+    open_causes = [cause for cause in value['causes'] if cause['level'] == 'must' and not cause['acknowledgement']]
     if result.get('scope') == 'published_changes' and open_causes and not refresh and not any(cause['acknowledgeable'] for cause in open_causes):
         # Nothing here can be accepted with a reason, so never offer it: say what is open, also where it was not changed.
         message = ' '.join(['Fix this first.', *dict.fromkeys(cause['sentence'] for cause in open_causes[:3]),
@@ -43,8 +54,14 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
             f'Repair {"it" if len(older) == 1 else "them"} in this change, or ask an admin to let changes pass beside older problems.'])
     if (result.get('fix_list_state') or {}).get('assignment_limits'):
         message = 'Fix the mandatory conflicts found after saving the draft assignment, or undo the edit.'
-    require(not blocked, 'VALIDATION_FAILED', message, 422,
-            {**result, 'fix_list': value, **({'refresh_baseline': True} if refresh else {})})
+    if blocked:
+        # The other rota's duty is named in the details only: a refused swap keeps the message, and its staff read that.
+        from packages.contracts.schemas import INTERNAL_CHECK_KEYS
+        from .series_conflicts import finding_actions
+        public_result = {k: v for k, v in result.items() if k not in INTERNAL_CHECK_KEYS}
+        projected_result = finding_actions(db, actor, public_result)
+        require(False, 'VALIDATION_FAILED', message, 422,
+                {**projected_result, 'fix_list': value, **({'refresh_baseline': True} if refresh else {})})
     if reviewed:
         require(all(c['acknowledgement'].get('decisions') for c in must), 'GAPS_NOT_REVIEWED',
                 'An independent approver must decide every acknowledged gap before publication', 409)
@@ -53,7 +70,7 @@ def require_accepted(workspace, result, *, reviewed=False, changed_rules=()):
 
 def submit(db, actor, workspace, result, acknowledgements, reason, *, changed_rules=()):
     if (result.get('fix_list_state') or {}).get('assignment_limits'):
-        return require_accepted(workspace, result, changed_rules=changed_rules)
+        return require_accepted(db, actor, workspace, result, changed_rules=changed_rules)
     value = projection(workspace, result)
     by_id = {c['id']: c for c in value['causes'] if c['level'] == 'must'}
     selected = [a.cause_id for a in acknowledgements]
@@ -64,21 +81,22 @@ def submit(db, actor, workspace, result, acknowledgements, reason, *, changed_ru
     active = {c['id'] for c in value['causes'] if c['acknowledgement']}
     retained = [row for row in workspace.accepted_issues or [] if not row.get('cause_id') or row['cause_id'] in active]
     if acknowledgements or retained != (workspace.accepted_issues or []):
-        before = workspace_content(db, workspace)
+        shift_count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id)) or 0
+        before = metadata_only_before_snapshot(workspace_snapshot_record(workspace), shift_count=shift_count)
         replaced = {key for cid in selected for key in by_id[cid]['finding_keys']}
         at = m.now().isoformat()
-        workspace.accepted_issues = [a for a in retained if a['key'] not in replaced] + [
+        workspace.accepted_issues = [a for a in retained if a['key'] not in replaced and a.get('cause_id') not in selected] + [
             {'key': key, 'cause_id': item.cause_id, 'evidence_hash': by_id[item.cause_id]['evidence_hash'],
              'reason': item.reason, 'by': actor.identity_id, 'at': at,
              'content_revision': workspace.content_revision, 'decisions': []}
             for item in acknowledgements for key in by_id[item.cause_id]['finding_keys']]
         db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
             resulting_content_revision=workspace.content_revision, actor_id=actor.identity_id, reason=reason))
-    return require_accepted(workspace, result, changed_rules=changed_rules)
+    return require_accepted(db, actor, workspace, result, changed_rules=changed_rules)
 
 
-def require_gap_decisions(workspace, result, value):
-    current = require_accepted(workspace, result)
+def require_gap_decisions(db, actor, workspace, result, value):
+    current = require_accepted(db, actor, workspace, result)
     must = [c for c in current['causes'] if c['level'] == 'must']
     accepted = {d.item_id for d in value.decisions if d.kind == 'gap' and d.accept}
     require(accepted == {c['id'] for c in must}, 'GAP_DECISION_REQUIRED',
@@ -141,7 +159,7 @@ def reject_items(db, actor, workspace, value):
     planning.outbox(db, actor, f'review_rejected:{workspace.id}:{workspace.content_revision}',
                     'returned', {'workspace_id': workspace.id})
     reply = planning.changed(db, actor, workspace, before, value.recorded_reason, review_rejection=True)
-    return {**reply, 'fix_list': projection(workspace), 'review_items': review_items(workspace),
+    return {**reply, 'fix_list': projection(workspace, db=db, actor=actor), 'review_items': review_items(workspace),
             'gap_acknowledgements': audit_rows(workspace),
             'review_item_decisions': decision_rows(actor, value),
             'rejected_review_items': [items[key] for key in sorted(selected)]}
@@ -170,7 +188,8 @@ def reopen_undo(db, actor, workspace, reason):
     """Reopening increments content revision; retain an acknowledgement-only Undo at that revision."""
     if not any(a.get('cause_id') for a in workspace.accepted_issues or []):
         return
-    before = workspace_content(db, workspace)
+    shift_count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id)) or 0
+    before = metadata_only_before_snapshot(workspace_snapshot_record(workspace), shift_count=shift_count)
     before['workspace']['accepted_issues'] = [a for a in workspace.accepted_issues or [] if not a.get('cause_id')]
     db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
         resulting_content_revision=workspace.content_revision + 1, actor_id=actor.identity_id, reason=reason))

@@ -77,7 +77,7 @@ type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:
 // One loaded map per rota version; the request itself revalidates with the ETag, so an unchanged rota is not resent.
 let map:RuleMap|null=null,mapKey='',loading:Promise<RuleMap>|null=null,loadingKey='';
 let mapOutcome:ReadOutcome<RuleMap>|null=null,mapOutcomeKey='';
-onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';deferredRules.clear();clearPlannerReadOrder();});
+onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';deferredRules.clear();clearPlannerReadOrder();needFn=null;});
 /** The explainer's sentences by rule for the loaded rota version (rules_explained.ts): each row says its rule in them. */
 let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>(),onSentences:(()=>void)|null=null;
 /** Rule reads that wait for a session editor's supervisor check (planner_read_order.ts), by rota. */
@@ -125,7 +125,7 @@ function indexMarks(markers:Marker[]){
   return out;
 }
 let ctxNow:Context|null=null,dataNow:WorkspaceData|null=null,hooksNow:RuleHooks|null=null;
-let host:HTMLElement|null=null,main:HTMLElement|null=null,observer:MutationObserver|null=null;
+let host:HTMLElement|null=null,main:HTMLElement|null=null,observer:MutationObserver|null=null,needFn:((e:Event)=>void)|null=null;
 /** The pinned panel (per rota) and the rule highlight (preview on hover, locked on click). */
 type Pinned={workspace:string;target:Target;q:string;search_options?:SearchOptions;all?:string[];tab?:PanelTab;
   /** Everything selected (the first is `target`). */sel?:Target[];
@@ -1221,6 +1221,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   const keep=!pending&&(ready()&&dataNow===data||typing)&&same?old:null;
   const focused=keep&&document.activeElement instanceof HTMLElement&&keep.contains(document.activeElement)?document.activeElement:null;
   if(dataNow!==data)onSentences=null;
+  if(main&&needFn){main.removeEventListener('pointerover',needFn);main.removeEventListener('pointermove',needFn);main.removeEventListener('focusin',needFn);needFn=null;}
   ctxNow=ctx;dataNow=data;hooksNow=hooks;host=bodyWrap;main=mainCol;
   if(pinned?.ticked)applyTicked();
   if(lock&&lock.workspace!==data.workspace.id)lock=null;
@@ -1250,11 +1251,12 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
     // Keep listening for movement within the same cell as well as a new hover or keyboard focus.
     if(e instanceof PointerEvent&&e.pointerType==='mouse'&&restingHover(e)){at.addEventListener('pointermove',need);return;}
     at.removeEventListener('pointerover',need);at.removeEventListener('pointermove',need);at.removeEventListener('focusin',need);
+    if(needFn===need)needFn=null;
     void load();
   };
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
-  else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
+  else{needFn=need;mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
   function load(explicit=false):Promise<void>{
     if(rulesWait(data.workspace.id,()=>{if(dataNow===data)void load();else adopt();},explicit))return Promise.resolve();
     return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;

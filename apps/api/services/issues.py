@@ -20,9 +20,9 @@ from apps.api.snapshots import domain_snapshot, fingerprint, snapshot_hash, shif
 from packages.contracts import schemas as s
 from packages.domain.validation import evaluate
 from packages.domain.feasibility import compare_findings
-from packages.domain.rota_summary import normalized_check, issue_key
+from packages.domain.rota_summary import acceptance, accepted_by_key, normalized_check, issue_key
 from .common import scoped, expected
-from .staffing import check_people, move_seat, people_index, MAX_SCOPE_SHIFTS
+from .staffing import _ephemeral_snapshot, check_people, move_seat, people_index, MAX_SCOPE_SHIFTS
 from . import planning
 from .planning_groups import require_change_authority
 
@@ -142,45 +142,46 @@ def best_replacements(source, targets, people):
     work.pop('_scope_interval_cache', None)
     index = people_index(work)  # worked out once; each pick keeps it current
     rows = []
-    for shift_id, person_id in sorted(targets, key=lambda t: (shifts[t[0]]['start'] if t[0] in shifts else '', *t)):
-        shift = shifts.get(shift_id)
-        seat = next((p for p in shift['participants'] if p['person_id'] == person_id), None) if shift else None
-        row = {'keys': targets[(shift_id, person_id)], 'shift_id': shift_id, 'person_id': person_id,
-               'assignment_id': seat['id'] if seat else None, 'replacement_id': None, 'replacement_name': None,
-               'status': 'open', 'why': None, 'findings': []}
-        if seat is None:
-            row['why'] = 'They are no longer on this session'
-        elif shift['locked'] or shift['cancelled']:
-            row['why'] = 'The session is locked or cancelled'
-        else:
-            # Someone who can take over the team lead and the trainees too comes first: a stand-in without them only
-            # moves the problem. Nobody can: the place is still covered, and the row says what is left to choose.
-            holds = seat_duties(shift, seat)
-            able = takes_over(index, shift, seat, holds, people) if any(holds.values()) else set()
-            best = check_people(work, shift, seat, able, best=True, index=index, holds=holds, own_role=True)[0] if able else []
-            taken = bool(best)  # only this check judged them with the lead and the trainees too
-            if not best:
-                best, _ = check_people(work, shift, seat, people, best=True, index=index, own_role=True)
-            if not best:
-                row['why'] = 'No one free who no rule stops'
+    with _ephemeral_snapshot(index):
+        for shift_id, person_id in sorted(targets, key=lambda t: (shifts[t[0]]['start'] if t[0] in shifts else '', *t)):
+            shift = shifts.get(shift_id)
+            seat = next((p for p in shift['participants'] if p['person_id'] == person_id), None) if shift else None
+            row = {'keys': targets[(shift_id, person_id)], 'shift_id': shift_id, 'person_id': person_id,
+                   'assignment_id': seat['id'] if seat else None, 'replacement_id': None, 'replacement_name': None,
+                   'status': 'open', 'why': None, 'findings': []}
+            if seat is None:
+                row['why'] = 'They are no longer on this session'
+            elif shift['locked'] or shift['cancelled']:
+                row['why'] = 'The session is locked or cancelled'
             else:
-                pick = best[0]
-                row.update(replacement_id=pick['person_id'], replacement_name=pick['display_name'], status=pick['status'],
-                           findings=pick['findings'])
-                supervisor = ((pick.get('supervision') or {}).get('proposal') or {}).get('supervisor_person_id')
-                if supervisor:
-                    row['supervisor_person_id'] = supervisor
-                if taken:
-                    row.update({k: v for k, v in holds.items() if v})
-                elif any(holds.values()):
-                    row['left'] = [k for k, v in holds.items() if v]
-                if taken and holds['trainee_ids']:
-                    for other in shift['participants']:
-                        if other['id'] in holds['trainee_ids']:
-                            other['supervisor_person_id'] = pick['person_id']
-                move_seat(index, shift, seat, pick['person_id'], supervisor, team_lead=taken and holds['team_lead'])
-                row.update(participation=seat['participation'], overtime=seat['overtime'])
-        rows.append(row)
+                # Someone who can take over the team lead and the trainees too comes first: a stand-in without them only
+                # moves the problem. Nobody can: the place is still covered, and the row says what is left to choose.
+                holds = seat_duties(shift, seat)
+                able = takes_over(index, shift, seat, holds, people) if any(holds.values()) else set()
+                best = check_people(work, shift, seat, able, best=True, index=index, holds=holds, own_role=True)[0] if able else []
+                taken = bool(best)  # only this check judged them with the lead and the trainees too
+                if not best:
+                    best, _ = check_people(work, shift, seat, people, best=True, index=index, own_role=True)
+                if not best:
+                    row['why'] = 'No one free who no rule stops'
+                else:
+                    pick = best[0]
+                    row.update(replacement_id=pick['person_id'], replacement_name=pick['display_name'], status=pick['status'],
+                               findings=pick['findings'])
+                    supervisor = ((pick.get('supervision') or {}).get('proposal') or {}).get('supervisor_person_id')
+                    if supervisor:
+                        row['supervisor_person_id'] = supervisor
+                    if taken:
+                        row.update({k: v for k, v in holds.items() if v})
+                    elif any(holds.values()):
+                        row['left'] = [k for k, v in holds.items() if v]
+                    if taken and holds['trainee_ids']:
+                        for other in shift['participants']:
+                            if other['id'] in holds['trainee_ids']:
+                                other['supervisor_person_id'] = pick['person_id']
+                    move_seat(index, shift, seat, pick['person_id'], supervisor, team_lead=taken and holds['team_lead'])
+                    row.update(participation=seat['participation'], overtime=seat['overtime'])
+            rows.append(row)
     return rows
 
 
@@ -271,10 +272,10 @@ def batch(db, actor, command):
         blocking = sum(f['severity'] == 'error' for f in findings)
         require(not blocking, 'ACCEPT_ADVISORY_ONLY', f'Only advisory issues can be accepted; {blocking} selected '
                 f'{"is" if blocking == 1 else "are"} mandatory', 409)
-        have = {a['key'] for a in workspace.accepted_issues or []}
+        have = accepted_by_key(workspace.accepted_issues)
         at = m.now().isoformat()
         workspace.accepted_issues = [*(workspace.accepted_issues or []),
-                                     *({'key': issue_key(f), 'by': actor.identity_id, 'at': at} for f in findings if issue_key(f) not in have)]
+                                     *({'key': issue_key(f), 'by': actor.identity_id, 'at': at} for f in findings if acceptance(have, f) is None)]
     for sid in touched:
         row = rows[sid]
         if row.series_id:

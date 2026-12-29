@@ -1720,13 +1720,14 @@ def _reach_leadership(data, policy, a, b):
     """Observe the same flagged, qualified coverage as validation, retaining each source line."""
     from . import leadership
     from .generation_scope import selected_session_ids
-    from .validation import coverage_boundaries, coverage_boundary_inputs
+    from .validation import DoubleBooked, coverage_boundaries, coverage_boundary_inputs
     data = {**data, 'policies': active_rules(data)}
     inputs = coverage_boundary_inputs(data)
     line = policy.get('template_line') or {}
     focus = set(data['focus_ids'])
     selected = focus.intersection(selected_session_ids(data))
     rows = []
+    double_booked = DoubleBooked([shift for shift in data.get('shifts', []) if not inactive(shift)])
     for shift in data.get('shifts', []):
         if shift['id'] not in focus or inactive(shift):
             continue
@@ -1740,7 +1741,7 @@ def _reach_leadership(data, policy, a, b):
                    and (r['policy'].get('template_line') or {}) == line]
             if not own:
                 continue
-            lead = leadership.counts(data, shift, lo, hi)
+            lead = leadership.counts(data, shift, lo, hi, overlap_pairs=double_booked)
             for r in own:
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
                     groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)

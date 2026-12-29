@@ -9,7 +9,7 @@ from packages.domain.generation import generate as greedy_generate
 from packages.domain import leadership
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
-from tests.test_governed_leadership import activate, line, proposal
+from tests.test_governed_leadership import activate, line, ordered_line, proposal
 from tests.unit_seed import SqliteScenarioPool, fast_shift, fast_workspace
 
 
@@ -133,3 +133,94 @@ def test_cp_sat_and_bounded_greedy_do_not_reinstate_leave_lead(h):
     greedy = greedy_generate(copy.deepcopy(data), 10)
     observations = greedy.get('validation', {}).get('findings', [])
     assert any(f['code'] == 'LEAD_GAP' and f['detail']['available'] == 0 for f in observations)
+
+
+def _overlap_override_snapshot(h, *, ordered=False):
+    """Two concurrent duties plus a kept overlapping booking for the tier-1 lead."""
+    lead, alternate, _ = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Concurrent overlap override duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}], 'allow_shared_services': True,
+                       'shared_duty_reason': 'Synthetic concurrent overlap override'}})['record']
+    workspace = fast_workspace(h)
+    workspace = fast_shift(h, workspace, start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
+                           typ=typ['id'], people=[lead])['workspace']
+    workspace = fast_shift(h, workspace, start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
+                           typ=typ['id'], people=[alternate] if ordered else [])['workspace']
+    workspace = fast_shift(h, workspace, start='2026-10-04T09:00:00+02:00', end='2026-10-04T13:00:00+02:00',
+                           typ=typ['id'], people=[lead], location=1)['workspace']
+    people = [lead] if ordered else [lead, alternate]
+    requirement = (ordered_line(typ['id'], [lead], [alternate], continuity='continuous', maximum=2,
+                                 count_scope='concurrent_duties') if ordered else
+                   line(typ['id'], people, minimum=1, maximum=2, continuity='continuous'))
+    if not ordered:
+        requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
+    activate(h, proposal(h, [requirement]))
+    data = h.snapshot(workspace)
+    lead_shifts = [shift for shift in data['shifts']
+                   if any(p['person_id'] == lead for p in shift['participants'])]
+    empty = (next(shift for shift in data['shifts']
+                   if any(p['person_id'] == alternate for p in shift['participants']))
+             if ordered else next(shift for shift in data['shifts'] if not shift['participants']))
+    for shift in lead_shifts:
+        participant = shift['participants'][0]
+        participant.update(team_lead=True, fixed=True, override_reason='Synthetic approved leave cover')
+    data['availability'].append({'id': 'synthetic-overlap-leave', 'person_id': lead,
+                                 'kind': 'approved_leave', 'start': '2026-10-04T08:00:00+02:00',
+                                 'end': '2026-10-04T12:00:00+02:00'})
+    if ordered:
+        # Tier 2 is already named and available on the concurrent editable duty.
+        empty['participants'][0].update(team_lead=True, fixed=True)
+    return data, lead_shifts[0], empty, lead, alternate
+
+
+def test_cp_sat_forwards_kept_overlap_for_leave_override_shared_lead(h):
+    data, first, empty, lead, alternate = _overlap_override_snapshot(h)
+    findings = _lead_findings(data)
+    assert findings and findings[0]['detail']['available'] == 0
+    assert any(f['code'] == 'TIME_OVERLAP' and f['person_id'] == lead
+               for f in finding_observations(evaluate(data)))
+    result = cp_sat_generate(copy.deepcopy(data), 10, workers=1, feasibility_only=True)
+    assert result['status'] != 'translation_error', result
+    assert result['solver_status'] in {'INFEASIBLE', 'FEASIBLE', 'OPTIMAL'}, result
+    assert not result.get('translation_error'), result
+    assert first['participants'][0]['team_lead'] is True
+
+
+def test_cp_sat_partial_leave_keeps_promotable_lead_available_on_other_interval(h):
+    lead, alternate, _ = h.seed['people']
+    typ = h.configure('assignment_types', {'name': 'Partial interval lead duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}], 'allow_shared_services': True,
+                       'shared_duty_reason': 'Synthetic partial interval lead'}})['record']
+    workspace = fast_workspace(h)
+    workspace = fast_shift(h, workspace, start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
+                           typ=typ['id'], people=[lead])['workspace']
+    workspace = fast_shift(h, workspace, start='2026-10-04T08:00:00+02:00', end='2026-10-04T10:00:00+02:00',
+                           typ=typ['id'], people=[])['workspace']
+    workspace = fast_shift(h, workspace, start='2026-10-04T10:00:00+02:00', end='2026-10-04T12:00:00+02:00',
+                           typ=typ['id'], people=[])['workspace']
+    requirement = line(typ['id'], [lead, alternate], minimum=1, maximum=2, continuity='continuous')
+    requirement['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
+    activate(h, proposal(h, [requirement]))
+    data = h.snapshot(workspace)
+    data['availability'].append({'id': 'synthetic-partial-leave', 'person_id': lead,
+                                 'kind': 'approved_leave', 'start': '2026-10-04T08:00:00+02:00',
+                                 'end': '2026-10-04T10:00:00+02:00'})
+    data['availability'].append({'id': 'synthetic-alternate-late-leave', 'person_id': alternate,
+                                 'kind': 'approved_leave', 'start': '2026-10-04T10:00:00+02:00',
+                                 'end': '2026-10-04T12:00:00+02:00'})
+    result = cp_sat_generate(copy.deepcopy(data), 10, workers=1, feasibility_only=True)
+    assert result['status'] != 'requirements_conflict', result
+    assert result['solver_status'] in {'FEASIBLE', 'OPTIMAL'}, result
+    assert not result.get('translation_error'), result
+    assert any(row['participant']['person_id'] == alternate
+               for row in result.get('additions', []))
+
+
+def test_selection_order_skips_overlapped_leave_tier_without_false_lead_gap(h):
+    data, _, empty, _, alternate = _overlap_override_snapshot(h, ordered=True)
+    findings = _lead_findings(data)
+    assert not findings
+    result = cp_sat_generate(copy.deepcopy(data), 10, workers=1, feasibility_only=True)
+    assert result['status'] != 'translation_error', result
+    assert result['solver_status'] in {'INFEASIBLE', 'FEASIBLE', 'OPTIMAL'}, result
+    assert not result.get('translation_error'), result

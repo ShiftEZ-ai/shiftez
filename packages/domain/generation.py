@@ -2370,8 +2370,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             candidates = {p['person_id']: p for p in shift['participants'] if not p.get('team_lead')
                           and p['person_id'] not in outside
                           and (id(p) in mine or may_promote(shift, p))
-                          and (leadership.fills_lead_place(data, shift, p) if historical_lead_goals else
-                               leadership.fills_lead_place(data, shift, p))}
+                          and leadership.fills_lead_place(data, shift, p)}
             priorities, costs = lead_order(shift, candidates)
             options = sorted(candidates.values(), key=lambda p: lead_rank(shift, p['person_id'], priorities, costs))
             for p in options:

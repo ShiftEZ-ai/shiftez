@@ -73,8 +73,9 @@ from .rule_serialization import stored_definition
 # 107: CP-SAT counts shared team-lead bounds and open extra-cover triggers exactly as the validator (#5052).
 # 108: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 110: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
-# 112: partial-absence cuts preserve participation coverage boundaries (#5129).
-COMPILER_VERSION = 'cp-sat-112'
+# 113: CP-SAT aligns workload cuts with the validator for cross-midnight and shared boundaries (#5650).
+# 115: CP-SAT cuts duty intervals at kept participants' partial absences and pooled service-group peer absences (#5129).
+COMPILER_VERSION = 'cp-sat-115'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

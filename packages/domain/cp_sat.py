@@ -1933,6 +1933,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if not any(peer['id'] == sid for peer in peers):
                 continue
             for peer in peers:
+                bounds.update(t for t in (aware(peer['start']), aware(peer['end'])) if start < t < end)
                 for participant in kept_participants[peer['id']]:
                     bounds.update(participation_coverage_boundaries(
                         data, peer, participant, start, end,

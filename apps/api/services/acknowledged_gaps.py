@@ -1,7 +1,9 @@
 """Exact, reviewed non-safety gaps on the existing accepted-issues state."""
+from sqlalchemy import func, select
 from apps.api import models as m
+from apps.api.change_snapshots import metadata_only_before_snapshot
 from apps.api.errors import require
-from apps.api.snapshots import workspace_content
+from apps.api.snapshots import workspace_content, workspace_snapshot_record
 from packages.domain.rota_summary import rota_summary
 from . import reviews
 from .rota_adjustments import adjustment_review_items, remove_rejected_adjustments
@@ -64,7 +66,8 @@ def submit(db, actor, workspace, result, acknowledgements, reason, *, changed_ru
     active = {c['id'] for c in value['causes'] if c['acknowledgement']}
     retained = [row for row in workspace.accepted_issues or [] if not row.get('cause_id') or row['cause_id'] in active]
     if acknowledgements or retained != (workspace.accepted_issues or []):
-        before = workspace_content(db, workspace)
+        shift_count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id)) or 0
+        before = metadata_only_before_snapshot(workspace_snapshot_record(workspace), shift_count=shift_count)
         replaced = {key for cid in selected for key in by_id[cid]['finding_keys']}
         at = m.now().isoformat()
         workspace.accepted_issues = [a for a in retained if a['key'] not in replaced] + [
@@ -170,7 +173,8 @@ def reopen_undo(db, actor, workspace, reason):
     """Reopening increments content revision; retain an acknowledgement-only Undo at that revision."""
     if not any(a.get('cause_id') for a in workspace.accepted_issues or []):
         return
-    before = workspace_content(db, workspace)
+    shift_count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id)) or 0
+    before = metadata_only_before_snapshot(workspace_snapshot_record(workspace), shift_count=shift_count)
     before['workspace']['accepted_issues'] = [a for a in workspace.accepted_issues or [] if not a.get('cause_id')]
     db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
         resulting_content_revision=workspace.content_revision + 1, actor_id=actor.identity_id, reason=reason))

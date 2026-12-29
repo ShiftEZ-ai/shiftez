@@ -26,6 +26,7 @@ from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, retained_override_reason, ZERO_LIMIT_FINDING_CODES
 
 from apps.api import input_changes, models as m, snapshots
+from apps.api.change_snapshots import compact_before_snapshot, materialize_before_snapshot
 from apps.api.db import require_compatible_formats
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
 from apps.api.errors import Problem, require, safe_message, unique_violation, validation_issues
@@ -761,7 +762,10 @@ def assignment_reply_available(db, command, *, workspace=None, row=None, service
         if change is None:
             return False
         current = workspace_content(db, workspace)
-        target = change.before_snapshot
+        try:
+            target = materialize_before_snapshot(change.before_snapshot, current)
+        except Problem:
+            return False
         return _participant_only_snapshot(target, current)
     if command.kind == 'draft.move':
         value = s.DraftMove.model_validate(command.payload)
@@ -1106,21 +1110,11 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     bulk = db.info.get("bulk")
     edit_action = edit_action or db.info.get('_draft_edit_action')
     changes = bulk.setdefault("workspace_changes", {}) if bulk is not None else {}
-    change = changes.get(workspace.id) if undoable else None
+    existing_change = changes.get(workspace.id) if undoable else None
     # A failed preview savepoint expunges a newly created change set; never reuse that entry.
-    if change is not None and change in db and not change.undone:
-        change.resulting_content_revision = workspace.content_revision
+    reusing_change = existing_change is not None and existing_change in db and not existing_change.undone
+    if reusing_change:
         edit_action = 'bulk.apply'
-        if change.before_snapshot.get('_edit_action') != edit_action:
-            change.before_snapshot = {**change.before_snapshot, '_edit_action': edit_action}
-    else:
-        change = m.ChangeSet(id=m.uid(), workspace_id=workspace.id,
-                             before_snapshot={**before, '_edit_action': edit_action} if undoable and edit_action else before,
-                             resulting_content_revision=workspace.content_revision,
-                             actor_id=actor.identity_id, reason=reason, undone=not undoable)
-        db.add(change)
-        if bulk is not None and undoable:
-            changes[workspace.id] = change
     # `session_count`: a caller that read every session in this transaction and knows exactly how many it added.
     count = session_count if session_count is not None else db.scalar(
         select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
@@ -1136,6 +1130,41 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         pending_reply = prepared is not None
     elif assignment_prepared:
         prepared = assignment_check(db, workspace, before, shared_inputs=shared_inputs)
+
+    def _record_change():
+        """Build and attach the compact ChangeSet once the post-edit shifts in `now` are known."""
+        if reusing_change:
+            existing_change.resulting_content_revision = workspace.content_revision
+            bulk_before = (bulk.get('workspace_before') or {}).get(workspace.id)
+            if bulk_before is not None:
+                prior_groups = existing_change.before_snapshot.get('_planning_group_ids')
+                extra = {'_planning_group_ids': prior_groups} if prior_groups is not None else None
+                existing_change.before_snapshot = compact_before_snapshot(
+                    bulk_before, now, edit_action=edit_action, extra_meta=extra)
+            elif existing_change.before_snapshot.get('_edit_action') != edit_action:
+                existing_change.before_snapshot = {**existing_change.before_snapshot, '_edit_action': edit_action}
+            return existing_change
+        stored_before = compact_before_snapshot(
+            before, now, edit_action=edit_action if undoable and edit_action else None)
+        if before.get('shifts') is db.info.get('_inspected_sessions'):
+            db.info['_inspected_change_parts'] = (
+                stored_before['shifts'],
+                stored_before.get('_type_snapshots'),
+                stored_before.get('_series_snapshots'),
+            )
+        else:
+            # Guard untouched sessions too: a rota holding a newer read-only format must still refuse edits.
+            require_compatible_formats(before.get('shifts'))
+        row = m.ChangeSet(id=m.uid(), created_at=m.now(), workspace_id=workspace.id,
+                          before_snapshot=stored_before,
+                          resulting_content_revision=workspace.content_revision,
+                          actor_id=actor.identity_id, reason=reason, undone=not undoable)
+        db.add(row)
+        if bulk is not None and undoable:
+            changes[workspace.id] = row
+            bulk.setdefault('workspace_before', {})[workspace.id] = before
+        return row
+
     if prepared is None:
         overlap_result = {}
         result = revalidate(db, workspace, now, data_out=captured, external_snapshot=external_snapshot,
@@ -1152,6 +1181,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                                     'publication.change', 'publication.change.undo'})
         if overlap_result:
             db.info['_command_overlap_flags'] = overlap_result['flags']
+        change = _record_change()
     else:
         require_batch_written(db)
         result, data = prepared
@@ -1185,6 +1215,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         focus_ids = set(data['focus_ids'])
         now.extend(s for s in data['shifts'] if s['id'] in focus_ids)
         captured.append(data)
+        change = _record_change()
         if result.get('scope') == 'command_changes':
             delta_scope = result.get('_command_scope') or {}
             overlap_focus = result['_command_scope']['shifts']
@@ -1193,7 +1224,6 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             captured[-1] = {**data, '_changed_overlap_focus': overlap_focus}
         else:
             workspace.validation = result
-            db.flush()  # The rota, its check and this change set together; later readers name the change by its id.
     data = captured[0]
     current_fingerprint = data.get('fingerprint') or ''
     current_organisation = data.get('organisation') or {}
@@ -1207,6 +1237,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             record_group_changes(db, workspace, change, before, group_data)
     else:
         record_group_changes(db, workspace, change, before, data)
+    if prepared is not None and not pending_reply and delta_scope is None:
+        db.flush()  # The rota, its check and this change set together; later readers name the change by its id.
     focus_ids = set(data['focus_ids'])
     previous_ids = {row['id'] for row in before['shifts']}
     # Compare both sides with the same derived recurrence state, without changing the stored Undo snapshot.
@@ -4346,11 +4378,13 @@ def undo(db, actor, command):
             "STALE_UNDO", "This edit can no longer be undone", 409)
     require(target is not None, "NO_UNDO", "Nothing left to undo", 409)
     change = db.get(m.ChangeSet, target.id)
-    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), change.before_snapshot)
-    require_change_authority(db, actor, workspace, current, after=change.before_snapshot)
+    current = workspace_content(db, workspace)
+    target_snapshot = materialize_before_snapshot(change.before_snapshot, current)
+    current = with_baseline_marker(db, workspace, current, target_snapshot)
+    require_change_authority(db, actor, workspace, current, after=target_snapshot)
     from .workspace_inputs import require_history_safety
-    require_history_safety(db, workspace, current, change.before_snapshot)
-    content_changed = put_back(db, actor, workspace, change.before_snapshot, current)
+    require_history_safety(db, workspace, current, target_snapshot)
+    content_changed = put_back(db, actor, workspace, target_snapshot, current)
     change.undone = True
     unapplied = []
     # Undoing an applied auto-schedule proposal: it is no longer applied (the panel then offers a fresh run).
@@ -4375,7 +4409,7 @@ def undo(db, actor, command):
     # Record which original edit was undone. Undo follows that edit's
     # pre-state; Redo follows the arrangement this Undo replaced.
     current = {**current, '_undo_of': change.id, '_unapplied_job_ids': unapplied}
-    reverses_apply = bool(unapplied) and change.before_snapshot.get('_edit_action') == 'generation.apply'
+    reverses_apply = bool(unapplied) and target_snapshot.get('_edit_action') == 'generation.apply'
     return changed(db, actor, workspace, current, value.reason, content_changed=content_changed, undoable=False,
                    allow_large_reply_delta=reverses_apply, defer_assignments=bool(db.info.get('_assignment_reply')))
 
@@ -4475,22 +4509,24 @@ def redo(db, actor, command):
     step = db.scalar(latest_change(workspace, m.ChangeSet))
     require(step is not None and step.before_snapshot.get('_undo_of') and step.actor_id == actor.identity_id, 'NO_REDO',
             'Nothing to redo: Redo follows your own Undo, until the rota changes again', 409)
-    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), step.before_snapshot)
-    require_change_authority(db, actor, workspace, current, after=step.before_snapshot)
+    current = workspace_content(db, workspace)
+    target_snapshot = materialize_before_snapshot(step.before_snapshot, current)
+    current = with_baseline_marker(db, workspace, current, target_snapshot)
+    require_change_authority(db, actor, workspace, current, after=target_snapshot)
     # Redo places people again: every association it restores needs authority now, before REDO_BLOCKED can name
     # anyone. A cancelled session's links count too: Reopen later makes them active without naming anyone again.
     present = {row['id']: row for row in current['shifts']}
-    require_pairing_authority(db, actor, workspace, [row for row in step.before_snapshot['shifts']
+    require_pairing_authority(db, actor, workspace, [row for row in target_snapshot['shifts']
                                                      if present.get(row['id']) != row], saved_sessions(current))
     from .workspace_inputs import require_history_safety
-    require_history_safety(db, workspace, current, step.before_snapshot)
-    require_redo_placements(db, actor, workspace, step.before_snapshot, current)
-    content_changed = put_back(db, actor, workspace, step.before_snapshot, current)
+    require_history_safety(db, workspace, current, target_snapshot)
+    require_redo_placements(db, actor, workspace, target_snapshot, current)
+    content_changed = put_back(db, actor, workspace, target_snapshot, current)
     # An auto-schedule proposal its Undo took off the draft is applied again, at the content Redo just made.
     receipt_column, _, _ = job_reconciliation_columns()
     revision = workspace.content_revision + int(content_changed)
     jobs = select(m.Job, receipt_column).options(defer(m.Job.input_snapshot), defer(m.Job.result)).where(
-        m.Job.id.in_(step.before_snapshot.get('_unapplied_job_ids') or []),
+        m.Job.id.in_(target_snapshot.get('_unapplied_job_ids') or []),
         m.Job.workspace_id == workspace.id, m.Job.status == 'succeeded').order_by(m.Job.id)
     if lock_jobs:
         jobs = jobs.with_for_update(of=m.Job).execution_options(populate_existing=True)

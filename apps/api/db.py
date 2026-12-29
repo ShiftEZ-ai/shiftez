@@ -584,14 +584,26 @@ def guard_supervision_formats(session, _flush_context, _instances):
     from . import models as m
     from sqlalchemy import JSON
 
-    # A prepared session edit inspected these saved sessions before it took the writer; its change set keeps the list itself.
+    # A prepared session edit inspected these saved sessions before it took the writer; its change set keeps
+    # either that list itself or a compact delta/table view built directly from those inspected dicts.
     inspected = session.info.get('_inspected_sessions')
+    inspected_change = session.info.get('_inspected_change_parts')
 
     def require_compatible(value):
         if type(value) is PreparedJson:
             return
-        if inspected is not None and isinstance(value, dict) and value.get('shifts') is inspected:
-            value = {**value, 'shifts': None}
+        if isinstance(value, dict):
+            if inspected is not None and value.get('shifts') is inspected:
+                value = {**value, 'shifts': None}
+            elif inspected_change is not None and value.get('shifts') is inspected_change[0]:
+                value = {
+                    **value,
+                    'shifts': None,
+                    **({'_type_snapshots': None} if inspected_change[1] is not None
+                       and value.get('_type_snapshots') is inspected_change[1] else {}),
+                    **({'_series_snapshots': None} if inspected_change[2] is not None
+                       and value.get('_series_snapshots') is inspected_change[2] else {}),
+                }
         require_compatible_formats(value)
 
     for row in (*session.new, *session.dirty):

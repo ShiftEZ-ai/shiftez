@@ -1346,8 +1346,11 @@ def submit(db, actor, row, workspace, command, undone):
         aliases[sh['id']] = target['id']
         edits.append({**sh, 'id': target['id'], 'participants': [{**p, 'id': command_id(db), 'shift_id': target['id']} for p in sh['participants']]})
     restore_rows(db, actor, candidate, edits)
+    from apps.api.change_snapshots import metadata_only_before_snapshot
+    from apps.api.snapshots import workspace_snapshot_record
+    candidate_snapshot = metadata_only_before_snapshot(workspace_snapshot_record(candidate), shift_count=len(rows))
     for author_id in {c['actor_id'] for c in selected}:
-        db.add(m.ChangeSet(workspace_id=candidate.id, before_snapshot=workspace_content(db, candidate),
+        db.add(m.ChangeSet(workspace_id=candidate.id, before_snapshot=dict(candidate_snapshot),
             resulting_content_revision=candidate.content_revision, actor_id=author_id, reason=value.reason, undone=True))
     selected_ids = {c['id'] for c in selected}
     row.changes = [{**c, 'workspace_id': candidate.id,

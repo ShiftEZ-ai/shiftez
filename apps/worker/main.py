@@ -39,6 +39,7 @@ from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, Datab
                          allow_long_idle, bind_organisation, is_transient_database_error, make_engine, organisation_engine, retry_write,
                          transaction)
 from apps.api.logging_setup import configure_logging
+from apps.api.tracing import bind_trace, extract_trace_refs, reset_trace, trace_context, trace_headers, update_trace
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
@@ -2127,6 +2128,7 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             "attempt": attempt,
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
             "organisation_id": organisation_id,
+            "trace": (job.input_snapshot or {}).get("_trace", {}),
             "queued_at": job.created_at,
             "resume_state": job.resume_state, 'resume_checkpoint': job.resume_checkpoint,
             "search_control": job.search_control, "progress": job.progress}
@@ -2781,7 +2783,7 @@ def ping_app_heartbeat(engine):
     _app_beat[engine] = time.monotonic()
     try:
         with httpx.Client(timeout=3, follow_redirects=False, trust_env=False) as client:
-            with client.stream("GET", url) as response:
+            with client.stream("GET", url, headers=trace_headers()) as response:
                 response.raise_for_status()
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         log.warning("app_heartbeat_failed", extra={"error_code": type(exc).__name__})
@@ -3597,6 +3599,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         # to the job's organisation.
         pass_writer = engine.execution_options(rota_defer_busy_writer=False)
         engine = organisation_engine(pass_writer, claim['organisation_id'])
+        trace_token = bind_trace(extract_trace_refs(claim.get('input')))
+        update_trace(organisation_id=claim.get('organisation_id'), actor_id=claim.get('requested_by'))
         claim['resume_days'] = settings.generation_resume_days
         result, error, error_detail = None, None, None
         started = time.monotonic()
@@ -4533,6 +4537,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             claim = probe_claim
             _release_job_memory(probe_claim)
     if interactive or stop.asked.is_set():
+        if claim:
+            reset_trace(trace_token)
         return bool(claim)
     if claim:
         engine = pass_writer  # what follows serves every organisation again
@@ -4573,6 +4579,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     departments |= email_departments
     # Projection warming is maintenance, not a claimed job. Callers use this
     # result to assert that cancellation left no runnable work.
+    if claim:
+        reset_trace(trace_token)
     return bool(departments or claim)
 
 

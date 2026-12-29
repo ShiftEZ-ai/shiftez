@@ -55,12 +55,15 @@ export async function setRuleNumber(people:{id:string;tags?:string[]}[],onDone:(
         :[line(who(tag?{field:'tags',op:'any',values:[tag]}:{field:'person_ids',op:'any',values:people.map(p=>p.id)}))];
       await runBulk({collection:'policy_lines',noun:['line','lines'],governed:true,title:`Propose ${e.name}`,onDone,
         previewNotice:rows=>{
-          const found=rows.map(row=>row.leavers as RuleLeavers|undefined).filter(Boolean);
-          if(!found.length)return null;
           const current=(e as RuleEntry).rule?.definition?.rule?.lines||[];
-          const settings=((e as RuleEntry).rule?.definition?.rule?.settings||e.default_settings) as Record<string,Record<string,unknown>>;
           const names={label:(field:string,value:string)=>bulkContext().labelOf(field==='person_ids'?'people':field,value),tag:()=>undefined} as ReturnType<typeof import('./rule_words.js').namer>;
-          const warning=found.map(x=>leaving(e as RuleEntry,x,[...current,...add],settings,names)).filter(Boolean);
+          const candidates=rows.filter(row=>row.leavers!==undefined||row.result==='waiting'&&!!e.rule);
+          const warning=candidates.map(row=>{
+            const proposed=row.record?.definition?.rule as {lines?:Record<string,any>[];settings?:Record<string,Record<string,unknown>>}|undefined;
+            const lines=(proposed?.lines||[...current,...add]) as Parameters<typeof leaving>[2];
+            const settings=(proposed?.settings||((e as RuleEntry).rule?.definition?.rule?.settings||e.default_settings)) as Record<string,Record<string,unknown>>;
+            return leaving(e as RuleEntry,row.leavers as RuleLeavers|undefined,lines,settings,names);
+          }).filter(Boolean);
           return warning.length?el('div',{class:'bulk-rule-leavers'},...warning):null;
         },
         // A rule in use gets the lines added to its current version; a rule not used yet is proposed with them.

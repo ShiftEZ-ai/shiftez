@@ -865,7 +865,7 @@ def _policy_undo_approval(db, actor, source_id, settings):
         state["policy_undo_trial"] = trial
         with db.no_autoflush:
             for item in items:
-                _run_item(db, actor, item, value, settings, state["batch_id"])
+                _run_item(db, actor, item, value, settings, state["batch_id"], include_leavers=False)
         db.flush()
     finally:
         savepoint.rollback()
@@ -961,7 +961,7 @@ def _apply_value(current, change, moved_instant=None):
     raise Problem(422, "BULK_CHANGE_UNSUPPORTED", "Choose a supported way to change this field")
 
 
-def _expand(db, actor, item, value):
+def _expand(db, actor, item, value, *, include_leavers=False):
     source = _source_row(db, actor, item, value)
     kind, payload, changes = _commands(item, value)
     workspace_source = payload.pop(WORKSPACE_SOURCE, None)
@@ -989,9 +989,10 @@ def _expand(db, actor, item, value):
         participants_supplied = "participants" in payload
         payload = {**{key: original[key] for key in s.ShiftInput.model_fields}, **payload,
                    "workspace_id": source.id, "shift_id": item["target_id"]}
-    if kind == "rule.propose" and "add_lines" in payload:
+    had_add_lines = kind == "rule.propose" and "add_lines" in payload
+    if had_add_lines:
         from .bulk_rule_lines import expand_add_lines
-        payload = expand_add_lines(db, actor, item, payload, value["reason"])
+        payload = expand_add_lines(db, actor, item, payload, value["reason"], include_leavers=include_leavers)
     changes = [c for c in changes if c.get("field") not in item.get("resolved_fields", [])]
     fields = [c for c in changes if c.get("field") and not c.get("item_kind")]
     actions = [c for c in changes if c not in fields]
@@ -1043,6 +1044,11 @@ def _expand(db, actor, item, value):
             _require_hours_on(interval["start"], moved_days, zone)
         payload = {**payload, "value": destination} if kind == "catalogue.update" else destination
     payload = _bound_payload(source, kind, payload, workspace_source, item.get("target_id"))
+    if kind == "rule.propose" and include_leavers and not had_add_lines and "lines" in payload:
+        from . import rule_catalogue
+        found = rule_catalogue.check(db, actor, payload["catalogue_id"], payload, reach_preview=False,
+                                     include_leavers=True)
+        db.info["bulk_rule_leavers"] = found.get("leavers")
     if workspace_source and kind == "shift.update" and not participants_supplied and not any(
             change.get("field") == "participants" for change in fields):
         from packages.domain.participation import shifted_segments
@@ -1827,11 +1833,11 @@ def _registered_reverse(kind, command, before, reply, reason):
 BULK_REVERSE_FUNCTIONS = {kind: partial(_registered_reverse, kind) for kind in s.BULK_ITEM_KINDS}
 
 
-def _run_item(db, actor, item, value, settings, batch_id):
+def _run_item(db, actor, item, value, settings, batch_id, *, include_leavers=False):
     audit_keys = ("self_approved", "entered_on_behalf_by")
     previous = {key: deepcopy(db.info[key]) for key in audit_keys if key in db.info}
     try:
-        return _dispatch_item(db, actor, item, value, settings, batch_id)
+        return _dispatch_item(db, actor, item, value, settings, batch_id, include_leavers=include_leavers)
     except Exception:
         for key in audit_keys:
             if key in previous:
@@ -1847,13 +1853,13 @@ def _count_operations(state, count):
             f"Choose at most {state['max_items']} affected records per bulk change")
 
 
-def _dispatch_item(db, actor, item, value, settings, batch_id):
+def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leavers=False):
     from apps.api.commands import authorization_command, authorize_command_context, command_roles, dispatch
     state = db.info["bulk"]
     if "max_items" not in state:
         state["max_items"] = _limits(db, actor, settings)["bulk_max_items"]
     db.info.pop("bulk_rule_leavers", None)
-    commands, before = _expand(db, actor, item, value)
+    commands, before = _expand(db, actor, item, value, include_leavers=include_leavers)
     rule_leavers = db.info.pop("bulk_rule_leavers", None)
     workspace_source = _workspace_source(item)
     own_before = _workspace_source_record(db, item) if workspace_source else None
@@ -2122,7 +2128,7 @@ def _relationship_resolutions(db, actor, item, value, issue):
     cls = _model(kind or "", payload)
     if issue["code"] in INDEPENDENCE_CODES and not issue.get("handoff"):
         from apps.api.commands import command_roles
-        commands, _ = _expand(db, actor, item, value)
+        commands, _ = _expand(db, actor, item, value, include_leavers=False)
         if commands:
             issue = _issue(Problem(403, issue["code"], issue["message"],
                                   {"handoff_roles": command_roles(commands[0])}))
@@ -2142,7 +2148,7 @@ def _relationship_resolutions(db, actor, item, value, issue):
         return _group_issue(issue)
     row = scoped(db, cls, item["target_id"], actor) if item.get("target_id") else None
     if issue["code"] == "WOULD_SHORTEN" and row and row.ends_on is None:
-        commands, _ = _expand(db, actor, item, value)
+        commands, _ = _expand(db, actor, item, value, include_leavers=False)
         end = next((command.payload.get("ends_on") for command in commands if "ends_on" in command.payload), None)
         if end is not None:
             end_kind = kind.split(".")[0] + ".end" if cls is not m.CapabilityGrant else "grant.update_dates"
@@ -2167,7 +2173,7 @@ def _relationship_resolutions(db, actor, item, value, issue):
     if not later:
         return _group_issue(issue)
     later_row = later[0]
-    commands, _ = _expand(db, actor, item, value)
+    commands, _ = _expand(db, actor, item, value, include_leavers=False)
     proposed_end = next((c.payload.get("ends_on") for c in commands if "ends_on" in c.payload), None)
     proposed_start = next((c.payload.get("starts_on") for c in commands if c.payload.get("starts_on")),
                           json_value(row.starts_on) if row else payload.get("starts_on"))
@@ -2258,7 +2264,7 @@ def _prepare_series_context(db, actor, value, plan, *, preview_only=False):
                 if not any(kind in {'catalogue.create', 'catalogue.update', 'catalogue.bulk_update'}
                            and payload.get('catalogue') == 'recurring_series' for kind, payload in intended):
                     continue
-                commands, _ = _expand(db, actor, item, value)
+                commands, _ = _expand(db, actor, item, value, include_leavers=False)
             except (Problem, ValidationError):
                 continue  # The ordinary per-row diagnostics retain malformed-item errors.
             for command in commands:
@@ -2336,7 +2342,7 @@ def _prepare_approval_context(db, actor, value, plan, settings):
         if entry["status"] != "execute":
             continue
         for item in [*entry["extra"], entry["item"]]:
-            expanded, _ = _expand(db, actor, item, value)
+            expanded, _ = _expand(db, actor, item, value, include_leavers=False)
             commands.extend((index, command) for command in expanded)
     activations = [(index, command) for index, command in commands if _approval(command.kind)
                    and not duty_staffing.handles(command.kind, command.payload)]
@@ -2937,7 +2943,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
                         row = {"target_id": original.get("target_id"), "result": "skipped", "before": {}, "after": {}, "issues": []}
                     else:
                         item = {**original, "allow_shorten": True} if chosen == "shorten_anyway" else original
-                        row, _ = _run_item(db, actor, item, value, settings, None)
+                        row, _ = _run_item(db, actor, item, value, settings, None, include_leavers=True)
                     rows.append({"index": index, **row})
             _add_import_counts(state, rows)
             return rows
@@ -2986,7 +2992,7 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                 continue
             try:
                 with _preview_savepoint(db):
-                    row, _ = _run_item(db, actor, original, value, settings, None)
+                    row, _ = _run_item(db, actor, original, value, settings, None, include_leavers=True)
                     if original.get("resolved_issue"):
                         row.update(issues=union_issues.get(index, {}).get("issues", row.get("issues", [])))
             except Exception as caught:
@@ -3013,8 +3019,8 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                                 row["result"] = "waiting"
                             else:
                                 for more in extra:
-                                    _run_item(db, actor, more, value, settings, None)
-                                row, _ = _run_item(db, actor, item, value, settings, None)
+                                    _run_item(db, actor, more, value, settings, None, include_leavers=True)
+                                row, _ = _run_item(db, actor, item, value, settings, None, include_leavers=True)
                                 row["issues"] = [issue]
                     except Exception as caught:
                         try:
@@ -3258,9 +3264,9 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
                                "completed": 0, "total": len(items)})
             try:
                 for additional in extra:
-                    _, reverse = _run_item(db, actor, additional, value, settings, batch_id)
+                    _, reverse = _run_item(db, actor, additional, value, settings, batch_id, include_leavers=False)
                     undo[0:0] = reverse
-                row, reverse = _run_item(db, actor, item, value, settings, batch_id)
+                row, reverse = _run_item(db, actor, item, value, settings, batch_id, include_leavers=False)
             except Exception as caught:
                 error = _problem(caught)
                 details = {**_details(error), "failed_index": index, "completed": 0, "total": len(items)}

@@ -41,6 +41,14 @@ assert.deepEqual(await preview(),[{field:'numbers',how:'set',value:{max:{value:6
 """)
 
 
+def test_a_waiting_rule_preview_with_missing_leavers_fails_closed(client_modules):
+    run(client_modules, r"""
+const {policyLineLeaverNotice}=await mod('bulk_change.js');
+const node=policyLineLeaverNotice({collection:'policy_lines'},[{index:0,result:'waiting',leavers:undefined}]);
+assert.ok(node);assert.match(node.textContent,/could not be worked out/);
+""")
+
+
 def test_add_to_programme_sends_the_action_and_its_inputs(client_modules):
     """The last day filled in is the last one included: it is sent as the day after."""
     run(client_modules, FORM + r"""

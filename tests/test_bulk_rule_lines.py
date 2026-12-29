@@ -72,6 +72,27 @@ def test_bulk_rule_line_preview_keeps_the_left_without_mandatory_number_warning(
     assert leaving["now"] == []
 
 
+def test_keep_previous_resolution_recomputes_leavers_from_resolved_lines(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api.services import bulk_rule_lines
+
+    previous = [{"id": "old", "numbers": {"max": {"value": 5}}, "who": {"conditions": []}}]
+    added = [{"id": "new", "numbers": {"max": {"value": 3}}, "who": {"conditions": []}}]
+    proposal = {"catalogue_id": "workload_limit", "lines": [*previous, *added]}
+    policy = SimpleNamespace(definition={"rule": {"lines": previous}})
+    db = SimpleNamespace(info={})
+    checked = {"issues": [], "duplicates": [], "overlaps": [],
+               "leavers": {"complete": True, "leave": [], "join": []}}
+    monkeypatch.setattr(bulk_rule_lines, "tier", lambda line: 3)
+    monkeypatch.setattr(bulk_rule_lines.rule_catalogue, "check", lambda *args, **kwargs: checked)
+
+    resolved = bulk_rule_lines._resolve(db, object(), policy, proposal, previous, added,
+                                        [("old", "new")], "keep_previous_lines")
+
+    assert resolved["lines"] == previous
+    assert db.info["bulk_rule_leavers"] == checked["leavers"]
+
+
 @pytest.mark.parametrize("invalid", ["duplicate", "schema"])
 def test_first_rule_proposal_errors_keep_the_handlers_message_on_the_row(h, invalid):
     lines = [line(numbers={"max": {"value": 3}})]

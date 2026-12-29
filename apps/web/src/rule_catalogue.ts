@@ -1715,8 +1715,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const valid_=()=>{const invalid=[...d.body.querySelectorAll<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input,select,textarea')].find(x=>!x.disabled&&!x.closest('[hidden]')&&!probeValidity(x));
           if(invalid){invalid.reportValidity();return false;}for(const r of read)r();return numbered();};
         const applyBtn:HTMLButtonElement|null=rota?button('Apply to this rota',()=>applyLine(applyBtn!),'primary'):null;
-        const proposeBtn:HTMLButtonElement|null=s.relax?button(rota?'Change the department rule…':'Propose',()=>rota?confirmAction(`Change ${e.name}`,
-          `A new line for ${countWords(w.who,names,'everyone')}, applied once another authorised person approves it.`,reason=>proposeLine(proposeBtn!,reason),'Propose'):proposeLine(proposeBtn!,why!.input.value),rota?'secondary':'primary'):null;
+        const proposeBtn:HTMLButtonElement|null=s.relax?button(rota?'Change the department rule…':'Propose',()=>proposeLine(proposeBtn!,why!.input.value),rota?'secondary':'primary'):null;
         if(!rota)proposeBtn?.prepend(icon('send'));
         /** D16: the new number for this person and dates, in this draft only; its Undo is the draft's (api.ts). */
         async function applyLine(b:HTMLButtonElement):Promise<void>{
@@ -1742,10 +1741,17 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           };
           try{const [now]=await checkBeforeProposing([{e,body:{...body,day:s.day}}],()=>proposeLine(b,reason))||[];if(!now)return;
             const warning=leaving(e,now.leavers,body.lines,body.settings||{},names);
-            proposalLeavers.replaceChildren(warning||'');
+            proposalLeavers.replaceChildren(warning?warning.cloneNode(true):'');
             if(now.duplicates.length||now.issues.length){notify([...now.duplicates.map(x=>checkWords(e,()=>body.lines,names).same(x)+'.'),...now.issues.map(x=>String(x.message))].join(' '),'error');return;}
-            if(warning&&!rota){
-              confirmAction(`Propose change to ${e.name}`,'',sent=>send(sent.trim().length>=3?sent:reason),'Propose',warning,true,false,'Reason',true);
+            if(rota){
+              confirmAction(`Change ${e.name}`,
+                `A new line for ${countWords(w.who,names,'everyone')}, applied once another authorised person approves it.`,
+                sent=>send(sent.trim().length>=3?sent:reason),'Propose',warning?warning.cloneNode(true):undefined);
+              return;
+            }
+            if(warning){
+              confirmAction(`Propose change to ${e.name}`,'',sent=>send(sent.trim().length>=3?sent:reason),'Propose',
+                warning.cloneNode(true),true,false,'Reason',true);
               return;
             }
             await send(reason);}

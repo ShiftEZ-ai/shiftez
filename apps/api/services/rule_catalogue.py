@@ -2443,7 +2443,7 @@ def _say_leavers(db, actor, found, current, definition, ends_on):
         found['leavers'] = of_proposal(db, actor, checked, [current] if current else [], ends_on)
 
 
-def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True):
+def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True, include_leavers=True):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
@@ -2509,9 +2509,10 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
     # The leaver answer is part of the safety check, not the optional reach projection. Keep it in compact
     # answers as well so bulk callers and proposal gates say the same thing as the full editor check.
     current = catalogue_version(db, actor, catalogue_id, 'active')
-    _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
-        'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
-        'settings': body.get('settings') or {}}}, current and current.ends_on)
+    if include_leavers:
+        _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
+            'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
+            'settings': body.get('settings') or {}}}, current and current.ends_on)
     from apps.api.errors import incompatible_supervision
     result['issues'] = [*result['issues'], *(
         {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
@@ -3208,7 +3209,8 @@ def propose(db, actor, command):
     balance = value.balance_between_people
     # The writer is held here, and nobody reads the reach details (the editor's preview) from this reply or its receipt.
     # What the preview refuses is still refused.
-    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance}, reach_preview=False)
+    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance},
+                  reach_preview=False, include_leavers=False)
     for line, checked_line in zip(body['lines'], found.get('lines', [])):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']

@@ -220,9 +220,11 @@ def admission_exclusions(data, person_id, shift, definition, *, existing_people=
     return reasons
 
 
-def candidate_evidence(data, person_id, shift):
+def candidate_evidence(data, person_id, shift, *, definition=None):
+    """`definition`: the duty's effective settings, when the caller already read them for other people."""
     a, b = aware(shift['start']), aware(shift['end'])
-    definition = _effective_type_definition_view(data, shift)
+    if definition is None:
+        definition = _effective_type_definition_view(data, shift)
     evidence_cache = (data.get('_candidate_evidence_cache')
                       if '_candidate_evidence_policy_source' in data else None)
     cache_key = (id(data.get('_candidate_evidence_policy_source', data.get('policies'))), shift['id'], person_id, a, b)
@@ -232,13 +234,12 @@ def candidate_evidence(data, person_id, shift):
             return {**known, 'exclusions': list(known['exclusions'])}
     qualification_cache = data.get('_qualification_evidence_cache')
     known = False
+    qualification_key = _qualification_key(data, person_id, shift, definition, a, b)
     if qualification_cache:
         try:
-            known = qualification_cache.get(_qualification_key(data, person_id, shift,
-                                                                definition, a, b)) is True
+            known = qualification_cache.get(qualification_key) is True
         except (KeyError, TypeError):
             pass  # Canonical evidence below retains malformed-input validation and errors.
-    qualification_key = _qualification_key(data, person_id, shift, definition, a, b)
     failures_cache = data.get('_qualification_failures_cache')
     if known:
         reasons = []

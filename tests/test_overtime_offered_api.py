@@ -687,7 +687,7 @@ def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, observ
     with transaction(h.app.state.engine) as db:
         actor = authenticate(db, client.cookies["rota_session"])
         department = department_data(db, actor, day, end, include_offers=True)
-        rule = metric_rule("overtime_hours", None, services[:1])
+        rule = metric_rule("overtime_hours", None, services[:1], weekend_days=None)
         shifts = _measured_shifts(department, rule, day, end, [person], [])
         assert shifts and all(set(s["service_ids"]) == set(services) for s in shifts)
         assert _eligible_distribution_people(db, actor, department, rule, day, end, [person]) == {person}

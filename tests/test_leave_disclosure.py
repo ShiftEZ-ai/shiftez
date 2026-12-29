@@ -82,7 +82,7 @@ def test_leave_shows_as_the_department_setting_allows_for_every_planning_role(h)
     finding = {'code': 'UNAVAILABLE', 'person_id': away, 'start': f'{day}T05:00:00+00:00', 'end': f'{day}T09:00:00+00:00'}
     with transaction(h.app.state.engine) as db:
         dept = h.get('admin', '/api/me')['department']
-        staff = SimpleNamespace(department_id=dept['id'], organisation_id=dept['organisation_id'], permits=lambda *r: 'staff' in r)
+        staff = SimpleNamespace(department_id=dept['id'], organisation_id=dept['organisation_id'], support_grant_id=None, permits=lambda *r: 'staff' in r)
         assert 'leave' not in disclose_leave(db, staff, [dict(finding)])[0]
         coordinator = SimpleNamespace(**{**vars(staff), 'permits': lambda *r: 'coordinator' in r})
         assert disclose_leave(db, coordinator, [dict(finding)])[0]['leave']['note'] == NOTE
@@ -129,7 +129,7 @@ def test_approved_absence_findings_and_flags_read_the_request_text_once(h):
             db.get(m.Department, h.seed['department_id']).leave_reason_display = mode
             for role in ('approver', 'auditor'):
                 actor = SimpleNamespace(department_id=h.seed['department_id'], organisation_id=h.seed['organisation_id'],
-                    person_id=h.seed['people'][1], permits=lambda *allowed, role=role: role in allowed)
+                    person_id=h.seed['people'][1], support_grant_id=None, permits=lambda *allowed, role=role: role in allowed)
                 body = disclose_leave(db, actor, [copy.deepcopy(finding)])[0]
                 flag = overlap_labels(db, actor, [copy.deepcopy(finding)])[0]
                 nested_expected = None if expected is None else {**nested, **({'note': note} if mode == 'details' else {})}
@@ -153,7 +153,7 @@ def test_absence_category_read_normalizes_case_without_rewriting(h):
     row = SimpleNamespace(kind='absence_report', person_id='other', private_reason='Legacy free reason',
         details={'reporter_category': 'Sick', 'note': 'Private note'})
     department = SimpleNamespace(leave_reason_display='details')
-    actor = SimpleNamespace(person_id='another', permits=lambda *roles: 'coordinator' in roles)
+    actor = SimpleNamespace(person_id='another', support_grant_id=None, permits=lambda *roles: 'coordinator' in roles)
     assert leave_wording(department, actor, row) == {'absence_reason': 'sick', 'note': 'Private note'}
 
 
@@ -162,9 +162,9 @@ def test_absence_report_privacy_matrix_runs_on_sqlite(h, mode):
     row = SimpleNamespace(kind='absence_report', person_id='owner', private_reason='Private health explanation',
         details={'reporter_category': 'sick', 'note': 'Private report note', 'document_reference': 'Private document'})
     department = SimpleNamespace(leave_reason_display=mode)
-    reporter = SimpleNamespace(person_id='owner', permits=lambda *roles: False)
+    reporter = SimpleNamespace(person_id='owner', support_grant_id=None, permits=lambda *roles: False)
     for role in ('approver', 'auditor'):
-        reader = SimpleNamespace(person_id='other', permits=lambda *allowed, role=role: role in allowed)
+        reader = SimpleNamespace(person_id='other', support_grant_id=None, permits=lambda *allowed, role=role: role in allowed)
         own = leave_wording(department, reporter, row)
         shown = leave_wording(department, reader, row)
         assert own == {'absence_reason': 'sick', 'note': 'Private report note', 'document_reference': 'Private document'}
@@ -415,7 +415,7 @@ def test_a_second_planning_role_reads_what_that_role_reads(h, role):
 def test_one_place_chooses_the_level_for_every_role(mode):
     department = SimpleNamespace(leave_reason_display=mode)
     def level(*roles, **options):
-        actor = SimpleNamespace(person_id='reader', permits=lambda *asked: bool(set(asked) & set(roles)))
+        actor = SimpleNamespace(person_id='reader', support_grant_id=None, permits=lambda *asked: bool(set(asked) & set(roles)))
         return leave_display_mode(department, actor, options.pop('person', 'other'), **options)
     for role in ('admin', 'coordinator', 'approver', 'auditor'):
         assert level(role) == level(role, 'programme_lead') == level(role, deciding=True) == mode

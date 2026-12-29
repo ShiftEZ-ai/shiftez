@@ -37,6 +37,26 @@ SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 # Plan and payment information is this role's alone: an administrator does not inherit it.
 BILLING_ROLE: RoleName = "billing"
+# Route-level access for a billing-only session. Command permissions continue to govern individual plan changes.
+BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/api/about"),
+    ("GET", "/api/billing"),
+    ("GET", "/api/billing/account"),
+    ("GET", "/api/conditions/catalogue"),
+    ("GET", "/api/contracts"),
+    ("GET", "/api/me"),
+    ("GET", "/api/me/profile"),
+    ("GET", "/api/openapi.json"),
+    ("GET", "/api/time/resolve"),
+    ("HEAD", "/auth/session"),
+    ("POST", "/auth/logout"),
+    ("POST", "/auth/refresh"),
+    ("POST", "/api/account/password"),
+    ("POST", "/api/billing/checkout"),
+    ("POST", "/api/billing/checkout/refresh"),
+})
+# Department-member roles can use the operational people and planning surfaces.
+DEPARTMENT_MEMBER_ROLES: tuple[RoleName, ...] = tuple(role for role in ROLE_NAMES if role != BILLING_ROLE)
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE, BILLING_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
@@ -98,12 +118,15 @@ SCHEDULE_DETAIL_FIELDS = {
     'coverage': ('availability_basis',),
     'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals', 'weekly_rounds', 'ranked_turns'),
 }
-WorkspacePart = Literal['shifts', 'validation']
+WorkspacePart = Literal['shifts', 'validation', 'edit']
 
 # Draft edit replies are deliberately bounded.  A command that touches more than
 # these amounts returns ``delta: null`` and the reader performs its normal full
 # workspace read.  The limits are protocol limits, not department assumptions.
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
+# A live message names an edit's sessions up to this many; an open page then reads those alone (`parts?part=edit`), and
+# above it its days as a whole.
+LIVE_EDIT_SESSIONS = 50
 
 
 PeopleCatalogueScope = Literal['active', 'department', 'organisation']
@@ -144,6 +167,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "releases.manage": SYSTEM_ROLES,
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
+    "support.decide": ("admin", INSTALLATION_ADMIN_ROLE),
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
     "billing.plans": SYSTEM_ROLES,
@@ -191,7 +215,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'availability.import': ('coordinator',),
     **dict.fromkeys((
         'request.undo', 'bulk.apply', 'bulk.staged.drop',
-    ), ROLE_NAMES),
+    ), DEPARTMENT_MEMBER_ROLES),
     # Staging a broad change is itself a write; read-only staff and auditors may not create one.
     'bulk.stage': ('coordinator', 'approver', 'credentialer', 'admin', 'programme_lead', 'operator'),
     **dict.fromkeys((
@@ -215,7 +239,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
         'email.microsoft.connect', 'email.microsoft.disconnect', 'event.occurrence.update',
         'department_content.remind',
     ), ('admin', 'coordinator')),
-    **dict.fromkeys(('event.rsvp', 'department_content.seen', 'notification.acknowledge'), ROLE_NAMES),
+    **dict.fromkeys(('event.rsvp', 'department_content.seen', 'notification.acknowledge'), DEPARTMENT_MEMBER_ROLES),
     **dict.fromkeys((
         'rotation.plan', 'rotation.copy', 'rotation.undo_plan', 'rotation.remove',
     ), ('admin', 'coordinator', 'programme_lead')),
@@ -226,7 +250,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     ), ('programme_lead',)),
     'catalogue.department': ('admin', 'coordinator'),
     'catalogue.programmes': ('admin', 'coordinator', 'programme_lead'),
-    'request.withdraw': ROLE_NAMES,
+    'request.withdraw': DEPARTMENT_MEMBER_ROLES,
 }
 PERMISSIONS['programme_membership.withdraw'] = PERMISSIONS['catalogue.programmes']
 PERMISSIONS['rotation.restore'] = PERMISSIONS['rotation.remove']
@@ -253,7 +277,7 @@ APP_ROUTE_PARTS: tuple[str, ...] = (
     "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "releases", "reports", "requests",
-    "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
+    "routes", "rules", "schedule", "setup", "support", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
 # Numeric score inputs are bounded for solver arithmetic, rather than an administrative 100-point scale.
@@ -332,6 +356,16 @@ class JobErrorDetail(Schema):
     total: int = Field(ge=0)
 
 
+class LiveEdit(Schema):
+    """Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.
+    They are what changed from the check stored before it to the one stored with it (planning.check_name)."""
+    base_revision: int = Field(ge=0)
+    revision: int = Field(ge=1)
+    base_check: str
+    check: str
+    shift_ids: list[ID] = Field(min_length=1, max_length=LIVE_EDIT_SESSIONS)
+
+
 class LiveChange(Schema):
     scope: LiveScope
     id: str | None
@@ -346,6 +380,8 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    # For readers of this rota only, as the fields above: what to read again, each with their own rights.
+    edit: LiveEdit | None = None
     # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
     # change it has already received in the write reply.
     command: str | None = None
@@ -456,6 +492,11 @@ class WorkspacePartPage(Schema):
     coverage_total: int
     coverage_has_more: bool
     wishes: list[dict[str, Any]] = Field(default_factory=list)
+    # `part=edit` only: every session it speaks for (one not in `items` is not in these days, or gone), the findings that
+    # touch them or belong to no session, and the rota's outline of the same moment.
+    shift_ids: list[ID] | None = None
+    findings: list[dict[str, Any]] | None = None
+    detail: WorkspaceCompactDetail | None = None
 
 
 class DraftEditScope(Schema):
@@ -508,8 +549,14 @@ class DraftEditDelta(Schema):
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
     current_availability_revision: int | None = Field(default=None, ge=0)
+    # When the check this edit was compared with was made. A copy holding the findings of another check cannot take a full
+    # check's patch: what changed between the two is in no delta.
+    base_evaluated_at: str | None = None
     # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
     validation_job_id: ID | None = None
+    # The checks this patch leads from and to (planning.check_name).
+    base_check: str | None = None
+    check: str | None = None
 
 
 class TimeResolveOption(Schema):
@@ -609,6 +656,11 @@ CANDIDATE_TIER_WRITES = False
 OVERTIME_LINE_LIMIT_WRITES = False
 
 
+class MeSupport(Schema):
+    """Set in a support session: read only, in the organisation that approved it, until this moment."""
+    expires_at: AwareDatetime
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
@@ -632,6 +684,7 @@ class Me(Schema):
     trainee: bool = False
     self_approval: list[IndependentAction]
     account: MeAccount | None
+    support: MeSupport | None = None
     duty_types: list[MeDutyType]
     environment: str
     deployment: str
@@ -1906,12 +1959,16 @@ def duty_relative_dates(node):
 
     Stored rules keep reading: each such line holds for every duty or for none. New ones are refused where rules are
     written, because saving one would look like a limit and select nothing."""
-    if hasattr(node, 'model_dump'):
+    if not isinstance(node, (dict, list, tuple)):
+        if not hasattr(node, 'model_dump'):
+            return False
         node = node.model_dump(mode='json')
     if isinstance(node, dict):
-        return node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS or any(
-            duty_relative_dates(value) for value in node.values())
-    return isinstance(node, (list, tuple)) and any(duty_relative_dates(value) for value in node)
+        if node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS:
+            return True
+        node = node.values()
+    # Most of a stored rule is plain text and numbers, which are not visited one by one.
+    return any(duty_relative_dates(value) for value in node if not isinstance(value, (str, int, float, type(None))))
 
 
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
@@ -2210,6 +2267,16 @@ class AnnouncementReceiptList(Schema):
     total: int
 
 
+class NotificationRequest(Schema):
+    """The request a notice is about, as this reader could open it in Requests at this moment. It is read with the list and
+    never stored with the notice, so it is in no push message or email either."""
+    start: datetime | None = Field(default=None, description='Absent where the notice says the dates itself, or they are not one span.')
+    end: datetime | None = None
+    stage: str = Field(description='Where it stands now: waiting, approved, declined or withdrawn.')
+    sent: bool = Field(description='The notice says that it was sent, not what was decided.')
+    decide: bool = Field(description='It waits for this reader.')
+
+
 class NotificationRow(Schema):
     id: str
     revision: int
@@ -2224,6 +2291,7 @@ class NotificationRow(Schema):
     source_id: str | None
     kind: str
     link: dict[str, str]
+    request: NotificationRequest | None = None
     acknowledgement_required: bool
     replace_action: dict[str, Any] | None = None
     duty_changes: dict[str, list[dict[str, Any]]] | None = None
@@ -2683,6 +2751,9 @@ PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
+# What stops a change to a published rota (#4952), kept in the department's display settings. `older_problems_stop`: a
+# mandatory problem the published rota had already stops it too, not only what the change causes or makes worse.
+PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": False}
 
 
 class DepartmentSettingsInput(Schema):
@@ -2703,6 +2774,7 @@ class DepartmentSettingsInput(Schema):
         le=OFFLINE_DUTIES_TTL_HOURS_LIMITS["maximum"],
         strict=True,
     )
+    older_problems_stop: bool | None = Field(default=None, strict=True)
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
         description='Recursively merges explicitly supplied fields into versioned department defaults; omitted groups and fields are preserved.')
@@ -3521,6 +3593,7 @@ def quota_target_amount(metric, amount):
 
 QUOTA_AMOUNT_MAX = 100_000
 BLOCK_QUOTA_MAX_DAYS = 366
+SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
@@ -3550,6 +3623,13 @@ def has_quota_policy(rule):
 
 
 WHOLE_COUNT_METRICS = ('duties', 'lead_turns', 'weekends')
+
+
+def quota_setting_error(field, message):
+    """A refusal that names its setting: a reader can point at the field without repeating what is stored in it."""
+    return PydanticCustomError('value_error', message, {'field': field})
+
+
 QuotaMetric = Literal["duties", "session_units", "scheduled_hours", "reserved_hours", "workload_credit", "training_credit", "lead_turns", "weekends"]
 
 
@@ -3615,9 +3695,13 @@ class BlockQuota(Schema):
         length = (self.ends_on - self.starts_on).days if self.ends_on else None
         if not self.repeat and (length is None or not 0 < length <= BLOCK_QUOTA_MAX_DAYS):
             raise ValueError(f"A quota block must be an explicit 1–{BLOCK_QUOTA_MAX_DAYS}-day interval")
-        if self.repeat and (length is not None and length <= 0 or self.prorate_department_days or not (
-                self.window_alignment in ('fixed', 'calendar_week', 'calendar_month') or self.window_days)):
-            raise ValueError('Repeating quotas need a counting window and valid dates, without department-day proration')
+        if self.repeat:  # an open end alone is allowed
+            invalid = ('ends_on' if length is not None and length <= 0 else
+                       'prorate_department_days' if self.prorate_department_days else
+                       'window_days' if self.window_alignment == 'rolling' and not self.window_days else None)
+            if invalid:
+                raise quota_setting_error(
+                    invalid, 'Repeating quotas need a counting window and valid dates, without department-day proration')
         if self.window_days and length is not None and self.window_days > length and self.window_alignment == 'rolling':
             raise ValueError('The effective quota period must contain a complete rolling window')
         if (self.window_anchor_on is not None or self.prorate_partial_windows) and self.window_alignment != 'fixed':
@@ -3625,7 +3709,7 @@ class BlockQuota(Schema):
         if self.prorate_partial_windows and self.prorate_department_days:
             raise ValueError('Choose partial-window or department-day proration')
         if self.window_alignment == "fixed" and not self.window_days:
-            raise ValueError("Repeating blocks need a block length in days")
+            raise quota_setting_error('window_days', 'Repeating blocks need a block length in days')
         if self.window_alignment in ("calendar_week", "calendar_month") and self.window_days:
             raise ValueError("Calendar weeks and months have their own length; leave the day count empty")
         if self.prorate_department_days and (self.comparison != 'target' or self.window_days):
@@ -3923,7 +4007,7 @@ class SupervisionContinuity(Schema):
     """Require or target recurring named supervision with the same eligible supervisor across a continuing rotation."""
     kind: Literal['supervision_continuity']
     minimum_pairings: int = Field(default=1, ge=1, le=100, strict=True)
-    period_days: int = Field(default=28, ge=1, le=366, strict=True)
+    period_days: int = Field(default=28, ge=1, le=SUPERVISION_CONTINUITY_MAX_PERIOD_DAYS, strict=True)
     same_supervisor: bool = Field(default=True, strict=True)
     chain_rotations: bool = Field(default=True, strict=True)
     supervisor_conditions: Conditions | None = Field(default=None)
@@ -4489,7 +4573,7 @@ def validate_catalogue_settings(entry, settings, prefix=()):
 def _catalogue_pair_errors(rule, entry, authoring=False):
     """Check resolved pairs, allowing a line to complete or clear inherited settings. `authoring` (the rule check and
     propose only) adds the Companion cover trigger, which stored rules from before it may lack."""
-    from .rule_catalogue import slot_for_number
+    from .rule_catalogue import counting_conflict, slot_for_number
     guards = {
         'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
                                          + _companion_errors(values)),
@@ -4514,6 +4598,11 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
     if authoring:
+        # A saved version stays readable and is listed for review (rule_lines.attention); a new one counts one way.
+        plain = rule.model_dump(mode='json', include={'id', 'catalogue_version', 'settings'})
+        errors.extend((('lines', n, 'numbers', 'max'), 'ambiguous_count', f'Line {n + 1}: {issue}')
+                      for n, line in enumerate(rule.lines)
+                      if (issue := counting_conflict(plain, line.model_dump(mode='json'))))
         if duty_relative_dates(rule.settings):
             errors.append((('settings',), 'duty_relative_date', DUTY_RELATIVE_REASON))
         errors.extend((('lines', n, name), 'duty_relative_date', f'Line {n + 1}: {DUTY_RELATIVE_REASON}')
@@ -5030,6 +5119,8 @@ class InvoiceSettingsInput(InvoiceParty):
     tax_rate_bp: int = Field(strict=True, ge=0, le=10_000)
     due_days: int = Field(strict=True, ge=0, le=INVOICE_LIMITS['due_days'])
     number_prefix: str = Field(default='', max_length=INVOICE_LIMITS['number_prefix'], pattern=r'^[A-Za-z0-9/-]*$')
+    # Whether an organisation pays for the days it is paused, unless the person who pauses it says otherwise.
+    bill_paused: bool = Field(default=False, strict=True)
     reason: Reason
 
 
@@ -5040,10 +5131,48 @@ class InvoiceSettings(InvoiceParty):
     tax_rate_bp: int
     due_days: int
     number_prefix: str
+    bill_paused: bool
+
+
+# The companies that can take card payments, by the name stored with each payment (services/payment_providers.py).
+PAYMENT_PROVIDERS = {'moyasar': 'Moyasar'}
+PaymentProviderName = Literal['moyasar']
+
+
+class PaymentProviderInput(Schema):
+    """How organisations pay online. The key is write-only: leave it out to keep the saved one."""
+    provider: PaymentProviderName
+    secret_key: str | None = Field(default=None, min_length=8, max_length=300, pattern=r'^sk_(test|live)_[!-~]+$', repr=False)
+    enabled: bool = Field(strict=True)
+    reason: Reason
+
+
+class PaymentProviderView(Schema):
+    id: ID
+    revision: int
+    provider: PaymentProviderName
+    enabled: bool
+    key_hint: str
+    # A test key takes no real money.
+    live: bool
 
 
 class InvoiceSettingsReply(Schema):
     settings: InvoiceSettings | None
+    provider: PaymentProviderView | None
+    # Whether this server can store a key (its data key is set).
+    key_storage: bool
+    # Whether this deployment takes a test key, whose payments are not real money.
+    test_keys: bool
+
+
+class CheckoutReply(Schema):
+    """The provider's own payment page, where the card is typed."""
+    url: str
+
+
+class CheckoutRefresh(Schema):
+    received: int
 
 
 class InvoiceLine(Schema):
@@ -5115,6 +5244,10 @@ class BillingAccount(Schema):
     details: BillingDetails | None
     invoices: list[Invoice]
     payments: list[Payment]
+    # How the balance can be paid online, null when it cannot.
+    pay_online: Literal['live', 'test'] | None
+    # A payment page was opened and has not reported back yet.
+    checkout_open: bool
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
@@ -5721,6 +5854,7 @@ class SessionSummary(Schema):
 
 FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capacity_short',
                            'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit',
+                           'maximum_below_minimum',
                            'allocation_order_skipped']
 
 
@@ -5770,10 +5904,35 @@ class QuotaProration(Schema):
     # draft still needs or may add after counting all scheduled work, including this draft.
     commitments: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     remaining: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # The part of `commitments` in the unpublished context draft: it can still change, issued work cannot.
+    tentative_commitments: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # A target split across rotas: the days of this period in earlier planned rotas, and the amount they carry.
+    earlier_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    earlier_amount: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # Chosen proration weekdays on which the rule counts no duty: a part of the period can ask for work it cannot hold.
+    unmatched_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+
+
+class OpposingMaximum(Schema):
+    """The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own
+    record. `text` says both sides, the same on every screen."""
+    rule_id: str | None = None
+    rule_name: str | None = None
+    line: int | None = Field(default=None, ge=0)
+    line_id: str | None = None
+    slot: str | None = None
+    metric: QuotaMetric
+    amount: float = Field(ge=0)
+    starts_on: date
+    ends_on: date
+    periods: int = Field(default=1, ge=1)  # `amount` holds in each of them, `period_days` long.
+    period_days: int = Field(ge=1)
+    text: str
 
 
 class FindingCause(Schema):
     code: FindingCauseCode
+    maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
     eligible_people_basis: Literal['potential_cover_known_records'] | None = None
     sessions_found: int = Field(ge=0)
     eligible_people: int = Field(ge=0)
@@ -5859,6 +6018,8 @@ class FindingFixPrefill(Schema):
     person_id: str | None = None
     shift_ids: list[str] = Field(default_factory=list)
     rule_id: str | None = None
+    line: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    line_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     scope: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -5874,7 +6035,7 @@ class FindingSeriesMatch(Schema):
 
 class FindingFixHint(Schema):
     action: Literal['add_sessions', 'open_eligibility', 'open_leave', 'open_rotation',
-                    'open_rota', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
+                    'open_rota', 'open_rule', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
     prefill: FindingFixPrefill
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
@@ -6017,6 +6178,7 @@ FIX_ACTION_LABELS = {
     'choose_cover': 'Choose cover', 'adjust_rota': 'Allow for this rota…',
     'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it', 'open_leave': 'See the leave',
     'open_rotation': 'See the rotation', 'refresh_sessions': 'Refresh sessions',
+    'review_changes': 'Review department changes',
 }
 FIX_GROUP_LABELS = {'plan_duties': 'Plan more duties', 'share_work': 'Share work more evenly',
                     'who_can_work': 'Check who can work', 'review_rule': 'Review a rule'}
@@ -6025,6 +6187,7 @@ FIX_ACTION_GROUPS = {
     'add_sessions': 'plan_duties', 'rebalance': 'share_work', 'choose_cover': 'who_can_work',
     'open_eligibility': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
     'adjust_rota': 'review_rule', 'review_targets': 'review_rule', 'refresh_sessions': 'review_rule',
+    'review_changes': 'review_rule',
 }
 FixListLevel = Literal['must', 'could']
 FixListSort = Literal['priority', 'new']  # `priority`: the server's one cause order; `new`: safety first, then new causes first.
@@ -6081,6 +6244,10 @@ class FixListCause(Schema):
     finding_keys: list[str]
     evidence_hash: str
     acknowledgeable: bool
+    # A mandatory problem that the published rota had before this change, no smaller (#4952).
+    already_published: bool = Field(default=False, exclude_if=lambda value: not value)
+    # What a change that only reports an absence leaves in the absent person's own other duties: shown, it never stops.
+    from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
@@ -6131,6 +6298,8 @@ class FixListLeanCause(Schema):
     fixes: list[FixListLeanAction] = Field(default_factory=list, max_length=4)
     safety: bool
     acknowledgeable: bool
+    already_published: bool = Field(default=False, exclude_if=lambda value: not value)
+    from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
     new: bool
     detail_line: str = ''
     supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
@@ -7148,8 +7317,10 @@ class AssignmentSource(Schema):
 
 
 class ParticipantRecord(ParticipantInput, AssignmentSource):
-    # Dated rank is a read-only schedule label; assignments never store it.
+    # Read-only schedule labels; assignments never store them. `role_on_duty` is the role by rank and skill, or the one a
+    # planner chose, sent only where it is not `participation`; who does not plan the rota gets it only where it says "trainee".
     rank: str = ''
+    role_on_duty: ParticipationKind | None = None
     id: ID
     shift_id: ID
     revision: int
@@ -7998,9 +8169,20 @@ class RuleMapEntry(Schema):
     lines: list[RuleMapCatalogueLine | PersonAmount]
 
 
+class RuleMapUnresolvedLine(Schema):
+    """A line that no check can read, without its content: which one it is, and the setting to correct."""
+    rule_id: ID
+    rule_name: str | None
+    line_id: ID
+    line: int = Field(ge=0, strict=True)
+    field: str
+    mandatory: bool
+
+
 class RuleMapResponse(Schema):
     model_config = ConfigDict(extra='allow')
     rules: list[RuleMapEntry]
+    unresolved_lines: list[RuleMapUnresolvedLine] = Field(default_factory=list)
 
 
 class RuleMapProposal(Schema):
@@ -8040,7 +8222,8 @@ class ExplainedPersonBinding(Schema):
 
 class ExplainedRule(Schema):
     """A rule grouped in the Rules explained view."""
-    rule_id: ID
+    # An event that blocks duties binds as a rule too, and its id names the event, the department and the part.
+    rule_id: str = Field(min_length=1, max_length=160)
     title: str
     question_group: str
     level: Literal['mandatory', 'advisory']
@@ -9153,8 +9336,15 @@ class PlatformDepartmentAdmin(Schema):
     display_name: str
 
 
+class PlatformOrganisationPause(Decision):
+    # Whether these days are billed. Left out: as the invoice settings say when it is reactivated.
+    billed: bool | None = Field(default=None, strict=True)
+
+
 class PlatformOrganisationDetail(Schema):
     organisation: PlatformOrganisation
+    # Whether the present pause is billed; for an active organisation, whether its next one would be.
+    pause_billed: bool
     events: list[PlatformOrganisationEvent]
     # Who may be the first administrator of a department added here (department.create). None: none can be added here.
     department_admins: list[PlatformDepartmentAdmin] | None
@@ -9164,6 +9354,48 @@ class PlatformOrganisationChanged(Schema):
     organisation: PlatformOrganisation
     # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
     one_time_link: str | None = None
+
+
+# hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
+SUPPORT_LIMITS = {'hours': 72, 'pending_days': 7, 'rows': 50}
+SUPPORT_HOURS = [1, 4, 8, 24, 72]  # what the request form offers
+# What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
+SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
+
+
+class SupportRequest(Schema):
+    department_id: ID
+    hours: int = Field(ge=1, le=SUPPORT_LIMITS['hours'], strict=True)
+    reason: Reason
+
+
+class SupportGrantView(Schema):
+    id: ID
+    department: str
+    requested_by: str
+    # Asked for by the reader: only they can open it.
+    mine: bool
+    reason: str
+    hours: int
+    state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
+    created_at: AwareDatetime
+    decided_by: str | None
+    decided_at: AwareDatetime | None
+    expires_at: AwareDatetime | None
+    ended_at: AwareDatetime | None
+
+
+class SupportGrantList(Schema):
+    grants: list[SupportGrantView]
+
+
+class SupportDepartment(Schema):
+    id: ID
+    name: str
+
+
+class PlatformSupport(SupportGrantList):
+    departments: list[SupportDepartment]
 
 
 class AccountTestClassification(Schema):
@@ -10400,8 +10632,8 @@ _JOB_STOPS = (
      'The people or sessions chosen for {it} no longer match this rota, and nothing was changed.',
      'Choose them again, then {again}.', 'Chosen people or sessions no longer match'),
     (('implementation_error', 'translation_error', 'model_invalid', 'BUILD_IDENTITY_REQUIRED', 'DIAGNOSTIC_ENGINE_REQUIRED',
-      'SUPERVISION_READ_ONLY', 'WORKSPACE_ACCESS_INVALID', 'REVISION_REQUIRED', 'TARGET_REQUIRED', 'EVENT_RANGE',
-      'SCHEMA_INVALID', 'VALUE_INVALID', 'INTERACTIVE_WRITE_REFUSED', ''), 'report',
+      'SUPERVISION_READ_ONLY', 'OVERTIME_LINE_LIMITS_READ_ONLY', 'WORKSPACE_ACCESS_INVALID', 'REVISION_REQUIRED',
+      'TARGET_REQUIRED', 'EVENT_RANGE', 'SCHEMA_INVALID', 'VALUE_INVALID', 'INTERACTIVE_WRITE_REFUSED', ''), 'report',
      '{It} hit a fault and nothing was changed.',
      'Report the problem. {Repeating} gives the same result until it is fixed.', 'Stopped on a fault — report it'),
 )
@@ -10753,12 +10985,23 @@ class RotationDecision(DecisionSession):
     skipped: list[DecisionSkippedPerson]
 
 
+class WorkLimitReach(Schema):
+    """Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where
+    the rules alone answer it: none is mandatory, or one holds for everybody, every day."""
+    mandatory: bool
+    advised: bool
+    people: int = Field(ge=0)
+    without: int = Field(ge=0)
+    partly: int = Field(ge=0)
+
+
 class GenerationSummary(BaseModel):
     """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
     model_config = ConfigDict(extra='allow')
     skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
     lead_decisions: list[LeadDecision] = Field(default_factory=list)
     rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+    work_limits: WorkLimitReach | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class JobResult(BaseModel):
@@ -10827,6 +11070,7 @@ class AutoschedulePrecheckReference(Schema):
     shift_id: ID | None = None
     person_id: ID | None = None
     rule_id: ID | None = None
+    maximum_rule_id: ID | None = Field(default=None, exclude_if=lambda value: value is None)  # What stands against it.
 
 
 class AutoschedulePrecheckIssue(Schema):
@@ -11002,7 +11246,8 @@ class ReadinessRecordIssue(Schema):
 
 
 class ReadinessShortfall(Schema):
-    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL',
+                  'MINIMUM_ABOVE_MAXIMUM']
     failure_class: FailureClass = 'configuration'
     rule_ids: list[ID]
     person_ids: list[ID]
@@ -11013,6 +11258,7 @@ class ReadinessShortfall(Schema):
     metric: QuotaMetric
     required: float
     possible: float
+    maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PeriodReadiness(Schema):
@@ -11381,19 +11627,19 @@ PWA_NOTIFICATION_EVENTS = [
     {'id': DUTY_REMINDER_EVENT_ID, 'label': 'Duty reminder', 'audience': audience_definition(DUTY_REMINDER_EVENT_ID).description, 'roles': ['staff'], 'required': False},
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
     {'id': 'absence_reported', 'label': ABSENCE_REPORT_LABEL + " reported", 'audience': audience_definition('absence_reported').description, 'roles': ['coordinator'], 'required': True},
-    {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'review', 'label': 'Rota review', 'audience': audience_definition('review').description, 'roles': ['coordinator', 'approver', 'programme_lead'], 'required': False},
     {'id': 'swap', 'label': 'Swap or give-away', 'audience': audience_definition('swap').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},
     {'id': 'request', 'label': 'Request decision', 'audience': audience_definition('request').description, 'roles': ['staff', 'coordinator', 'approver', 'programme_lead'], 'required': False},
     {'id': 'availability', 'label': 'Availability changed', 'audience': audience_definition('availability').description, 'roles': ['staff', 'coordinator', 'approver'], 'required': False},
     {'id': 'rule', 'label': 'Rule proposal or decision', 'audience': audience_definition('rule').description, 'roles': ['coordinator', 'approver'], 'required': False},
-    {'id': 'announcement', 'label': 'Announcement', 'audience': audience_definition('announcement').description, 'roles': list(ROLE_NAMES), 'required': False},
-    {'id': 'event', 'label': 'Calendar event', 'audience': audience_definition('event').description, 'roles': list(ROLE_NAMES), 'required': False},
-    {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'announcement', 'label': 'Announcement', 'audience': audience_definition('announcement').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
+    {'id': 'event', 'label': 'Calendar event', 'audience': audience_definition('event').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
+    {'id': 'feedback', 'label': 'Feedback updated', 'audience': audience_definition('feedback').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'generation_finished', 'label': 'Auto-schedule finished', 'audience': audience_definition('generation_finished').description, 'roles': ['coordinator'], 'required': False, 'default_push': 'off'},
     {'id': 'credential_impact', 'label': 'Eligibility review needed', 'audience': audience_definition('credential_impact').description, 'roles': ['staff', 'coordinator', 'approver', 'credentialer'], 'required': False},
     {'id': COVER_ALERT_EVENT_ID, 'label': 'Published duty needs cover', 'audience': audience_definition(COVER_ALERT_EVENT_ID).description, 'roles': ['coordinator'], 'required': False},
-    {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(ROLE_NAMES), 'required': False},
+    {'id': 'bulk_review', 'label': 'Bulk review needed', 'audience': audience_definition('bulk_review').description, 'roles': list(DEPARTMENT_MEMBER_ROLES), 'required': False},
     {'id': 'self_approval', 'label': 'Self-approval used', 'audience': audience_definition('self_approval').description, 'roles': ['coordinator', 'approver', 'auditor'], 'required': False},
 ]
 PWA_EVENT_IDS = tuple(event['id'] for event in PWA_NOTIFICATION_EVENTS)
@@ -11830,6 +12076,8 @@ class RotationBoard(Schema):
     start: date
     end: date
     names: dict[Literal["programmes", "cohorts", "rotation_types", "services"], dict[ID, str]]
+    # What a bar too narrow for its rotation's name says instead (whereabouts.short_code).
+    codes: dict[Literal["rotation_types", "services"], dict[ID, str]] = Field(default_factory=dict)
     choices: RotationBoardChoices
     people: list[dict[str, Any]]
     memberships: list[dict[str, Any]]
@@ -12771,6 +13019,12 @@ PRINT_COVERAGE_KEYS = ("type", "service", "location")
 # What people with coverage bars may be grouped by, besides that coverage.
 PRINT_TEAM_KEYS = ("rank", "programme", "tag")
 PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
+# What the interactive schedule page can hold besides its Include choices, as the export window names it. The file leaves
+# the app for good, so what says most of a person is off until it is chosen.
+PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location",
+                    "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
+                    "open": "Open places", "places": "Places filled", "away": "Leave days", "rotations": "Rotations", "targets": "Hours target"}
+PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")
 PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
 PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
 
@@ -12844,6 +13098,8 @@ class PrintSettings(Schema):
     groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
     # Absent: the view as on screen, as every preset saved before it reads.
     layout: PrintLayout | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The interactive page's parts (html without a layout); absent: all but PRINT_PAGE_ASKED.
+    page: list[Literal[tuple(PRINT_PAGE_PARTS)]] | None = Field(default=None, max_length=len(PRINT_PAGE_PARTS), exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -12851,6 +13107,8 @@ class PrintSettings(Schema):
             raise ValueError("A scale percentage is required only for custom scale")
         if len(self.include) != len(set(self.include)):
             raise ValueError("Each print inclusion once")
+        if self.page is not None and len(self.page) != len(set(self.page)):
+            raise ValueError("Each part of the page once")
         if self.groups is not None and self.format != "png":
             raise ValueError("Groups are only for the image format")
         return self
@@ -14139,10 +14397,15 @@ class BulkPreviewItem(Schema):
     undoable: bool = True
 
 
+REPEATED_TIMES = Field(default_factory=list, description=
+    'Each start or end that "Move by days" put on a time that comes twice, where the first was taken; absent when none.')
+
+
 class BulkPreview(Schema):
     preview: Literal[True] = True
     kind: Literal['bulk.apply'] = 'bulk.apply'
     undo: None = None
+    repeated_times: list[dict[str, Any]] = REPEATED_TIMES
     source_fingerprint: str
     fingerprint: str | None = None
     expected_fingerprint: str | None = None
@@ -14259,6 +14522,7 @@ class BulkApplyResult(Schema):
         description='Per-workspace before/after counts and introduced/resolved findings from that actual '
                     'after-write check. Session IDs refer to saved sessions, never preview trials. '
                     'Other apply paths retain their per-item command results.')
+    repeated_times: list[dict[str, Any]] = REPEATED_TIMES
     undo: Command | None = None
     undoable: bool = True
     undo_partial: bool = False
@@ -14403,16 +14667,18 @@ FINDING_MESSAGES = {
     'QUOTA_STRUCTURAL_SHORTFALL': 'Workload minimum exceeds available work',
     'COVERAGE_GAP': 'Fewer people than the minimum — this session still needs someone',
     'COVERAGE_TARGET': 'Fewer people than the preferred number (advisory)',
-    'TIME_OVERLAP': 'This person is already working at this time',
+    'TIME_OVERLAP': 'Already working another duty at this time',
     'EXTERNAL_ROTATION': 'This person is away on another rotation',
     'NOT_ELIGIBLE': 'This person is not eligible for this clinic on this date — check their rank, membership and clinic eligibility under People',
     'MEMBERSHIP_MISSING': 'This person has no current rank in the department — add one under People',
     'ELIGIBILITY_MISSING': 'This person is not eligible for this clinic — add clinic eligibility under People',
-    'PROGRAMME_MISSING': 'This person has no active required programme membership on this date — update programme membership under People',
+    'PROGRAMME_MISSING': 'Not in a programme this duty is for',
     'PERSON_INACTIVE': 'This person is marked inactive',
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",
     'TYPE_INACTIVE': 'This duty type is not active on this date — check its dates in Configuration › Duty types',
     'TYPE_VERSION_CHANGED': 'The duty type was edited after this session was added — refresh the session to use the new settings',
+    'TODAYS_SUPERVISION': 'The duty type changed after this rota was published — this session is now checked by the supervision it asks for today',
+    'TODAYS_SUPERVISION_MILDER': 'The duty type asks for less supervision than when this rota was published, or for none — this session is now checked by the supervision it asks for today',
     'SERVICE_INACTIVE': 'This clinic is not active on this date — check its dates in Configuration › Services',
     'SERVICE_REQUIRED': 'Choose a clinic for this staffed duty',
     'LOCATION_INACTIVE': 'This place, or the building it belongs to, is not active on this date',
@@ -14427,8 +14693,9 @@ FINDING_MESSAGES = {
     'OPEN_EXTRA_COVER': 'Extra cover still open — nobody allowed overtime has taken it yet',
     'EXTRA_COVER_NOT_OVERTIME': 'This extra-cover duty is overtime only — mark this person as overtime or pick someone allowed overtime',
     'DURATION_LIMIT': 'The session is longer than this duty type allows',
-    'MAXIMUM_PARTICIPANTS': 'More people are scheduled than allowed',
+    'MAXIMUM_PARTICIPANTS': 'Session is full: more people than it allows',
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
+    'ROLE_SET_BY_HAND': 'The role set by hand is not the one this person has by rank and skill — open the session and choose Staff member to go by rank again',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',
     'SUPERVISION_LEVEL': 'Selected members are not spread evenly across the session supervisors',
     'SUPERVISION_CONTINUITY': 'Trainee did not meet recurring supervision continuity across the continuing rotation',
@@ -14596,12 +14863,15 @@ class CalendarDuty(CalendarEvent):
     participation: str
     supervisor_person_id: str | None
     rank: str
+    role_on_duty: ParticipationKind | None = None
     trainee_ids: list[str]
     supervisor_not_on_session: bool
     pair_ranks: dict[str, str]
     team_lead: bool
     overtime: bool
     own_report_status: PublishedAbsenceReportStatus | None = None
+    # It began before its rota was archived and is shown until it ends; it cannot be changed, offered or reported.
+    rota_archived: bool = False
     turnaround: DutyTurnaround | None = None
 
 
@@ -14699,6 +14969,7 @@ class PublishedScheduleParticipant(ReadRecord):
     team_lead: bool
     segments: list[ScheduleReadSegment]
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleStaffing(ReadProjection):
@@ -14716,6 +14987,7 @@ class PublishedScheduleColleague(ReadProjection):
     team_lead: bool
     overtime: bool
     rank: str
+    role_on_duty: ParticipationKind | None = None
 
 
 class PublishedScheduleShift(ReadRecord):
@@ -14756,6 +15028,8 @@ class PublishedScheduleShift(ReadRecord):
     pairing_credit: int = Field(default=0, ge=0)
     session_units: float | None = None
     staffing: PublishedScheduleStaffing | None = None
+    # As CalendarDuty.rota_archived.
+    rota_archived: bool = False
 
 
 class PublishedCoverageInterval(CoverageInterval):
@@ -14787,6 +15061,8 @@ class ScheduleWindow(ReadProjection):
     locations: dict[str, SchedulePlace]
     services: dict[str, SchedulePlace]
     date_set_markers: dict[str, list[DateSetMarker]]
+    tight_turnaround_hours: float | None = Field(default=None,
+        description="Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.")
 
 
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"

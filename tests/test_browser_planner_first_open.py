@@ -90,7 +90,6 @@ def test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whol
     return locals()
 
 
-# In the earlier look only until the new one's first week waits for no second list of rotas (#5333).
 @pytest.mark.browser
 @pytest.mark.both_looks
 @pytest.mark.wall_benchmark

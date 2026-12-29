@@ -91,10 +91,10 @@ def test_changed_side_retains_original_finding_key_deduplication(monkeypatch, di
     unchanged = {'findings': [], 'error_count': 0, 'warning_count': 0}
     changed = {'findings': [first, last], 'error_count': 2, 'warning_count': 0}
     checks = {'before': unchanged, 'after': changed} if direction == 'introduced' else {'before': changed, 'after': unchanged}
-    monkeypatch.setattr(preview_service, 'evaluate', lambda data, **kwargs: checks[data])
+    monkeypatch.setattr(preview_service, 'evaluate', lambda data, **kwargs: checks[data['fingerprint']])
     result = preview_service.evaluate_preview({'response': {}, 'workspaces': [{
         'workspace_id': 'synthetic', 'name': 'Key identity', 'status': 'published',
-        'before': 'before', 'after': 'after', 'saved': None}]})['impacts'][0]
+        'before': {'fingerprint': 'before'}, 'after': {'fingerprint': 'after'}, 'saved': None}]})['impacts'][0]
     assert result[direction] == [last]
     assert result['after_error_count' if direction == 'introduced' else 'before_error_count'] == 2
 
@@ -141,13 +141,15 @@ def test_comparisons_preserve_explained_contract_and_bound_explanation_work(caus
     monkeypatch.setattr(preview_service, 'evaluate', checked)
     actual = preview_service.evaluate_preview(prepared)
     assert actual == expected and prepared == frozen
-    assert calls[:2] == [False, False] and sum(calls) == len(explanations) == full_checks
-    assert len(calls) == 2 + full_checks
+    # Two rotas with the same inputs need one comparison check.
+    compared = 1 if scenario == 'unchanged' else 2
+    assert calls[:compared] == [False] * compared and sum(calls) == len(explanations) == full_checks
+    assert len(calls) == compared + full_checks
     saved = actual['impacts'][0]['saved_draft_validation']
     assert any((f.get('detail') or {}).get('derived_findings') for f in saved['findings'])
     assert any(f.get('cause') and f.get('fix_hints') for f in saved['findings'])
     print(json.dumps({'scenario': scenario, 'original_explained_checks': 3,
-                      'comparison_checks': 2, 'explained_checks': full_checks}))
+                      'comparison_checks': compared, 'explained_checks': full_checks}))
 
 
 @pytest.mark.parametrize('published', [False, True])
@@ -320,7 +322,8 @@ def preview_department(h, monkeypatch):
 
 
 @scale_backends
-def test_create_impact_reuses_workload_calculations_at_department_scale(h, preview_department, monkeypatch):
+@pytest.mark.parametrize('catalogue', ('people', 'categories'))
+def test_create_impact_reuses_workload_calculations_at_department_scale(h, preview_department, monkeypatch, catalogue):
     h.client('admin')
     evaluate_preview = preview_service.evaluate_preview
     workload_actual = validation.workload_actual
@@ -338,29 +341,28 @@ def test_create_impact_reuses_workload_calculations_at_department_scale(h, previ
 
     monkeypatch.setattr(validation, 'workload_actual', count)
     monkeypatch.setattr(preview_service, 'evaluate_preview', capture)
-    for catalogue, value in (
-            ('people', {'display_name': 'Fictional new person'}),
-            ('categories', {'name': 'Fictional new rank', 'starts_on': '2020-01-01'})):
-        command = {'kind': 'catalogue.create', 'payload': {'catalogue': catalogue,
-                   'value': value, 'reason': 'Preview a synthetic catalogue addition'}}
-        unchanged = state(h)
-        hours = 0
-        result, _ = measure(h, f'{catalogue} impact preview', lambda: preview(h, command))
-        reused_hours = hours
-        assert state(h) == unchanged
-        prepared = prepared_checks.pop()
-        [workspace] = prepared['workspaces']
-        assert len(workspace['before']['focus_ids']) == 768
-        assert 'input_manifest' not in workspace['before'] and 'input_manifest' not in workspace['after']
-        assert workspace['saved']['fingerprint'] == result['impacts'][0]['saved_draft_validation']['fingerprint']
+    value = {'people': {'display_name': 'Fictional new person'},
+             'categories': {'name': 'Fictional new rank', 'starts_on': '2020-01-01'}}[catalogue]
+    command = {'kind': 'catalogue.create', 'payload': {'catalogue': catalogue,
+               'value': value, 'reason': 'Preview a synthetic catalogue addition'}}
+    unchanged = state(h)
+    hours = 0
+    result, _ = measure(h, f'{catalogue} impact preview', lambda: preview(h, command))
+    reused_hours = hours
+    assert state(h) == unchanged
+    prepared = prepared_checks.pop()
+    [workspace] = prepared['workspaces']
+    assert len(workspace['before']['focus_ids']) == 768
+    assert 'input_manifest' not in workspace['before'] and 'input_manifest' not in workspace['after']
+    assert workspace['saved']['fingerprint'] == result['impacts'][0]['saved_draft_validation']['fingerprint']
 
-        hours = 0
-        assert result == explained_oracle(prepared)
-        assert 0 < reused_hours < hours, (catalogue, reused_hours, hours)
-        print(catalogue, {'reused_hours_calculations': reused_hours, 'original_hours_calculations': hours})
+    hours = 0
+    assert result == explained_oracle(prepared)
+    assert 0 < reused_hours < hours, (catalogue, reused_hours, hours)
+    print(catalogue, {'reused_hours_calculations': reused_hours, 'original_hours_calculations': hours})
 
-        committed, _ = measure(h, f'{catalogue} save', lambda: apply(h, command, result['source_fingerprint']))
-        assert committed['record']['id']
+    committed, _ = measure(h, f'{catalogue} save', lambda: apply(h, command, result['source_fingerprint']))
+    assert committed['record']['id']
 
 
 def spread_department(h, source_id):

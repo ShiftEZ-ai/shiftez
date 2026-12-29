@@ -16,7 +16,7 @@ import type {Row} from './types.js';
 import {wishTypeSettingsFields} from './wishes.js';
 
 const KIND='auto_schedule',d=(key:string)=>defOf(KIND,key),PARTS=Object.entries(SCORE_WEIGHT_LABELS) as [string,string][];
-const lower=(s:string)=>s[0].toLowerCase()+s.slice(1),list=(words:string[],type:'conjunction'|'disjunction'='conjunction')=>new Intl.ListFormat('en-GB',{type}).format(words);
+const lower=(s:string)=>s[0].toLowerCase()+s.slice(1),list=(words:string[],type:'conjunction'|'disjunction'='conjunction')=>new Intl.ListFormat(undefined,{type}).format(words);
 const OWN='own';
 
 /** The parts of the score by weight, heaviest first; parts of equal weight stand together. */

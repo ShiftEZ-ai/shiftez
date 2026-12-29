@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
 from .governance_support import identity, swap_automation
-from .test_browser import browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
+from .test_browser import bar_step, browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
 from .test_browser import whole_list, route_fetch, wait_held, reconnect
 
 pytestmark = pytest.mark.browser
@@ -782,7 +782,7 @@ def test_approve_dialog_shows_the_same_summary_as_submit(browser, live_server, h
     contexts = []
     try:
         cc, coordinator = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}"); contexts.append(cc)
-        coordinator.get_by_role('button', name='Submit for review…', exact=True).click()
+        bar_step(coordinator, 'Submit for review…')
         submit = coordinator.get_by_role('dialog', name='Submit Same summary rota for review', exact=True)
         tiles = submit.locator('.publish-summary')
         expect(tiles).to_contain_text('Places filled')  # A5: the Fix list's tiles

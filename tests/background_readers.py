@@ -42,8 +42,9 @@ READERS = {
     'main._mark_supersessions_done': 'main loop',
     'push_delivery.dispatch_pending': 'main loop',
     'push_delivery.claim_pending': 'main loop',
-    'push_delivery._send': 'main loop',
-    'email_delivery.dispatch_one': 'main loop',
+    'push_delivery._send_claimed': 'main loop',
+    'email_delivery._dispatch_one': 'main loop',
+    'unsent.put_back': 'main loop',
     'read_projection_warming.warm_one': 'main loop',
     'read_projection_warming._organisations': 'main loop',
     'read_projection_warming._warm_organisation': 'main loop',
@@ -72,8 +73,9 @@ READERS = {
 
 # Readers inside a transaction of one of those, named here because they must run too.
 WITHIN = {
-    'main.lost_jobs': 'main loop',
-    'main.queued_job_available': 'main loop',
+    'main.unfinished_statuses': 'main loop',
+    'main.lost_jobs': 'lost run',  # only asked when a job is running
+    'main.queued_job_available': 'validation',  # only asked when a job is queued
     'main.dispatch_batch': 'main loop',
     'cover_alerts.due_checks': 'main loop',
     'cover_alerts.prepare': 'main loop',

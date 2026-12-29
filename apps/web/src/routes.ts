@@ -73,6 +73,8 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     // Deciding a proposed route (Activate, Retire) is an approval: phones keep it; access administration stays desktop.
     {key:'routes',label:'Review routes',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR],phone:true},
     {key:'history',label:'Role history',roles:[CAPABILITY.ADMIN]},
+    // An outside reader is let in here, or not (support_access.ts).
+    {key:'support',label:'Support access',roles:[CAPABILITY.SUPPORT_DECIDE]},
   ],
   system:[
     {key:'imports',label:'Imports',roles:[CAPABILITY.COORDINATOR,CAPABILITY.CREDENTIALER]},

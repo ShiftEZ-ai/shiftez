@@ -48,7 +48,8 @@ NOT_REFUSED = {
 }
 # Requests that name no stored record. Any other request must name one, so a case cannot quietly stop testing anything.
 NAMES_NO_RECORD = set('''absence_report.settings account.end_other_sessions ai_provider.enabled
-    billing.details.save billing.plan.choose billing.plan.save billing.settings.save
+    billing.details.save billing.plan.choose billing.plan.save billing.provider.save
+    billing.settings.save
     branding.undo branding.update
     catalogue.create catalogue.create:people email.microsoft.connect email.microsoft.disconnect event_types.import_defaults
     feedback.create integration.github.connect integration.github.disconnect integration.github.test notification.ack_all

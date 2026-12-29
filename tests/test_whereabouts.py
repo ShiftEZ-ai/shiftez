@@ -16,7 +16,7 @@ from apps.api.services.timeline import list_data
 from packages.contracts import schemas as s
 from packages.domain.quotas import METRIC_VERSION
 from packages.domain.time import local_midnight, now as clock_now
-from packages.domain.whereabouts import project, short_label
+from packages.domain.whereabouts import project, short_code, short_label
 from tests.test_timeline_data import actor_for
 from . import once_a_minute
 
@@ -448,3 +448,11 @@ def test_whereabouts_never_crosses_department_boundaries(h):
         db.add(m.Membership(department_id=other.id, person_id=person.id, category_id=category.id, starts_on=START))
     visible = h.get('coordinator', PATH)['people']
     assert person.id not in {row['id'] for row in visible}
+
+
+@pytest.mark.parametrize('name,stored,code', [
+    ('Emergency', '', 'Emer'), ('Unit', '', 'Unit'), ('General Medicine', '', 'GM'), ('Emergency', 'EM', 'EM'),
+    ('Emergency', 'Emergency ward', 'Emer'),  # a stored short name longer than a code is none
+    ('Synthetic Clinic for Long and Very Long Names', '', 'SCFLAV')])
+def test_a_narrow_bars_code_is_the_stored_code_or_comes_from_the_name(name, stored, code):
+    assert short_code(name, stored) == code

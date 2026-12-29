@@ -9,7 +9,6 @@ the fastest of a few opens counts, so one slow frame does not decide it. No fixe
 
 shortcut: the margin (RATIO, SLACK_MS) is generous because it could not be measured on the owner's Mac (testing there is
 paused, 7 Nov 2026); tighten it from the first CI run's printed timings (see the test's output)."""
-import os
 
 import pytest
 
@@ -19,9 +18,8 @@ from .test_browser_frontend_budget import timed_open
 
 pytestmark = pytest.mark.browser
 
-SLOWER = (2 if os.getenv('CI') else 1) * float(os.getenv('PW_CPU_THROTTLE') or 1)
 RATIO = 1.5            # the new drawing may cost at most half again the plain grid's first paint
-SLACK_MS = 150 * SLOWER  # plus a small absolute slack, for a fast baseline
+SLACK_MS = 150  # plus a small absolute slack, for a fast baseline
 OPENS = 3
 
 

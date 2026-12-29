@@ -4,7 +4,7 @@
 import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child,shownName} from './dom.js';
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
-import {type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
+import {restoreRulesScroll,type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
 import {askFirst,closeDock} from './side_panel.js';
 import {writeAddress} from './routes.js';
 import {loadStyle} from './wb_switch.js';
@@ -59,7 +59,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   // Links from Home, notices and old bookmarks name a ready view.
   const asked=query.get('status');if(asked==='waiting')store.open('waiting');else if(asked==='attention')store.open('attention');
   off();
-  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{},leftPage=()=>{};
+  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{},leftPage=()=>{},stopRule=()=>{};
   /** The rule named by the address or chosen here; empty: the first of the list (or, in a table or the findings, none). */
   if(o.parts[0])kept.rule=o.parts[0];else if(store.view.layout!=='ladder'||store.view.mode!=='rules')kept.rule='';
   const nav=el('nav',{class:'wr-nav','aria-label':'Rules'}),main=el('section',{class:'wr-main','aria-label':'Rule'}),side=el('aside',{class:'wr-side','aria-label':'Beside the rule'}),cols=el('div',{class:'wr-cols'}),root=el('div',{class:'wr'});
@@ -138,7 +138,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     if(entry?.id===rule&&line&&lines){lines.rule.open(line);return;}
     askFirst(go);
   }
-  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');draw();list.redraw();refocus();toPlace();lookAgain();};askFirst(go);}
+  function leave(){const go=()=>{kept.rule='';kept.every=true;o.parts.length=0;writeAddress('#rules');list.redraw();restoreRulesScroll(root);refocus();toPlace();lookAgain();};askFirst(go);}  // redraw draws this page too (bench.drawn)
   /** Unsent changes hold back live updates, so each step between rules and views asks whether a rule has changed since,
    *  as going to a page does: then it is all read again, and a change to that rule is set aside to compare. */
   let looking=false;
@@ -165,7 +165,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   /** What was last drawn: the search, the rest of the view, and the lines of the open rule that matched. */
   let searched='',drawnFor='',matching='';
   function draw(){
-    if(!list)return;const v=store.view;shown=rowsNow();
+    if(!list)return;const v=store.view,navTop=nav.scrollTop;shown=rowsNow();  // read before the rules are drawn: after, it would lay all of them out
     // To settle opens on the first rule that has something; All findings lists them all.
     if(v.mode==='attention'&&v.layout==='ladder'&&!kept.rule&&!kept.every&&!list.captured)kept.rule=list.groups(shown)[0]?.rows[0]?.e.id||'';
     root.dataset.layout=v.layout;root.dataset.density=v.size.density;
@@ -175,8 +175,8 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     // A letter typed in the search changes which rules and lines match and nothing beside them: the right side, with a choice of
     // everybody in it, is drawn again only for another rule, and the open rule only when other lines of it match.
     const was=entry,rest=canonical({...v,search:''}),typed=v.search!==searched&&rest===drawnFor;searched=v.search;drawnFor=rest;
-    drawMain(typed);drawNav();if(!typed||was!==entry)drawSide();counts();record();
-    if(was&&!entry)list.paint();  // what held the closed rule's changes back no longer shows
+    drawMain(typed);drawNav(navTop);if(!typed||was!==entry)drawSide();counts();record();
+    if(was&&was!==entry)list.paint();  // what held the closed rule's changes back no longer shows
     if(sideBtn){sideBtn.setAttribute('aria-pressed',String(v.side.on));sideBtn.hidden=v.layout==='week'||list.captured;}
   }
   function counts(){
@@ -184,7 +184,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     settle.hidden=!n;settle.replaceChildren(wbIcon('triangle-alert',14),el('b',{},String(n)),' to settle');
     if(!listed())list.count.textContent=now===all?plural(all,'rule'):`${now} of ${plural(all,'rule')}`;
   }
-  function drawNav(){
+  function drawNav(was=nav.scrollTop){
     const v=store.view,narrow=v.nav.width<110,rows=shown;nav.hidden=v.layout!=='ladder'||list.captured;
     if(nav.hidden)return;
     const settle=v.mode!=='rules';
@@ -207,24 +207,25 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},String(p.name||p.definition?.name||'Older rule')));b.addEventListener('click',run);return b;};
     const groups=list.groups(rows),waiting=v.mode==='rules'?list.older():[],old=v.mode==='rules'?list.kept():[];
     const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),' ',el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
-    const top=nav.scrollTop||kept.top.nav||0;
+    const top=was||kept.top.nav||0;
     keepFocus(nav,()=>nav.replaceChildren(all,...groups.map(g=>section(g.id,g.name,g.rows.map(item),g.rows.map(x=>x.e))),...(waiting.length?[section('older-waiting','Older rules waiting',waiting.map(p=>older(p,()=>list.openOlder(p))))]:[]),
       ...(old.length?[section('older','Older rules',old.map(p=>older(p,()=>list.openKept(p))))]:[]),rows.length||waiting.length||old.length||v.mode!=='rules'||!filtered()?'':emptyLine('No rule matches')));
-    nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
+    if(top)nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
     const now=nav.querySelector<HTMLElement>('[aria-current]');if(now){for(const b of nav.querySelectorAll<HTMLElement>('button'))b.tabIndex=b===now?0:-1;}
   }
   function drawMain(typed=false){
     const v=store.view;
-    if(listed()){entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
-    if(v.layout==='week'&&!kept.rule){entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
+    if(listed()){stopRule();stopRule=()=>{};entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
+    if(v.layout==='week'&&!kept.rule){stopRule();stopRule=()=>{};entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
     const wanted=list.all.find(e=>e.id===kept.rule)||shown[0]?.e;
-    if(!wanted){entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
+    if(!wanted){stopRule();stopRule=()=>{};entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
     const match=canonical([...desk.matched(wanted)||['every line']]),same=typed&&match===matching;matching=match;
     if(entry?.id===wanted.id&&stamp===stampOf(wanted)){if(!same)lines?.refresh();return;}
+    stopRule();
     const top=kept.top['rule:'+wanted.id]||0;entry=wanted;stamp=stampOf(wanted);head=null;
     const host=el('div',{class:'wr-rule'});main.className='wr-main';main.replaceChildren(v.layout!=='ladder'?el('div',{class:'wr-back'},wbButton('chevron-left','All rules',leave,{words:true})):'',host);
     // The page's own guard and address hold for the open rule; the rest is today's rule page.
-    rulePage(ctx,host,list.data,wanted,{...o,setLeave:undefined,bench:parts,navigate:view=>{if(!bench.go(view))o.navigate(view);}},list.canEdit,async()=>{await ctx.refresh();});
+    stopRule=rulePage(ctx,host,list.data,wanted,{...o,setLeave:undefined,bench:parts,navigate:view=>{if(!bench.go(view))o.navigate(view);}},list.canEdit,async()=>{await ctx.refresh();});
     main.scrollTop=top;oneDiscard();
   }
   /** The open rule's heading: what it is on the left, what can be done on the right. */
@@ -290,7 +291,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   off=listener;
   main.addEventListener('scroll',()=>{if(!main.isConnected||printing)return;if(entry)kept.top['rule:'+entry.id]=main.scrollTop;else if(listed())kept.places[ticked]={...kept.places[ticked],top:main.scrollTop};},{passive:true});
   nav.addEventListener('scroll',()=>{if(nav.isConnected)kept.top.nav=nav.scrollTop;},{passive:true});
-  watch?.abort();const mine=watch=new AbortController(),{signal}=mine;leftPage=()=>{listener();mine.abort();if(off===listener)off=()=>{};};
+  watch?.abort();const mine=watch=new AbortController(),{signal}=mine;leftPage=()=>{stopRule();stopRule=()=>{};listener();mine.abort();if(off===listener)off=()=>{};};
   narrow.addEventListener('change',()=>{if(root.isConnected)drawSide();},{signal});
   // Ctrl+P prints every rule as today's list, opened (rules_tree.ts printOpen, which hears this next), then the page returns.
   addEventListener('beforeprint',()=>{if(!root.isConnected||listed())return;printing=true;drawMain();},{signal});

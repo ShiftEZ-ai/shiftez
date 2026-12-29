@@ -167,6 +167,9 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         page.route('**/api/publications/*/coverage', lambda route: held.append(route))
         navigate(page, 'schedule/week/2026-10-05')
         wait_held(page, held)
+        fold = page.locator('.dt-fold')  # a phone's tools, opened without a press: what follows is about focus the app sets
+        if fold.count():
+            fold.evaluate('b => b.click()')
         target = page.locator('#main button.dt-tool').and_(page.get_by_role('button', name=re.compile('^View settings')))
         expect(target).to_be_visible()
         tip = target.get_attribute('data-tip')

@@ -258,6 +258,16 @@ def entry_kinds(entry):
     return list(dict.fromkeys(s['kind'] for slots in entry['numbers'].values() for s in slots))
 
 
+def _count_sides(entry):
+    """The sides of a line whose values may each be counted on their own."""
+    kinds = set(entry_kinds(entry))
+    if kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}):
+        return ['where']
+    if kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'}:
+        return ['who', 'where']
+    return []
+
+
 def slot_for_number(entry, key, rule, line, keys):
     """Which old kind a number writes: one the line sets, else one another of its numbers can only write (a quota's
     maximum beside its minimum), else one the rule sets, else the first."""
@@ -272,6 +282,97 @@ def slot_for_number(entry, key, rule, line, keys):
     forced = {entry['numbers'][k][0]['kind'] for k in keys if len(entry['numbers'][k]) == 1}
     return max(slots, key=lambda s: (s['kind'] in (line.get('settings') or {}), s['kind'] in forced,
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
+
+
+# A limit counts all of a person's work, here and elsewhere; a quota counts this department's rota only.
+LIMIT_MEASURES = {'max_duties': 'duties', 'max_hours': 'scheduled_hours'}
+COUNTS_ELSEWHERE = ('the maximum is a limit, which also counts work elsewhere (other departments and external work). '
+                    'With {what} on the same line it would count this department’s rota only. Keep the limit as it is '
+                    'and put {what} on a separate line')
+
+UNCOUNTED_ELSEWHERE = ('its maximum is higher than the limit on line {line}, which also counts work elsewhere (other '
+                       'departments and external work). It would replace that limit and count this department’s rota only. '
+                       'Set this maximum on a line of its own, as a limit per week, and the rest on a separate line')
+
+
+def _limit_reading(kind, settings):
+    """What a limit counts, in a quota's own settings."""
+    window = settings.get('window', 'week')
+    days = {'day': 1, 'rolling': settings.get('window_days', 7)}.get(window)
+    return {'metric': LIMIT_MEASURES[kind], 'overtime': 'include' if settings.get('include_overtime', True) else 'exclude',
+            'window': ('calendar_week', None) if window == 'week' else ('rolling', days)}
+
+
+def counting_conflict(rule, line):
+    """Why a line's maximum could count in more than one way (None: one way, or its source binding says which).
+
+    The slot order always picks one, so a saved line keeps that reading. It is reported when the settings beside it say
+    something else: the maximum then does not count what its author set."""
+    entry = catalogue_entry(rule.get('id'), rule.get('catalogue_version', 1))
+    numbers = line.get('numbers') or {}
+    slots = (entry or {}).get('numbers', {}).get('max') or []
+    kinds = [slot['kind'] for slot in slots]
+    if ((numbers.get('max') or {}).get('value') is None or (line.get('source_bindings') or {}).get('max')
+            or 'block_quota' not in kinds or not LIMIT_MEASURES.keys() & set(kinds)):
+        return None
+    chosen = slot_for_number(entry, 'max', rule, line, list(numbers))['kind']
+    family, own = rule.get('settings') or {}, line.get('settings') or {}
+    settings = {slot['kind']: {**family.get(slot['kind'], {}), **own.get(slot['kind'], {}),
+                               **{k: v for k, v in slot['fixed'].items() if k != 'comparison'}} for slot in slots}
+    quota = settings['block_quota']
+    if chosen != 'block_quota' and quota.get('overtime') == 'only':
+        return ('the maximum would limit regular duties too, although Overtime is set to Only: a limit per day, week or '
+                'run of days cannot count overtime alone. Set Overtime on the line that counts overtime, with no other '
+                'limit settings beside it, and leave it out of the rule’s settings')
+    named = [kind for kind in kinds if kind in own] or [kind for kind in kinds if kind in family]
+    limits = [kind for kind in named if kind in LIMIT_MEASURES and kind != chosen]
+    if chosen != 'block_quota':
+        given = _limit_reading(chosen, settings[chosen])
+        window = (quota.get('window_alignment', 'rolling'), quota.get('window_days'))
+        if limits or 'block_quota' in named and (
+                any(field in quota and quota[field] != given[field] for field in ('metric', 'overtime'))
+                or quota.get('assignment_type_ids') or quota.get('participation')
+                or {'window_alignment', 'window_days'} & quota.keys() and window != given['window']):
+            return ('the settings beside the maximum say more than one way to count it. Keep only one of them: a limit '
+                    'per day, week or run of days, or a count over dates or months')
+        return None
+    for kind in limits:
+        limit, said = settings[kind], _limit_reading(kind, settings[kind])
+        if (kind in own or 'block_quota' not in named
+                or quota.get('metric', said['metric']) != said['metric']
+                or 'include_overtime' in limit and quota.get('overtime', 'include') != said['overtime']
+                or 'window' in limit and (quota.get('window_alignment', 'rolling'), quota.get('window_days')) != said['window']
+                or limit.get('group_by', 'all') != 'all'):
+            return ('the maximum is set as a limit per day, week or run of days, but a minimum, a target or a count over '
+                    'dates or months would count it another way. Keep only one of them: put the limit on a separate line')
+    return None
+
+
+def counting_change(before_rule, before, after_rule, after):
+    """Why an edit of a saved line would drop the work elsewhere that its limit counts (None: it does not).
+
+    Any change from a limit to a quota does, whatever the quota measures. Only an ambiguous line may be corrected so."""
+    def maximum(rule, line):
+        entry, numbers = catalogue_entry(rule.get('id'), rule.get('catalogue_version', 1)), line.get('numbers') or {}
+        if not entry or 'max' not in entry['numbers'] or (numbers.get('max') or {}).get('value') is None:
+            return None, {}
+        slot = slot_for_number(entry, 'max', rule, line, list(numbers))
+        kind = slot['kind']
+        return kind, {**(rule.get('settings') or {}).get(kind, {}), **(line.get('settings') or {}).get(kind, {}), **slot['fixed']}
+
+    was, _ = maximum(before_rule, before)
+    now, quota = maximum(after_rule, after)
+    if was not in LIMIT_MEASURES or now != 'block_quota' or counting_conflict(before_rule, before):
+        return None
+    return _elsewhere(after.get('numbers') or {}, quota.get('metric'), quota.get('overtime'))
+
+
+def _elsewhere(keys, metric=None, overtime=None):
+    what = ('a minimum' if 'min' in keys else 'a target' if 'target' in keys else
+            'an overtime-only count' if overtime == 'only' else
+            'a different measure' if metric is not None and metric not in LIMIT_MEASURES.values() else
+            'a different counting period')
+    return COUNTS_ELSEWHERE.format(what=what)
 
 
 def exact_line_issue(entry, settings, line):
@@ -376,9 +477,7 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
         _e['setting_option_labels'] = {'companion_count': {
             'session': 'Once per session', 'supervisor': 'For each selected supervisor'}}
-    _kinds = set(entry_kinds(_e))
-    _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
-                         ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])
+    _e['count_sides'] = _count_sides(_e)
 
 
 # Historical policies/snapshots keep the v1 ids. Authoring v2 selects this registry explicitly.
@@ -662,9 +761,7 @@ for _e in RULE_CATALOGUE_V2:
         _e['line_settings']['allocation_preference'] += list(dict.fromkeys(
             slot['field'] for slots in _e['numbers'].values() for slot in slots
             if slot['kind'] == 'allocation_preference' and slot['field'] in {'priority', 'session_priority'}))
-    _kinds = set(entry_kinds(_e))
-    _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
-                         ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])
+    _e['count_sides'] = _count_sides(_e)
 for _e in RULE_CATALOGUE:
     _e.update(catalogue_version=1, authorable=_e['id'] == 'team_leads', replacement_id=CATALOGUE_MAPPING[_e['id']])
 
@@ -767,6 +864,9 @@ def workload_settings(measure, period, settings, keys, bindings=None):
                 or period['kind'] not in ('day', 'calendar_week', 'rolling') or (period.get('days') or 0) > 31 else
                 'max_duties' if measure == 'duties' else 'max_hours' if measure == 'scheduled_hours' else 'block_quota')
         kinds = {kind}
+        maximum = keys.get('max') if isinstance(keys, dict) else None  # An explicit "No limit" has nothing left to keep.
+        value = maximum.get('value') if isinstance(maximum, dict) else getattr(maximum, 'value', None)
+        limited = LIMIT_MEASURES.keys() & out.keys() if kind == 'block_quota' and value is not None else ()
         # An editor changes the count fields; compatible options follow it, never a second operative count kind.
         for previous in ('max_duties', 'max_hours', 'block_quota'):
             if previous == kind or previous not in out:
@@ -789,6 +889,8 @@ def workload_settings(measure, period, settings, keys, bindings=None):
                 if name in chosen and chosen[name] != value:
                     raise ValueError('Measure/period conflict with the canonical workload settings')
                 chosen[name] = value
+        if limited:
+            raise ValueError('Workload limit: ' + _elsewhere(keyset, measure, out['block_quota'].get('overtime')))
     for kind in sorted(kinds):
         if kind in ('max_duties', 'max_hours'):
             wanted = 'duties' if kind == 'max_duties' else 'scheduled_hours'

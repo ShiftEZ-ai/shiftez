@@ -103,13 +103,16 @@ SCHEMA = {"tables": {"items": {"columns": ["id", "value", "other"],
     "CREATE FUNCTION guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'immutable evidence'; END $$",
     "CREATE FUNCTION guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$",
     "CREATE FUNCTION answer() RETURNS integer LANGUAGE sql AS 'SELECT 42'",
+    # A write-blocking guard is additive only when its table is proven new in
+    # this migration.  The retained-table form must fail closed.
     "CREATE TRIGGER guard BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'DELETE'); END",
     "REVOKE ALL ON FUNCTION prune(integer, integer) FROM PUBLIC",
     "SELECT CAST('1' AS INTEGER)",
     "SELECT '1'::INTEGER",
 ])
 def test_proven_additive_sql(sql):
-    assert analyze_sql(sql, schema=SCHEMA)["class"] == "additive"
+    expected = 'destructive' if 'CREATE TRIGGER guard BEFORE DELETE ON items' in sql else 'additive'
+    assert analyze_sql(sql, schema=SCHEMA)["class"] == expected
 
 
 @pytest.mark.parametrize("sql", [

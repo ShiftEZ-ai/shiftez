@@ -6,6 +6,8 @@ import {runHandedOver,runHandedOverWords,runSilent,runSilentWords,runWaits,runWa
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,type GenerationOptions,type RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
+/** A run as it is watched, and its preview in the settings: loaded when one is shown. */
+export const liveCode=lazy(()=>import('./autoschedule_live.js'));
 // What the department's defaults (Configuration › Auto-schedule & scoring, autoschedule_settings.ts) and one run (the
 // Schedule's Auto-schedule panel) share: the presets, the choices' names, the time and stop fields and their words.
 const WEIGHTS=Object.entries(SCORE_WEIGHT_LABELS) as [string,string][];
@@ -242,7 +244,6 @@ export function liveProgress(job:Row,worker?:GenerationWorker|null,now=serverNow
   return {...searchClock(job),step,searching:step===3,improvements:p.improvements_found==null?null:Number(p.improvements_found),events,liveness:generationLiveness(job,worker,now)};
 }
 
-const liveView=lazy(()=>import('./autoschedule_live.js'));
 /** Configuration › Auto-schedule › Animation: how a run shows its changes, with a preview that plays the values typed
  *  (before Save). Labels only (owner rule); limits from the contract; the preview loads the live view module. */
 export function animationFields(initial:AnimationSettings,onChange:(value:AnimationSettings)=>void){
@@ -268,7 +269,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
   // The stage keeps the preview's room from the start (app.css); its code is asked for once the stage is seen, or Play preview.
   const play=()=>{if(replay){replay();return;}if(asked)return;asked=true;
     const coming=skeleton('line','Loading the preview…');stage.replaceChildren(coming);
-    void liveView.load().then(async m=>{await settle(coming);replay=m.preview(stage,shown);},
+    void liveCode.load().then(async m=>{await settle(coming);replay=m.preview(stage,shown);},
       error=>{asked=false;stage.replaceChildren(unavailableNote('the preview',error,{retry:play,what:'the preview',compact:true}));});};
   const sync=()=>{hybrid.disabled=mode.input.value!=='hybrid';};
   const changed=()=>{sync();onChange(value());window.clearTimeout(wait);wait=window.setTimeout(play,300);};

@@ -73,7 +73,6 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-ico:has(>.wl-code){width:auto;min-width:var(--space-5);padding-inline:var(--space-0-5)}
 .wl-line .wl-ico:has(>.wl-code){min-width:var(--space-6);justify-items:start;padding:0}
 .wl-line .wl-more{flex:none;color:var(--muted)}
-.wl-line:has(.wl-more.truncate) b{flex:none;max-width:100%}
 .wl-line .wl-more.truncate{flex:1 1 0;min-width:0}
 /* The reader's own duty: its times stand whole, each on one line; the place gives way. */
 .wl-line .wl-at{display:flex;flex:0 1 auto;flex-wrap:wrap;column-gap:var(--space-1-5);min-width:min-content;font-weight:500;font-variant-numeric:tabular-nums}
@@ -102,6 +101,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-week>*+*{border-inline-start:1px solid var(--line-soft)}
 .wl-dh.on{background:var(--accent-soft);box-shadow:inset 0 calc(-1*var(--space-0-5)) 0 var(--accent)}
 .wl-hours-scroll{overflow-x:auto}
+:is(.wl-week>.wl-dh,.wl-hours-scroll):focus-visible{outline-offset:-2px}
 .wl-hours-body{min-width:52rem}
 .wl-hr{display:grid;grid-template-columns:var(--wl-head,12rem) minmax(0,1fr);border-bottom:1px solid var(--line-soft)}
 .wl-hr:last-child{border-bottom:0}
@@ -194,8 +194,9 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cover thead th{padding:0;vertical-align:top;background:var(--surface)}
 .wl-cover .wl-dh{padding-inline:var(--space-1-5)}
 .wl-cover .wl-dh :is(.wl-dh-top,.wl-dh-row){gap:var(--space-1)}
-/* What is to fix and the clock side by side leave no room for how full the day is: it stands under them, whole. */
-.wl-cover .wl-dh-row:has(.wl-fix):has(.wk-pending){flex-wrap:wrap}
+/* Where what is to fix leaves no room for how full the day is, that stands under it, whole: "0/51" never reads "0/5". */
+.wl-cover .wl-dh-row{flex-wrap:wrap}
+.wl-cover .wl-dh-row>.wl-bar{flex:1 0 var(--space-3);width:auto}
 .wl-cover .wk-pending{width:var(--space-3-5);height:var(--space-3-5)}
 .wl-cover thead .wl-cover-total{padding:var(--space-2);color:var(--muted)}
 /* Two weeks and their total fit a 1440 px window: the names give some width. Where the days still do not fit, they scroll

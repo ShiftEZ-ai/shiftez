@@ -4,6 +4,8 @@
   up to which day it is invoiced, so no period is billed twice, and one that cost nothing is not billed later.
 - Changing plan during a period starts a new one, and its invoice takes off the days of the old one that were not used,
   at the tax rate they were charged with. What the old plan still owed is invoiced first (billing.py).
+- The days an organisation was paused all day are taken off when it is reactivated, unless that pause is billed: off the
+  periods invoiced then, and as a credit for one invoiced before.
 - An invoice is never edited. Payments and credits settle the oldest invoice first, so what is owed is always the sum
   of the invoices less the sum of the payments.
 """
@@ -15,6 +17,7 @@ from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.auth import require_permission
+from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from packages.contracts import schemas as s
 from .billing import _count, _subscription, period
@@ -46,8 +49,21 @@ def _invoices(db, organisation_id):
         m.BillingInvoice.agreement, m.BillingInvoice.period_starts_on)))
 
 
-def _lines(db, row, invoices, starts, day, tax_rate_bp):
-    """The plan, each active person, and the unused days of the period this one cuts short."""
+def _charged(lines):
+    return [line for line in lines if line['amount_minor'] > 0]
+
+
+def _days(count, kind):
+    return f"{count} {kind} day{'' if count == 1 else 's'}"
+
+
+def _paused_days(paused, starts, ends):
+    """How many days of a period lie in a pause: its first day, and the first day after it."""
+    return max(0, (min(paused[1], ends) - max(paused[0], starts)).days) if paused else 0
+
+
+def _lines(db, row, invoices, starts, ends, day, tax_rate_bp, paused):
+    """The plan, each active person, the days paused, and the unused days of the period this one cuts short."""
     terms, lines = row.terms, []
 
     def line(description, quantity, unit, rate=tax_rate_bp):
@@ -58,14 +74,20 @@ def _lines(db, row, invoices, starts, day, tax_rate_bp):
         line(terms['name'], 1, terms['price_minor'])
     if terms['person_price_minor'] and (people := _count(db, row.organisation_id, 'people', day)):
         line('Active people', people, terms['person_price_minor'])
-    before = next((old for old in reversed(invoices) if old.agreement == row.agreement - 1), None)
+    if away := _paused_days(paused, starts, ends):
+        whole = (ends - starts).days
+        if away == whole:
+            return []
+        if credit := _share(sum(old['amount_minor'] for old in lines), away, whole):
+            line(_days(away, 'paused'), 1, -credit)
+    before = next((old for old in reversed(invoices) if old.agreement == row.agreement - 1 and _charged(old.lines)), None)
     if before is not None and starts == row.activated_on and before.period_ends_on > starts:
-        charges = [old for old in before.lines if old['amount_minor'] > 0]
+        charges = _charged(before.lines)
         whole = (before.period_ends_on - before.period_starts_on).days
         # A time zone moved back can put today before the period: never more than was charged.
         unused = min(whole, (before.period_ends_on - starts).days)
         if credit := _share(sum(old['amount_minor'] for old in charges), unused, whole):
-            line(f'{unused} unused days of invoice {before.number}', 1, -credit, charges[0]['tax_rate_bp'])
+            line(f"{_days(unused, 'unused')} of invoice {before.number}", 1, -credit, charges[0]['tax_rate_bp'])
     return lines
 
 
@@ -81,8 +103,55 @@ def ready(db):
     return _settings(db) is not None
 
 
-def issue_due(db, organisation_id, day):
-    """Issue every period that has started and is not invoiced yet. Returns how many invoices were issued."""
+def _issue(db, row, settings, starts, ends, day, lines):
+    subtotal = sum(line['amount_minor'] for line in lines)
+    taxes = _taxes(lines)
+    tax = sum(row['amount_minor'] for row in taxes)
+    buyer = _details(db, row.organisation_id)
+    invoice = m.BillingInvoice(organisation_id=row.organisation_id, number=f'{settings.number_prefix}{settings.next_number:06d}',
+        agreement=row.agreement, period_starts_on=starts, period_ends_on=ends, issued_on=day,
+        due_on=day + timedelta(days=settings.due_days), currency=row.terms['currency'], lines=lines,
+        subtotal_minor=subtotal, tax_name=settings.tax_name, taxes=taxes, tax_minor=tax,
+        total_minor=subtotal + tax, seller=_values(settings, s.InvoiceParty),
+        buyer=_values(buyer, s.InvoiceParty) if buyer is not None else
+              {'name': db.get(m.Organisation, row.organisation_id).name, 'address': '', 'tax_number': ''})
+    settings.next_number += 1
+    db.add(invoice)
+    db.flush()
+    return invoice
+
+
+def pause_billed(db, organisation):
+    """Whether this organisation pays for the days it is paused: what was chosen for this pause, else the invoice settings."""
+    if organisation.pause_billed is not None:
+        return organisation.pause_billed
+    settings = _settings(db)
+    return settings is not None and settings.bill_paused
+
+
+def take_off_pause(db, organisation_id, paused_on, day):
+    """On reactivation: credit the paused days of a period already invoiced, then invoice the periods that started during
+    the pause without theirs. The day of the pause and the day of the return were used, so they are not taken off."""
+    row, paused = _subscription(db, organisation_id, lock=True), (paused_on + timedelta(days=1), day)
+    if row is None or row.activated_on is None or paused[0] >= day:
+        return
+    for old in _invoices(db, organisation_id):
+        charges, away = _charged(old.lines), _paused_days(paused, old.period_starts_on, old.period_ends_on)
+        if old.agreement != row.agreement or not charges or not away:
+            continue
+        credit = _share(sum(line['amount_minor'] for line in charges), away, (old.period_ends_on - old.period_starts_on).days)
+        if credit:
+            # Never the first day of the period: its own invoice has that one, and no two of an agreement share it.
+            starts = max(paused[0], old.period_starts_on + timedelta(days=1))
+            _issue(db, row, _settings(db, lock=True), starts, max(starts + timedelta(days=1), min(day, old.period_ends_on)), day, [
+                {'description': f"{_days(away, 'paused')} of invoice {old.number}", 'quantity': 1, 'unit_minor': -credit,
+                 'amount_minor': -credit, 'tax_rate_bp': charges[0]['tax_rate_bp']}])
+    issue_due(db, organisation_id, day, paused)
+
+
+def issue_due(db, organisation_id, day, paused=None):
+    """Issue every period that has started and is not invoiced yet, without the days of a pause that is not billed. Returns
+    how many invoices were issued."""
     row = _subscription(db, organisation_id, lock=True)
     if row is None or row.activated_on is None:
         return 0
@@ -95,23 +164,9 @@ def issue_due(db, organisation_id, day):
         if settings is None:
             return 0
         ends = period(row.activated_on, row.terms['interval'], starts)[1]
-        lines = _lines(db, row, invoices, starts, day, settings.tax_rate_bp)
+        lines = _lines(db, row, invoices, starts, ends, day, settings.tax_rate_bp, paused)
         if lines:
-            subtotal = sum(line['amount_minor'] for line in lines)
-            taxes = _taxes(lines)
-            tax = sum(row['amount_minor'] for row in taxes)
-            buyer = _details(db, organisation_id)
-            invoice = m.BillingInvoice(organisation_id=organisation_id, number=f'{settings.number_prefix}{settings.next_number:06d}',
-                agreement=row.agreement, period_starts_on=starts, period_ends_on=ends, issued_on=day,
-                due_on=day + timedelta(days=settings.due_days), currency=row.terms['currency'], lines=lines,
-                subtotal_minor=subtotal, tax_name=settings.tax_name, taxes=taxes, tax_minor=tax,
-                total_minor=subtotal + tax, seller=_values(settings, s.InvoiceParty),
-                buyer=_values(buyer, s.InvoiceParty) if buyer is not None else
-                      {'name': db.get(m.Organisation, organisation_id).name, 'address': '', 'tax_number': ''})
-            settings.next_number += 1
-            db.add(invoice)
-            db.flush()
-            invoices.append(invoice)
+            invoices.append(_issue(db, row, settings, starts, ends, day, lines))
             issued += 1
         row.invoiced_until = starts = ends
     return issued
@@ -122,8 +177,10 @@ def _day(organisation):
 
 
 def issue_for(db, organisation_id):
-    """The worker's pass for one organisation, on that organisation's own day."""
-    return issue_due(db, organisation_id, _day(db.get(m.Organisation, organisation_id)))
+    """The worker's pass for one organisation, on that organisation's own day. One paused since the pass began waits for its
+    reactivation."""
+    organisation = db.get(m.Organisation, organisation_id)
+    return issue_due(db, organisation_id, _day(organisation)) if organisation.paused_at is None else 0
 
 
 def add_payment(db, organisation_id, source, reference, amount_minor, received_on):
@@ -154,6 +211,13 @@ def settled(invoices, payments, day):
     return rows
 
 
+def balance(db, organisation_id):
+    billed, paid = (db.scalar(select(func.coalesce(func.sum(amount), 0)).where(owner == organisation_id)) for amount, owner in (
+        (m.BillingInvoice.total_minor, m.BillingInvoice.organisation_id),
+        (m.BillingPayment.amount_minor, m.BillingPayment.organisation_id)))
+    return int(billed - paid)
+
+
 def account(db, actor):
     require_permission(actor, 'billing.manage')
     return account_of(db, db.get(m.Organisation, actor.organisation_id))
@@ -161,23 +225,30 @@ def account(db, actor):
 
 def account_of(db, organisation):
     """One organisation's account. The caller has checked who asks and bound the transaction to that organisation."""
+    from .checkouts import open_checkouts, provider_view
     organisation_id, day = organisation.id, _day(organisation)
     invoices, details = _invoices(db, organisation_id), _details(db, organisation_id)
     payments = list(db.scalars(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation_id).order_by(
         m.BillingPayment.received_on.desc(), m.BillingPayment.created_at.desc(), m.BillingPayment.id)))
-    row = _subscription(db, organisation_id)
+    row, owed, provider = _subscription(db, organisation_id), balance(db, organisation_id), provider_view(db)
     return {'organisation_name': organisation.name, 'today': day,
             'currency': invoices[-1].currency if invoices else row.terms['currency'] if row is not None else None,
-            'balance_minor': sum(row.total_minor for row in invoices) - sum(row.amount_minor for row in payments),
+            'balance_minor': owed, 'pay_online': None if owed <= 0 or provider is None or not provider['enabled']
+                else 'live' if provider['live'] else 'test',
+            'checkout_open': bool(open_checkouts(db, organisation_id)),
             'details': _values(details, s.BillingDetails) if details is not None else None,
             'invoices': settled(invoices, payments, day)[::-1],
             'payments': [_values(row, s.Payment) for row in payments]}
 
 
-def settings_view(db, actor):
+def settings_view(db, actor, settings):
+    from .checkouts import provider_view
+    from .departments import is_test_deployment
     require_permission(actor, 'billing.plans')
     row = _settings(db)
-    return {'settings': _values(row, s.InvoiceSettings) if row is not None else None}
+    return {'settings': _values(row, s.InvoiceSettings) if row is not None else None,
+            'provider': provider_view(db), 'key_storage': configured_data_key(settings) is not None,
+            'test_keys': is_test_deployment(settings)}
 
 
 def _save(db, command, row, made, value):

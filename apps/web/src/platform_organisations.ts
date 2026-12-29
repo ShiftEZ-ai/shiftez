@@ -2,12 +2,13 @@
  *  organisations on this deployment, and records what they paid. The server sends each one's settings and counts, never its rotas or people beyond
  *  the administrator invited here (apps/api/services/platform_organisations.py). */
 import {
-  alive,badge,button,confirmAction,el,emptyLine,field,formatDate,formatTime,formButton,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
+  alive,badge,button,check,confirmAction,el,emptyLine,field,formatDate,formatTime,formButton,formDialog,area,CAPABILITY,note,notify,select,roleLabel,
   roleForCapability,timeZoneChoices,unavailableNote,weekdayOptions,WEEKDAYS,type Child,
 } from './dom.js';
 import {command,get,request,sessionChanged} from './api.js';
 import {accountParts,recordPayment} from './billing_account.js';
 import {linkDialog,signInNameField} from './accounts.js';
+import {platformSupport} from './support_access.js';
 import {skeleton} from './loading.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {dataTable,type Column} from './table_view.js';
@@ -17,7 +18,8 @@ import {
 } from './generated.js';
 
 const PATH='/api/platform/organisations';
-export interface PlatformHooks{zone:string;refresh:()=>Promise<unknown>|unknown}
+/** `moved`: the browser now holds a session in another organisation, so the app starts afresh. */
+export interface PlatformHooks{zone:string;refresh:()=>Promise<unknown>|unknown;moved:()=>void}
 
 const post=(path:string,body:unknown)=>request<PlatformOrganisationChanged>(PATH+path,{method:'POST',body:JSON.stringify(body)});
 const never=()=>el('span',{class:'muted'},'Never');
@@ -78,29 +80,33 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
     const loadBills=async()=>{
       try{const account=await get<BillingAccount>(billing+'/billing');if(alive(d.body))drawBills(account);}
       catch(e){if(!sessionChanged(e)&&alive(d.body))bills.replaceChildren(unavailableNote('its invoices',e,{what:'the invoices',retry:()=>void loadBills()}));}};
-    const draw=(detail:PlatformOrganisationDetail)=>{
+    const draw=(detail:PlatformOrganisationDetail,support:HTMLElement|null)=>{
       const x=detail.organisation,admin=x.first_admin,path='/'+encodeURIComponent(x.id);
-      const change=async(step:string,reason:string)=>{const changed=await post(path+step,{reason});await o.refresh();await load();return changed;};
+      const change=async(step:string,reason:string,more={})=>{const changed=await post(path+step,{reason,...more});await o.refresh();await load();return changed;};
       const actions=[
         x.paused_at?formButton('Reactivate',()=>confirmAction(`Reactivate ${x.name}?`,'Everyone who had access has it again, and waiting work continues.',async reason=>{
             await change('/reactivate',reason);notify(`${x.name} is active again.`);},'Reactivate'),'primary')
-          :x.own?null:formButton('Pause',()=>confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
-            await change('/pause',reason);notify(`${x.name} is paused.`);},'Pause'),'secondary'),
+          :x.own?null:formButton('Pause',()=>{const billed=check('Bill it for the days it is paused',detail.pause_billed,'If not, reactivating it takes the full days in between off its invoices. The day you pause it and the day you reactivate it count as used.');
+            confirmAction(`Pause ${x.name}?`,'Nobody there can sign in or work until you reactivate it. Nothing is deleted.',async reason=>{
+              await change('/pause',reason,{billed:(billed.input as HTMLInputElement).checked});notify(`${x.name} is paused.`);},'Pause',billed.wrap);},'secondary'),
         admin&&!admin.accepted_at?formButton('New invitation link',()=>confirmAction('Make a new invitation link?',`The earlier link for ${admin.display_name} stops working.`,async reason=>
             showLink(await change('/invitation',reason)),'Make link'),'secondary'):null,
         detail.department_admins?formButton('New department',()=>newDepartment(detail.department_admins!,o,load),'secondary'):null].filter(Boolean) as HTMLElement[];
-      const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||'']] as [string,Child][]:[]),
+      const facts:[string,Child][]=[['Status',stateBadge(x)],...(x.paused_at?[['Paused',stamp(x.paused_at,o.zone)],['Reason',x.paused_reason||''],['Paused days',detail.pause_billed?'Billed':'Not billed']] as [string,Child][]:[]),
         ['Departments',String(x.departments)],['People who can sign in',String(x.sign_ins)],['Last sign-in',day(x.last_sign_in_at,o.zone)],
         ['Time zone',x.timezone.replaceAll('_',' ')],['Week starts on',WEEKDAYS[x.week_start]],['Created',day(x.created_at,o.zone)],
         ...(admin?[['First administrator',`${admin.display_name} · ${admin.username}`],['Invitation',admin.accepted_at?['Accepted ',day(admin.accepted_at,o.zone)]
           :admin.invite_expires_at?[Date.parse(admin.invite_expires_at)>Date.now()?'Open until ':'Expired ',day(admin.invite_expires_at,o.zone)]:'No open link']] as [string,Child][]:[])];
       d.body.replaceChildren(el('dl',{class:'request-facts'},...facts.flatMap(([label,value])=>[el('dt',{},label),el('dd',{},value)])),
         ...(actions.length?[el('div',{class:'form-footer'},...actions)]:[]),
-        bills,el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
+        bills,...(support?[support]:[]),el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
           el('span',{},e.reason),el('small',{},e.actor,' · ',stamp(e.created_at,o.zone))))):emptyLine('Nothing was changed here.'));
     };
     const load=async()=>{
-      try{const detail=await get<PlatformOrganisationDetail>(`${PATH}/${encodeURIComponent(row.id)}`);if(alive(d.body))draw(detail);}
+      try{const detail=await get<PlatformOrganisationDetail>(`${PATH}/${encodeURIComponent(row.id)}`);
+        // Your own organisation needs no approval, and a paused one lets nobody in.
+        const support=detail.organisation.own||detail.organisation.paused_at?null:await platformSupport(detail.organisation,o.zone,o.moved);
+        if(alive(d.body))draw(detail,support);}
       catch(e){if(!sessionChanged(e)&&alive(d.body))d.body.replaceChildren(unavailableNote('this organisation',e,{what:'the organisation',retry:()=>void load()}));}};
     d.body.replaceChildren(skeleton('line','Loading the organisation…'));void load();void loadBills();}});
 }

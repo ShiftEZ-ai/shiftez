@@ -5,16 +5,17 @@ from datetime import timedelta
 
 import pytest
 from pydantic import TypeAdapter
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from packages.contracts.schemas import CalendarResponse, ParticipantInput, ROLE_NAMES, ScheduleWindow
+from packages.contracts.schemas import CalendarResponse, DEPARTMENT_MEMBER_ROLES, ParticipantInput, ScheduleWindow
 from packages.domain.time import pin_clock, now, aware
 from packages.domain.validation import finding_observations
 from . import once_a_minute
 from .governance_support import identity
 from .test_general_requests import approve_meeting, meeting_request
+from .test_older_problems_stop import switch_older_problems
 from .test_rotation_leave_policy import record_away, resident
 from .unit_seed import (
     PgTemplatePool,
@@ -455,6 +456,7 @@ def update_duty(h, workspace, row, **changes):
 
 
 def _build_two_person_duty_amendment(h, *, end='2026-10-04T12:00:00+02:00'):
+    switch_older_problems(h, True)  # what is found in the duties that an amendment leaves as they are stops it (#4952)
     typ = h.configure('assignment_types', {'name': 'Two cover places', 'starts_on': '2026-10-01',
         'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
     draft = fast_shift(h, fast_workspace(h), end=end, typ=typ, people=h.seed['people'][:2])['workspace']
@@ -775,6 +777,7 @@ def test_person_tag_restriction_rechecks_cover_on_unchanged_published_duty(h):
 
 
 def _build_role_amendment(h, role):
+    switch_older_problems(h, True)
     person, colleague = h.seed['people'][:2]
     start, end = '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00'
     skill = h.seed['capability' if role == 'seat' else 'supervisor_capability']
@@ -825,6 +828,7 @@ def _remove_cover_grant(h, grant, *, revoke=False):
 def _person_cover_amendment(h):
     from .test_rule_catalogue_api import approve, line, propose
 
+    switch_older_problems(h, True)
     rule = 'people_per_session'
     who = {'conditions': [{'field': 'person_ids', 'values': h.seed['people'][:2]}]}
     scoped = line(who=who, starts_on='2026-10-06',
@@ -1206,6 +1210,7 @@ def test_amendment_scope_reaches_rule_where_without_requiring_who_on_duty(h, cov
 
 @pytest.mark.parametrize('case', ['absent', 'empty', 'named_trigger', 'condition_trigger'])
 def test_amendment_api_reaches_rule_where_without_requiring_who_on_duty(h, cover_rule_amendment, case):
+    switch_older_problems(h, True)
     amendment, change = cover_rule_amendment(case)
     _assert_role_on_amendment_and_review(h, amendment, change, 'SCOPED_COVERAGE_GAP')
 
@@ -1301,6 +1306,7 @@ def test_amendment_scope_reaches_changed_cover_facts(h, qualification_fact_amend
 
 @pytest.mark.parametrize('case', ['skill_definition', 'rank_definition', 'lead_tag', 'person_tag', 'trainee_rank'])
 def test_amendment_api_reaches_changed_cover_facts(h, qualification_fact_amendment, case):
+    switch_older_problems(h, True)
     amendment, change, code = qualification_fact_amendment(case)
     _assert_role_on_amendment_and_review(h, amendment, change, code)
 
@@ -1531,7 +1537,7 @@ def test_schedule_source_warnings_reuse_the_visible_duty_overlap_evaluation(h, m
 def test_all_roles_only_receive_authorized_warnings_and_actions(h):
     _, pub, _ = issue(h)
     absence(h, 'leave')
-    for role in ROLE_NAMES:
+    for role in DEPARTMENT_MEMBER_ROLES:
         user = 'operational-' + role
         identity(h, user, [role], person=h.seed['people'][0] if role == 'staff' else None)
         items = attention(h, user)
@@ -1664,11 +1670,11 @@ def test_who_is_away_costs_one_read_however_many_they_are(h):
         schedule_view._schedule_etags.clear()
         schedule_view._operational_cache.clear()
         statements.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.listen(h.app.state.engine, read)
         try:
             assert client.get(url).status_code == 200
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', read)
+            once_a_minute.remove(h.app.state.engine, read)
         return len(statements), sum('availability.kind NOT IN' in ' '.join(s.split()) for s in statements)
 
     def read(_connection, _cursor, statement, _parameters, _context, _many):

@@ -433,3 +433,26 @@ def test_the_calendar_and_every_swap_card_follow_the_viewers_own_rest_rules(h):
     assert hints() == [False] * 5
     h.policy({'kind': 'min_rest', 'hours': 24}, {'person_id': viewer})
     assert hints() == [True] * 5
+
+
+def test_the_schedule_reads_name_the_same_tight_rest_as_the_calendar(h):
+    """A 12.5 h gap is tight only once the department asks for 11 h: the schedule window and a publication say so too."""
+    own = h.seed['people'][0]
+    publication_id, _ = _publish_duties(h, [
+        ('2026-10-05T08:00:00+02:00', '2026-10-05T19:30:00+02:00', [own]),
+        ('2026-10-06T08:00:00+02:00', '2026-10-06T16:00:00+02:00', [own])])
+    window, publication = '/api/schedule/sessions?start=2026-10-04&end=2026-10-11', f'/api/publications/{publication_id}'
+
+    def tight():
+        cal = h.get('staff', '/api/calendar?start=2026-10-04&end=2026-10-11&person_id=' + own)
+        assert all(e['turnaround']['rest_before_hours'] in (None, 12.5) for e in cal['events'] if e['kind'] == 'duty')
+        return ([e['turnaround']['tight_turnaround'] for e in cal['events'] if e['kind'] == 'duty'],
+                [h.get('staff', path).get('tight_turnaround_hours') for path in (window, publication)])
+
+    client = h.client('staff')
+    assert tight() == ([False, False], [12, 12])
+    tags = {path: client.get(path).headers['etag'] for path in (window, publication)}
+    assert {client.get(path, headers={'If-None-Match': tag}).status_code for path, tag in tags.items()} == {304}
+    _add_min_rest_rule(h, hours=11)
+    assert {client.get(path, headers={'If-None-Match': tag}).status_code for path, tag in tags.items()} == {200}
+    assert tight() == ([True, True], [13, 13])

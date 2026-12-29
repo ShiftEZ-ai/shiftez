@@ -1,5 +1,7 @@
 """Staff wishes and work-pattern rules in the browser: staff add wishes within their points, planners see them in the
 planner, and the rule form offers the new pattern rules."""
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.domain.time import now as clock_now
 import re
 from datetime import date, timedelta
@@ -69,6 +71,30 @@ def test_staff_add_wishes_within_their_points(browser, live_server, h):
         assert sorted(w['points'] for w in mine) == [3, 3, 3] and any(w['note'] == 'Family event' for w in mine)
         # The list shows each wish; withdrawing frees its points.
         expect(panel.get_by_text('Family event', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_whole_weekend_asks_for_its_two_days_where_the_weekend_is_one_day(browser, live_server, h):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).weekend_days = [6]
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        page.get_by_role('region', name='Wishes').get_by_role('button', name='Add a wish', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a wish')
+        expect(dialog.get_by_label('Weekend', exact=True)).to_be_hidden()
+        dialog.get_by_label('I would like', exact=True).select_option('whole_weekends')
+        expect(dialog.get_by_label('Weekend', exact=True)).to_be_visible()
+        dialog.get_by_role('button', name='Add wish', exact=True).click()
+        expect(dialog).to_be_visible()
+        assert not h.get('staff', '/api/wishes')['wishes']
+        dialog.get_by_label('Weekend', exact=True).select_option(label='Saturday and Sunday')
+        dialog.get_by_role('button', name='Add wish', exact=True).click()
+        expect(dialog).to_be_hidden()
+        saved, = h.get('staff', '/api/wishes')['wishes']
+        assert (saved['kind'], saved['weekend_start'], saved['weekend_days']) == ('whole_weekends', 5, 2)
     finally:
         context.close()
 

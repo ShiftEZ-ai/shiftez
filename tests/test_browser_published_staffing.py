@@ -5,7 +5,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_schedule import at, show
-from .test_published_staffing import approval_ends, duty_for
+from .test_published_staffing import absent, approval_ends, duty_for
 
 pytestmark = pytest.mark.browser
 VIEWS = ('week', 'people', 'month', 'day', 'coverage', 'list', 'timeline')
@@ -36,6 +36,8 @@ def test_staff_read_the_published_places_in_every_view(browser, live_server, h, 
     context, page, first = read()
     context.close()
     approval_ends(h, peer, '2026-10-05')
+    absent(h, peer, '2026-10-05T00:00:00+02:00', '2026-10-05T23:00:00+02:00')
+    absent(h, peer, '2026-10-06T09:00:00+02:00', '2026-10-06T10:00:00+02:00')
     context, page, again = read()
     try:
         assert {view: said for view, said in again.items() if said != first[view]} == {}

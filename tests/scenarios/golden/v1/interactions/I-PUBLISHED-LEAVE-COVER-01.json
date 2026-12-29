@@ -1,9 +1,9 @@
 {
   "id": "I-PUBLISHED-LEAVE-COVER-01",
   "check": "check_published_leave_cover",
-  "revision": 1,
+  "revision": 2,
   "title": "Approved leave rechecks an unchanged published duty",
-  "intent": "An amendment and its pending review both report the absent assignment and cover shortfall.",
+  "intent": "An amendment and its pending review both report the absent assignment and cover shortfall. With the setting for older problems on, they stop the change, as they did before that setting. With it off the change goes on beside them: they were in the published rota without it, and they stay named and counted.",
   "pressure": "One person takes approved leave after submission of an amendment for a different day. The issued duty still needs two available people.",
   "covers": {"kind.minimum_cover": ["publication"]},
   "commands": [

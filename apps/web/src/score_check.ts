@@ -6,7 +6,7 @@ import {brand} from './brand.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {mustWords} from './fix_facts.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
-  formatDay,announce,departmentToday,type Child,type Choice} from './dom.js';
+  formatDay,announce,departmentToday,syncSectionHeadActions,type Child,type Choice} from './dom.js';
 import {dateValue,lastIncludedDate} from './date_picker.js';
 import {ApiError,notReadable,sessionChanged} from './api.js';
 import {alive,readFailed} from './dom.js';  // a failed read's words (DL-045)
@@ -94,7 +94,8 @@ function steps(at:Step,h:ScoreCheckHooks,importId:string){
  *  title, the actions on the right. No heading of its own: the page's h1 is the top bar's. */
 function head(h:ScoreCheckHooks,at:Step,importId:string,...actions:Child[]){
   const back=el('a',{class:'back bm-back',href:'#schedule'},icon('chevronLeft'),'Planner');
-  return el('div',{class:'section-head'},el('div',{class:'bm-context','data-page-context':''},back,steps(at,h,importId)),el('div',{class:'actions'},...actions));
+  const row=el('div',{class:'actions'},...actions);syncSectionHeadActions(row);
+  return el('div',{class:'section-head'},el('div',{class:'bm-context','data-page-context':''},back,steps(at,h,importId)),row);
 }
 const title=(text:string,sub='')=>el('div',{class:'bm-head'},el('h2',{class:'bm-title'},text),sub?el('p',{class:'bm-sub'},sub):null);
 const restricted=(t:HTMLElement,h:ScoreCheckHooks,what:string)=>{t.append(empty('Restricted page',what,button('Go to the schedule',h.leave,'secondary'),'lock'));};

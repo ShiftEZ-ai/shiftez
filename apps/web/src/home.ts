@@ -2,7 +2,7 @@ import {workspaceForm} from './openers.js';
 import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
-import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,bidi,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -285,9 +285,9 @@ function greet(ctx:Context){
   const words=nameWords(String(me.display_name||'')),first=[words.given[0]||words.family].filter(n=>/^\p{Lu}\p{L}*$/u.test(n)||/^[؀-ۿ]+$/.test(n))[0]||'';
   const title=document.querySelector('.topbar .page-title');
   if(!title)return;
-  title.querySelector('h1')!.textContent=`Good ${hour<12?'morning':hour<18?'afternoon':'evening'}${first?', '+first:''}`;
+  title.querySelector('h1')!.replaceChildren(`Good ${hour<12?'morning':hour<18?'afternoon':'evening'}`,...(first?[', ',bidi(first)]:[]));
   title.querySelector('.page-info')?.remove();title.querySelector('.page-sub')?.remove();
-  title.append(el('span',{class:'page-sub'},new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'long',timeZone:zone}).format(now)+' · '+me.department.name));
+  title.append(el('span',{class:'page-sub'},new Intl.DateTimeFormat(undefined,{weekday:'long',day:'numeric',month:'long',timeZone:zone}).format(now)+' · ',bidi(me.department.name)));
 }
 
 /** Setup progress for those permitted to perform its next step (UX review H-02): each step in setupSteps carries `go`
@@ -476,6 +476,7 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
       case 'no_eligibility':row={tone:'warn',title:s(n,'Person without clinics','People without clinics'),action:'Show',go:people({services:['No current eligibility']}),context:'Today · no clinic to be assigned to'};break;
       case 'no_rank':row={tone:'warn',title:s(n,'Person without a rank','People without a rank'),action:'Show',go:people({rank:['No current rank']}),context:'Today · a current rank is required before scheduling'};break;
       case 'no_hours':row={tone:'warn',title:s(n,'Clinic without opening hours','Clinics without opening hours'),action:'Set hours',go:()=>hooks.openCatalogue('services'),context:'Sessions cannot be planned there'};break;
+      case 'support_requests':row={tone:'warn',title:s(n,'Support access request','Support access requests'),action:'Answer',go:()=>ctx.navigate('access/support'),context:'The support team asks to read a department'};break;
       case 'feedback':row={tone:'warn',title:s(n,'New feedback report','New feedback reports'),action:'Triage',go:()=>ctx.navigate('system/feedback'),context:`Sent from inside ${brand().short_name}`};break;
       case 'to_publish':row={tone:'ok',title:'Ready to publish',...open('Open')};break;
       // SW3-B-04 (maintenance home.py `returned`): a rota or amendment the approver returned, with who and why; Open lands on it
@@ -961,7 +962,7 @@ const canOffer=()=>Promise.resolve(true);
  *  publication. */
 function dutyActs(ctx:Context,e:Row,clinic:string){
   const zone=ctx.me.organisation.timezone,span=formatDutySpan(e.start,e.end,zone,{weekday:true,sameDaySep:' · '});
-  const own=!!ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF);
+  const own=!!ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF)&&!e.rota_archived;
   return {offer:own&&ctx.me.staff_swap_access&&Date.parse(e.start)>Date.now()?()=>ctx.navigate('requests?new=1&type=swap&duty='+encodeURIComponent(e.id)):null,
     cant:own&&canCreateRequest(ctx)&&Date.parse(e.end)>Date.now()?()=>cantMakeIt(ctx,e,span,clinic):null};
 }

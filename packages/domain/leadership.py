@@ -3,7 +3,7 @@ from datetime import date
 import json
 
 from .conditions import (absolute_values, active_rules, change_points, reported_rule_id, safety_scope_inputs,
-                         scope_matches_throughout, scope_segments)
+                         scope_matches_throughout, scope_segments, setup_excludes)
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
@@ -22,13 +22,20 @@ def department_id(data, shift):
 
 
 def source(requirement):
+    """The rule line behind a requirement, by the id that people can look up."""
     policy = requirement.get('policy')
     if policy:
         line = policy.get('template_line') or {}
-        return {'policy_id': policy['id'], 'revision': policy.get('revision', 1),
+        return {'policy_id': reported_rule_id(policy), 'revision': policy.get('revision', 1),
                 'line_id': line.get('id'), 'line_index': line.get('line'), 'slot': line.get('slot'),
                 **requirement.get('origin', {})}
     return requirement['origin']
+
+
+def reading(requirement):
+    """`source`, but apart for each reading of a rule: on the draft's lists and on today's it can count different people."""
+    policy = requirement.get('policy')
+    return {**source(requirement), **({'policy_id': policy['id']} if policy else {})}
 
 
 def requirement_key(requirement):
@@ -167,9 +174,10 @@ def duplicate_lead_turns(group):
 
 
 def _windows(data, policy, shift, a, b):
-    from .validation import session_scope, scope_intervals, within_dates
-    scope = session_scope(policy['definition']['scope'])
-    if policy.get('department_id') and department_id(data, shift) != policy['department_id']:
+    from .validation import policy_session_scope, scope_intervals, within_dates
+    scope = policy_session_scope(data, policy)
+    if (policy.get('department_id') and department_id(data, shift) != policy['department_id']
+            or setup_excludes(data, policy, shift)):
         return []
     out = []
     for lo, hi in scope_intervals(data, scope, None, a, b):

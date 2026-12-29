@@ -10,7 +10,7 @@ from apps.api.services import pwa_transport, read_projection_warming as warming
 from apps.api.services.events import projection_expiry
 from apps.api.services.read_projections import CANONICAL_AUDIENCE, input_stamp
 from apps.api.snapshots import _baseline_hint, fingerprints
-from apps.worker import email_delivery, main as worker, push_delivery
+from apps.worker import email_delivery, main as worker, push_delivery, unsent
 from packages.contracts.schemas import COVER_ALERT_EVENT_ID as KIND
 from packages.domain.input_manifest import advice_cache_hint, digest
 from packages.domain.time import aware
@@ -268,7 +268,10 @@ def test_background_work_reads_each_organisation_under_its_own_name(ready, runti
     with transaction(h.app.state.engine, write=True) as db:  # without them no organisation's invoices are looked at
         db.add(m.InvoiceSettings(name='Synthetic seller', address='', tax_number='', tax_name='VAT', tax_rate_bp=1500,
                                  due_days=14, number_prefix=''))
-    clock.now = ALERT_DUE
+    clock.now, put_back = ALERT_DUE, []
+    for place in places:  # what an earlier fault left to put back
+        unsent.remember(engine, 'email', place['organisation_id'],
+                        lambda db: put_back.append(db.scalars(select(m.PublicationRules.publication_id)).all()))
 
     with watched(engine) as seen:
         for _ in range(50):
@@ -280,6 +283,7 @@ def test_background_work_reads_each_organisation_under_its_own_name(ready, runti
             worker.process_one(engine, settings=h.settings)
 
     seen.check('main loop')
+    assert put_back == [[publication_id] for publication_id, _ in rotas]
     assert seen.organisations == {place['organisation_id'] for place in places}
     assert set(seen.rows) == {(place['organisation_id'], place['department_id']) for place in places}
     # Each reader did its work: the Inbox and the warmed rota of both organisations, and one push and one email.

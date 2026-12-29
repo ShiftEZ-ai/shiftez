@@ -27,13 +27,14 @@ from .services.duty_relative import damaged_safety_rules
 
 log = logging.getLogger(__name__)
 
-ALL_ROLES = list(s.ROLE_NAMES)
+ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
+DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
 COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
-    **dict.fromkeys(("billing.plan.save", "billing.settings.save"), "billing.plans"),
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.provider.save"), "billing.plans"),
     "billing.details.save": "billing.manage",
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
@@ -83,9 +84,9 @@ def command_roles(command):
         if kind == 'policy.decline':
             return ['admin', 'approver']
     if kind in {"person.contact.set", "agent_grant.revoke"}:
-        return ALL_ROLES
+        return DEPARTMENT_ROLES
     if kind in {"push.subscribe", "push.rotate", "push.unsubscribe", "push.test", "notification.preferences.update", "notification.preferences.undo"}:
-        return ALL_ROLES
+        return DEPARTMENT_ROLES
     if kind in {"notification.policy.update", "notification.policy.undo"}:
         return list(s.PERMISSIONS["notification.policy.update"])
     if kind in {"pwa.system.update", "pwa.provider.resume"}:
@@ -127,7 +128,7 @@ def command_roles(command):
     if kind.startswith("integration.github."):
         return list(s.PERMISSIONS["integrations.github"])
     if kind == "feedback.create":
-        return ALL_ROLES
+        return DEPARTMENT_ROLES
     if kind == 'rule.catalogue.check':
         return ['coordinator', 'approver']
     if kind.startswith("rule.catalogue."):
@@ -137,8 +138,8 @@ def command_roles(command):
         if action in {'decline', 'restore_proposal'}:
             return ['approver', 'coordinator', 'admin']
         return ['approver']
-    if kind == "account.end_other_sessions":
-        return ALL_ROLES
+    if kind in {"account.end_other_sessions", "session.revoke"}:
+        return ACCOUNT_ROLES
     if kind in {'organisation.settings', 'department.settings', 'department.display', 'department.display.restore',
                 'department.sessions'} or kind.startswith('account.'):
         return ['admin']
@@ -175,8 +176,8 @@ def command_roles(command):
         return ["admin", "coordinator"]
     if kind in {"request.create", "request.edit", "request.undo_edit"}:
         return ["staff", "coordinator"]
-    if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout", "session.revoke"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
-        return ALL_ROLES
+    if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
+        return DEPARTMENT_ROLES
     if kind == "outbox.retry":
         return ["operator"]
     require(False, "FORBIDDEN", "Your current role does not permit this action", 403)
@@ -364,7 +365,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         from .services import branding
         return branding.change(db, actor, command)
     if kind.startswith('billing.'):
-        return billing.command(db, actor, command)
+        return billing.command(db, actor, command, settings)
     if kind in {'department.display', 'department.display.restore'}:
         return access.display_settings(db, actor, command)
     if kind == 'department.sessions':
@@ -1216,7 +1217,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         def prepare(plan, replay):
             if replay:
                 return plan
-            with transaction(reader, deadline=deadline) as db:
+            # Nothing here is ever saved, so a row held past the lock limit starts a fresh pass while time is left.
+            with planning_preparation.lock_limit_ends_trial(), transaction(reader, deadline=deadline) as db:
                 if engine.dialect.name == 'sqlite':
                     # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
                     # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
@@ -1471,7 +1473,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             event = command_event(db, command.kind, result, department_id=where,
                                 actor_id=actor.identity_id, target_id=target_id, reason=reason,
                                 detail={"receipt_id": receipt_id, 'input_changes': list(db.info.get('_input_changes', {}).values()), "payload_fields": sorted(
-                                    key for key in command.payload if key != "token" or command.kind != "integration.github.connect"),
+                                    key for key in command.payload if key != "secret_key" and (key != "token" or command.kind != "integration.github.connect")),
                                                        **({'absence_category': command.payload['category']}
                                                           if command.kind == 'request.create'
                                                           and command.payload.get('kind') == 'absence_report'

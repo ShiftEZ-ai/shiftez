@@ -11,7 +11,7 @@ import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markMore,markGone,
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
-import {factsOf,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,ownAway,placesQuiet,placesWords,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
 import type {Row} from './types.js';
 
 export type MonthShow='names'|'diff'|'marks'|'rows';
@@ -53,17 +53,17 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const people=(list:readonly Row[])=>{const seen=new Set<string>();
     return list.flatMap(s=>[...drawnPeople(s).shown].sort((x,y)=>Number(String(y.person_id)===me)-Number(String(x.person_id)===me)||Number(!!y.team_lead)-Number(!!x.team_lead))).map(p=>String(p.person_id)).filter(p=>!seen.has(p)&&!!seen.add(p));};
   const times=(s:Row)=>`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`;
-  interface Said{tip:string;go:()=>void;/** What the line stands for. */sessions:readonly Row[];person?:string;bad?:boolean;cls?:string;/** Kept on the card when it is full. */wanting?:boolean;/** Open places its words do not name, and closed sessions it stands for beside the others. */open?:number;closed?:number;marks?:readonly (HTMLElement|null)[];
+  interface Said{tip:string;/** Drawn before the words, which it completes. */sign?:HTMLElement|null;/** The day has this one to fix, and its head says so: no second sign, unless it counts more than one. */told?:boolean;go:()=>void;/** What the line stands for. */sessions:readonly Row[];person?:string;bad?:boolean;cls?:string;/** Kept on the card when it is full. */wanting?:boolean;/** Open places its words do not name, and closed sessions it stands for beside the others. */open?:number;closed?:number;marks?:readonly (HTMLElement|null)[];
     /** When the reader's own duties here run: never cut, whatever else gives way; and what is wrong with them, in full under it. */times?:readonly string[];notice?:string}
   // A pointer finds every line; the keyboard has one stop per day, then the lines of that day with Tab.
   const line=(shown:Shown|null,words:string,more:string,x:Said):Line=>{
     const locks=lockWords(b,x.sessions),waits=waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
     const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words||x.times?.join(', ')}:{'data-tip':x.tip})},
-      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,words?el('b',{class:'truncate'},words):null,x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
+      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,x.sign||null,words?el('b',{class:'truncate'},words):null,x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
     n.addEventListener('click',e=>{e.stopPropagation();x.go();});
     dressSessions(b,n,x.sessions,{person:x.person,title:shown?.name});
     // The day says its Could improve once; a view that chose its own properties has them on every line too.
-    const issues=b.hooks&&(props||x.sessions.some(s=>facts.of(s).state==='fix'))?issuesMark(b,x.sessions,shown?.name||words,{inside:true,person:x.person}):null;if(issues){n.append(issues);openMarkerFrom(n);}
+    const issues=b.hooks&&(props||x.sessions.some(s=>facts.of(s).state==='fix'))?issuesMark(b,x.sessions,shown?.name||words,{inside:true,person:x.person}):null;if(issues&&!(x.told&&!issues.querySelector('.iss-n'))){n.append(issues);openMarkerFrom(n);}
     nameByShown(n,x.tip);
     // Two places at once: its own small window, where one of the two can be cancelled.
     const clash=b.hooks&&x.sessions.map(s=>clashMark(s,()=>b.hooks!.refresh(),()=>b.hooks!.live?.().shifts.find(y=>y.id===s.id)||s)).find(Boolean);
@@ -83,25 +83,27 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       marks:[p?.team_lead&&shows('lead')&&(props||live.length===1)?key.tag('lead'):null,p?.overtime&&shows('overtime')?key.tag('ot'):null,star?.mark||null,out?uncountedNote(key,out):null]});
     if(you)markYou(key,l.node.matches('.wl-line')?l.node:l.node.querySelector<HTMLElement>('.wl-line')!);
     return l;};
+  const openOf=(s:Row)=>{const f=facts.of(s);return placesQuiet(b,f)?0:f.open;};
   /** Everything wrong on these sessions, each named; how many places are open; how many of them are closed. */
-  const wrongOn=(list:readonly Row[])=>{const live=list.filter(s=>facts.of(s).state!=='closed'),closed=list.length-live.length,open=live.reduce((n,s)=>n+facts.of(s).open,0);
+  const wrongOn=(list:readonly Row[])=>{const live=list.filter(s=>facts.of(s).state!=='closed'),closed=list.length-live.length,open=live.reduce((n,s)=>n+openOf(s),0);
     return {live,closed,open,said:live.filter(s=>facts.of(s).trouble).map(s=>`${b.duty(s).name} ${times(s)}: ${troublesOn(b,facts.of(s))}`).join('; ')};};
   /** The one line's words: the worst, or all the open places when that is all there is. */
   const leads=(bad:Row,open:number)=>facts.of(bad).trouble!.kind==='open'?`${open} open`:troubleOn(b,facts.of(bad));
+  /** Somebody else away: the key's sign for it before the name, which stays whole; the word is in the tip and the panel. */
+  const awayLead=(bad:Row|undefined)=>{const t=bad&&facts.of(bad).trouble;return t?.kind==='away'&&!(t.own&&t.person===me)?{words:b.name(t.person),sign:awaySign(key)}:null;};
   const groupLines=(day:string,list:Row[]):Line[]=>b.groups(list).flatMap(({shown,sessions})=>{
     const {live,closed,open,said:wrongs}=wrongOn(sessions),bad=worst(live),must=!!bad&&facts.of(bad).state==='fix',who=people(live),t=facts.tally(live);
-    const ownNotice=[...new Set(live.map(s=>ownDutyNotice(s,me,!!s.context||b.data.workspace.status==='published')).filter(Boolean))].join(' · ');
     const said=bad?wrongs:live.length?who.map(b.fullName).join(', ')||'No one yet':'Closed';
-    const hideOwnCount=!!ownNotice&&!b.hooks?.editable;
-    const tip=[shown.name,said,ownNotice,!hideOwnCount&&t.need?`${t.have} of ${t.need} places filled`:'',closed&&live.length?`${closed} closed`:''].filter(Boolean).join(' · ');
+    const quietCount=live.some(s=>ownAway(b,facts.of(s)))&&!b.hooks?.editable;  // beside your own absence only who plans reads how many places are filled
+    const tip=[shown.name,said,quietCount?'':placesWords(b,t,live),closed&&live.length?`${closed} closed`:''].filter(Boolean).join(' · ');
     const go=()=>bad?b.open('session',String(bad.id),list.map(s=>String(s.id))):live.length===1?b.open('session',String(live[0].id)):b.open('day',day);
     const more=[...live.flatMap(s=>proposed(s,shown))];
     if(!live.length)return [line(shown,'Closed','',{tip,go,cls:'closed',sessions})];
-    const wrong:Said={tip,go,sessions:live,bad:must,cls:bad&&!must?'short':'',wanting:!!bad,closed,open:bad&&facts.of(bad).trouble!.kind!=='open'?open:0};
+    const away=awayLead(bad),wrong:Said={tip,go,sessions:live,bad:must,cls:bad&&!must?'short':'',wanting:!!bad,closed,open:bad&&facts.of(bad).trouble!.kind!=='open'?open:0};
     const out=live.reduce((n,s)=>n+Number(s.uncounted_people||0),0);if(out)wrong.marks=[uncountedNote(key,out)];
     if(o.cells==='counts')return [line(shown,shown.name,t.need?`${t.have}/${t.need}`:String(live.length),wrong),...more];
     if(o.cells==='codes')return [line(shown,[...new Set(live.map(s=>dutyCode(s.type_snapshot)))].join(' '),'',wrong),...more];
-    return [bad?line(shown,leads(bad,open),live.length===1?[ownNotice,written(bad)].filter(Boolean).join(' · '):'',wrong):namesLine(day,shown,live,who,tip,go,closed,out),...more];
+    return [bad?line(shown,away?.words||leads(bad,open),ownAway(b,facts.of(bad))?`${times(bad)} · ${shiftPlace(b.ctx,bad)}`:live.length===1?written(bad):'',{...wrong,sign:away?.sign,told:must&&b.heads.trouble&&facts.toFix(byDay.get(day)||[])===1}):namesLine(day,shown,live,who,tip,go,closed,out),...more];
   });
   /** With an auto-schedule proposal shown: who it adds to a session, and who it takes off. */
   const proposed=(s:Row,shown:Shown):Line[]=>{const {adds,gone}=proposedOn(b,s);if(!adds.length&&!gone.size)return [];
@@ -111,14 +113,14 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const different=(list:Row[]):Line[]=>{
     const group=new Map(b.groups(list).flatMap(g=>g.sessions.map(s=>[s,g.shown] as const))),of=(s:Row)=>group.get(s)||b.duty(s),out:Line[]=[];
     const say=(s:Row,words:string,bad=false,cls='',all=words,open=0)=>out.push(line(of(s),words,of(s).name,{tip:`${of(s).name} · ${b.duty(s).name} ${times(s)} · ${all}`,go:()=>b.open('session',String(s.id)),sessions:[s],bad,cls,open}));
-    for(const s of list){const f=facts.of(s),waits=f.old?waitWords(b,1):'';if(f.trouble)say(s,troubleOn(b,f),f.state==='fix',f.state==='fix'?'':'short',troublesOn(b,f),f.trouble.kind==='open'?0:f.open);else if(waits)say(s,waits[0].toUpperCase()+waits.slice(1));}
+    for(const s of list){const f=facts.of(s),waits=f.old?waitWords(b,1):'';if(f.trouble)say(s,troubleOn(b,f),f.state==='fix',f.state==='fix'?'':'short',troublesOn(b,f),f.trouble.kind==='open'?0:openOf(s));else if(waits)say(s,waits[0].toUpperCase()+waits.slice(1));}
     for(const s of list){const f=facts.of(s),usual=o.usual?.(s);
       if(f.state==='closed')say(s,'Closed',false,'closed');
       else if(usual&&`${usual.start}–${usual.end}`!==times(s))say(s,times(s));
       out.push(...proposed(s,of(s)));}
     return out;};
   const groupMarks=(day:string,list:Row[])=>el('div',{class:'wl-marks'},...b.groups(list).map(({shown,sessions})=>{
-    const bad=worst(sessions),t=facts.tally(sessions),{closed,live,said}=wrongOn(sessions),wrongs=live.reduce((n,s)=>n+facts.of(s).troubles.length,0),tip=`${shown.name} · ${bad?said:t.need?`${t.have} of ${t.need} places filled`:[live.length?plural(live.length,'session'):'',closed?`${closed} closed`:''].filter(Boolean).join(' · ')}${closed&&(bad||t.need)?` · ${closed} closed`:''}${t.old&&waitWords(b,t.old)?' · '+waitWords(b,t.old):''}`;
+    const bad=worst(sessions),t=facts.tally(sessions),{closed,live,said}=wrongOn(sessions),wrongs=live.reduce((n,s)=>n+facts.of(s).troubles.length,0),tip=`${shown.name} · ${bad?said:placesWords(b,t,live)||[live.length?plural(live.length,'session'):'',closed?`${closed} closed`:''].filter(Boolean).join(' · ')}${closed&&(bad||t.need)?` · ${closed} closed`:''}${t.old&&waitWords(b,t.old)?' · '+waitWords(b,t.old):''}`;
     const n=el('button',{type:'button',class:`wl-mark duty-${shown.hue}${!bad?'':facts.of(bad).state==='fix'?' bad':' short'}`,tabindex:-1,...(b.hooks?{}:{'data-tip':tip})},shown.icon()||shown.name.slice(0,2),wrongs>1?el('span',{class:'iss-n','aria-hidden':'true'},String(wrongs)):null,waitOf(b,t.old));nameByShown(n,tip);
     n.addEventListener('click',e=>{e.stopPropagation();if(bad)b.open('session',String(bad.id));else b.open('day',day);});return dressSessions(b,n,sessions,{title:shown.name});}));
   /** The week a row of days is: its number and dates, and a way to open it. */
@@ -126,7 +128,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     const days=row.filter((d):d is string=>!!d);if(!days.length)return el('span',{class:'wl-month-week'});
     const [number,dates]=weekRowLabel(days).split(' · '),list=days.flatMap(d=>byDay.get(d)||[]),idle=list.length?idleOn(list):[],none=list.length||!b.sessions.length?'':b.hooks?.mine||b.hooks?.personOnly?'No duties':'No sessions';
     const tip=[`${number}, ${dates}`,none,idle.length?`${idle.length} without sessions: ${idle.slice(0,6).join(', ')}${idle.length>6?` and ${idle.length-6} more`:''}`:''].filter(Boolean).join(' · ');
-    const n=el(o.whole?'span':'button',{...(o.whole?{}:{type:'button','data-tip':tip+' · open the week'}),class:'wl-month-week'},el('b',{},number),el('small',{},dates),none?el('small',{},none):null);
+    const n=el(o.whole?'span':'button',{...(o.whole?{}:{type:'button','data-tip':tip+' · open the week'}),class:'wl-month-week'},el('b',{},number),el('small',{},dates));  // its empty days show that nothing is planned: said in its name only
     if(!o.whole)nameByShown(n,tip+'. Open the week').addEventListener('click',()=>b.go(days[0],'week'));return n;};
   cells.forEach((day,at)=>{
     if(at%Math.max(1,heads.length)===0)root.append(weekHead(cells.slice(at,at+Math.max(1,heads.length))));
@@ -137,7 +139,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       const list=o.around!(out),n=el('button',{type:'button',class:'wl-day wl-out',tabindex:-1,'data-day':out},el('b',{class:'wl-day-no'},dayNumber(out)),...keepLines(list.length?groupLines(out,list):[],MONTH_LINES[b.density],()=>false).shown.map(l=>{const line=el('span',{class:'wl-line'},...[...(l.node.matches('.wl-line')?l.node:l.node.querySelector('.wl-line')!).childNodes].filter(x=>!(x instanceof Element&&x.matches('.pchip-more,.iss-mark'))));return line;}));
       nameByShown(n,`${formatDate(out,b.zone)}, ${list.length?plural(list.length,'session'):'another month'}`).addEventListener('click',()=>b.go(out,'month'));root.append(n);return;}
     const list=byDay.get(day)||[],t=facts.tally(list),fix=facts.toFix(list),marks=b.data.date_set_markers?.[day],away=b.heads.away?b.away?.(day)||0:0,wish=b.heads.wish?b.wishes?.(day)||0:0,outside=outsideDraft(b,day);
-    const words=[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),marks?.length?dateMarkWords(marks):'',list.length?plural(list.length,'session'):'nothing planned',t.need?`${t.have} of ${t.need} places filled`:'',fix?`${fix} to fix`:'',waitWords(b,t.old),away?`${away} away`:'',wish?plural(wish,'staff wish','staff wishes'):''].filter(Boolean).join(', ');
+    const words=[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),marks?.length?dateMarkWords(marks):'',list.length?plural(list.length,'session'):'nothing planned',placesWords(b,t,list),fix?`${fix} to fix`:'',waitWords(b,t.old),away?`${away} away`:'',wish?plural(wish,'staff wish','staff wishes'):''].filter(Boolean).join(', ');
     const head=el('button',{type:'button',class:'wl-day-head','data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{})},
       el('b',{class:'wl-day-no'},dayNumber(day)),b.heads.trouble&&!b.hooks?fixCount(key,fix,true):null,waitOf(b,t.old),el('span',{class:'grow'}),dayCount(key,'away',away),dayCount(key,'wish',wish));
     buttons.set(day,nameByShown(head,words));
@@ -161,7 +163,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
         const rest=more.dataset.session.split(' ');markMore(b,more,list.filter(s=>rest.includes(String(s.id))),formatDate(day,b.zone));
         more.tabIndex=-1;more.addEventListener('click',e=>{e.stopPropagation();b.open('day',day,b.days);});card.append(more);}
     }
-    if(b.heads.count&&t.need)card.append(el('small',{class:'wl-fill'+(t.short?' short':''),'aria-hidden':'true'},`${t.have}/${t.need}`));
+    if(b.heads.count&&placesWords(b,t,list))card.append(el('small',{class:'wl-fill'+(t.short?' short':''),'aria-hidden':'true'},`${t.have}/${t.need}`));
     // The whole card is the pointer's target; its button is the one a keyboard and a screen reader meet.
     card.addEventListener('click',()=>b.open('day',day,b.days));
     head.addEventListener('click',e=>{e.stopPropagation();b.open('day',day,b.days);});

@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.operations import worker_state
 from apps.worker import main as worker
 from . import once_a_minute
 
@@ -59,6 +60,21 @@ def test_each_engine_reports_for_itself_when_an_address_comes_back(monkeypatch, 
     for engine in (first, second, first):
         worker.ping_app_heartbeat(engine)
     assert len(monitor[0]) == 2
+
+
+def test_a_lasting_database_fault_shows_the_worker_as_not_responding(h, monkeypatch, monitor):
+    engine, now = h.app.state.engine, m.now()
+
+    def liveness():
+        with transaction(engine) as db:
+            return worker_state(db, now)['worker_liveness']
+
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: True)
+    worker.heartbeat(engine)
+    assert liveness() == 'never_seen' and not monitor[0]
+    monkeypatch.setattr(worker.organisation_faults, 'lasting', lambda: False)
+    worker.heartbeat(engine)  # at once when the database serves it again
+    assert liveness() == 'running' and len(monitor[0]) == 1
 
 
 def test_unset_monitor_does_not_ping(h, monkeypatch, monitor):
@@ -116,6 +132,22 @@ def test_failed_database_heartbeat_never_pings(h, monkeypatch, monitor):
     worker.heartbeat(h.app.state.engine)
     assert monitor == ([], [])
     assert worker._beat == {}
+
+
+def test_notification_dispatch_does_not_record_worker_liveness(h, monkeypatch):
+    stopped = threading.Event()
+    observed = []
+
+    def dispatch(engine, settings, *, record_worker_heartbeat=True):
+        observed.append(record_worker_heartbeat)
+        stopped.set()
+        return False
+
+    monkeypatch.setattr(worker, 'process_push_one', dispatch)
+    worker.notification_loop(h.app.state.engine, h.settings, stopped)
+    assert observed == [False]
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.WorkerHeartbeat.worker_id)) is None
 
 
 def test_monitor_failure_is_bounded_and_logs_no_url(h, monkeypatch, monitor, caplog):

@@ -4,10 +4,11 @@ import copy
 import inspect
 import json
 import time
+from collections import Counter
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -17,6 +18,7 @@ from packages.domain import quotas, resources, validation
 from .governance_support import identity, transition
 from .test_resources_calendars import attach, calendar
 from .test_staff_swaps import _seed_ticks, accepted, fixed_clock, manual_swap_workflow, offered, ordered_clock, source_pair
+from .test_older_problems_stop import switch_older_problems
 from .test_performance_budget import python_budget
 from .unit_seed import (
     PgTemplatePool,
@@ -178,8 +180,12 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
         source = snapshots[0]
         assert all(shift['workspace_id'] == source['workspace']['id'] for shift in source['shifts']
                    if shift['id'] in source['focus_ids'])
-        checked = evaluate(source)
-        assert checked['valid'] == (not dirty), checked['findings']
+        def mandatory(result):
+            return {(f['code'], f.get('person_id'), f.get('shift_id')) for f in result['findings'] if f['severity'] == 'error'}
+
+        # What the rota had already, with neither of the two people in it, stops nobody (#4952).
+        there = mandatory(evaluate(source))
+        assert bool(there) == dirty, there
         expected, rejected_codes = set(), set()
         for person_id in (blocked, eligible):
             for shift in source['shifts']:
@@ -195,13 +201,17 @@ def test_exchange_audience_matches_full_validation(h, monkeypatch, rule_kind, co
                                 p['person_id'] = person_id
                             elif p['id'] == participant['id']:
                                 p['person_id'] = proposer
-                    result = evaluate(trial)
-                    if result['valid']:
+                    found = mandatory(evaluate(trial))
+                    caused = found - there
+                    if not caused:
                         expected.add(person_id)
                     elif person_id == blocked:
-                        rejected_codes.update(f['code'] for f in result['findings'] if f['severity'] == 'error')
-        assert expected == (set() if dirty else {eligible}) and code in rejected_codes
+                        rejected_codes.update(kind for kind, _, _ in found)
+        assert expected == {eligible} and code in rejected_codes
         assert swaps.eligible_staff(db, publication, first, expires, 'exchange') == expected
+    switch_older_problems(h, True)
+    with transaction(h.app.state.engine) as db:
+        assert swaps.eligible_staff(db, db.get(m.Publication, publication_id), first, expires, 'exchange') == (set() if dirty else {eligible})
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Publication, publication_id).snapshot == published_source
 
@@ -401,10 +411,13 @@ def test_every_code_about_a_colleague_reads_the_same_to_staff(h, monkeypatch, co
     proposer, colleague, _ = h.seed['people']
     evaluate = swaps.evaluate
 
-    def away(*args, **kwargs):
-        result = evaluate(*args, **kwargs)
+    def away(data, *args, **kwargs):
+        """Whoever takes the offered duty is away then; the published rota, checked beside it, has nobody away."""
+        result = evaluate(data, *args, **kwargs)
         return {**result, 'session_findings': result['session_findings'] + [
-            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'person_id': colleague}]}
+            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'shift_id': shift['id'], 'person_id': p['person_id'],
+             'start': p['start'], 'end': p['end'], 'rule_id': None, 'detail': None}
+            for shift in data['shifts'] for p in shift['participants'] if p['id'] == first and p['person_id'] != proposer]}
     monkeypatch.setattr(swaps, 'evaluate', away)
 
     path = f'/api/swaps/options?assignment_id={first}&kind=give'
@@ -425,7 +438,50 @@ def test_every_code_about_a_colleague_reads_the_same_to_staff(h, monkeypatch, co
     assert h.get('lead_staff', path)['recipients'] == options['recipients']
 
 
+@pytest.mark.parametrize('code', sorted(swaps.NOT_FREE_CODES - {swaps.COLLEAGUE_NOT_FREE}))
+def test_a_hindrance_of_somebody_else_is_one_neutral_answer_whatever_the_code(h, monkeypatch, code):
+    """One colleague is away; the third person, who is free, is asked too: what is about the colleague is no reason about them."""
+    _, first, _, _ = source_pair(h, third=True)
+    _, colleague, third = h.seed['people']
+    evaluate = swaps.evaluate
+
+    def away(*args, **kwargs):
+        result = evaluate(*args, **kwargs)
+        return {**result, 'session_findings': result['session_findings'] + [
+            {'code': code, 'severity': 'error', 'message': 'Private validator detail', 'person_id': colleague}]}
+    monkeypatch.setattr(swaps, 'evaluate', away)
+    options = h.get('staff', f'/api/swaps/options?assignment_id={first}&kind=give')
+    assert code not in json.dumps(options) and 'Private validator detail' not in json.dumps(options)
+    for person, said in ((third, {'code': 'SWAP_WAITS', 'message': 'Swaps wait until the rota has been corrected.'}),
+                         (colleague, {'code': 'COLLEAGUE_NOT_FREE', 'message': "Can't take this duty."})):
+        row = recipient(options, person)
+        assert (row['eligible'], row['message'], row['findings']) == (False, said['message'], [said])
+
+
+def test_a_colleague_finding_hides_a_rota_wait_for_that_recipient(h, monkeypatch):
+    publication, first, _, _ = source_pair(h, third=True)
+    _, colleague, _ = h.seed['people']
+    shift = next(shift for shift in h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts']
+                 if any(person['id'] == first for person in shift['participants']))
+    evaluate = swaps.evaluate
+
+    def findings(data, *args, **kwargs):
+        result = evaluate(data, *args, **kwargs)
+        common = {'severity': 'error', 'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
+                  'rule_id': None, 'detail': None}
+        return {**result, 'session_findings': [*result['session_findings'],
+            {**common, 'code': 'TIME_OVERLAP', 'message': 'Private colleague detail', 'person_id': colleague},
+            {**common, 'code': 'SUPERVISION_GAP', 'message': 'Private rota detail', 'person_id': None}]}
+
+    monkeypatch.setattr(swaps, 'evaluate', findings)
+    options = h.get('staff', f'/api/swaps/options?assignment_id={first}&kind=give')
+    row = recipient(options, colleague)
+    assert 'SWAP_WAITS' not in {finding['code'] for finding in row['findings']}
+
+
 def test_audience_words_are_about_the_duty_and_name_real_codes():
+    assert {'UNAVAILABLE', 'RESTRICTION', 'EXTERNAL_ROTATION', 'ROTATION_LEAVE_NEEDS_APPROVAL',
+            'ROTATION_LEAVE_NOT_ALLOWED'} <= swaps.NOT_FREE_CODES
     # Read the producers used by partial validation. Some warnings share these producers with errors.
     def codes(expression):
         if isinstance(expression, ast.IfExp):
@@ -434,7 +490,7 @@ def test_audience_words_are_about_the_duty_and_name_real_codes():
             return {expression.value}
         return set()
 
-    known = set(quotas.QUOTA_DEVIATION_CODES.values()) | {swaps.COLLEAGUE_NOT_FREE}
+    known = set(quotas.QUOTA_DEVIATION_CODES.values()) | {swaps.COLLEAGUE_NOT_FREE, swaps.SWAP_WAITS}
     for fn in (validation.evaluate, validation.validate_session_setup, validation.location_validity_findings,
                validation.rotation_leave_findings, validation.attribute_finding, validation.service_shape_finding, quotas.evaluate_quotas,
                resources.evaluate_resources, resources.check_calendar, swaps.Eligibility):
@@ -950,7 +1006,8 @@ def test_options_reuses_one_snapshot_and_bounds_validation_work_with_department_
 
 @pytest.fixture(scope="module")
 def department_swap_options(scale_harness):
-    """150 real staff lookups; ineligible selected staff must exhaust ten real validator trials."""
+    """150 real staff lookups; ineligible selected staff must exhaust ten real validator trials. The same pages again beside an older
+    problem: somebody else on the offered duty is away, and it is short of people anyway."""
     h = scale_harness()
     with pytest.MonkeyPatch.context() as monkeypatch, ordered_clock(monkeypatch):
         with transaction(h.app.state.engine, write=True) as db:
@@ -972,7 +1029,7 @@ def department_swap_options(scale_harness):
                 people.append(person_id)
         h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'},
                  {'person_ids': people[:-1]})
-        original_snapshot = swaps.domain_snapshot
+        original_snapshot, older = swaps.domain_snapshot, []
 
         def department_snapshot(*args, **kwargs):
             data = original_snapshot(*args, **kwargs)
@@ -997,6 +1054,14 @@ def department_swap_options(scale_harness):
                     shift['participants'] = [{**shift['participants'][0], 'id': m.uid(), 'shift_id': shift['id'],
                         'person_id': person_id, 'start': shift['start'], 'end': shift['end']}]
                     data['shifts'].append(shift)
+            if older:
+                template['participants'].append({**template['participants'][0], 'id': m.uid(), 'person_id': people[1]})
+                data['availability'].append({'id': m.uid(), 'person_id': people[1], 'kind': 'recorded_leave',
+                                             'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'})
+                short = {**copy.deepcopy(data['types'][template['assignment_type_id']]), 'id': m.uid()}
+                data['types'][short['id']], template['assignment_type_id'] = short, short['id']
+                for definition in (short['definition'], template['type_snapshot']['definition']):
+                    definition['requirements'] = [{**definition['requirements'][0], 'minimum': 3, 'maximum': None}]
             data['focus_ids'] = [shift['id'] for shift in data['shifts']]
             assert len(data['people']) == 151 and len(data['shifts']) == 1501
             return data
@@ -1004,18 +1069,37 @@ def department_swap_options(scale_harness):
         monkeypatch.setattr(swaps, 'domain_snapshot', department_snapshot)
         h.client('staff')  # Exclude sign-in from the endpoint measurement.
         path = '/api/swaps/options?assignment_id=' + first
-        timings, responses = {}, {}
-        for name, query in (('directory', ''), ('ineligible', '&recipient_id=' + people[0]),
-                            ('eligible', '&recipient_id=' + people[-1])):
-            began, cpu = time.perf_counter(), time.process_time()
-            responses[name] = h.get('staff', path + query)
-            timings[name] = {'wall_seconds': time.perf_counter() - began, 'cpu_seconds': time.process_time() - cpu}
+        timings, responses, beside, counts = {}, {}, {}, {}
+        checked, now = swaps.evaluate, Counter()
+
+        def counted(*args, session_cache=None, **kwargs):
+            """A trial of one colleague reuses the unchanged sessions; everything else reads a side of the rota anew."""
+            now['trials' if session_cache is not None else 'whole readings'] += 1
+            return checked(*args, session_cache=session_cache, **kwargs)
+        monkeypatch.setattr(swaps, 'evaluate', counted)
+        event.listen(h.app.state.engine, 'before_cursor_execute', lambda *_: now.update(statements=1))
+        # In turns, and the quickest of three: whatever else the machine does meanwhile meets both alike.
+        for _ in range(3):
+            for problem, seconds in ((None, timings), ('older problem', beside)):
+                older[:] = [problem] if problem else []
+                for name, query in (('directory', ''), ('ineligible', '&recipient_id=' + people[0]), ('eligible', '&recipient_id=' + people[-1])):
+                    now.clear()
+                    began, cpu = time.perf_counter(), time.process_time()
+                    answer = h.get('staff', path + query)
+                    spent = {'wall_seconds': time.perf_counter() - began, 'cpu_seconds': time.process_time() - cpu}
+                    seconds[name] = min(seconds.get(name, spent), spent, key=lambda row: row['cpu_seconds'])
+                    counts[problem, name] = dict(now)
+                    if problem is None:
+                        responses[name] = answer
+                    else:
+                        assert recipient(answer, people[-1])['eligible'] is True and recipient(answer, people[0])['eligible'] is False
+        print('beside an older problem', beside, counts)
         print('swap options department performance', timings)
-        return people, responses, timings
+        return people, responses, timings, beside, counts
 
 
 def test_options_with_ten_return_duties_per_recipient_stays_within_department_budget(department_swap_options, request):
-    people, responses, timings = department_swap_options
+    people, responses, timings, *_ = department_swap_options
     request.node.user_properties.append(('swap_options_performance', json.dumps(timings)))
     assert all(len(options['recipients']) == 150 for options in responses.values())
     assert all(set(row) == {'id', 'display_name', 'eligible', 'message', 'findings'} for row in responses['directory']['recipients'])
@@ -1027,8 +1111,27 @@ def test_options_with_ten_return_duties_per_recipient_stays_within_department_bu
 
 @pytest.mark.cpu_budget
 def test_options_with_ten_return_duties_per_recipient_stays_within_department_budget_cpu_budget(department_swap_options):
-    _, _, timings = department_swap_options
+    _, _, timings, *_ = department_swap_options
     assert all(timing['cpu_seconds'] < python_budget(2) for timing in timings.values()), timings
+
+
+def test_options_beside_an_older_problem_read_the_published_side_once_for_all_colleagues(department_swap_options):
+    """Counted, so that it does not depend on the machine. Somebody on the offered duty is away and it has an open place."""
+    *_, counts = department_swap_options
+    for page in ('directory', 'ineligible', 'eligible'):
+        usual, beside = counts[None, page], counts['older problem', page]
+        # One trial for each colleague, and none for the one who has that duty already.
+        assert beside['trials'] == usual['trials'] - 1 <= 150, (page, counts)
+        assert beside['statements'] == usual['statements'], (page, counts)
+        assert beside.get('whole readings', 0) - usual.get('whole readings', 0) <= 4, (page, counts)
+
+
+@pytest.mark.cpu_budget
+def test_options_beside_an_older_problem_take_no_more_than_half_as_long_again_cpu_budget(department_swap_options):
+    """What the published rota lacked is read once, not for each colleague."""
+    _, _, timings, beside, _ = department_swap_options
+    spent, usual = (sum(page['cpu_seconds'] for page in pages.values()) for pages in (beside, timings))
+    assert spent < 1.5 * usual, (beside, timings)
 
 
 def test_options_say_why_nobody_can_take_a_duty_from_the_same_check(h):

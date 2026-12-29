@@ -1,6 +1,7 @@
 """Bounded audit runs; raw history and export retain every immutable event."""
 import base64
 import binascii
+from collections import Counter
 from dataclasses import dataclass
 import hmac
 import re
@@ -26,6 +27,8 @@ from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 AUDIT_CURSOR_OVERLAP_SECONDS = 60
+AUDIT_INPUT_CHANGES_PAGE_LIMIT = 100
+AUDIT_SIEM_LINE_MAX_BYTES = 64 * 1024
 _AUDIT_EXPORT_CURSOR_VERSION = "v1"
 _AUDIT_EXPORT_CURSOR_PURPOSE = b"audit-export-cursor:v1"
 FORMER_STAFF_MEMBER = "Former staff member"
@@ -211,7 +214,15 @@ _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_de
 
 
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity."""
+    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    not which plan was chosen or ended, no billing details, not that a payment arrived, and not that a plan's limit refused a change."""
+    if actor.support_grant_id is not None:
+        e = m.AuditEvent
+        said = [func.coalesce(value, '') for value in (e.detail['command_kind'].as_string(), e.detail['item_kinds'].as_string(),
+                                                        e.detail['error_code'].as_string())]
+        return and_(~e.action.startswith('billing.', autoescape=True), ~e.action.startswith('organisation.payment.', autoescape=True),
+                    ~said[0].startswith('billing.', autoescape=True),
+                    ~said[1].contains('"billing.', autoescape=True), ~said[2].startswith('PLAN_', autoescape=True))
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
@@ -680,7 +691,7 @@ def hidden_withdrawal_reason(db, actor, event):
 
 
 def displayed_reason(db, actor, event):
-    return masked_reason(event, hidden_withdrawal_reason(db, actor, event))
+    return masked_reason(event, hidden_withdrawal_reason(db, actor, event), actor=actor)
 
 
 def with_displayed_reason(db, actor, query):
@@ -707,7 +718,7 @@ def with_displayed_reason(db, actor, query):
     overrides = (query.order_by(None).join(receipt, linked).where(relevant)
         .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
         .cte().prefix_with('MATERIALIZED'))
-    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason)
+    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason, actor=actor)
 
 
 def read_scope(actor):
@@ -752,15 +763,32 @@ def expand(query, run_id):
         or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
 
 
-def masked_reason(event, withdrawal=None):
-    """Use the displayed reason for audit rows, grouping, searches and export."""
+# What somebody types while recording, deciding or covering an absence can say why the person is away. So can a swap
+# note, which the swap form promises only to the colleague and the reviewers, and the reason of an event's answer or change.
+# Adding or changing an event or an announcement is a catalogue command, so its entry is told by the catalogue it names.
+ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'swap.',
+                          'bulk.', 'event.')
+ABSENCE_REASON_CATALOGUES = ('events', 'department_content')
+
+
+def tells_why_away(event):
+    """An entry whose typed reason may say why somebody is away. Every change of a bulk change carries the same text."""
+    return or_(event.detail['batch_id'].as_string().is_not(None),
+               event.detail['catalogue'].as_string().in_(ABSENCE_REASON_CATALOGUES),
+               *(event.action.startswith(prefix, autoescape=True) for prefix in ABSENCE_REASON_ACTIONS))
+
+
+def masked_reason(event, withdrawal=None, *, actor=None):
+    """Use the displayed reason for audit rows, grouping, searches and export. Support access never reads why somebody
+    is away, so it gets no reason for those entries (leave_disclosure.leave_setting hides the records themselves)."""
     fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
     absence = or_(and_(event.action == 'request.create', or_(
         event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
         and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
         and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
     reason = case((absence, literal('')), else_=event.reason)
-    return reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    shown = reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    return shown if actor is None or actor.support_grant_id is None else case((tells_why_away(event), literal('')), else_=shown)
 
 
 def system_role_grant_source(event):
@@ -808,6 +836,32 @@ def mask_absence_category(db, actor, events):
             event['detail'] = {key: value for key, value in event['detail'].items() if key != 'absence_category'}
 
 
+def bound_input_changes(events, *, limit=AUDIT_INPUT_CHANGES_PAGE_LIMIT):
+    """Bound only the list projection while retaining an explicit summary of omitted references.
+
+    Audit rows are append-only evidence. This copy-on-write projection deliberately never mutates the ORM detail or
+    the event dictionaries used by any attribution query, so a later full event read still returns every reference.
+    """
+    for event in events:
+        detail = event.get('detail')
+        changes = detail.get('input_changes') if isinstance(detail, dict) else None
+        if not isinstance(changes, list) or len(changes) <= limit:
+            continue
+        counts = Counter(
+            (item.get('kind') or 'unknown') if isinstance(item, dict) and isinstance(item.get('kind') or 'unknown', str)
+            else 'unknown'
+            for item in changes
+        )
+        event['detail'] = {
+            **detail,
+            'input_changes': changes[:limit],
+            'input_changes_truncated': True,
+            'input_changes_total': len(changes),
+            'input_changes_counts_by_kind': dict(sorted(counts.items())),
+        }
+    return events
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -820,7 +874,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
         day = cast(func.timezone(zone.key, e.created_at), Date)
     source = query.order_by(None).with_only_columns(e.id, e.seq, e.created_at, e.action, e.actor_id,
         system_role_grant_source(e).label('actor_source'),
-        (masked_reason(e) if reason is None else reason).label('reason'),
+        (masked_reason(e, actor=actor) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
         case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None), e.detail['changes'].as_string().is_not(None),
                   e.action.in_(RULE_SUBJECT_ACTIONS)), e.id), else_='').label('separate_event')).subquery()
@@ -1548,5 +1602,133 @@ def siem_lines(db, actor, batch):
             'correlation_id': e.correlation_id,
             'detail': detail,
         }
-        lines.append(json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n')
+        encoded = json.dumps(payload, separators=(',', ':'), ensure_ascii=False) + '\n'
+        if len(encoded.encode('utf-8')) <= AUDIT_SIEM_LINE_MAX_BYTES:
+            lines.append(encoded)
+            continue
+        changes = detail.get('input_changes') if isinstance(detail, dict) else None
+        lines.extend(_siem_chunk_lines(payload, changes if isinstance(changes, list) else []))
+    return lines
+
+
+def _siem_chunk_lines(payload, changes):
+    """Split input_changes with pre-serialized byte accounting in a single pass."""
+    detail = payload['detail']
+    item_bytes = [json.dumps(item, separators=(',', ':'), ensure_ascii=False).encode('utf-8') for item in changes]
+    if not item_bytes:
+        return _siem_fragment_lines(payload, changes)
+
+    def pack(marker_width):
+        marker = 10 ** marker_width - 1
+        probe = {**payload, 'part': marker, 'parts': marker,
+                 'detail': {**detail, 'input_changes': []}}
+        fixed = len(json.dumps(probe, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) - 1
+        capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed - 2
+        if capacity < len(item_bytes[0]):
+            return None
+        chunks, current, used = [], [], 0
+        for raw, item in zip(item_bytes, changes):
+            needed = len(raw) + (1 if current else 0)
+            if current and used + needed > capacity:
+                chunks.append(current)
+                current, used = [], 0
+            current.append(item)
+            used += len(raw) + (1 if len(current) > 1 else 0)
+        if current:
+            chunks.append(current)
+        return chunks
+
+    marker_width = 1
+    for _ in range(3):
+        chunks = pack(marker_width)
+        if chunks is None:
+            return _siem_fragment_lines(payload, changes)
+        actual_width = max(1, len(str(len(chunks))))
+        if actual_width <= marker_width:
+            break
+        marker_width = actual_width
+    parts = len(chunks)
+    lines = []
+    for index, chunk in enumerate(chunks, 1):
+        part = {**payload, 'part': index, 'parts': parts,
+                'detail': {**detail, 'input_changes': chunk}}
+        encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
+        if len(encoded.encode('utf-8')) > AUDIT_SIEM_LINE_MAX_BYTES:
+            return _siem_fragment_lines(payload, changes)
+        lines.append(encoded)
+    return lines
+
+def _siem_fragment_lines(payload, changes):
+    """Fallback that preserves exact serialized input_changes text in bounded NDJSON fragments."""
+    detail = payload.get('detail') or {}
+    receipt_id = str(payload.get('correlation_id') or payload.get('id'))
+    raw_items = [json.dumps(item, separators=(',', ':'), ensure_ascii=False) for item in changes]
+    if not raw_items:
+        raw_items = ['']
+
+    def char_cost(char):
+        # raw is already JSON text, then it is encoded again as a JSON string field
+        return max(4, len(char.encode('utf-8')) * 4)
+
+    fragment_detail = {key: value for key, value in detail.items() if key != 'input_changes'}
+
+    def truncated_detail():
+        summary = {
+            'siem_detail_truncated': True,
+            'siem_detail_summary': 'Oversized audit detail omitted from SIEM fragment envelope',
+        }
+        if changes:
+            summary.update(input_changes_truncated=True, input_changes_total=len(changes))
+        return summary
+
+    def split(width):
+        nonlocal fragment_detail
+        marker = 10 ** width - 1
+        item_index_marker = max(0, len(raw_items) - 1)
+        base = {**payload, 'receipt_id': receipt_id, 'part': marker, 'parts': marker,
+                'detail': fragment_detail,
+                'input_changes_item_index': item_index_marker, 'input_changes_item_fragment': '',
+                'input_changes_item_fragment_index': marker, 'input_changes_item_fragments': marker}
+        fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
+        if fixed > AUDIT_SIEM_LINE_MAX_BYTES or AUDIT_SIEM_LINE_MAX_BYTES - fixed < (16 if changes else 0):
+            # Preserve the event as bounded fragment records even when its non-input envelope is itself oversized.
+            fragment_detail = truncated_detail()
+            base['detail'] = fragment_detail
+            fixed = len(json.dumps(base, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) + 1
+        capacity = AUDIT_SIEM_LINE_MAX_BYTES - fixed
+        out = []
+        for item_index, raw in enumerate(raw_items):
+            start, used = 0, 0
+            for offset, char in enumerate(raw):
+                cost = char_cost(char)
+                if used and used + cost > capacity:
+                    out.append((item_index, raw[start:offset]))
+                    start, used = offset, 0
+                used += cost
+            out.append((item_index, raw[start:]))
+        return out
+
+    width = 1
+    for _ in range(3):
+        fragments = split(width)
+        actual_width = max(1, len(str(len(fragments))))
+        if actual_width <= width:
+            break
+        width = actual_width
+    parts = len(fragments)
+    counts = Counter(index for index, _ in fragments)
+    lines = []
+    seen = Counter()
+    for part_index, (item_index, fragment) in enumerate(fragments, 1):
+        seen[item_index] += 1
+        part = {**payload, 'receipt_id': receipt_id, 'part': part_index, 'parts': parts,
+                'detail': fragment_detail,
+                'input_changes_item_index': item_index,
+                'input_changes_item_fragment_index': seen[item_index],
+                'input_changes_item_fragment': fragment,
+                'input_changes_item_fragments': counts[item_index]}
+        encoded = json.dumps(part, separators=(',', ':'), ensure_ascii=False) + '\n'
+        require(len(encoded.encode('utf-8')) <= AUDIT_SIEM_LINE_MAX_BYTES, 'AUDIT_EXPORT_ROW_TOO_LARGE',
+                'An audit event is too large to export safely', 413)
+        lines.append(encoded)
     return lines

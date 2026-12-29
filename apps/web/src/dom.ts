@@ -982,8 +982,69 @@ export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
 export const emptyLine=(text:string,action?:Node|null,cls='')=>el('p',{class:'muted empty-line'+(cls?' '+cls:'')},text,...(action?[' ',action]:[]));
+/** Toggle a CSS class safely, supporting lightweight DOM stubs that lack `classList` or `classList.toggle`. */
+export function toggleClass(el:Element|null|undefined,name:string,on:boolean):void{
+  const cl=el?.classList;
+  if(!cl)return;
+  if(typeof cl.toggle==='function')cl.toggle(name,on);
+  else if(on)cl.add?.(name);
+  else cl.remove?.(name);
+}
+/** Sync compact button-count classes on a `.section-head .actions` row so CSS needs no `:has(>.button~.button)`. */
+export function syncSectionHeadActions(actions:HTMLElement){
+  let buttons=0;
+  if(actions?.children){
+    for(const child of actions.children)if(child?.classList?.contains?.('button'))buttons++;
+  }
+  toggleClass(actions,'has-2-buttons',buttons>=2);
+  toggleClass(actions,'has-3-buttons',buttons>=3);
+}
 /** `title` is the section's name, or its `helpHeading` when an explanation waits behind "?". */
-export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a)));
+export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => {
+  const row=el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a));
+  syncSectionHeadActions(row);
+  return el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),row);
+};
+/** Sync explicit layout classes on `#main.page-contained` and its wrapper divs so Rules scrolls inside `#main` without broad `:has()` descendants. */
+export function syncContainedLayout(main:HTMLElement|null){
+  if(!main)return;
+  const qsa=(n:Element|null|undefined,s:string)=>typeof n?.querySelectorAll==='function'?n.querySelectorAll(s):[];
+  const qs=<T extends Element=HTMLElement>(n:Element|null|undefined,s:string):T|null=>typeof n?.querySelector==='function'?n.querySelector<T>(s):null;
+  if(!main.classList?.contains?.('page-contained')){
+    main.classList?.remove?.('has-rt','has-lines','has-lines-scroll','has-contained-extra');
+    for(const n of qsa(main,'.wraps-rt,.wraps-lines,.wraps-lines-any,.has-table-scroll'))n.classList?.remove?.('wraps-rt','wraps-lines','wraps-lines-any','has-table-scroll');
+    return;
+  }
+  for(const n of qsa(main,'.wraps-rt,.wraps-lines,.wraps-lines-any'))n.classList?.remove?.('wraps-rt','wraps-lines','wraps-lines-any');
+  const rt=qs<HTMLElement>(main,'.rt');
+  const lineTable=qs<HTMLElement>(main,':scope>div>div>[data-table=rule-line-db]');
+  const lineBody=qs<HTMLElement>(lineTable,':scope>.dt-body');
+  const hasLineScroll=!!qs(lineBody,':scope>.table-scroll');
+  const hasExtra=!!qs(main,':scope>div>div>:is(.rc-waiting,.rl-sec,.notice)');
+  toggleClass(main,'has-rt',!!rt);
+  toggleClass(main,'has-lines',!!lineTable);
+  toggleClass(main,'has-lines-scroll',hasLineScroll);
+  toggleClass(main,'has-contained-extra',hasExtra);
+  if(rt){
+    // Matches .page-contained :is(div:has(>.rt),div:has(>div>.rt)) and .page-contained>div:has(>div>div>.rt) (up to 3 wrappers during background redraw).
+    let p=rt.parentElement,depth=0;
+    while(p&&p!==main&&depth<3){if(p.tagName==='DIV')p.classList?.add?.('wraps-rt');p=p.parentElement;depth++;}
+  }
+  if(lineTable){
+    toggleClass(lineTable,'has-table-scroll',hasLineScroll);
+    if(lineBody)toggleClass(lineBody,'has-table-scroll',hasLineScroll);
+    if(hasLineScroll){
+      let p=lineTable.parentElement,depth=0;
+      while(p&&p!==main&&depth<2){
+        if(p.tagName==='DIV'){
+          p.classList?.add?.('wraps-lines-any');
+          if(!hasExtra)p.classList?.add?.('wraps-lines');
+        }
+        p=p.parentElement;depth++;
+      }
+    }
+  }
+}
 /** The icon for an action, from its first word: every header and toolbar button gets one from this single list. */
 const ACTION_ICONS:[RegExp,IconName][]=[
   [/^(add|new|create|record|give|grant|authorise|invite|propose|request)\b/i,'plus'],[/^(submit|send|post|publish)\b/i,'send'],
@@ -1464,7 +1525,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   placer = placeNear(panel, () => state.anchor, {placement: options.placement}, () => {
     if (openPopover?.node !== panel) return false;
     if (options.keep) {
-      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { close(); return false; }
+      if (opened && !rehome() && !(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
     if (state.key && opened && !state.anchor.isConnected && !alive(state.anchor)) {
@@ -1473,10 +1534,10 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
         adoptPopover(p.key, p.anchor);
         return true;
       }
-      if (!(awaited && awaited.key === state.key)) { close(); return false; }
+      if (!(awaited && awaited.key === state.key)) { if (!state.dirty()) close(); return false; }
       return true;
     }
-    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { close(); return false; }
+    if (!state.key && opened && !state.anchor.isConnected && (panel.matches('[role=menu]') || panel.querySelector('[role=menu]'))) { if (!state.dirty()) close(); return false; }
     return true;
   });
   state.place = placer.place;
@@ -1503,7 +1564,7 @@ export function closeOrphanPopover() {
     // Only an awaited key: a keyless popover (undefined) never matches no adoption awaited.
     if (awaited && awaited.key === openPopover.key && !(next && next.key === openPopover.key && next.anchor.isConnected)) pendingAdopt = next;
     else if (next && next.key === openPopover.key && next.anchor.isConnected) adoptPopover(next.key, next.anchor);
-    else openPopover.close();
+    else if (!openPopover.dirty()) openPopover.close();
   }
   closeOrphanPicker();
 }
@@ -1517,7 +1578,7 @@ export function awaitAdoption(key: string): () => void {
     if (awaited !== mine) return;
     awaited = null;
     // After the new button's own hand-over (a microtask queued when it was built); one waiting for a frame is pendingAdopt's.
-    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome()) openPopover.close(); });
+    queueMicrotask(() => { if (openPopover?.key === key && awaited?.key !== key && !openPopover.anchor.isConnected && pendingAdopt?.key !== key && !openPopover.rehome() && !openPopover.dirty()) openPopover.close(); });
   };
 }
 /** A screen redrew itself while its popover was open: the popover stays open and now belongs to the new button.
@@ -2095,7 +2156,8 @@ export function enhanceTooltips(){
   document.addEventListener('pointermove',e=>{
     if(e.pointerType!=='mouse'){pointer=null;suppressHoverAt=null;return;}
     pointer={x:e.clientX,y:e.clientY};
-    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY))suppressHoverAt=null;
+    // It moves again, within the thing it rested on too: no pointerover comes for that one, so its card is asked for here.
+    if(suppressHoverAt&&!samePoint(suppressHoverAt,e.clientX,e.clientY)){suppressHoverAt=null;const c=hoverContent(e.target);if(c&&!c.focusOnly)showHover(c);}
   },{passive:true});
   // Focus keeps help only when focus is what shows it: keyboard focus, or an explanation-only button. A control focused by
   // its own click keeps hover help only under the pointer, so help never opens or stays after the pointer has left.
@@ -3549,7 +3611,7 @@ const guards=new WeakMap<HTMLDialogElement,ReturnType<typeof guard>>();
  *  click on the backdrop go through the unsaved-changes guard (`tryClose`). `onClose` runs once, as it closes by any
  *  way (Cancel, Escape, the browser, leaving the page): the native `close` event comes a task later, after the next
  *  page may already own the state a dialog puts back. */
-export function showDialog(title: string, description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
+export function showDialog(title: Child | Child[], description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
   const opener=openerOf(document.activeElement as HTMLElement|null);
   const titleId=`dialog-title-${++fieldSequence}`;
   const dialog=el('dialog',{class:'dialog','aria-labelledby':titleId});
@@ -3773,14 +3835,16 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
   document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }
-/** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
-export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
+/** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
+export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,[role=separator][tabindex],[role=columnheader][tabindex],[role=rowheader][tabindex],[role=gridcell][tabindex]';
 /** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
 const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
+/** What a button opens (data-details: a session, a day, a person) names it as surely as a key of its own. */
+const stableKey=(n:HTMLElement)=>n.getAttribute('data-focus-key')??n.getAttribute('data-details');
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
-  ...(n.hasAttribute('data-focus-key')?{key:n.getAttribute('data-focus-key')!}:{})});
+  ...(k=>k===null?{}:{key:k})(stableKey(n))});
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
@@ -3853,7 +3917,7 @@ export function historyDialog(title:string,valueLabel:string,read:(offset:number
     body.append(out,problem,more);void page().catch(failed);});
 }
 type RefusalAction=(error:unknown,close:()=>void)=>HTMLButtonElement|undefined;
-export function formDialog(title: string, description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
+export function formDialog(title: Child | Child[], description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
   return showDialog(title,description,(body,close,tryClose)=>formInto(body,close,tryClose,build,submitLabel,refusalAction));
 }
 /** A refusal in the server's own words. A schema refusal ("Review the highlighted fields") names no field this form can
@@ -4091,7 +4155,7 @@ function addStepRail(form:HTMLFormElement,body:HTMLElement){
 }
 /** Confirm an action. Governed decisions need a typed reason; routine ones (`routine`) take an optional note.
  *  `final` (irreversible, e.g. publish) also makes the last button a two-step armed() confirm. */
-export function confirmAction(title: string, description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
+export function confirmAction(title: Child | Child[], description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
   const d=formDialog(title,description,form=>{if(intro)form.append(intro);const reason=area(reasonLabel,'',routine?2:3);reason.input.maxLength=500;
     // An optional note says so once: markFields' cue when the intro has required fields, else its placeholder.
     if(!routine){reason.input.required=true;reason.input.minLength=3;}else if(!form.querySelector('[required]'))reason.input.placeholder='Optional note, recorded in the history';
@@ -4202,7 +4266,7 @@ export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
   ADMIN:'ui.admin',AUDITOR:'ui.auditor',BILLING:'ui.billing',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
-  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
+  SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',SUPPORT_DECIDE:'support.decide',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',
 } as const satisfies Record<string,Capability>;
 /** Who reads published rotas and downloads their files (Insights › Exports, Home's calendar file): staff for their own
@@ -4258,6 +4322,7 @@ export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div'
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
   const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
+  if(items.length>=9)list.classList?.add?.('is-crowded');
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});

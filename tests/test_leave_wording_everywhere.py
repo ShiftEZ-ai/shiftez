@@ -6,7 +6,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 from starlette.requests import Request
 
 from apps.api import models as m
@@ -98,9 +98,10 @@ def world(h):
         db.add(comparison)
         db.flush()
         comparison = comparison.id
+        audit_event_id = db.scalar(select(m.AuditEvent.id).where(m.AuditEvent.department_id == h.seed['department_id']).order_by(m.AuditEvent.seq))
     return SimpleNamespace(people=people, publication=publication, draft=draft['id'], submitted=submitted['id'],
                            issued=published['id'], request=request['id'], shift=h.detail(draft)['shifts'][0]['id'],
-                           comparison=comparison)
+                           comparison=comparison, audit_event_id=audit_event_id)
 
 
 def table(world):
@@ -190,6 +191,7 @@ def test_every_answer_uses_the_general_words_when_the_department_chooses_them(h,
                     ids = {'workspace_id': workspace, 'publication_id': world.publication, 'person_id': world.people[0],
                            'catalogue_id': 'rest_between_duties',
                            'shift_id': world.shift, 'day': '2026-10-05', 'request_id': world.request, 'result_id': world.comparison}
+                    ids['event_id'] = world.audit_event_id
                     path = route.format_map(ids)
                     params = {**spec.params, **({'other_id': world.issued} if route.endswith('/compare') else {}),
                               **(PERIOD if 'start' in spec.params else {}), **more.get(route, {})}
@@ -268,7 +270,7 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
         if role not in h.seed['identities']:
             identity(h, role, [role])
     cause = {'id': 'cause', 'sentence': 'Duties during approved leave', 'action': {'kind': 'choose_cover', 'scope': {'classification': FACT}}}
-    change = {'scope': 'workspace', 'id': 'rota', 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
+    change = {'scope': 'workspace', 'id': h.workspace()['id'], 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
               'delta': {'findings': {'items': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty'],
                                                 'detail': {'classification': FACT, 'leave_shift_ids': ['duty']}}]}}}
     pulse_state = next(cell.cell_contents for route in h.app.routes if route.path == '/api/pulse'
@@ -285,7 +287,7 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
             assert sent.keys() == {'scope', 'id', 'delta', 'fix_list_delta'} and change == before
             assert bool(set(kinds_named(sent))) == (role in DECIDERS or role == 'auditor' and mode != 'none'), (mode, role)
             # A change that is not marked as shared carries its rota's ID only, in every setting.
-            assert plain == {'scope': 'workspace', 'id': 'rota'}, (mode, role)
+            assert plain == {'scope': 'workspace', 'id': change['id']}, (mode, role)
 
 
 def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
@@ -308,7 +310,7 @@ def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
         finally:
             event.remove(h.app.state.engine, 'before_cursor_execute', record)
     # Those who decide on leave, and an answer without content, need no setting at all.
-    decider, reader = (SimpleNamespace(department_id='department', person_id=None, permits=lambda *asked, role=role: role in asked)
+    decider, reader = (SimpleNamespace(department_id='department', person_id=None, support_grant_id=None, permits=lambda *asked, role=role: role in asked)
                        for role in ('coordinator', 'auditor'))
     body = {'findings': [{'code': 'UNAVAILABLE', 'classification': FACT}]}
     assert with_leave_wording(None, decider, body) is body and with_leave_wording(None, reader, []) == []
@@ -325,7 +327,7 @@ def test_one_rule_chooses_the_words_and_leaves_stored_checks_as_they_are(monkeyp
     department = SimpleNamespace(leave_reason_display=mode)
     monkeypatch.setattr(leave_disclosure, 'current_request_parent', lambda *_: department)
     actor = SimpleNamespace(department_id='department', organisation_id='organisation', person_id='reader',
-                            permits=lambda *asked: bool(set(asked) & set(roles)))
+                            support_grant_id=None, permits=lambda *asked: bool(set(asked) & set(roles)))
     stored = {'causes': [{'sentence': 'Duties during approved leave', 'action': {'scope': {'classification': FACT}},
                           'attribution': {'classification': 'shared'},
                           'evidence': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty']}]}]}

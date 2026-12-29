@@ -491,9 +491,8 @@ def test_department_scale_capture_cpu_budget(department_scale_capture, record_pr
     _, took, copied, total, key_ms = department_scale_capture
     record_property('capture_ms', took)
     record_property('key_ms', round(key_ms))
-    scale = 3 if os.getenv('CI') else 1
-    assert took < 1500 * scale, f'capture took {took} ms ({copied} of {total} elements copied)'
-    assert key_ms < 150 * scale, f'the shortcut held the key press for {key_ms:.0f} ms'
+    assert took < 1500, f'capture took {took} ms ({copied} of {total} elements copied)'
+    assert key_ms < 150, f'the shortcut held the key press for {key_ms:.0f} ms'
 
 
 def test_feedback_distinguishes_empty_from_filtered_empty_with_clear_filters(browser, live_server, h):

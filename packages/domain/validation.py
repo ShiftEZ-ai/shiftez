@@ -2189,7 +2189,15 @@ def workload_matches(data, policy, person_id, shift, a, b):
 
 def workload_windows(a, b, rule, zone, week_start):
     """Canonical limit windows contributed by one reserved duty."""
-    return _workload_windows(aware(a), aware(b), rule['window'], rule.get('window_days'), zone, week_start)
+    start, end = aware(a), aware(b)
+    windows = _workload_windows(start, end, rule['window'], rule.get('window_days'), zone, week_start)
+    if rule.get('kind') == 'max_duties':
+        # Duty limits count a duty in the period where it starts. A night that
+        # crosses a boundary must not contribute the following period's
+        # strength. Hours deliberately retain overlap semantics below.
+        kept = tuple(window for window in windows if window[0] <= start < window[1])
+        return windows if len(kept) == len(windows) else frozenset(kept)
+    return windows
 
 
 def outrank_window(data, rule, start, end):
@@ -2220,6 +2228,12 @@ def outrank_window(data, rule, start, end):
 
 def _focal_workload_windows(data, rule, selected, focal, zone):
     week_start = data['organisation']['week_start']
+    if rule.get('kind') == 'max_duties':
+        # The focal duty activates only its own counting period, even when its
+        # interval runs into a later period.
+        yield from sorted({window for _, _, a, b in focal
+                           for window in workload_windows(a, b, rule, zone, week_start)})
+        return
     windows = {window for _, _, a, b in selected
                for window in workload_windows(a, b, rule, zone, week_start)}
     intervals = iter(sorted((aware(a), aware(b)) for _, _, a, b in focal))

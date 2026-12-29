@@ -393,9 +393,11 @@ class WorkLimits:
                 windows = workload_windows(lo, hi, rule, self.zone, self.week_start)
         else:
             windows = ((lo, hi),)
+        count_by_start = limit.rule.get('kind') == 'max_duties'
         return any(type_department(self.data, shift) == limit.department_id
                    and any(row['person_id'] == person_id for row in shift.get('participants', ()))
-                   and any(aware(shift['end']) > a and aware(shift['start']) < b for a, b in windows)
+                   and any((a <= aware(shift['start']) < b if count_by_start else
+                            aware(shift['end']) > a and aware(shift['start']) < b) for a, b in windows)
                    for shift in self.data.get('shifts', ()) if not shift.get('cancelled'))
 
     def _holds(self, limit, person_id, type_id, lo, hi, surely, held):

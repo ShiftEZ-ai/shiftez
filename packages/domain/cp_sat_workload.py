@@ -390,11 +390,11 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             settled = [(row[2], row[3]) for row in selected if row[4].domain.min() > 0] if movable else []
             for (a, b), origins in sorted(windows.items()):
                 nearby = [row for row in selected[bisect_left(starts, a - longest):bisect_left(starts, b)] if a < row[3]]
-                focal_here = [row[4] for row in nearby if id(row) in focal_ids]
-                if not focal_here or exception_for(data, policy, pid, a, b):
-                    continue
                 # Hours count every duty touching the window; duties are counted where they start.
                 window_rows = nearby if rule['kind'] == 'max_hours' else selected[bisect_left(starts, a):bisect_left(starts, b)]
+                focal_here = [row[4] for row in window_rows if id(row) in focal_ids]
+                if not focal_here or exception_for(data, policy, pid, a, b):
+                    continue
                 plain = (movable and all(id(row) in focal_ids for row in window_rows)
                          and not any(c < b + (b - a) and a - longest < d for c, d in settled))
                 if plain and a not in own_starts:

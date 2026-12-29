@@ -805,11 +805,14 @@ def dispatch_due(engine):
             departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
                             if cover or remind else retry_write(bound, dispatch_batch))
         except Exception as exc:
-            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed'):
+            log.warning('outbox_pass_failed', extra={'error_code': failure_code(exc)})
+            failed = organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed')
+            if organisation_faults.REST_SECONDS <= 0:
+                organisation_faults.rest(engine, 'notices', organisation_id, seconds=0)
+            if failed:
                 if organisation_faults.database_fault(exc):
                     raise
                 return departments
-            log.warning('outbox_pass_failed', extra={'error_code': failure_code(exc)})
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
     organisation_faults.passed(engine, 'notices')
@@ -3739,7 +3742,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             If the database does not answer now either, it is away: that is nobody's fault, and the count begins again.
             If it does, only this result loses it, and waiting longer would keep every other job waiting for nothing."""
             nonlocal own_losses
-            own_losses = own_losses + 1 if database_answers(engine, deadline=lease_deadline) else 0
+            own_losses = own_losses + 1 if database_answers(engine) else 0
             if own_losses < OWN_LOSSES:
                 return False
             own_losses = 0  # the short record of the failure has tries of its own
@@ -4385,7 +4388,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     # database for a moment is stored on a later try (lost_by_this_result says when it is its own fault).
                     lost = database_was_away(exc)
                     if (not lost_by_this_result() if lost
-                            else (other_schema or not refused) and not database_answers(engine, deadline=lease_deadline)):
+                            else (other_schema or not refused) and not database_answers(engine)):
                         # The result is kept and stored once the database is back, while the lease lasts.
                         _touch_alive_file()
                         time.sleep(max(0, min(delay, lease_deadline - time.monotonic())))
@@ -4452,9 +4455,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         heartbeat(engine)
     else:
         _touch_alive_file()
-    from . import email_delivery
+    from . import email_delivery, unsent
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
+    unsent.put_back(engine, 'email')
     pending = sent_or_later('email_queue_read_failed', lambda: departments_with_email(engine))
     for department_id, values in pending:
         if stop.asked.is_set() or dispatched >= settings.worker_email_max_per_pass or time.monotonic() - started >= settings.worker_email_budget_seconds:

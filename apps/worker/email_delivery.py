@@ -27,6 +27,7 @@ from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from . import unsent
 from .failure_logging import failure_code
 
 log = logging.getLogger("rota.worker.email")
@@ -478,7 +479,10 @@ def _after_fault(engine, outbox_id, exc, *, organisation_id=None):
     """The transaction of this email was undone, and what it said with it. Say it on its own."""
     accepted = outbox_id in _ACCEPTED
     if not accepted and (isinstance(exc, DatabaseWriteTimeout) or failure_code(exc) == 'DATABASE_UNAVAILABLE'):
-        return  # nobody's fault, and nothing was sent
+        # The transaction rolled back before the provider was asked. Keep an immediate retry marker so a
+        # transiently unavailable database does not leave the queued email waiting for its original backoff.
+        unsent.remember(engine, 'email', organisation_id, lambda db: None)
+        return
     try:
         recovery_engine = organisation_engine(engine, organisation_id) if organisation_id else engine
         with transaction(recovery_engine) as db:
@@ -610,12 +614,12 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                     child.next_attempt_at = aware(sent_at) + timedelta(seconds=config.send_interval_seconds)
                     continue
             child.attempts += 1
-            attempted = True
             message = _notification_message(db, child, identity, config, settings) if child.payload.get('notification_id') else email_messages.delivery_message(db, parent, identity.id, settings,
                 draft=False, occurrence_id=receipt.event_occurrence_id if receipt else delivery.event_occurrence_id,
                 sender_mode=delivery.sender_mode, sender_id=delivery.sender_identity_id,
                 person_id=identity.person_id if identity.id is None else None)
             if child.id not in _ACCEPTED:
+                attempted = True
                 send(db, delivery, message, config, settings)
                 _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None
@@ -629,8 +633,6 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                 error = DeliveryError("EMAIL_DELIVERY_ERROR", retry=True)
             retry = error.retry and (child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED
                                      or not attempted or error.code in {'GRAPH_THROTTLED', 'SMTP_RECIPIENT_REJECTED'})
-            if retry and not attempted:
-                child.attempts += 1
             if retry:
                 delay = min(config.retry_max_seconds, config.retry_base_seconds * 2 ** max(0, child.attempts - 1))
                 child.next_attempt_at = m.now() + timedelta(seconds=max(delay, error.retry_after))

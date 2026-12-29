@@ -229,6 +229,9 @@ def scoped_adjusted_rule(policy, entry):
 
 def adjusted_rules(policy, entries):
     """All consumers project every scope, rather than dropping all but one row per policy."""
+    if policy is not None and policy.get('org_floor') and any(
+            entry.get('policy_id') == policy.get('id') for entry in entries):
+        raise ValueError('Organisation compliance floors cannot be adjusted')
     for entry in sorted(entries, key=lambda r: bool(r.get('line_id'))):
         if policy is None:
             break

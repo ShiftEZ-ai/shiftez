@@ -192,6 +192,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
             'paused_at', 'paused_reason', 'pause_billed', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
             'share_people_between_departments',
         ), ()))),
+    SnapshotInputSpec('organisation_compliance_floors', m.OrganisationComplianceFloor, 'general', 'organisation', None, frozenset(),
+        SnapshotInputBaseline('live')),
     SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),
         SnapshotInputBaseline('live')),
     SnapshotInputSpec('staff_wishes', m.StaffWish, 'general', 'department', None, frozenset(),
@@ -1676,17 +1678,28 @@ def _snapshot_policy_where(db, department_ids, binding_where):
     return department & (or_(current, _id_in(db, P.id, lineage)) if lineage else current)
 
 
-def _scheduling_rule_sources(db, department_ids):
+ORG_FLOOR_ORDER = (m.OrganisationComplianceFloor.starts_on, m.OrganisationComplianceFloor.id)
+
+
+def _scheduling_rule_sources(db, department_ids, *, organisation_id=None):
     sources = scheduling_sources(department_ids)
     sources['policies'] = (m.Policy, _snapshot_policy_where(db, department_ids, sources['source_bindings'][1]))
+    floor_org = (m.OrganisationComplianceFloor.organisation_id == organisation_id
+                 if organisation_id is not None else
+                 m.OrganisationComplianceFloor.organisation_id.in_(
+                     select(m.Department.organisation_id).where(m.Department.id.in_(department_ids))))
+    sources['org_floors'] = (m.OrganisationComplianceFloor,
+                             floor_org & (m.OrganisationComplianceFloor.status == 'active'))
     return sources
 
 
 def scheduling_rule_inputs(db, department_ids):
     """Resolve current policy sources without loading people or duty inputs."""
     acquired = records_many(db, _scheduling_rule_sources(db, department_ids),
-                            order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER})
-    return {'policies': acquired['policies'], **scheduling_inputs(db, department_ids, acquired=acquired)}
+                            order_by={**SCHEDULING_ORDER, 'policies': POLICY_ORDER, 'org_floors': ORG_FLOOR_ORDER})
+    from .services.org_floors import projected_rows
+    return {'policies': [*acquired['policies'], *projected_rows(acquired['org_floors'])],
+            **scheduling_inputs(db, department_ids, acquired=acquired)}
 
 
 def _snapshot_inputs(db, org, *, rotation_period=None):
@@ -1700,17 +1713,21 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
                if spec.scope == 'department' and spec.shape in {'keyed', 'listed', 'date_set', 'tag', 'tag_member'}}
     sources['people'] = (m.Person, m.Person.organisation_id == org.id)
     sources['departments'] = (m.Department, m.Department.organisation_id == org.id)
-    sources.update(_scheduling_rule_sources(db, department_ids))
+    sources.update(_scheduling_rule_sources(db, department_ids, organisation_id=org.id))
     # A pager number is a contact detail, not a scheduling input: the rota snapshot leaves it out.
     acquired = records_many(db, sources, exclude={'people': ('pager',)},
         order_by={**SCHEDULING_ORDER, 'eligibilities': (m.Eligibility.created_at, m.Eligibility.seq, m.Eligibility.id),
-                  'policies': POLICY_ORDER, 'recurring_series': (m.RecurringSeries.id,),
+                  'policies': POLICY_ORDER, 'org_floors': ORG_FLOOR_ORDER,
+                  'recurring_series': (m.RecurringSeries.id,),
                   'exceptions': (m.PolicyException.id,)})
     result.update({name: {row['id']: row for row in acquired[name]} for name in [*keyed, 'people']})
     # Department rows carry the captured score/auto/display settings used by
     # draft baselines; keep them in the shared payload as keyed records.
     result['departments'] = {row['id']: row for row in acquired['departments']}
     result.update({name: acquired[name] for name in listed})
+    # Floors have organisation ownership and are projected once into this shared, multi-department policy stream.
+    from .services.org_floors import projected_rows
+    result['policies'] = [*acquired['policies'], *projected_rows(acquired['org_floors'])]
     from .services.finding_privacy import seed_policy_cache
     seed_policy_cache(db, result.get('policies'))
     seed_policy_cache(db, result.get('scheduling_facts'))

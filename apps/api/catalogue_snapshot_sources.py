@@ -106,6 +106,7 @@ def capture_catalogue_sources(db, organisation_id, workspaces, *, captured_at, i
     sources.update({
         m.Organisation: m.Organisation.id == organisation_id,
         m.Department: m.Department.id.in_(department_ids),
+        m.OrganisationComplianceFloor: m.OrganisationComplianceFloor.organisation_id == organisation_id,
         m.Rotation: department(m.Rotation),
         m.RotationAttachment: m.RotationAttachment.rotation_id.in_(rotations)
         | m.RotationAttachment.mentorship_id.in_(select(m.Mentorship.id).where(department(m.Mentorship))),

@@ -1011,29 +1011,49 @@ def test_disjoint_minimums_surface_in_check_proposal_approver_attention_and_expl
             assert conflict['reach']['sessions_count'] == 1
 
 
-def test_disjoint_minimums_scale_stays_fast_on_many_ranks_and_overlapping_sets():
-    import time
-    from packages.domain.rule_conflicts import _answer
+def test_disjoint_minimums_scale_stays_fast_on_many_ranks_and_overlapping_sets(monkeypatch):
+    import packages.domain.rule_conflicts as rc
+    from packages.domain.rule_conflicts import _Rule, _answer
+
+    calls = {'best_clique': 0, 'exceeds_cap': 0, 'prove_disjoint': 0, 'day_together': 0}
+    for target, attr, key in (
+        (rc, '_best_clique', 'best_clique'),
+        (rc, '_exceeds_cap', 'exceeds_cap'),
+        (_Rule, '_prove_disjoint', 'prove_disjoint'),
+        (_Rule, 'day_together', 'day_together'),
+    ):
+        real = getattr(target, attr)
+
+        def counted(*args, _real=real, _key=key, **kwargs):
+            calls[_key] += 1
+            return _real(*args, **kwargs)
+        counted.__name__ = attr
+        monkeypatch.setattr(target, attr, counted)
+
+    # 50 disjoint ranks across 5 clinics (255 lines): singleton peeling solves each clinic in one clique pass
+    # and caches disjointness proofs across clinics (50 * 49 / 2 unique pairs, not 5x).
     _answer.cache_clear()
-    # 50 disjoint ranks across 5 clinics (255 lines): fast singleton peeling.
     clinics = [is_('service_ids', f'c-{c}') for c in range(5)]
     lines = [line(f'r-{c}-{r}', least=1, who=tree(is_('category_ids', f'rank-{r}')), where=tree(clinics[c]))
              for c in range(5) for r in range(50)]
     lines += [line(f'max-{c}', most=10, where=tree(clinics[c])) for c in range(5)]
-    t0 = time.perf_counter()
     said = cannot_be_met(rule(*lines), DATA, TODAY)
-    elapsed = time.perf_counter() - t0
     assert len(said) == 5 and all(len(x['needs']) == 50 and x['need'] == 50 for x in said)
-    assert elapsed < 1.0, elapsed
+    assert calls['best_clique'] == 5 and calls['exceeds_cap'] == 5
+    assert calls['prove_disjoint'] <= 3 * (50 * 49 // 2)
+    assert calls['day_together'] <= 255
 
-    # Adversarial overlapping rank pairs {r_i, r_j}: bounded search never blows up.
+    # Adversarial overlapping rank pairs {r_i, r_j}: deduplication and bounded search keep work small.
     _answer.cache_clear()
+    for key in calls:
+        calls[key] = 0
     adv_lines = [line(f'p-{i}', least=2, who=tree(is_('category_ids', f'r-{i % 12}', f'r-{(i + 1) % 12}'))) for i in range(40)]
     adv_lines.append(line('max-3', most=3))
-    t1 = time.perf_counter()
     adv = cannot_be_met(rule(*adv_lines), DATA, TODAY)
-    adv_elapsed = time.perf_counter() - t1
-    assert adv and adv[0]['need'] >= 4 and adv_elapsed < 1.0, adv_elapsed
+    assert len(adv) == 2 and all(x['need'] == 12 for x in adv)
+    assert calls['best_clique'] <= 12 and calls['exceeds_cap'] <= 12
+    assert calls['prove_disjoint'] <= 3 * (12 * 11 // 2)
+    assert calls['day_together'] <= 20
 
 
 def test_disjoint_minimums_and_offered_choices_agree_with_the_real_rota_check(h):

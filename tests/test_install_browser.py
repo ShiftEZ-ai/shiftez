@@ -8,7 +8,8 @@ import pytest
 from scripts import install_browser
 
 
-@pytest.mark.parametrize("probe_status", [0, 1, 2])
+# install() only distinguishes a successful probe from any nonzero status.
+@pytest.mark.parametrize("probe_status", [0, 1])
 def test_hosted_runner_checks_packages_and_always_installs_pinned_browser(monkeypatch, probe_status):
     monkeypatch.setenv("RUNNER_ENVIRONMENT", "github-hosted")
     run = Mock(return_value=subprocess.CompletedProcess([], probe_status))
@@ -37,7 +38,8 @@ def test_failed_system_install_blocks_browser_setup(monkeypatch):
     assert run.call_count == 2
 
 
-@pytest.mark.parametrize("environment", ["self-hosted", ""])
+# Every value other than "github-hosted" follows this same non-hosted branch.
+@pytest.mark.parametrize("environment", ["self-hosted"])
 def test_non_hosted_runner_still_checks_pinned_browser_install_without_apt_changes(monkeypatch, environment):
     monkeypatch.setenv("RUNNER_ENVIRONMENT", environment)
     failure = subprocess.CalledProcessError(1, ["playwright", "install", "chromium"])

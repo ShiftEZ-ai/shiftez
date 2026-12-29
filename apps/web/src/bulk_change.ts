@@ -31,7 +31,7 @@ type Issue={code:string;message:string;fixable_here:boolean;group_key:string;han
 // Preview: ready / unchanged / problem / waiting (a ready row that carries its issue was fixed); apply: changed / skipped /
 // refused / waiting / unchanged / staged (kept to resolve, shown as Skipped).
 type Outcome='ready'|'unchanged'|'problem'|'waiting'|'fixed'|'skipped'|'changed'|'refused'|'staged';
-type Row=Omit<BulkPreviewItem,'result'> & {result:Outcome;record?:Record<string,any>};
+type Row=Omit<BulkPreviewItem,'result'> & {result:Outcome;action?:string;record?:Record<string,any>};
 type Preview=Impacts & {source_fingerprint:string;counts:Record<string,number>;items?:Row[];undoable?:boolean;cover_partial?:boolean;repeated_times?:RepeatedTime[]};
 type Reply={batch_id:string;count:number;items:Row[];counts:Record<string,number>;undo?:{kind:string;payload:Record<string,unknown>};staged?:{id:string;expires_at:string}|null;staged_count:number;message?:string;repeated_times?:RepeatedTime[]};
 
@@ -244,14 +244,14 @@ export function fillStagedNotice(box:HTMLElement,run:Omit<BulkRun,'body'>){
 const rowsOf=(p:Preview|null)=>(p?.items||[]).map(r=>r.result==='ready'&&r.issues?.length?{...r,result:'fixed' as const}:r);
 const counted=(rows:Row[])=>{const c={ready:0,unchanged:0,problem:0,waiting:0,fixed:0,skipped:0,changed:0,refused:0,staged:0} as Record<Outcome,number>;for(const r of rows)c[r.result]++;return c;};
 export const policyLineLeaverNotice=(run:BulkRun,rows:readonly Row[]):Child|null=>{
-  if(run.collection!=='policy_lines')return null;
+  if(run.collection!=='policy_lines' && !(run.collection==='policies' && rows.some(row=>row.leavers||row.action==='rule.propose'||row.item_kind==='rule.propose')))return null;
   const reports=rows.map(row=>row.leavers as RuleLeavers|null|undefined);
   const unknown=rows.some((row,index)=>row.result==='waiting'&&!reports[index]?.complete);
   const leaving=reports.flatMap(report=>report?.leave||[]),joining=reports.flatMap(report=>report?.join||[]);
   if(!unknown&&!leaving.length&&!joining.length)return null;
   if(unknown)return note(LEAVERS_UNKNOWN,'warning');
-  const parts=[leaving.length?`${plural(leaving.reduce((count,row)=>count+row.people,0),'person')} may leave a mandatory line`:'',
-    joining.length?`${plural(joining.reduce((count,row)=>count+row.people,0),'person')} may come under a mandatory line`:''].filter(Boolean);
+  const parts=[leaving.length?`${plural(leaving.reduce((count,row)=>count+row.people,0),'person','people')} may leave a mandatory line`:'',
+    joining.length?`${plural(joining.reduce((count,row)=>count+row.people,0),'person','people')} may come under a mandatory line`:''].filter(Boolean);
   return note(`Review this rule change carefully: ${parts.join(' and ')}.`,'warning');
 };
 async function light(run:BulkRun,p:Preview,destructive=!!run.destructive){

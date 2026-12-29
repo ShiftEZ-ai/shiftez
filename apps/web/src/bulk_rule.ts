@@ -10,8 +10,25 @@ import {RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {RuleLeavers} from './generated.js';
 
 type Entry=RuleCatalogueEntry&{rule:{id:string;revision:number}|null};
+type PreviewRow={result?:string;leavers?:RuleLeavers|null;record?:Record<string,any>;after?:Record<string,unknown>;results?:Record<string,unknown>[]};
 const NUMBER_WORDS:Record<string,string>={min:'Minimum',max:'Maximum',target:'Target'};
 const numberKeys=(e?:Entry)=>Object.keys(e?.numbers||{}).filter(k=>k in NUMBER_WORDS);
+
+export function ruleNumberPreviewNotice(e:RuleEntry,add:readonly Record<string,any>[],rows:readonly PreviewRow[]):HTMLElement|null{
+  const current=e.rule?.definition?.rule?.lines||[];
+  const names={label:(field:string,value:string)=>bulkContext().labelOf(field==='person_ids'?'people':field,value),tag:()=>undefined} as ReturnType<typeof import('./rule_words.js').namer>;
+  const candidates=rows.filter(row=>row.leavers!==undefined||row.result==='waiting'&&!!e.rule);
+  const warning=candidates.map(row=>{
+    const proposed=(row.after?.['rule.propose'] as Record<string,any>|undefined)
+      ||(row.results?.[0]?.record as Record<string,any>|undefined)
+      ||row.record;
+    const definition=proposed?.definition?.rule as {lines?:Record<string,any>[];settings?:Record<string,Record<string,unknown>>}|undefined;
+    const lines=(definition?.lines||[...current,...add]) as Parameters<typeof leaving>[2];
+    const settings=(definition?.settings||e.rule?.definition?.rule?.settings||e.default_settings) as Record<string,Record<string,unknown>>;
+    return leaving(e,row.leavers||undefined,lines,settings,names);
+  }).filter(Boolean);
+  return warning.length?el('div',{class:'bulk-rule-leavers'},...warning):null;
+}
 
 /**
  * "Set a rule number…" for selected people: a rule, where it applies, its
@@ -54,18 +71,7 @@ export async function setRuleNumber(people:{id:string;tags?:string[]}[],onDone:(
       const add=lines.input.value==='each'?people.map(p=>line(who({field:'person_ids',op:'any',values:[p.id]})))
         :[line(who(tag?{field:'tags',op:'any',values:[tag]}:{field:'person_ids',op:'any',values:people.map(p=>p.id)}))];
       await runBulk({collection:'policy_lines',noun:['line','lines'],governed:true,title:`Propose ${e.name}`,onDone,
-        previewNotice:rows=>{
-          const current=(e as RuleEntry).rule?.definition?.rule?.lines||[];
-          const names={label:(field:string,value:string)=>bulkContext().labelOf(field==='person_ids'?'people':field,value),tag:()=>undefined} as ReturnType<typeof import('./rule_words.js').namer>;
-          const candidates=rows.filter(row=>row.leavers!==undefined||row.result==='waiting'&&!!e.rule);
-          const warning=candidates.map(row=>{
-            const proposed=row.record?.definition?.rule as {lines?:Record<string,any>[];settings?:Record<string,Record<string,unknown>>}|undefined;
-            const lines=(proposed?.lines||[...current,...add]) as Parameters<typeof leaving>[2];
-            const settings=(proposed?.settings||((e as RuleEntry).rule?.definition?.rule?.settings||e.default_settings)) as Record<string,Record<string,unknown>>;
-            return leaving(e as RuleEntry,row.leavers as RuleLeavers|undefined,lines,settings,names);
-          }).filter(Boolean);
-          return warning.length?el('div',{class:'bulk-rule-leavers'},...warning):null;
-        },
+        previewNotice:rows=>ruleNumberPreviewNotice(e as RuleEntry,add,rows),
         // A rule in use gets the lines added to its current version; a rule not used yet is proposed with them.
         body:{item_kind:'rule.propose',items:[e.rule?{target_id:e.rule.id,expected_revision:e.rule.revision,payload:{add_lines:add}}
           :{payload:{catalogue_id:e.id,catalogue_version:e.catalogue_version,lines:add}}],reason:reason.input.value}});

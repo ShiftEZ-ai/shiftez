@@ -1045,10 +1045,12 @@ def _expand(db, actor, item, value, *, include_leavers=False):
         payload = {**payload, "value": destination} if kind == "catalogue.update" else destination
     payload = _bound_payload(source, kind, payload, workspace_source, item.get("target_id"))
     if kind == "rule.propose" and include_leavers and not had_add_lines and "lines" in payload:
-        from . import rule_catalogue
-        found = rule_catalogue.check(db, actor, payload["catalogue_id"], payload, reach_preview=False,
-                                     include_leavers=True)
-        db.info["bulk_rule_leavers"] = found.get("leavers")
+        if (isinstance(payload.get("catalogue_id"), str) and isinstance(payload.get("lines"), list)
+                and all(isinstance(line, dict) for line in payload["lines"])):
+            from . import rule_catalogue
+            found = rule_catalogue.check(db, actor, payload["catalogue_id"], payload, reach_preview=False,
+                                         include_leavers=True)
+            db.info["bulk_rule_leavers"] = found.get("leavers")
     if workspace_source and kind == "shift.update" and not participants_supplied and not any(
             change.get("field") == "participants" for change in fields):
         from packages.domain.participation import shifted_segments

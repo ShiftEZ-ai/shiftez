@@ -50,7 +50,7 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
-from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
+from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
@@ -409,7 +409,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     getattr(request.state, "error_code", "LOGIN_REJECTED"), correlation,
                     window=settings.password_login_window_seconds),
                     context={"route": "auth.login", "phase": "fallback_audit"})
-            except (SQLAlchemyError, DatabaseWriteTimeout):
+            except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": correlation})
         # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
         # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
@@ -463,7 +463,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.error("problem", exc_info=exc, extra={"correlation_id": request.state.correlation_id, "error_code": exc.code})
         retry = (exc.details.get("retry_after")
                  if isinstance(exc.details, dict)
-                 and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY"}) else None)
+                 and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY", s.DATABASE_WRITER_BUSY}) else None)
         if exc.code == "RULE_CATALOGUE_BUSY" and retry is None:
             retry = getattr(getattr(request.app.state, "settings", None), "catalogue_build_wait_seconds", 1)
         if request.url.path == "/auth/start" and re.search(r"text/html(?!\s*;\s*q=0(\.0*)?\s*(,|$))", request.headers.get("accept", ""), re.I):
@@ -1007,7 +1007,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     db, [digest("oidc-callback"), login_digest("peer:" + peer(request), settings)], outcome,
                     request.state.correlation_id, window=settings.password_login_window_seconds),
                     context={"route": "auth.oidc_callback", "phase": "fallback_audit"})
-            except (SQLAlchemyError, DatabaseWriteTimeout):
+            except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
                           "error_code": outcome})
             response = RedirectResponse("/?signin_error=" + public_error, status_code=303)
@@ -1298,7 +1298,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     # Pulses can suppress ping frames, but must never suppress lease renewal.
                     try:
                         renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
-                    except (DatabaseWriteTimeout, SQLAlchemyError) as exc:
+                    except (DatabaseWriteTimeout, DatabaseWriterBusy, SQLAlchemyError) as exc:
                         stream_failed(exc)
                         renewed = False
                     if not renewed:

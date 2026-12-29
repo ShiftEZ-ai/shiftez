@@ -8,7 +8,7 @@ from itertools import chain
 import re
 from types import SimpleNamespace as Line
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import and_, func, literal, or_, select, tuple_, union_all
 from sqlalchemy.orm import aliased
 from packages.contracts import schemas as s
 from packages.domain.conditions import (TAG_FIELDS, absolute_values, tag_scope, with_tags, check_definition_count_budget,
@@ -66,12 +66,29 @@ def policy_versions(db, actor, rows):
         return []
     ids = {row['id'] for row in rows}
     identity_ids = {row[key] for row in rows for key in ('approved_by', 'created_by') if row.get(key)}
-    mapped = set(db.scalars(select(m.SourceMapping.target_id).where(m.SourceMapping.department_id == actor.department_id,
-        m.SourceMapping.target_kind == 'policies', m.SourceMapping.target_id.in_(ids))))
     markers = {row['id']: match[1] for row in rows if (match := re.search(r'; archive ([0-9a-f]{64})', row.get('source') or ''))}
-    archives = set(db.scalars(select(m.ReferenceImport.archive_sha256).where(
-        m.ReferenceImport.department_id == actor.department_id,
-        m.ReferenceImport.archive_sha256.in_(set(markers.values()))))) if markers else set()
+    v2_ids = {row['id'] for row in rows if row.get('_v2_source')}
+    arms = [select(literal('m').label('k'), m.SourceMapping.target_id.label('v1'),
+                   literal('').label('v2'), literal('').label('v3')).where(
+        m.SourceMapping.department_id == actor.department_id,
+        m.SourceMapping.target_kind == 'policies', m.SourceMapping.target_id.in_(ids))]
+    if markers:
+        arms.append(select(literal('a').label('k'), m.ReferenceImport.archive_sha256.label('v1'),
+                           literal('').label('v2'), literal('').label('v3')).where(
+            m.ReferenceImport.department_id == actor.department_id,
+            m.ReferenceImport.archive_sha256.in_(set(markers.values()))))
+    if not v2_ids and identity_ids:
+        arms.append(select(literal('i').label('k'), m.Identity.id.label('v1'),
+                           m.Identity.display_name.label('v2'), m.Identity.issuer.label('v3'))
+                    .where(m.Identity.id.in_(identity_ids)))
+    mapped, archives, identities = set(), set(), {}
+    for kind, v1, v2, v3 in db.execute(arms[0] if len(arms) == 1 else union_all(*arms)):
+        if kind == 'm':
+            mapped.add(v1)
+        elif kind == 'a':
+            archives.add(v1)
+        else:
+            identities[v1] = (v2, v3)
     evidence, revisions, reasons, previous, stamps = {}, {}, {}, {}, {}
     H = m.DefinitionHistory
     histories = list(db.execute(select(
@@ -102,7 +119,6 @@ def policy_versions(db, actor, rows):
                     conversions[(destination['id'], 1, by)] = json_value(at)
     # A v2 source row is a projection, so its copied approved_by belongs to the
     # retired v1 source. Resolve its own conversion or fact approval instead.
-    v2_ids = {row['id'] for row in rows if row.get('_v2_source')}
     fact_approvals = {}
     if v2_ids:
         fact_rows = db.scalars(select(m.SchedulingFact).where(
@@ -118,10 +134,12 @@ def policy_versions(db, actor, rows):
                     C.approved_by.is_not(None), C.approved_at.is_not(None))
                 .order_by(C.approved_at.desc(), C.id.desc())):
             conversion_approvals.setdefault(source_id, (by, json_value(at)))
-    identity_ids.update(by for by, _ in fact_approvals.values() if by)
-    identity_ids.update(by for by, _ in conversion_approvals.values() if by)
-    identities = {id_: (name, issuer) for id_, name, issuer in db.execute(select(
-        m.Identity.id, m.Identity.display_name, m.Identity.issuer).where(m.Identity.id.in_(identity_ids)))}
+    if v2_ids:
+        identity_ids.update(by for by, _ in fact_approvals.values() if by)
+        identity_ids.update(by for by, _ in conversion_approvals.values() if by)
+        if identity_ids:
+            identities = {id_: (name, issuer) for id_, name, issuer in db.execute(select(
+                m.Identity.id, m.Identity.display_name, m.Identity.issuer).where(m.Identity.id.in_(identity_ids)))}
     for policy_id, revision, by, at, saved_by, status, reason, transition in histories:
         reasons.setdefault(policy_id, reason)
         prior = previous.get(policy_id)

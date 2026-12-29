@@ -2,8 +2,8 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {WISH_KIND_WORDS} from './settings_defs.js';
-import {helpHeading,keptListFailed,withIcon,el,field,select,check,emptyLine,weekOrder,WEEKDAYS,table,button,badge,note,notify,formDialog,showDialog,icon,iconButton,labelOf,formatDate,weekdayNames,departmentWeekend,type Tone,CAPABILITY,departmentToday} from './dom.js';
+import {WISH_KIND_WORDS,wishKindLabel,wishWhenParts,wishWords,periodName,rotaWish,ROTA_WISH} from './wish_words.js';
+import {helpHeading,keptListFailed,withIcon,el,field,select,check,emptyLine,weekOrder,WEEKDAYS,table,button,badge,note,notify,formDialog,showDialog,icon,iconButton,labelOf,formatDate,departmentWeekend,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -26,11 +26,11 @@ export type WishList={wishes:Row[];budget_points:number;period:'week'|'month'|'q
 type WishKind=typeof WISH_KINDS[number];
 /** Words per kind: its name, a short chip and the planner's words ({limit} filled in, as score.py's WISH_WORDS).
  *  Keyed by the contract's WISH_KINDS, so a new kind fails the build here instead of showing "undefined". */
-export {WISH_KIND_WORDS};
+export {WISH_KIND_WORDS,wishKindLabel,wishWhenParts,wishWords,periodName,rotaWish,ROTA_WISH};
+const MONTH_LONG_FMT=new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'});
+const WEEKDAY_SHORT_FMT=new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'});
+const MONTH_YEAR_LONG_FMT=new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'});
 const isPattern=(kind:string)=>(PATTERN_WISH_KINDS as readonly string[]).includes(kind);
-export const wishKindLabel=(kind:string,short=false)=>WISH_KIND_WORDS[kind as WishKind]?.[short?1:0]||kind;
-/** A wish in a few words for the planner: "day off (2 pts)", "wants Night (1 pt)", "at most 3 days in a row (1 pt)". */
-export const wishWords=(w:Row,types:Row[])=>`${(WISH_KIND_WORDS[w.kind as WishKind]?.[2]||w.kind).replace('{limit}',String(w.limit??''))}${w.assignment_type_id?' '+(labelOf(types.find(t=>t.id===w.assignment_type_id))||'a duty type'):''} (${w.points} pt${w.points>1?'s':''})`;
 const OUTCOME:Record<string,[string,Tone]>={granted:['Granted','ok'],partly:['Partly granted','warn'],declined:['Not granted','err']};
 const iso=(d:Date)=>d.toISOString().slice(0,10);
 const shift=(day:string,n:number)=>iso(new Date(Date.parse(day+'T12:00:00Z')+n*86400000));
@@ -65,7 +65,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
     const editable=(w:Row)=>!w.outcome&&!w.locked&&(forAnyone||ownWishes&&w.person_id===me.person_id);
     // The meter shows the budget period of today (in the shown month) or of the month's first day, summed by the server.
     const focus=today>=month&&today<next?today:month,period=data.usage.find(p=>p.start<=focus&&focus<p.end),used=period?.used||0;
-    const periodName=data.period==='month'?new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(month+'T12:00:00Z'))
+    const periodName=data.period==='month'?MONTH_LONG_FMT.format(new Date(month+'T12:00:00Z'))
       :period?`${data.period} from ${formatDate(period.start)}`:`this ${data.period}`;
     const who=(id:string)=>fullNameOf((ctx.catalogues.people||[]).find(p=>p.id===id))||'Someone';
     const typeName=(id:string)=>data.duty_types.find(t=>t.id===id)?.name||'duty';
@@ -85,7 +85,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
     // A group of day buttons (each names its full date and wishes), not an ARIA grid: weekday headings are visual only.
     const grid=el('div',{class:'wish-cal',role:'group','aria-label':'Wishes by day'});
     const shut=new Set<string>();  // the settled rotas whose days the calendar shows closed, by name
-    for(let i=0;i<7;i++)grid.append(el('div',{class:'wish-dow'+(isWeekend(shift(start,i))?' weekend':''),'aria-hidden':'true'},new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'}).format(new Date(shift(start,i)+'T12:00:00Z'))));
+    for(let i=0;i<7;i++)grid.append(el('div',{class:'wish-dow'+(isWeekend(shift(start,i))?' weekend':''),'aria-hidden':'true'},WEEKDAY_SHORT_FMT.format(new Date(shift(start,i)+'T12:00:00Z'))));
     for(let day=start;day<next||grid.children.length%7!==0;day=shift(day,1)){
       const here=mine.filter(w=>!w.repeat&&w.first_day<=day&&day<=w.last_day),inMonth=day.slice(0,7)===month.slice(0,7);
       // A day of a settled rota offers no wish (its dialog could only refuse): it reads closed, with a lock.
@@ -103,7 +103,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
     const withdraw=async(r:Row)=>{await command('wish.withdraw',{reason:'Withdrawn'},r.id,r.revision);notify('Wish withdrawn. Its points are free again.');await after();};
     const list=dataTable<Row>({id:personId?'person-wishes':'wishes',noun:['wish','wishes'],rows:mine,rowId:r=>r.id,searchLabel:'Search wishes',searchPlaceholder:'Person, day or note',controls:whoPick?[whoPick.wrap]:undefined,
       // The list is this month's: wishes in other months are not "none yet".
-      empty:[`No wishes in ${new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(month+'T12:00:00Z'))}`,canAdd?'Pick a day in the calendar to ask for it off, on duty, or for a particular duty.':'Wishes staff add appear here.'],
+      empty:[`No wishes in ${MONTH_YEAR_LONG_FMT.format(new Date(month+'T12:00:00Z'))}`,canAdd?'Pick a day in the calendar to ask for it off, on duty, or for a particular duty.':'Wishes staff add appear here.'],
       columns:[
         {key:'person',label:'Person',search:'related',hidden:!!person,text:r=>who(r.person_id),facet:r=>who(r.person_id),cell:r=>el('strong',{},who(r.person_id))},
         {key:'when',label:'When',text:when,sort:r=>String(r.first_day),cell:when},
@@ -119,7 +119,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
       personId?'':el('div',{class:'section-head'},el('div',{},helpHeading(el('h2',{},'Wishes'),'Days off, days on duty or a particular duty.'),canAdd?el('p',{class:'muted'},'Not guaranteed. Change them until the rota for those days is submitted.'):''),
         // Secondary: the page's one primary action is in the top bar (Submit a request / Record leave).
         el('div',{class:'actions'},canAdd?withIcon(button('Add a wish',()=>open(focus),'secondary'),'plus'):'')),
-      el('div',{class:'wish-bar'},nav(-1,'Previous month'),el('strong',{class:'wish-month'},new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(month+'T12:00:00Z'))),nav(1,'Next month'),
+      el('div',{class:'wish-bar'},nav(-1,'Previous month'),el('strong',{class:'wish-month'},MONTH_YEAR_LONG_FMT.format(new Date(month+'T12:00:00Z'))),nav(1,'Next month'),
         person?el('span',{class:'wish-meter'},meter,el('span',{},`${used} of ${data.budget_points} points used · ${periodName}`)):'',
         person&&decided.length?el('span',{class:'muted'},`${granted} of ${decided.length} decided wish${decided.length===1?'':'es'} granted`):'',
         person&&boost>1?badge(`Next wishes count ×${boost}`,'warn','',{tip:'Wishes that could not be granted count for more next time.'}):''),
@@ -133,15 +133,6 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
 
 /** A wish for particular days: the calendar draws and opens these; a repeating or pattern wish is changed from the list. */
 const oneOffWish=(w:Row)=>!w.repeat&&!isPattern(w.kind);
-/** Standing rows are definitions; their anchor is not a dated occurrence. */
-export const wishWhenParts=(w:Row):string[]=>w.repeat?
-  [`Every ${weekdayNames(w.repeat.weekdays)}`,'· from '+formatDate(w.repeat.starts_on),
-    ...(w.repeat.ends_on?['through '+formatDate(w.repeat.ends_on)]:[]),...(w.repeat.number?['· up to '+w.repeat.number+' per budget period']:[])]:
-  [formatDate(w.first_day),...(w.last_day!==w.first_day?['– '+formatDate(w.last_day)]:[])];
-/** A budget period by name ("October", "the week of 5 Oct 2026", "the quarter from Oct 2026"), never just "this month":
- *  a wish for December spends December's points. */
-export const periodName=(period:string,start?:string)=>!start?`this ${period}`:period==='month'?new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(start+'T12:00:00Z'))
-  :period==='week'?`the week of ${formatDate(start)}`:`the ${period} from ${new Intl.DateTimeFormat('en-GB',{month:'short',year:'numeric',timeZone:'UTC'}).format(new Date(start+'T12:00:00Z'))}`;
 function editor(ctx:Context,data:WishList,person:string,choosePerson:boolean,day:string,existing:Row|undefined,done:()=>Promise<void>){
   formDialog(existing?'Change wish':'Add a wish',`Wish points: ${data.budget_points} per ${data.period}. One point for a preference; more for something important. For leave you need, submit a leave request instead.`,
     form=>wishFields(ctx,form,data,person,choosePerson,day,existing,done),existing?'Save wish':'Add wish');
@@ -164,9 +155,6 @@ export function wishTypeSettingsFields(stored:Record<string,WishTypeSettings>|un
 const POINT_CHOICES=20;
 /** The wish list, budget and duty types around one day, for one person (theirs only, for staff). */
 export const wishData=(day:string,person:string)=>get<WishList>(`/api/wishes?start=${shift(day,-40)}&end=${shift(day,40)}${person?'&person_id='+person:''}`);
-export const ROTA_WISH='Change for one rota…';
-/** A repeating wish a coordinator may leave out of one draft rota, or weigh differently there (wish.override). */
-export const rotaWish=(ctx:Context,w:Row)=>!!w.repeat&&w.status!=='withdrawn'&&ctx.permits(CAPABILITY.COORDINATOR);
 async function everyRota():Promise<Row[]>{
   const found:Row[]=[];
   for(let more=true;more;){const page=await get<{workspaces:Row[];total:number}>(`/api/workspaces?limit=100&offset=${found.length}`,{fresh:true});found.push(...page.workspaces);more=!!page.workspaces.length&&found.length<page.total;}

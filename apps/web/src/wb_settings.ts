@@ -5,16 +5,18 @@ import {conditionBuilder,conditionsText,type BuilderOptions,type ConditionField}
 import {splitFilter,type SearchOptionsSpec} from './table_view.js';
 import {timeInput} from './date_picker.js';
 import {FORM_NAMES,ITEM_DRAWS,PROPERTY_FORMS,PROPERTY_NAMES,propertiesOf,type ItemSurface,type PropKey} from './schedule_item.js';
-import {labelBody} from './view_settings.js';
+import {labelBody} from './label_editor.js';
 import type {LabelPart} from './person_label.js';
 import {totalsOf} from './planner_totals.js';
 import {LABEL_PART_DEFINITIONS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_TEAM_ROWS_LIMIT,PLANNER_TOTALS_LIMIT,type Conditions,type PersonLabel,type PlannerTotal,type ViewProperty} from './generated.js';
-import {RANGE_NAMES,type SchedRange} from './schedule.js';
+import {RANGE_NAMES} from './schedule_data.js';
+import type {SchedRange} from './schedule.js';
 import {TIME_AXES} from './schedule_dimensions.js';
 import type {Row} from './types.js';
 import {isWbIcon,wbIcon,type WbIcon} from './wb_icons.js';
 import {attempt,chipChoice,chipToggle,colourPicker,dragList,eyeButton,groupHead,iconPicker,segmentRow,selectRow,settingsRow,sliderRow,tiles,toggleRow,valueMark,wbButton,wbIconButton} from './wb_controls.js';
-import {STATUS_FILTERS,takenBy,WB_DIMS,wbDim,type Dims} from './wb_dims.js';
+import {STATUS_FILTERS,takenBy,WB_DIMS,wbDim} from './wb_dim_defs.js';
+import type {Dims} from './wb_dims.js';
 import {canonical,setAxis,setLayout,setRange,swapAxes,type Density,type Hue,type RulesView,type ScheduleView,type SortField,type WbDim,type WbView} from './wb_view.js';
 import type {ViewStore} from './wb_store.js';
 

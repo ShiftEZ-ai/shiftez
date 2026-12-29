@@ -412,9 +412,9 @@ def test_person_names_on_chips_are_drawn_by_the_one_person_pill():
     # person_pill.ts draws a pill's name (.pchip-name) and its narrow forms (.pl-narrow, .pl-tight, picked by the cell's
     # width), so a chip drawn by hand keeps its full label in a narrow cell (UX live verify row 4: the Week's published
     # grey chips). The other hand-made names are not people's (a duty code, a sample) or are a lane's: AUTOSCHED-UX owns
-    # autoschedule_live.ts (its live preview retypes the name in place), LABEL-PROPS view_settings.ts (the label preview).
+    # autoschedule_live.ts (its live preview retypes the name in place), LABEL-PROPS label_editor.ts (the label preview).
     ratchet(r"class:\s*['\"`]pchip-name['\"`]", {'person_pill.ts'},
-            {'autoschedule_live.ts': 1, 'forms.ts': 1, 'schedule.ts': 1, 'view_settings.ts': 1})
+            {'autoschedule_live.ts': 1, 'forms.ts': 1, 'label_editor.ts': 1, 'schedule.ts': 1})
     ratchet(r"['\"`][^'\"`]*\bpl-(?:narrow|tight)\b", {'person_pill.ts'}, {})
 
 

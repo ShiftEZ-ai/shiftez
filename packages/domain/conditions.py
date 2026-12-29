@@ -105,10 +105,11 @@ def bound_fact_cache(cache, data):
     owner = cache.get('__fact_owner__')
     if owner is None:
         if not cache:
-            cache['__fact_owner__'] = tok
+            # Keep every fact container alive with its address so a later copy cannot reuse a dead object's id.
+            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS))
             return cache
         return None
-    return cache if owner == tok else None
+    return cache if owner[0] == tok else None
 
 
 def is_universal_scope(scope) -> bool:
@@ -2021,7 +2022,11 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         matched = [s for s in sources if valid_dates(s, *((start, start + timedelta(microseconds=1)) if start else (lo, hi)), zone)
                     and scope_matches_throughout(data, s['definition']['scope'], person, duty, lo, hi, rotation_at=start, at_start=PERSON if start else NOTHING)]
         nearest = max((s['tier'] for s in matched), default=0)
-        resolved = max((strength_of(_number_of(s, number) or {}) for s in matched if s['tier'] == nearest),
+        nearest_matched = [s for s in matched if s['tier'] == nearest]
+        if len(nearest_matched) > 1 and (narrower := setting.get('narrower')):
+            matched_keys = {s['key'] for s in nearest_matched}
+            nearest_matched = [s for s in nearest_matched if not matched_keys.intersection(narrower.get(s['key'], ()))]
+        resolved = max((strength_of(_number_of(s, number) or {}) for s in nearest_matched),
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved

@@ -8,7 +8,8 @@ from heapq import merge
 
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 
-from .rule_lines import (_broader_levels, _by_number, _canonical_tree, _entry, _measure_settings, _settings, _slot, _spans, outranking_by_number,
+from .rule_lines import (Selector, _SELECTOR_GROUPS as _GROUPS, _broader_levels, _by_number, _canonical_tree, _choices, _entry,
+                         _measure_settings, _selector_fields as _fields, _settings, _slot, _spans, outranking_by_number,
                          resolved_settings, strength_of)
 
 # A maximum over fewer sessions counts at most as much, so the tighter maximum over all of them is always reached first.
@@ -17,8 +18,6 @@ _TOTALS = frozenset({'max_duties', 'max_hours', 'maximum_participants'})
 _OF_A_SESSION = frozenset({'maximum_participants', 'minimum_cover'})
 # Days in a row are counted between free days: provable only on the same days and hours.
 _RUNS = frozenset({'max_consecutive_days', 'max_consecutive_weekends'})
-# Groups a person is in from one dated row to the next. A skill or a role may also hang on the clinic or the hour.
-_GROUPS = frozenset({'person_ids', 'category_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids', 'eligible_service_ids'})
 
 
 def covered_words(lines, behind):
@@ -212,48 +211,3 @@ def _provable(kind, settings, key, time, other, who, their_who):
                 and not settings.get('prorate_partial_windows') and not settings.get('prorate_department_days'))
     # A minimum of another group is a need of its own; rest is asked of each person, so whom it reaches is enough.
     return kind == 'min_rest' or kind == 'minimum_cover' and settings.get('aggregation') == 'assignment' and who.tree == their_who.tree
-
-
-class Selector:
-    """A line's who or where, read once: its canonical form, and its plain choices where it has no other."""
-    __slots__ = ('tree', 'choices', 'groups', 'clinics')
-
-    def __init__(self, conditions):
-        self.tree, self.choices = _canonical_tree(conditions), _choices(conditions)
-        self.groups = _fields(conditions) <= _GROUPS
-        # Where to look for it: under each clinic it names, else under None.
-        self.clinics = tuple(sorted((self.choices or {}).get('service_ids') or ())) or (None,)
-
-    def inside(self, wide, parents=None):
-        """Whether all this one selects is selected by `wide` too, whoever and wherever that is."""
-        if self.tree == wide.tree or wide.choices == {}:
-            return True
-        if self.choices is None or wide.choices is None:
-            return False
-
-        def within(place, places):
-            seen = set()
-            while place and place not in seen:
-                if place in places:
-                    return True
-                seen.add(place)
-                place = (parents or {}).get(place)
-            return False
-        return all(field in self.choices and (self.choices[field] <= values or field == 'location_ids' and all(within(value, values) for value in self.choices[field]))
-                   for field, values in wide.choices.items())
-
-
-def _fields(conditions):
-    return {field for one in (conditions or {}).get('conditions') or () for field in (_fields(one) if 'conditions' in one else {one['field']})}
-
-
-def _choices(where):
-    """{field: the values one of which must be there} of a plain where, or None when it says anything else."""
-    out = {}
-    for one in (where or {}).get('conditions') or ():
-        if ((where.get('match') or 'all') != 'all' or 'conditions' in one or (one.get('op') or 'any') != 'any' or one.get('value') is not None
-                or (one.get('count') or 'together') != 'together' or one['field'] in out or not one.get('values')
-                or any(str(value).startswith(('tag:', '#', '@')) for value in one['values'])):
-            return None
-        out[one['field']] = set(one['values'])
-    return None if (where or {}).get('count') == 'each' else out

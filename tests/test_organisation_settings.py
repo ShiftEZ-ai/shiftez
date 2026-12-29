@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -28,6 +28,25 @@ def stored(h):
     with transaction(h.app.state.engine) as db:
         row = db.scalar(select(m.OrganisationSettings).where(m.OrganisationSettings.organisation_id == h.seed['organisation_id']))
         return row and row.values
+
+
+def test_effective_settings_reuses_the_sparse_row_within_a_read_transaction(h):
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            statements.append(statement)
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    try:
+        with transaction(h.app.state.engine) as db:
+            first = effective(db, h.seed['organisation_id'])
+            second = effective(db, h.seed['organisation_id'])
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+
+    assert first == second
+    assert len(statements) == 1
 
 
 def test_only_an_organisation_admin_reads_and_changes_them(h):

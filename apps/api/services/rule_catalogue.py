@@ -2481,9 +2481,15 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
             'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
             'settings': body.get('settings') or {}}}, current and current.ends_on)
+    from apps.api.errors import incompatible_supervision
+    result['issues'] = [*result['issues'], *(
+        {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
+         'message': f'Line {n + 1}: weekly rounds and individual spread settings are read-only in this version, '
+                    'so this rule cannot be changed here. Keep the existing rule as it is'}
+        for n, line in enumerate(body.get('lines') or []) if incompatible_supervision(line))]
+    current = catalogue_version(db, actor, catalogue_id, 'active')
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
-        current = catalogue_version(db, actor, catalogue_id, 'active')
         candidate = m.Policy(id=m.uid(), department_id=actor.department_id, kind='catalogue', status='proposed', active=True,
             starts_on=current.starts_on if current else independence.today(db, actor.department_id),
             ends_on=current.ends_on if current else None, definition={
@@ -2495,12 +2501,6 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         result['affected_drafts'] = [{'workspace_id': w.id, 'name': w.name, 'revision': w.revision,
             'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(
                 db, actor, [candidate], options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))]
-    from apps.api.errors import incompatible_supervision
-    result['issues'] = [*result['issues'], *(
-        {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
-         'message': f'Line {n + 1}: weekly rounds and individual spread settings are read-only in this version, '
-                    'so this rule cannot be changed here. Keep the existing rule as it is'}
-        for n, line in enumerate(body.get('lines') or []) if incompatible_supervision(line))]
     current = catalogue_version(db, actor, catalogue_id, 'active')
     department = db.get(m.Department, actor.department_id)
     organisation = db.get(m.Organisation, department.organisation_id) if department else None

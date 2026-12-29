@@ -32,6 +32,15 @@ def stored_state(h, workspace):
                 db.scalar(select(func.count()).select_from(m.CommandReceipt)))
 
 
+def internal_keys(value):
+    if isinstance(value, dict):
+        return {key for key in value if isinstance(key, str) and key.startswith('_')} | {
+            key for item in value.values() for key in internal_keys(item)}
+    if isinstance(value, (list, tuple, set)):
+        return {key for item in value for key in internal_keys(item)}
+    return set()
+
+
 def clock_change_draft(h, first, field, clock, pattern):
     from .test_audit_availability_dst import ZONE
 
@@ -452,6 +461,7 @@ def test_missing_sessions_contract_groups_people_and_suggests_existing_templates
         [hint] = finding['fix_hints']
         assert hint['action'] == 'add_sessions'
         prefill = hint['prefill']
+        assert not internal_keys(hint)
         assert (prefill['starts_on'], prefill['ends_on']) == ('2026-10-04', '2026-10-11')
         assert prefill['assignment_type_ids'] == [h.seed['type']]
         assert prefill['service_ids'] == [h.seed['services'][0]]
@@ -479,6 +489,7 @@ def test_missing_sessions_contract_groups_people_and_suggests_existing_templates
         assert projected_finding['person_id'] == finding['person_id']
         assert projected_finding['cause'] == FindingCause.model_validate(finding['cause']).model_dump(mode='json')
         assert projected_finding['fix_hints'] == finding['fix_hints']
+        assert not internal_keys(projected_finding['fix_hints'])
         assert projected_finding['accepted'] is False
     h.get('staff', f"/api/workspaces/{workspace['id']}/summary", status=403)
 

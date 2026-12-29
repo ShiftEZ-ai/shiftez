@@ -4365,7 +4365,10 @@ def create_app(settings: Settings | None = None, engine=None):
             context = {'service_id': service_id, 'location_id': location_id,
                        'assignment_type_id': assignment_type_id, 'time': time}
             if days > 1:
-                return week_for_person(db, actor, person_id, day, days)
+                return week_for_person(db, actor, person_id, day, days,
+                                       workspace_id=workspace_id,
+                                       context=context if any(value is not None for value in context.values()) else None,
+                                       include_trace=include_trace)
             return rules_for_person(db, actor, person_id, day, partial=partial,
                                     workspace_id=workspace_id,
                                     context=context if any(value is not None for value in context.values()) else None,

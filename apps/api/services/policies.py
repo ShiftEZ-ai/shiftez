@@ -492,16 +492,19 @@ def people_period(db, actor, first, last):
     return people_data(db, actor, first, last=last)
 
 
-def week_for_person(db, actor, person_id, first, days=7):
+def week_for_person(db, actor, person_id, first, days=7, *, workspace_id=None, context=None, include_trace=False):
     """The lines that hold for a person on each of these days: the answer of rules_for_person for one day after another.
     `lifted`: an approved exception lifts it that day. The people are read once, two days longer for a duty that
     runs into the next."""
     end = first + timedelta(days=days + 2)
     loaded = people_data(db, actor, first, last=end, whole=person_id)[0], end
-    answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded) for n in range(days)]
+    answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded,
+                                workspace_id=workspace_id, context=context, include_trace=include_trace)
+               for n in range(days)]
     return {'person_id': person_id, 'days': [{'day': answer['day'], 'incomplete': answer['incomplete'], 'lines': [
         {'policy_id': row['policy_id'], 'line_id': (row['own_line'] or {}).get('id'), 'state': 'holds' if row['applies'] else 'replaced',
-         **({'lifted': True} if row.get('exception', {}).get('whole') else {})} for row in answer['rules']]} for answer in answers]}
+         **({'lifted': True} if row.get('exception', {}).get('whole') else {})} for row in answer['rules']],
+        **({'context': answer['context'], 'trace': answer['trace']} if 'trace' in answer else {})} for answer in answers]}
 
 
 def sessions_past_midnight(db, actor, day, zone):

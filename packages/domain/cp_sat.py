@@ -835,11 +835,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # Existing publication content and explicitly protected work are never rebalanced.
     editable = {s['id'] for s in shifts if s['id'] in focus & selected and not s['locked']
                 and not period.get('base_publication_id')}
+    population_allowed_cache = {}
+
+    def allowed_population(target_shift, person_id):
+        key = (target_shift['id'], person_id)
+        if key not in population_allowed_cache:
+            population_allowed_cache[key] = population_allows(data, target_shift, person_id)
+        return population_allowed_cache[key]
+
     if not feasibility_only and _on_model is None:
         from .validation import record_completeness_issues
         completeness = record_completeness_issues(  # its facts are fixed: identify them once, not once per person and duty
             EvaluationSnapshot(data), [s for s in shifts if s['id'] in selected],
-            population_filter=lambda shift, pid: population_allows(data, shift, pid))
+            population_filter=allowed_population)
         if completeness:
             result['record_completeness_issues'] = completeness
             publish_issues([
@@ -1129,11 +1137,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
         candidate_data = None
         reports = {}
+        # Admission predicates are invariant between the evidence pass and the
+        # variable pass below.  Memoize per-duty answers while preserving Pass 1's
+        # exact skip guard so feasibility evidence stays complete in every mode.
+        series_allowed_cache = {}
+
+        def allowed_series(person_id):
+            if person_id not in series_allowed_cache:
+                series_allowed_cache[person_id] = series_placement_allowed(
+                    data, shift, person_id, existing_people=original)
+            return series_allowed_cache[person_id]
+
         for pid in candidate_people:
             control.check()
-            if generating and (not population_allows(data, shift, pid)
+            if generating and (not allowed_population(shift, pid)
                     or pid not in fixed_people and (sid not in editable
-                        or not series_placement_allowed(data, shift, pid, existing_people=original))):
+                        or not allowed_series(pid))):
                 continue
             if _for_reconciliation and (pid in fixed_people or not qualified(
                     data, pid, shift, effective_definition, a, b)):
@@ -1171,12 +1190,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             evidence.append(report)
         for pid in candidate_people if sid in editable else original:
             control.check()
-            if (pid not in original and not population_allows(data, shift, pid)
-                    or not series_placement_allowed(data, shift, pid, existing_people=original)):
+            if (pid not in original and not allowed_population(shift, pid)
+                    or not allowed_series(pid)):
                 continue
             fixed = pid in fixed_people
             if sid in editable and not fixed:
-                if not population_allows(data, shift, pid):
+                if not allowed_population(shift, pid):
                     continue
                 if _for_reconciliation and pid not in reports:
                     continue

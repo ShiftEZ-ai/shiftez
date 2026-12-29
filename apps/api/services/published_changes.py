@@ -2049,7 +2049,8 @@ def ended_earlier(db, organisation_id):
     take part, and none of the duties was offered or swapped since. Reads only: no stored swap changes."""
     S, A, P = m.SwapRequest, m.Assignment, m.Publication
     found, by_version = defaultdict(list), defaultdict(list)
-    candidates = list(db.scalars(_ended_earlier().where(m.Department.organisation_id == organisation_id)
+    candidates = list(db.scalars(_ended_earlier().where(m.Department.organisation_id == organisation_id,
+                                                       P.department_id == S.department_id)
                                  .order_by(S.created_at, S.seq)))
     if not candidates:
         return {}
@@ -2118,25 +2119,30 @@ def ended_earlier(db, organisation_id):
     old_rows = db.execute(select(A, P.id.label('publication_id'), P.department_id.label('department_id'))
         .join(m.Shift, m.Shift.id == A.shift_id).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
         .join(P, P.workspace_id == m.Workspace.id)
-        .where(A.id.in_(old_ids), P.id.in_(wanted_by_version), P.department_id.in_(department_ids))).all() if old_ids else []
-    old_by_key = {(publication_id, assignment.id): assignment for assignment, publication_id, _ in old_rows}
+        .where(A.id.in_(old_ids), P.id.in_(wanted_by_version), P.department_id.in_(department_ids),
+               m.Workspace.department_id == P.department_id)).all() if old_ids else []
+    old_by_key = {(department_id, publication_id, assignment.id): assignment
+                  for assignment, publication_id, department_id in old_rows}
     successor_publication_ids = {current.id for current in current_by_version.values()}
     successor_rows = db.execute(select(A, P.id.label('publication_id'), P.department_id.label('department_id'))
         .join(m.Shift, m.Shift.id == A.shift_id).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
         .join(P, P.workspace_id == m.Workspace.id)
-        .where(A.id.in_(successor_ids), P.id.in_(successor_publication_ids), P.department_id.in_(department_ids))) \
+        .where(A.id.in_(successor_ids), P.id.in_(successor_publication_ids), P.department_id.in_(department_ids),
+               m.Workspace.department_id == P.department_id)) \
         .all() if successor_ids else []
-    successor_by_key = {(publication_id, assignment.id): assignment for assignment, publication_id, _ in successor_rows}
+    successor_by_key = {(department_id, publication_id, assignment.id): assignment
+                        for assignment, publication_id, department_id in successor_rows}
 
     # Duplicate detection intentionally reads every swap in these departments, regardless of status or publication.
     duplicate_rows = db.execute(select(S.id, S.department_id, S.created_at, A.person_id, A.start)
         .join(A, or_(A.id == S.first_assignment_id, A.id == S.second_assignment_id))
         .join(m.Shift, m.Shift.id == A.shift_id).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
         .join(P, P.workspace_id == m.Workspace.id)
-        .where(S.department_id.in_(department_ids), P.department_id == S.department_id)).all()
+        .where(S.department_id.in_(department_ids), P.department_id == S.department_id,
+               m.Workspace.department_id == P.department_id)).all()
     duplicate_by_swap = defaultdict(list)
     for swap_id, department_id, created_at, person_id, start in duplicate_rows:
-        duplicate_by_swap[swap_id].append((department_id, created_at, person_id, start))
+        duplicate_by_swap[swap_id].append((department_id, aware(created_at), person_id, aware(start)))
     duplicates = [(swap_id, department_id, created_at, person_id, start)
                   for swap_id, entries in duplicate_by_swap.items()
                   for department_id, created_at, person_id, start in entries]
@@ -2148,12 +2154,14 @@ def ended_earlier(db, organisation_id):
         if current is None or previous is None:
             continue
         for row in rows:
-            old = [old_by_key.get((publication_id, assignment_id)) for assignment_id in
+            if previous.department_id != row.department_id or current.department_id != row.department_id:
+                continue
+            old = [old_by_key.get((row.department_id, publication_id, assignment_id)) for assignment_id in
                    (row.first_assignment_id, row.second_assignment_id) if assignment_id]
             if len(old) != len([assignment_id for assignment_id in (row.first_assignment_id, row.second_assignment_id) if assignment_id]) \
                     or not all(assignment is not None and assignment.id in same for assignment in old):
                 continue
-            successors = [successor_by_key.get((current.id, same[assignment.id])) for assignment in old]
+            successors = [successor_by_key.get((row.department_id, current.id, same[assignment.id])) for assignment in old]
             if not all(successor is not None and swaps.in_force(db, current, successor) for successor in successors):
                 continue
             if not (identity_results.get((row.department_id, row.proposer_id, row.proposer_person_id), False)
@@ -2161,8 +2169,10 @@ def ended_earlier(db, organisation_id):
                 continue
             # By person and start, as each version of the rota has its own assignments.  The index includes withdrawn,
             # published, and equal-timestamp swaps, matching the original correlated query exactly.
-            if any(other_id != row.id and department_id == row.department_id and created_at >= row.created_at
-                   and any(person_id == assignment.person_id and start == assignment.start
+            row_created_at = aware(row.created_at)
+            old_starts = {aware(assignment.start) for assignment in old}
+            if any(other_id != row.id and department_id == row.department_id and created_at >= row_created_at
+                   and any(person_id == assignment.person_id and start in old_starts
                            for assignment in old)
                    for other_id, department_id, created_at, person_id, start in duplicates):
                 continue
@@ -2172,7 +2182,7 @@ def ended_earlier(db, organisation_id):
                 # Each reader's own duty; whoever was to take a give-away has none in it.
                 assignment = next((assignment for assignment in old if assignment.person_id == person_id), old[0])
                 duty = swaps.summary(current, same[assignment.id])
-                successor = successor_by_key.get((current.id, duty['assignment_id'])) if duty else None
+                successor = successor_by_key.get((row.department_id, current.id, duty['assignment_id'])) if duty else None
                 duties.append((person_id, duty, successor))
             if not all(duty is not None and successor is not None for _, duty, successor in duties):
                 continue

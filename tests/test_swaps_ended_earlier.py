@@ -1,6 +1,6 @@
 """One notice, once, for swaps that an earlier release ended without a word when another change was published."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import func, select
@@ -47,6 +47,48 @@ def look(h):  # noqa: F811
 
 def told(h, role):  # noqa: F811
     return [item for item in notices(h, role) if 'ended when the rota changed' in item['title']]
+
+
+def _copy_swap_for_department(db, source, department_id):
+    return m.SwapRequest(
+        department_id=department_id, kind=source.kind, open_offer=source.open_offer,
+        publication_id=source.publication_id, proposer_id=source.proposer_id,
+        proposer_person_id=source.proposer_person_id, recipient_person_id=source.recipient_person_id,
+        recipient_id=source.recipient_id, first_assignment_id=source.first_assignment_id,
+        second_assignment_id=source.second_assignment_id, expires_at=source.expires_at,
+        status=source.status, reason=source.reason, counteroffered_at=source.counteroffered_at,
+        confirmed_at=source.confirmed_at, expected_content_hash=source.expected_content_hash,
+        created_at=source.created_at,
+    )
+
+
+def test_cross_department_swap_reference_does_not_change_batched_results(h, ended):  # noqa: F811
+    row, _ = ended(h)
+    with transaction(h.app.state.engine) as db:
+        baseline = published_changes.ended_earlier(db, h.seed['organisation_id'])
+        source = db.get(m.SwapRequest, row['id'])
+        other = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic ended-earlier department')
+        db.add(other)
+        db.flush()
+        db.add_all(m.RoleBinding(identity_id=identity_id, department_id=other.id, role='staff', starts_on=date(2020, 1, 1))
+                   for identity_id in (source.proposer_id, source.recipient_id))
+        db.add(_copy_swap_for_department(db, source, other.id))
+        db.flush()
+        after = published_changes.ended_earlier(db, h.seed['organisation_id'])
+
+    assert after == baseline
+    assert all(department_id == h.seed['department_id'] for department_id, _ in after)
+
+
+def test_equal_timestamp_duplicate_in_same_session_is_suppressed(h, ended):  # noqa: F811
+    row, _ = ended(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        source = db.get(m.SwapRequest, row['id'])
+        duplicate = _copy_swap_for_department(db, source, source.department_id)
+        duplicate.status = 'withdrawn'
+        db.add(duplicate)
+        db.flush()
+        assert published_changes.ended_earlier(db, h.seed['organisation_id']) == {}
 
 
 @pytest.mark.parametrize('kind', ['exchange', 'give'])

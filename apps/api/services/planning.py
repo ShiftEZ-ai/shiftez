@@ -418,11 +418,21 @@ def evaluate_complete(data, **options):
     return evaluate(data, **{'session_parts': True, '_skip_rounds': False, **options})
 
 
+def _capacity_notices_match(validation, data):
+    expected = data.get('_live_capacity_increases') or []
+    found = [
+        {k: (row.get('detail') or {}).get(k) for k in ('resource_id', 'resource_name', 'old_capacity', 'capacity')}
+        for row in (validation or {}).get('findings') or ()
+        if row.get('code') == 'PLACE_CAPACITY_INCREASED'
+    ]
+    return found == expected
+
+
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
-               current_mandatory=False, current_openings=False, edit_sources=None, _skip_rounds=False, trial=None,
-               known_own_shifts=None):
+               current_mandatory=False, current_openings=False, current_place_capacity=False, edit_sources=None,
+               _skip_rounds=False, trial=None, known_own_shifts=None):
     """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions.
 
     With a preview ``trial``, a draft's check is left to compute after the trial has rolled back: this returns None."""
@@ -431,12 +441,15 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
-        current_mandatory=current_mandatory, current_openings=current_openings, edit_sources=edit_sources,
+        current_mandatory=current_mandatory, current_openings=current_openings,
+        current_place_capacity=current_place_capacity, edit_sources=edit_sources,
         _known_own_shifts=known_own_shifts)
     defaults = data['department'].get('generation_defaults')
     from .rota_summary import current_check
-    if reuse and not current_openings and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
-                  complete_check(workspace.validation, data, defaults)):
+    if (reuse and not current_openings and not data.get('_current_place_capacity')
+            and _capacity_notices_match(workspace.validation, data)
+            and (current_check(db, workspace, data['fingerprint']) if workspace.base_publication_id else
+                 complete_check(workspace.validation, data, defaults))):
         result = copy.deepcopy(workspace.validation)
         if own is not None:
             focus = set(data['focus_ids'])
@@ -4985,11 +4998,12 @@ def require_verified_rounds(data, result):
         raise Problem(409, 'CHECK_NOT_CURRENT', f'Check and resolve {strict_order_words(data)} before review or publication.')
 
 
-def review_gate_check(db, workspace, *, reuse=False, current_openings=False):
-    """Keep one review fingerprint while publication also enforces current openings."""
+def review_gate_check(db, workspace, *, reuse=False, current_openings=False, current_place_capacity=True):
+    """Keep one review fingerprint while review/publication also enforce live place capacity and publication openings."""
     acquired = []
     result = revalidate(db, workspace, data_out=acquired, include_internal=True, reuse=reuse, store=False,
-                        current_mandatory=True, current_openings=current_openings)
+                        current_mandatory=True, current_openings=current_openings,
+                        current_place_capacity=current_place_capacity)
     return result, acquired[0]
 
 
@@ -5179,13 +5193,23 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             require_readable_safety_rules(db, workspace, captured=validation is None)
         if validation is None:
             acquired = []
-            result = revalidate(db, workspace, include_internal=True, reuse=True, store=False, data_out=acquired)
+            result = revalidate(db, workspace, include_internal=True, reuse=True, store=False, data_out=acquired,
+                                current_place_capacity=True)
             data = acquired[0]
         else:
             result, data = validation
             from .finding_privacy import seed_policy_cache
             seed_policy_cache(db, data.get('policies'))
         if not reviews.inputs_match(workspace, data):
+            errors = [row for row in result.get('findings') or () if row.get('severity') == 'error']
+            if (all(item.accept for item in value.decisions) and errors
+                    and all((row.get('detail') or {}).get('current_capacity') for row in errors)):
+                try:
+                    acknowledged_gaps.require_accepted(db, actor, workspace, result)
+                except Problem as error:
+                    if error.code == 'VALIDATION_FAILED':
+                        error.details = {**(error.details or {}), 'stale_inputs': True}
+                    raise
             swap_id = db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id))
             raise Problem(409, "STALE_INPUTS", swaps.BEING_PREPARED if swap_id else
                           "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.",

@@ -978,7 +978,7 @@ _CONFIGURATION_REMEDIATION_CODES = frozenset({
     'SUPERVISION_UNCONFIGURED', 'SHARED_DUTY_UNAPPROVED', 'DURATION_LIMIT',
     'REQUIREMENT_OUTSIDE_SHIFT', 'RESOURCE_INTERVAL_OUTSIDE_SHIFT',
     'RESOURCE_INACTIVE', 'RESOURCE_UNKNOWN', 'RESOURCE_LOCATION',
-    'CATALOGUE_VALIDITY_CHANGED', 'LEAD_COUNT_CONFLICT', 'HANDOVER_AMBIGUOUS',
+    'CATALOGUE_VALIDITY_CHANGED', 'PLACE_CAPACITY_INCREASED', 'LEAD_COUNT_CONFLICT', 'HANDOVER_AMBIGUOUS',
     'QUOTA_STRUCTURAL_SHORTFALL', 'QUOTA_PRORATION_UNRESOLVED', 'QUOTA_SCOPE_LIMIT',
     'QUOTA_TIME_AMBIGUOUS', 'TARGET_OVERRIDE_STALE', 'CONFLICTING_REQUIREMENTS',
     'SCORE_PRECISION_UNSUPPORTED', 'UNSUPPORTED_RULE', 'RECURRING_SESSIONS_ENDED',
@@ -2168,6 +2168,34 @@ def resource_sessions(data, shifts, resource_id, a, b):
     return [t for c, d, t in rows[lo:hi] if a < d]
 
 
+def _current_resource_sessions(data, shifts, current_cap, resource_id, a, b):
+    """Sessions held at a location or under it in today's live hierarchy, indexed once per check."""
+    shifts = data.get('_resource_shifts', shifts)
+    cached = data.get('_current_resource_sessions')
+    if cached is None or cached[0] is not shifts or cached[1] is not current_cap:
+        duties = current_cap.get('duties') or {}
+        index = defaultdict(list)
+        for t in shifts:
+            entry = duties.get(t['id'])
+            if not entry:
+                continue
+            start, end = aware(t['start']), aware(t['end'])
+            for rid in entry['resources']:
+                index[rid].append((start, end, t))
+        for rows in index.values():
+            rows.sort(key=lambda row: row[0])
+        longest = {rid: max(e - s for s, e, _ in rows) for rid, rows in index.items()}
+        cached = data['_current_resource_sessions'] = (
+            shifts, current_cap, index, {rid: [row[0] for row in rows] for rid, rows in index.items()}, longest)
+    _, _, index, starts, longest = cached
+    if resource_id not in index:
+        return []
+    rows = index[resource_id]
+    lo = bisect_right(starts[resource_id], a - longest[resource_id])
+    hi = bisect_left(starts[resource_id], b)
+    return [t for c, d, t in rows[lo:hi] if a < d]
+
+
 def duty_room(data, location_id):
     """The kind of a room and every place around it, as a duty type reads them: today's where they moved since the draft."""
     if moved := (data.get('_duty_places') or {}).get('rooms', {}).get(location_id):
@@ -2374,7 +2402,8 @@ def validate_session_setup(data, shift, shifts, definition, add):
                 if start < c_end and c_start < end:
                     add("LOCATION_CLOSED", "A location or parent resource is closed", sid,
                         a=max(start, c_start), b=min(end, c_end))
-    for resource_id in capacity_ancestor_ids(data, shift):
+    captured_ancestors = capacity_ancestor_ids(data, shift)
+    for resource_id in captured_ancestors:
         limit = capacity_limit(data, resource_id)
         if data.get('_resource_sessions') is not None:
             rs_cached = data['_resource_sessions']
@@ -2399,6 +2428,65 @@ def validate_session_setup(data, shift, shifts, definition, add):
                     a=a, b=b, extra={"scheduled_sessions": count, "capacity": limit,
                                      "resource_id": resource_id,
                                      "published_sessions": sum(t["id"] not in focus and a < te and ts < b for t, ts, te in consuming_spans)})
+    if current_cap := data.get('_current_place_capacity'):
+        live_ancestors = (current_cap.get('duties') or {}).get(sid, {}).get('resources', ())
+        captured_set = set(captured_ancestors)
+        captured_limits = (data.get('place_capacity') or {}).get('limits', {})
+        captured_room_limit = min((capacity_limit(data, aid) for aid in captured_ancestors), default=None)
+        names = current_cap.get('names') or {}
+        room_name = names.get(shift['location_id']) or data['locations'].get(shift['location_id'], {}).get('name') or shift['location_id']
+        for resource_id in live_ancestors:
+            if resource_id not in current_cap['limits']:
+                continue
+            live_limit = current_cap['limits'][resource_id]
+            live_consuming = _current_resource_sessions(data, shifts, current_cap, resource_id, start, end)
+            if len(live_consuming) <= live_limit:
+                continue
+            old_limit = captured_limits.get(resource_id) if resource_id in captured_set else None
+            captured_consuming = (resource_sessions(data, shifts, resource_id, start, end)
+                                  if resource_id in captured_set else ())
+            live_spans = [(t, aware(t["start"]), aware(t["end"])) for t in live_consuming]
+            captured_spans = [(t, aware(t["start"]), aware(t["end"])) for t in captured_consuming]
+            bounds = sorted({start, end} | {max(start, ts) for _, ts, _ in live_spans}
+                            | {min(end, te) for _, _, te in live_spans})
+            resource_name = names.get(resource_id) or data['locations'].get(resource_id, {}).get('name') or resource_id
+            for a, b in zip(bounds, bounds[1:]):
+                live_count = sum(a < te and ts < b for _, ts, te in live_spans)
+                if live_count <= live_limit:
+                    continue
+                captured_count = sum(a < te and ts < b for _, ts, te in captured_spans)
+                in_captured = resource_id in captured_set
+                if in_captured and (old_limit is not None and live_limit >= old_limit) and live_count <= captured_count:
+                    continue
+                published_count = sum(t["id"] not in focus and a < te and ts < b for t, ts, te in live_spans)
+                unit = 'place' if live_limit == 1 else 'places'
+                if in_captured and old_limit is not None and live_limit < old_limit:
+                    message = (f"{resource_name} now has {live_limit} {unit} (was {old_limit} when this draft started); "
+                               f"{live_count} sessions overlap here. Refresh draft baseline to check with today's places.")
+                    extra = {"scheduled_sessions": live_count, "capacity": live_limit,
+                             "old_capacity": old_limit, "resource_id": resource_id, "resource_name": resource_name,
+                             "published_sessions": published_count, "current_capacity": True, "refresh_baseline": True}
+                elif not in_captured:
+                    prev = f"; {room_name} had {captured_room_limit} before" if captured_room_limit is not None else ""
+                    message = (f"{room_name} moved into {resource_name} ({live_limit} {unit} now{prev}); "
+                               f"{live_count} sessions overlap here. Refresh draft baseline to check with today's places.")
+                    extra = {"scheduled_sessions": live_count, "capacity": live_limit,
+                             "old_capacity": captured_room_limit, "resource_id": resource_id, "resource_name": resource_name,
+                             "moved_location_id": shift['location_id'], "moved_location_name": room_name,
+                             "published_sessions": published_count, "current_capacity": True, "refresh_baseline": True}
+                else:
+                    entered = sorted({
+                        names.get(t['location_id']) or data['locations'].get(t['location_id'], {}).get('name') or t['location_id']
+                        for t, ts, te in live_spans
+                        if a < te and ts < b and resource_id not in capacity_ancestor_ids(data, t)
+                    })
+                    mover = ', '.join(entered) if entered else 'Another room'
+                    message = (f"{mover} moved into {resource_name} ({live_limit} {unit}, was {old_limit}); "
+                               f"{live_count} sessions overlap here. Refresh draft baseline to check with today's places.")
+                    extra = {"scheduled_sessions": live_count, "capacity": live_limit,
+                             "old_capacity": old_limit, "resource_id": resource_id, "resource_name": resource_name,
+                             "published_sessions": published_count, "current_capacity": True, "refresh_baseline": True}
+                add("RESOURCE_CAPACITY", message, sid, a=a, b=b, extra=extra)
 
 
 
@@ -3834,6 +3922,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         state = 'retired' if retired else 're-activated'
         add('CATALOGUE_VALIDITY_CHANGED', f"{label} {change['name']} {state} since this draft was made",
             severity='warning', extra=change)
+
+    if not quota_only and person_shifts is None:
+        for change in data.get('_live_capacity_increases', ()):
+            old_cap, new_cap = change['old_capacity'], change['capacity']
+            unit = 'place' if new_cap == 1 else 'places'
+            add('PLACE_CAPACITY_INCREASED',
+                f"{change['resource_name']} now has {new_cap} {unit} (was {old_cap}); "
+                "use Refresh draft baseline to allow more places",
+                severity='info', extra={**change, 'refresh_baseline': True})
 
     def without_replaced_older(items):
         if not data.get('_older_rules'):

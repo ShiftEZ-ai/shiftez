@@ -118,11 +118,12 @@ export function routeRefusal(o:{
 
 /** Department settings' old tab written as a query (`?tab=swaps`) reads as part of its path. */
 const tabInPath=(path:string,search:string)=>{const tab=path==='configuration/department'?new URLSearchParams(search).get('tab'):null;return tab?path+'/'+encodeURIComponent(tab):path;};
+const decodeRoutePart=(part:string):string=>{try{return decodeURIComponent(part);}catch{return '';}};
 /** Follows aliases (at most a few hops) and splits the address. Unknown pages are left for the caller to refuse. */
 export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,publication:''}):Route{
   let address=hash.replace(/^#/,'');
   for(let hop=0;hop<4;hop++){
-    const [asked,search='']=splitQuery(address),steps=tabInPath(asked,search).split('/').map(decodeURIComponent);
+    const [asked,search='']=splitQuery(address),steps=tabInPath(asked,search).split('/').map(decodeRoutePart);
     // The most specific old address wins: a whole section and tab first, then the page alone.
     const depth=steps.length>2&&ROUTE_ALIASES[steps.slice(0,3).join('/')]?3:1,alias=ROUTE_ALIASES[steps.slice(0,depth).join('/')],rest=steps.slice(depth);
     if(!alias)break;
@@ -133,7 +134,7 @@ export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,pu
     new URLSearchParams(search).forEach((v,k)=>{if(depth===1||k!=='tab')merged.set(k,v);});
     address=[toPath,...keep].join('/')+(merged.toString()?'?'+merged:'');
   }
-  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(decodeURIComponent);
+  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(decodeRoutePart);
   return {page,parts:parts.filter(Boolean),query:new URLSearchParams(search)};
 }
 

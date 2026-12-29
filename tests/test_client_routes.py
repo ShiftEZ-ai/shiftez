@@ -39,6 +39,26 @@ console.log(JSON.stringify({
     }
 
 
+def test_malformed_hash_segments_fail_closed_without_throwing(client_modules):
+    got = node(f"const {{parseRoute}}=await import({json.dumps((client_modules / 'routes.js').as_uri())});" + r"""
+const context={today:'2026-11-17',planner:true,publication:'version-1'};
+const parsed=hash=>{const route=parseRoute(hash,context);return {...route,query:[...route.query]};};
+console.log(JSON.stringify({
+  malformed:['#%','#planner/%E0%A4%A','#good/%'].map(parsed),
+  valid:parsed('#planner/draft-1/person.rota?mode=edit')
+}));
+""")
+    assert got['malformed'] == [
+        {'page': '', 'parts': [], 'query': []},
+        {'page': 'schedule', 'parts': ['week'], 'query': []},
+        {'page': 'good', 'parts': [], 'query': []},
+    ]
+    assert got['valid'] == {
+        'page': 'schedule', 'parts': ['people'],
+        'query': [['edit', 'draft-1'], ['mode', 'edit']],
+    }
+
+
 def test_feedback_page_label_keeps_unknown_words_and_known_labels(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     paths = cut(source, r'\n(const paths = withoutPrototype\(\{.*?\n\}\);)\n')

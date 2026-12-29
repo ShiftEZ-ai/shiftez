@@ -325,6 +325,7 @@ class Settings:
     password_login_audit_retention_days: int = 30
     # Sensitive platform writes require a recent phishing-resistant sign-in.  The deployment may stop those writes
     # immediately with the kill switch while ordinary platform reads continue to work.
+    privileged_step_up_required: bool = True
     privileged_step_up_grace_seconds: int = 300
     privileged_writes_kill_switch: bool = False
     rate_agent_person_per_minute: int = 60
@@ -449,6 +450,7 @@ class Settings:
             common_passwords_file=os.getenv(COMMON_PASSWORDS_FILE, ""),
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
+            privileged_step_up_required=bool_env_alias("PRIVILEGED_STEP_UP_REQUIRED", default=True),
             privileged_writes_kill_switch=bool_env_alias("PRIVILEGED_WRITES_KILL_SWITCH", default=False),
             smtp_private_host_allowlist=env_alias("SMTP_PRIVATE_HOST_ALLOWLIST", ""),
             smtp_sender_allowlist=env_alias("SMTP_SENDER_ALLOWLIST", ""),

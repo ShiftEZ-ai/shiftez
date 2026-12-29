@@ -105,10 +105,11 @@ def bound_fact_cache(cache, data):
     owner = cache.get('__fact_owner__')
     if owner is None:
         if not cache:
-            cache['__fact_owner__'] = tok
+            # Keep every fact container alive with its address so a later copy cannot reuse a dead object's id.
+            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS))
             return cache
         return None
-    return cache if owner == tok else None
+    return cache if owner[0] == tok else None
 
 
 def is_universal_scope(scope) -> bool:

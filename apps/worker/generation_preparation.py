@@ -76,3 +76,58 @@ def candidate_evidence_for_followup(engine, claim):
     except (SQLAlchemyError, KeyError, TypeError, ValueError) as exc:
         log.warning('generation_preparation_reuse_unavailable', extra={'error_code': type(exc).__name__})
         return None
+
+
+def detect_cross_process_determinism_drift(engine, claim, result):
+    """Compare a deterministic generation build against the latest prior run of the same input in this workspace.
+
+    When a prior worker process built a different model from the exact same input hash, attach the PII-free
+    drift diagnostic (with input hash, structural fingerprints, and refused choices) to *result* so it is
+    persisted with the tenant-scoped job row.
+    """
+    if not isinstance(result, dict):
+        return result
+    current_build = result.get('deterministic_build')
+    if not isinstance(current_build, dict) or not current_build.get('input_hash') or result.get('determinism_drift'):
+        return result
+    from packages.domain.cp_sat_determinism import _log_drift, compare_builds, extract_refused_choices, tenant_scope
+    current, previous = aliased(m.Job), aliased(m.Job)
+    prev_build_col = previous.result['deterministic_build']
+    statement = (
+        select(previous.id, prev_build_col)
+        .join(current, current.id == claim['id'])
+        .where(
+            previous.workspace_id == current.workspace_id,
+            previous.department_id == current.department_id,
+            previous.kind == 'generation',
+            previous.id != current.id,
+            prev_build_col['input_hash'].as_string() == current_build['input_hash'],
+        )
+        .order_by(previous.created_at.desc(), previous.id.desc())
+        .limit(1)
+    )
+    try:
+        with transaction(engine) as db:
+            row = db.execute(statement).first()
+    except (SQLAlchemyError, KeyError, TypeError, ValueError) as exc:
+        log.warning('determinism_drift_check_unavailable', extra={'error_code': type(exc).__name__})
+        return result
+    if row is None or not isinstance(row[1], dict):
+        return result
+    baseline_job_id, baseline_build = row
+    refused, _, _ = extract_refused_choices(result.get('candidate_evidence'))
+    drift = compare_builds(
+        baseline_build,
+        current_build,
+        observed_refused=refused,
+        tenant=tenant_scope(claim.get('input')),
+        input_fingerprint=claim.get('input_fingerprint') or (claim.get('input') or {}).get('fingerprint'),
+        compiler_version=result.get('algorithm_version'),
+        solver_version_str=result.get('solver_version'),
+        source='cross_process',
+        baseline_job_id=baseline_job_id,
+    )
+    if drift is None:
+        return result
+    _log_drift(drift)
+    return {**result, 'determinism_drift': drift}

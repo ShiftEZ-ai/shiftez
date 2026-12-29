@@ -434,6 +434,7 @@ CACHES = {
              "condition_field_definition", platform("Validation schema")),
     "domain/conditions:_is_date_field": platform("Field metadata"),
     **_names("domain/conditions", "_bucket_descriptor _bucket_tree _choice_scope _choice_tokens _own_bucket", scoped("departments")),
+    **_names("domain/cp_sat_determinism", "_DETERMINISTIC_BUILDS _DETERMINISTIC_DRIFTS", scoped("workspaces")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
     "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),

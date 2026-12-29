@@ -200,7 +200,9 @@ def _limits(db, actor, settings):
     return limits(db, actor, settings)
 
 
-BULK_PAYLOAD_BYTES = 1_048_576
+# Keep the command envelope at the established one-megabyte boundary. The
+# message below derives from this value so it cannot drift from enforcement.
+BULK_PAYLOAD_BYTES = 1024 * 1024
 
 
 def _payload_fits(payload):
@@ -210,7 +212,7 @@ def _payload_fits(payload):
 def prepare(db, actor, payload, settings, *, fingerprint=None):
     """Resolve a selection once and preserve its exact record revisions for staging and execution."""
     require(_payload_fits(payload),
-            "BULK_PAYLOAD_LIMIT", "Bulk changes must fit within 1 MB", 413)
+            "BULK_PAYLOAD_LIMIT", f"Bulk changes must fit within {BULK_PAYLOAD_BYTES // (1024 * 1024)} MB", 413)
     validated = s.BulkApply.model_validate(payload)
     value = validated.model_dump(mode="json", exclude_none=True)
     if validated.selection is not None:
@@ -2789,15 +2791,31 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     potential = []
     captured_shifts = [{shift["id"]: shift for shift in snapshot["after"]["shifts"]} for snapshot in captured]
     warning_by_key = defaultdict(set)
-    unkeyed_warnings = set()
-    entity_fields = ("workspace_id", "shift_id", "service_id", "location_id", "assignment_type_id", "person_id",
-                     "policy_id", "target_id")
+
+    def scalar_leaves(value):
+        if isinstance(value, dict):
+            for child in value.values():
+                yield from scalar_leaves(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from scalar_leaves(child)
+        else:
+            yield value
+
     for warning_index, finding in enumerate(warnings):
-        keys = {finding.get(field) for field in entity_fields if finding.get(field) is not None}
-        if not keys:
-            unkeyed_warnings.add(warning_index)
-        for key in keys:
+        for key in scalar_leaves(finding):
+            if key is None:
+                continue
             warning_by_key[key].add(warning_index)
+        shift_id = finding.get("shift_id")
+        if shift_id is not None:
+            for shifts_by_id in captured_shifts:
+                shift = shifts_by_id.get(shift_id)
+                if not shift:
+                    continue
+                for key in (*shift.get("service_ids", ()), shift.get("location_id"), shift.get("assignment_type_id")):
+                    if key is not None:
+                        warning_by_key[key].add(warning_index)
     shift_related = defaultdict(set)
     for shifts_by_id in captured_shifts:
         for shift_id, shift in shifts_by_id.items():
@@ -2824,7 +2842,7 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
         row_keys = {target, *shift_ids}
         for shift_id in shift_ids:
             row_keys.update(shift_related.get(shift_id, ()))
-        candidate_indexes = set(unkeyed_warnings)
+        candidate_indexes = set()
         for key in row_keys:
             if key is not None:
                 candidate_indexes.update(warning_by_key.get(key, ()))

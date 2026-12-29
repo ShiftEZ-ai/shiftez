@@ -425,10 +425,6 @@ def department_settings(db, actor, command, settings):
     bulk_settings = ({**bulk_limits(db, actor, settings),
                       **value.bulk_settings.model_dump(mode='json', exclude_unset=True)}
                      if value.bulk_settings is not None else department.bulk_settings)
-    if value.bulk_settings is not None:
-        # Validate the merged object so partial updates cannot bypass the
-        # cross-field ordering constraints against stored department values.
-        bulk_settings = s.BulkSettings.model_validate(bulk_settings).model_dump(mode='json')
     changed_bulk = department.bulk_settings != bulk_settings
     policy_approvals = (value.policy_retire_approvals_required if value.policy_retire_approvals_required is not None
                         else department.policy_retire_approvals_required)
@@ -519,8 +515,6 @@ def department_settings(db, actor, command, settings):
         department.operating_calendar_id = calendar_id
         department.leave_reason_display = leave
         department.bulk_settings = bulk_settings
-        from .bulk_settings import invalidate_limits
-        invalidate_limits(db, department.id)
         department.policy_retire_approvals_required = policy_approvals
         if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes:
             from .display_settings import append

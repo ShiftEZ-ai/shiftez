@@ -128304,23 +128304,103 @@
         "title": "Department Id",
         "type": "string"
       },
+      "duration_minutes": {
+        "anyOf": [
+          {
+            "maximum": 30,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Duration Minutes"
+      },
+      "ticket": {
+        "anyOf": [
+          {
+            "maxLength": 160,
+            "minLength": 3,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Ticket"
+      },
+      "justification": {
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "minLength": 3,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Justification"
+      },
       "hours": {
-        "maximum": 72,
-        "minimum": 1,
-        "title": "Hours",
-        "type": "integer"
+        "anyOf": [
+          {
+            "maximum": 30,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Hours"
       },
       "reason": {
-        "maxLength": 500,
-        "minLength": 3,
-        "title": "Reason",
+        "anyOf": [
+          {
+            "maxLength": 500,
+            "minLength": 3,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason"
+      },
+      "scope": {
+        "default": "read_only",
+        "enum": [
+          "read_only",
+          "scoped_action"
+        ],
+        "title": "Scope",
         "type": "string"
+      },
+      "scoped_actions": {
+        "items": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "title": "Scoped Actions",
+        "type": "array"
+      },
+      "write_enabled": {
+        "default": false,
+        "title": "Write Enabled",
+        "type": "boolean"
       }
     },
     "required": [
-      "department_id",
-      "hours",
-      "reason"
+      "department_id"
     ],
     "title": "SupportRequest",
     "type": "object"
@@ -128348,6 +128428,37 @@
       "reason": {
         "title": "Reason",
         "type": "string"
+      },
+      "justification": {
+        "title": "Justification",
+        "type": "string"
+      },
+      "ticket": {
+        "title": "Ticket",
+        "type": "string"
+      },
+      "duration_minutes": {
+        "title": "Duration Minutes",
+        "type": "integer"
+      },
+      "scope": {
+        "enum": [
+          "read_only",
+          "scoped_action"
+        ],
+        "title": "Scope",
+        "type": "string"
+      },
+      "scoped_actions": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Scoped Actions",
+        "type": "array"
+      },
+      "write_enabled": {
+        "title": "Write Enabled",
+        "type": "boolean"
       },
       "hours": {
         "title": "Hours",
@@ -128424,6 +128535,12 @@
       "requested_by",
       "mine",
       "reason",
+      "justification",
+      "ticket",
+      "duration_minutes",
+      "scope",
+      "scoped_actions",
+      "write_enabled",
       "hours",
       "state",
       "created_at",
@@ -128460,6 +128577,37 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "justification": {
+            "title": "Justification",
+            "type": "string"
+          },
+          "ticket": {
+            "title": "Ticket",
+            "type": "string"
+          },
+          "duration_minutes": {
+            "title": "Duration Minutes",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "read_only",
+              "scoped_action"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "scoped_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scoped Actions",
+            "type": "array"
+          },
+          "write_enabled": {
+            "title": "Write Enabled",
+            "type": "boolean"
           },
           "hours": {
             "title": "Hours",
@@ -128536,6 +128684,12 @@
           "requested_by",
           "mine",
           "reason",
+          "justification",
+          "ticket",
+          "duration_minutes",
+          "scope",
+          "scoped_actions",
+          "write_enabled",
           "hours",
           "state",
           "created_at",
@@ -128610,6 +128764,37 @@
             "title": "Reason",
             "type": "string"
           },
+          "justification": {
+            "title": "Justification",
+            "type": "string"
+          },
+          "ticket": {
+            "title": "Ticket",
+            "type": "string"
+          },
+          "duration_minutes": {
+            "title": "Duration Minutes",
+            "type": "integer"
+          },
+          "scope": {
+            "enum": [
+              "read_only",
+              "scoped_action"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "scoped_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scoped Actions",
+            "type": "array"
+          },
+          "write_enabled": {
+            "title": "Write Enabled",
+            "type": "boolean"
+          },
           "hours": {
             "title": "Hours",
             "type": "integer"
@@ -128685,6 +128870,12 @@
           "requested_by",
           "mine",
           "reason",
+          "justification",
+          "ticket",
+          "duration_minutes",
+          "scope",
+          "scoped_actions",
+          "write_enabled",
           "hours",
           "state",
           "created_at",

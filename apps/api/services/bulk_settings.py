@@ -37,6 +37,6 @@ def update(db, actor, command, settings):
         department.bulk_settings = changed
         department.revision += 1
         history(db, actor, "department_bulk_settings", department, value.reason)
-    return {"department": record(department), "settings": changed, "previous": previous,
+    return {"department": record(department), "settings": {key: changed[key] for key in value.model_fields_set if key != "reason"}, "previous": previous,
             "undo": {"kind": "department.bulk_settings", "target_id": department.id,
                      "expected_revision": department.revision, "payload": {**previous, "reason": value.reason}}}

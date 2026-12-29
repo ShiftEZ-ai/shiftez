@@ -59,6 +59,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -102,7 +103,21 @@ jobs:
           key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
 
       - name: Lint Python
-        run: python -m ruff check --select F821,F822,F823 .
+        run: python -m ruff check .
+
+      - name: Lint changed Python files with broader rules
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mapfile -t changed_python < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA...$HEAD_SHA" -- '*.py')
+          if ((${#changed_python[@]} == 0)); then
+            echo "No changed Python files"
+            exit 0
+          fi
+          printf 'Linting changed Python files:\n%s\n' "${changed_python[@]}"
+          python -m ruff check --select E,B,UP,S "${changed_python[@]}"
 
       - name: Typecheck web
         run: npm run typecheck

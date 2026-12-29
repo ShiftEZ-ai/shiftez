@@ -56,6 +56,7 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
+from .tracing import bind_trace, reset_trace, trace_metadata, update_trace
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
@@ -322,6 +323,7 @@ def create_app(settings: Settings | None = None, engine=None):
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
+        update_trace(organisation_id=actor.organisation_id, actor_id=actor.identity_id)
         return actor
 
     def admit_before_writer(request, *, csrf=False, deadline=None):
@@ -354,6 +356,8 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
+        trace_token = bind_trace(traceparent=request.headers.get("traceparent"),
+                                 tracestate=request.headers.get("tracestate"), request_id=correlation)
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -432,7 +436,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
             response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
             response.headers["X-Server-Time"] = m.now().isoformat()
-        response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
+        response.headers.update({"X-Correlation-ID": correlation, "X-Request-ID": correlation,
+                                 "traceparent": trace_metadata().get("traceparent", ""),
+                                 **({"tracestate": trace_metadata()["tracestate"]} if trace_metadata().get("tracestate") else {}),
+                                 "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
                                  "X-Permitted-Cross-Domain-Policies": "none",
@@ -460,6 +467,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
+        reset_trace(trace_token)
         return response
 
     @app.exception_handler(Problem)

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, inputs_moved, retry_write, transaction
+from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -27,7 +27,8 @@ from .services.duty_relative import damaged_safety_rules
 
 log = logging.getLogger(__name__)
 
-ALL_ROLES = list(s.ROLE_NAMES)
+ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
+DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
 COMMAND_PERMISSIONS = {
     "department.create": "department.create",
@@ -83,9 +84,9 @@ def command_roles(command):
         if kind == 'policy.decline':
             return ['admin', 'approver']
     if kind in {"person.contact.set", "agent_grant.revoke"}:
-        return ALL_ROLES
+        return DEPARTMENT_ROLES
     if kind in {"push.subscribe", "push.rotate", "push.unsubscribe", "push.test", "notification.preferences.update", "notification.preferences.undo"}:
-        return ALL_ROLES
+        return DEPARTMENT_ROLES
     if kind in {"notification.policy.update", "notification.policy.undo"}:
         return list(s.PERMISSIONS["notification.policy.update"])
     if kind in {"pwa.system.update", "pwa.provider.resume"}:
@@ -127,7 +128,7 @@ def command_roles(command):
     if kind.startswith("integration.github."):
         return list(s.PERMISSIONS["integrations.github"])
     if kind == "feedback.create":
-        return ALL_ROLES
+        return DEPARTMENT_ROLES
     if kind == 'rule.catalogue.check':
         return ['coordinator', 'approver']
     if kind.startswith("rule.catalogue."):
@@ -137,8 +138,8 @@ def command_roles(command):
         if action in {'decline', 'restore_proposal'}:
             return ['approver', 'coordinator', 'admin']
         return ['approver']
-    if kind == "account.end_other_sessions":
-        return ALL_ROLES
+    if kind in {"account.end_other_sessions", "session.revoke"}:
+        return ACCOUNT_ROLES
     if kind in {'organisation.settings', 'department.settings', 'department.display', 'department.display.restore',
                 'department.sessions'} or kind.startswith('account.'):
         return ['admin']
@@ -175,8 +176,8 @@ def command_roles(command):
         return ["admin", "coordinator"]
     if kind in {"request.create", "request.edit", "request.undo_edit"}:
         return ["staff", "coordinator"]
-    if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout", "session.revoke"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
-        return ALL_ROLES
+    if kind in {"notification.ack", "notification.ack_all", "notification.unack", "notification.acknowledge", "session.logout"} or kind.startswith("table_view.") or kind.startswith("calendar_feed."):
+        return DEPARTMENT_ROLES
     if kind == "outbox.retry":
         return ["operator"]
     require(False, "FORBIDDEN", "Your current role does not permit this action", 403)
@@ -1216,7 +1217,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         def prepare(plan, replay):
             if replay:
                 return plan
-            with transaction(reader, deadline=deadline) as db:
+            # Nothing here is ever saved, so a row held past the lock limit starts a fresh pass while time is left.
+            with planning_preparation.lock_limit_ends_trial(), transaction(reader, deadline=deadline) as db:
                 if engine.dialect.name == 'sqlite':
                     # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
                     # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
@@ -1358,7 +1360,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.flush()
             mailboxes.prune_organisation(db, actor, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
-        changes = (None if conditional_cancel_missed else
+        already_checked = command.kind == 'job.create' and result.get('validation_current') is True
+        changes = (None if conditional_cancel_missed or already_checked else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
         # The job wake is scoped to authorised readers. The workspace delta goes to the department.
         if (generation_step is not None and command.target_id in db.info.get('private_workspace_ids', ())
@@ -1610,7 +1613,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             if existing := existing_receipt(db, actor):
                 return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
         raise
-    except (OperationalError, DatabaseWriteTimeout):
+    except (OperationalError, DatabaseWriteTimeout, DatabaseWriterBusy):
         if external_export:
             from .services.feedback import GITHUB_UNCERTAIN_MESSAGE
             raise Problem(502, "FEEDBACK_GITHUB_UNCERTAIN", GITHUB_UNCERTAIN_MESSAGE) from None

@@ -220,6 +220,49 @@ def test_fast_postgres_database_marks_ddl_and_isolates_the_next_test(monkeypatch
 
 
 @pytest.mark.postgres
+@pytest.mark.parametrize('change', [
+    pytest.param(None, id='nothing'),
+    pytest.param("UPDATE alembic_version SET version_num='9002_synthetic_addition'", id='another-revision'),
+    pytest.param("INSERT INTO alembic_version (version_num) VALUES ('9002_synthetic_addition')", id='second-head'),
+    pytest.param("COMMENT ON TABLE alembic_version IS 'synthetic note'", id='compatibility-note'),
+])
+def test_a_changed_migration_record_never_reaches_the_next_test(postgres_worker_url, postgres_template, change):
+    """Neither the table definitions nor TRUNCATE show such a change, and Alembic makes it on an engine of its own."""
+    conftest._load_integration_dependencies()
+    template_url, _seed = postgres_template
+
+    def recorded(url):
+        engine = conftest.make_engine(url)
+        try:
+            with engine.connect() as db:
+                return (list(db.scalars(text('SELECT version_num FROM alembic_version'))),
+                        db.scalar(text("SELECT obj_description(to_regclass('alembic_version'), 'pg_class')")))
+        finally:
+            engine.dispose()
+
+    with conftest.postgres_database(postgres_worker_url, 'rota_test_' + uuid.uuid4().hex,
+                                    make_url(template_url).database) as url:
+        url = make_url(url).update_query_dict(make_url(template_url).query).render_as_string(hide_password=False)
+        expected = recorded(url)
+        shared = conftest._PostgresFastDatabase(postgres_worker_url, postgres_template, url)
+        with shared.harness() as first:
+            assert first.settings.database_url == url
+            if change:
+                engine = conftest.make_engine(url)
+                try:
+                    with engine.begin() as db:
+                        db.execute(text(change))
+                finally:
+                    engine.dispose()
+                assert recorded(url) != expected
+        with shared.harness() as following:
+            reused = following.settings.database_url == url
+            assert reused is (change is None)
+            assert recorded(following.settings.database_url) == expected
+            assert following.client('coordinator').get('/api/me').status_code == 200
+
+
+@pytest.mark.postgres
 def test_postgres_template_clones_keep_seed_and_isolate_changes(pg, postgres_worker_url, postgres_template, monkeypatch):
     monkeypatch.setattr(conftest, 'migrate', lambda url: pytest.fail('Clones must not repeat migrations'))
     template_url, seed = postgres_template

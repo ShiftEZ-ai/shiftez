@@ -111,8 +111,8 @@ def test_bulk_clinic_permissions_css_uses_tabular_body_font_and_token_dividers()
     """Date cells use `.tabular` (tabular numerals in body font, never monospace) and group dividers use tokens only."""
     assert re.search(r'\.mono,\.tabular,time\{font-variant-numeric:tabular-nums\}', CSS)
     assert not re.search(r'\.tabular[^{]*\{[^}]*font-family\s*:\s*var\(--mono\)', CSS)
-    assert '.sheet-grid tbody tr:has(+.sheet-group-cont)>td:first-child{border-bottom-color:transparent}' in CSS
-    assert '.sheet-grid tbody tr:has(+.sheet-group-start)>td{border-bottom-color:var(--line-2)}' in CSS
+    assert '.sheet-grid tbody tr.sheet-before-cont>td:first-child{border-bottom-color:transparent}' in CSS
+    assert '.sheet-grid tbody tr.sheet-before-start>td{border-bottom-color:var(--line-2)}' in CSS
 
 
 def test_bulk_clinic_permissions_defaults_to_current_rows_first_and_reveals_ended(client_modules):

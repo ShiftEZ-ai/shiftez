@@ -17,6 +17,10 @@ from pathlib import Path
 from textwrap import indent
 import pytest
 os.environ.setdefault("ROTA_ENV", "test")  # unset means production (fail safe); tests opt out explicitly
+# Every script a test hands to Node prints all it has before it exits (tests/node_whole_output.mjs).
+_WHOLE_OUTPUT = "--import=" + (Path(__file__).parent / "node_whole_output.mjs").resolve().as_uri()
+if _WHOLE_OUTPUT not in os.environ.get("NODE_OPTIONS", ""):
+    os.environ["NODE_OPTIONS"] = f"{os.environ.get('NODE_OPTIONS', '')} {_WHOLE_OUTPUT}".strip()
 # One test calendar: fixtures use fixed dates (most in 2026-10-04 .. 2026-10-11), so "now" is pinned just before them
 # for the app (packages/domain/time.now), the tests and every browser page (test_browser.py), and time flows from
 # there. The suite therefore passes on any real date. ROTA_TEST_NOW moves it (e.g. to see what a later date would do).
@@ -379,8 +383,10 @@ class Harness:
 def sqlite_harness(tmp_path, database_template):
     template,seed=database_template
     path=tmp_path/"test.db"
-    with closing(sqlite3.connect(template)) as source, closing(sqlite3.connect(path)) as destination:
-        source.backup(destination)
+    # The migrated and seeded template is immutable between tests.  Copying the sealed file lets
+    # the filesystem perform one sequential transfer, while sqlite3.Connection.backup opens both
+    # databases and copies pages through SQLite's API for every harness.
+    shutil.copyfile(template, path)
     harness=Harness("sqlite:///"+str(path),seed)
     yield harness
     for client in harness.clients.values():
@@ -443,7 +449,18 @@ _BOUNDARY_NAMES = {
 
 
 def _uses_boundary(item):
+    # Parametrized tests produce many items with the same function and fixture closure.  The
+    # boundary walk is structural, so doing it once per closure avoids repeating inspect.unwrap
+    # and helper traversal tens of thousands of times during collection.
+    cache = getattr(_uses_boundary, '_cache', None)
+    if cache is None:
+        cache = _uses_boundary._cache = {}
+    marker_boundary = any(item.get_closest_marker(name) is not None for name in ('postgres', 'postgresql'))
+    key = (item.obj, tuple(item.fixturenames), marker_boundary)
+    if key in cache:
+        return cache[key]
     if item.get_closest_marker('postgres') or not _INTEGRATION_FIXTURES.isdisjoint(item.fixturenames):
+        cache[key] = True
         return True
     # Dynamic backend fixtures and direct clients are absent from pytest's fixture closure.
     # Check referenced names, never parameter values, docstrings or unrelated module imports.
@@ -457,12 +474,14 @@ def _uses_boundary(item):
         seen.add(function)
         names = function.__code__.co_names
         if not _BOUNDARY_NAMES.isdisjoint(names):
+            cache[key] = True
             return True
         # Follow test helpers such as context managers that start a local HTTP server.
         for name in names:
             helper = function.__globals__.get(name)
             if inspect.isfunction(helper) and helper.__module__.startswith('tests.'):
                 functions.append(helper)
+    cache[key] = False
     return False
 
 
@@ -895,7 +914,7 @@ def _postgres_test_requests_clone(node):
 
 
 def _postgres_schema_fingerprint(engine):
-    """Capture schema and policy objects whose mutation makes TRUNCATE reuse unsafe."""
+    """Capture schema and policy objects, and the recorded migration, whose mutation makes TRUNCATE reuse unsafe."""
     from sqlalchemy import text
     with engine.connect() as db:
         queries = (
@@ -922,6 +941,9 @@ def _postgres_schema_fingerprint(engine):
             "FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace "
             "WHERE n.nspname=current_schema() ORDER BY p.proname,p.oid",
             "SELECT schemaname, sequencename FROM pg_sequences WHERE schemaname=current_schema() ORDER BY sequencename",
+            # TRUNCATE leaves these alone, and a migration can change nothing else.
+            "SELECT version_num FROM alembic_version ORDER BY version_num",
+            "SELECT obj_description(to_regclass('alembic_version'), 'pg_class')",
         )
         return tuple(tuple(tuple(row) for row in db.execute(text(query)).all()) for query in queries)
 

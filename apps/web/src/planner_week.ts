@@ -1,17 +1,18 @@
 import {byValue,dutyTime,personTags,priorityTag,type Dim,DIMENSIONS} from './schedule_dimensions.js';
 import type {LiveHost} from './autoschedule_live.js';
 import type {BenchHost} from './wb_bench.js';
-import {onlyRotaCoordinator,TERMS} from './terms.js';
+import {dutyRole,onlyRotaCoordinator,TERMS} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {handoverFields,handoverOpen} from './handover.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {nameByShown,type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday,toggleClass} from './dom.js';
 import {get,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,coverageIndex,coverageRowsOf,outOfDate,checkOver,checkWords,waitSays,waitingWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
+export {coverageIndex};
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {dayTitle} from './rota_rule_words.js';
@@ -333,7 +334,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
     box.append(note('Closed · '+[shift.cancellation_reason||'Reason not recorded on this older session.',prov].filter(Boolean).join(' · ')));
   }else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const absence=usualAbsenceWords(shift);if(absence)box.append(note(absence,'info'));
-  const held={id:o.rota,validation:o.validation},covRows=o.checks!==false&&o.validation?coverageNow(held).filter(r=>r.shift_id===shift.id):[],sessionFindings=o.checks!==false&&o.validation?findingsNow(held).filter(f=>findingAppliesTo(f,shift.id)):[];
+  const held={id:o.rota,validation:o.validation},covRows=o.checks!==false&&o.validation?coverageRowsOf(held,shift.id):[],sessionFindings=o.checks!==false&&o.validation?findingsNow(held).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
     // A cover state nobody knows is said in words; after a change to the rota, Checks below says it is out of date.
     const cover=coverageProjection(covRows,sessionFindings,o.fresh!==false&&!outOfDate(held).has(String(shift.id)));
@@ -387,7 +388,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
   hostLegend(box,key);  // and the rule map's exception marks drawn in it
   box.append(el('h3',{class:'wk-h3'},'People'),people.length?teamList(ctx,shift,people,o.name,pid=>errs.filter(f=>f.person_id===pid),key,(p,boxed)=>{
     // In a team box the box says who supervises (badge, indent, rank, and a named supervisor who is not here).
-    const facts=[boxed?'':p.participation==='trainee'?legendMark('tr').label:p.participation==='supervisor'?legendMark('sup').label:'',p.team_lead?legendMark('lead').label:'',p.overtime?legendMark('ot').label:''].filter(Boolean);
+    const facts=[boxed?'':dutyRole(p)==='trainee'?legendMark('tr').label:dutyRole(p)==='supervisor'?legendMark('sup').label:'',p.team_lead?legendMark('lead').label:'',p.overtime?legendMark('ot').label:''].filter(Boolean);
     const span=(a:string,b:string)=>formatTime(a,zone)+'–'+formatTime(b,zone);
     const partial=p.segments?.length?(p.segments as Row[]).map(x=>span(x.start,x.end)).join(', '):p.start&&p.end&&(p.start!==shift.start||p.end!==shift.end)?span(p.start,p.end):'';
     // The one person pill (D78), its name opening their card; the session's code, facts and times beside it.
@@ -987,6 +988,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     // maintenance: the session's panel closed before its save's check landed (the person moved on): its result is no toast,
     // which would arrive late and out of context. The footer's rota health already shows the counts; it is said politely.
     else if(panel){if(panel.flash)sayPolitely(panel.flash);panel=null;}
+    toggleClass(layout,'has-wk-panel',typeof layout.querySelector==='function'&&!!layout.querySelector(':scope>.wk-panel'));
     hooks.onPanelChange?.(panel?.workspace===w.id?panel.shift||null:null);
     // After the view has drawn (the grid and agenda add their content once this returns).
     queueMicrotask(()=>highlightFocus(root,w.id));
@@ -1022,12 +1024,6 @@ function findingIndex(findings:readonly Row[]):Map<string,Row[]>{
     }
   }
   return byKey;
-}
-/** Coverage rows by session, indexed once per draw. */
-function coverageIndex(rows:readonly Row[]):Map<string,Row[]>{
-  const byShift=new Map<string,Row[]>();
-  for(const r of rows)if(r.shift_id){const l=byShift.get(r.shift_id);if(l)l.push(r);else byShift.set(r.shift_id,[r]);}
-  return byShift;
 }
 /** The held draft's indexes, made once per draft copy (an edit's delta makes a new one). */
 const heldIndexes=new WeakMap<WorkspaceData,{cover:Map<string,Cover>;byKey:Map<string,Row[]>;coverageByShift:Map<string,Row[]>}>();
@@ -1432,6 +1428,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
         for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');if(s.locked&&!s.context)cell.classList.add('has-lock');}
+        if(typeof cell.querySelector==='function'&&cell.querySelector('.iss-mark,.pchip.gap'))cell.classList?.add?.('has-issue-or-gap');
         // Only the cell's first line clears its selection box and session marker (D78); the lines below take the full width.
         cell.querySelector(':scope>:is(.pchip,.team-box,.wk-open-row)')?.classList.add('wk-first');
         const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap)')];
@@ -1664,7 +1661,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const absent=absentFrom(s,cur.workspace.status,byKey.get(s.id)||[]);
     const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
     const usual=usualAbsenceWords(s),coverageState=checks&&cur.workspace.validation?coverageProjection(
-      coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],hooks.fresh!==false):null;
+      s.id!=null?coverageByShift.get(String(s.id))||[]:[],byKey.get('a|'+s.id)||[],hooks.fresh!==false):null;
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;
       box.checked=hooks.selected.has(s.id);
@@ -1687,7 +1684,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const problem=!pending&&showPairs()?teamProblem(team,s.participants as Row[],pid=>errorsFor(s.id,pid)):null,boxed=showPairs()&&(team.length>1||!!problem);
     for(const {p,missing} of team){
       const person=people.get(p.person_id),who=viewName(person),errs=pending||hooks.hidePlanningBadges?[]:errorsFor(s.id,p.person_id);
-      const tags=([p.participation==='trainee'?'tr':null,p.participation==='supervisor'?'sup':null,p.team_lead?'lead':null,p.overtime?'ot':null] as (MarkKey|null)[]).filter((k):k is MarkKey=>!!k);
+      const tags=([dutyRole(p)==='trainee'?'tr':null,dutyRole(p)==='supervisor'?'sup':null,p.team_lead?'lead':null,p.overtime?'ot':null] as (MarkKey|null)[]).filter((k):k is MarkKey=>!!k);
       const missingWords=missing?', named supervisor not on this session':'';
       // In a team box, a supervision problem is the box's own line: the chip marks only a rule the box does not say.
       const issue=errs.length>0,away=absent.has(p.person_id),marked=boxed?errs.some(f=>!BOX_CODES.has(String(f.code))):issue;
@@ -1785,7 +1782,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // or advisory gap is named as in Coverage; the full state is always read out, and is the tip.
     if(coverageState){const {labels}=coverageState,full=coverageText(coverageState),opened=open>0&&prop('open').on;
       const seen=labels.map(l=>l==='Covered'||l==='Unknown'&&hooks.fresh===false||l==='Mandatory headcount gap'&&opened?'':GAP_WORDS[l]||l).filter(Boolean).join(' · ');
-      out.push(el('small',{class:'wk-coverage-state'+(seen?'':' sr-only'),...(seen&&seen!==full?{'data-tip':full}:{})},el('span',{class:'sr-only'},full),seen?el('span',{'aria-hidden':'true'},seen):''));}
+      out.push(el('small',{class:'wk-coverage-state'+(seen?'':' sr-only'),...(seen&&seen!==full?{'data-tip':full}:{})},el('span',{class:'sr-only'},full),seen?el('span',{class:'wk-coverage-words','aria-hidden':'true'},seen):''));}
     return out;
   }
 
@@ -2334,7 +2331,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   if(state.kind==='person'){
     const p=shift.participants.find((x:Row)=>x.id===state.assignment);
     if(!p){body.append(note('This person is no longer on this session.'),button('Open the session',()=>info.open({kind:'session',shift:shift.id}),'secondary small'));return aside;}
-    const person=people.get(p.person_id),tags=[p.participation==='trainee'?'Trainee':p.participation==='supervisor'?'Supervisor':'',p.team_lead?'Team lead':'',p.overtime?'Overtime':'',...((person?.tags||[]) as string[])].filter(Boolean);
+    const person=people.get(p.person_id),tags=[dutyRole(p)==='trainee'?'Trainee':dutyRole(p)==='supervisor'?'Supervisor':'',p.team_lead?'Team lead':'',p.overtime?'Overtime':'',...((person?.tags||[]) as string[])].filter(Boolean);
     const editable=hooks.editable&&!shift.locked&&!isClosed(shift)&&!heldFixed(hooks,p);
     const replace=editable?button('Replace',()=>info.open({kind:'fill',shift:shift.id,replace:p.id}),'secondary small'):null;
     body.append(el('h3',{class:'wk-h3'},'Working this session'),el('div',{class:'wk-person'},avatar(fullNameOf(person),'duty'),

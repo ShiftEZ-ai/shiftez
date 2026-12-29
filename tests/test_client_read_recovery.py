@@ -52,7 +52,7 @@ ctx.permits=(...ks)=>ks.some(k=>dom.hasAccess(ctx.me.roles,k));
 """ + case + """
 await settle();assert.deepEqual(failures,[]);process.exit(0);
 """
-    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(['node', '--expose-gc', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
 
 
@@ -298,7 +298,7 @@ const {checkLines,checkBeforeProposing}=await mod('rule_catalogue.js');
 const line={id:'line',measure:'duties',period:{kind:'calendar_week'},numbers:{max:{value:1,level:'mandatory'}},settings:{}};
 const e={id:'workload_limit',catalogue_version:2},draft={on:true,lines:[line],day:'2026-10-08'};
 const effect=()=>lineEffect(e.id,{catalogue_version:2,line});
-const check=()=>checkLines(e,draft);
+const check=()=>checkLines(e,{...draft,reach_preview:false});
 const sent=[],checked={issues:[],warnings:[],duplicates:[],overlaps:[]};
 let drop='effect';
 globalThis.fetch=async(path,opts)=>{

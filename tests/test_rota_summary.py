@@ -589,3 +589,79 @@ def test_generation_fix_lists_deduplicates_same_session_replacements_without_mut
         'removals': [{'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1}],
     }
     assert sum(row['changes'] for row in generation_fix_lists(source, swap_people)['changes_by_cause']) == 2
+
+
+def test_remember_fix_list_reset_since_runs_rota_summary_once_and_matches_two_pass_output(monkeypatch):
+    import packages.domain.rota_summary as rs
+
+    def make_check(evaluated_at):
+        return {
+            'valid': False,
+            'error_count': 1,
+            'warning_count': 1,
+            'evaluated_at': evaluated_at,
+            'coverage': [
+                {'shift_id': 's1', 'required': 2, 'available_eligible': 1, 'places_needed': 2, 'places_open': 1, 'status': 'gap'},
+            ],
+            'findings': [
+                {'severity': 'error', 'code': 'COVERAGE_GAP', 'shift_id': 's1', 'message': 'Short one person'},
+                {'severity': 'warning', 'code': 'REST', 'rule_id': 'r1', 'shift_id': 's1', 'person_id': 'p1',
+                 'start': '2026-10-04T08:00:00Z', 'message': 'Rest advisory'},
+            ],
+            'fix_list_context': {
+                'sources': {},
+                'people': {'p1': 'Person One'},
+                'focus_ids': ['s1'],
+                'person_shift_ids': {'p1': ['s1']},
+                'sessions': {'s1': {'locked': False, 'start': '2026-10-04T08:00:00Z', 'end': '2026-10-04T12:00:00Z'}},
+                'timezone': 'UTC',
+                'workspace': {'id': 'ws-1', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11'},
+            },
+        }
+
+    # Reference two-pass result (previous=None triggers reset_since=True).
+    at = '2026-10-04T09:00:00+00:00'
+    ref = make_check(at)
+    first_causes = rs.rota_summary(ref, compact=True)['fix_list']['causes']
+    ref['fix_list_state'] = {
+        'previous_ids': [],
+        'since': {'at': at, 'day': '2026-10-04', 'ids': [c['id'] for c in first_causes]},
+    }
+    ref_after = rs.rota_summary(ref, compact=True)['fix_list']
+    ref['fix_list_delta'] = rs.fix_list_delta(None, ref_after)
+
+    calls = 0
+    real_fix_list = rs.fix_list
+
+    def counted_fix_list(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_fix_list(*args, **kwargs)
+
+    monkeypatch.setattr(rs, 'fix_list', counted_fix_list)
+
+    # Without summary_cache: computes fix_list once and matches reference byte-for-byte.
+    fresh = make_check(at)
+    rs.remember_fix_list(None, fresh)
+    assert calls == 1
+    assert fresh['fix_list_state'] == ref['fix_list_state']
+    assert fresh['fix_list_delta'] == ref['fix_list_delta']
+
+    # With summary_cache: still computes fix_list once (not twice).
+    calls = 0
+    cached_check = make_check(at)
+    rs.remember_fix_list(None, cached_check, summary_cache={})
+    assert calls == 1
+    assert cached_check['fix_list_state'] == ref['fix_list_state']
+    assert cached_check['fix_list_delta'] == ref['fix_list_delta']
+
+    # With previous present and submitted=True (reset_since=True): one pass for previous, one for current.
+    calls = 0
+    next_at = '2026-10-04T10:00:00+00:00'
+    submitted_check = make_check(next_at)
+    rs.remember_fix_list(fresh, submitted_check, submitted=True)
+    assert calls == 2
+    assert submitted_check['fix_list_state']['since'] == {
+        'at': next_at, 'day': '2026-10-04', 'ids': [c['id'] for c in first_causes],
+    }
+    assert submitted_check['fix_list_delta']['summary']['since'] == {'at': next_at, 'cleared': 0, 'new': 0}

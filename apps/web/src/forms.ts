@@ -27,10 +27,11 @@ import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 import {untilLoaded} from './needed_read.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
+import {beginPlannerSessionEditor} from './planner_read_order.js';
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
-import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
+import {SPREAD_GAP_LIMITS,TAG_LIMITS,DEPARTMENT_MEMBER_ROLES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_HELP as GEN_RULE_HELP,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_SETTINGS,ANY_LINE_SETTINGS} from './generated.js';
 import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import {BULK_COLLECTIONS} from './generated_tables.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
@@ -52,6 +53,12 @@ import {programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,safetyRul
 import {lookup} from './leave_forms.js';
 export {leaveTypePicker,availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
 export {programmePeople,REQUEST_FORM_KINDS,SETTING_LABELS,placesOf,staffNeeded,allowsException,safetyRule,catalogueEntryOf,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,unrestrictedEdits,sessionsHeld,colourSwatches,peopleChoices,activeOn,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,settingLabel,isOrder,lineWho,lineLabel,RULE_NUMBER_FIELD,lineField,ruleTopic,RULE_TOPICS,RULE_KINDS} from './form_facts.js';  // the one search box in a panel (UX › controls S10)
+
+const preserveStoredRoleChoices=(choices:Choice[],values:unknown):Choice[]=>{
+  const known=new Set(choices.map(choice=>choice.value));
+  const stored=Array.isArray(values)?values.map(String).filter(value=>value&&!known.has(value)):[];
+  return [...choices,...stored.map(value=>({value,label:roleLabel(value),hint:'Stored value'}))];
+};
 
 /** `ready` resolves once the deferred catalogue lists are loaded (app.ts ensureCatalogues): await it before reading them. */
 export interface Context {me:Me;catalogues:Catalogues;ready:()=>Promise<void>;refresh:()=>Promise<void>;navigate:(view:string)=>void;setWorkspace:(id:string)=>void;permits:(...keys:string[])=>boolean;
@@ -393,7 +400,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }else if(kind==='contact_types'){
       // D68: what each contact is, who sees it, who edits it and how it dials; the card reads only these rows.
       const mode=select('Who can see it',Object.entries(CONTACT_VISIBILITY).map(([value,label])=>({value,label})),row?.visibility?.mode||'self_and_admins');
-      const roles=multi('Roles that see it',ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)})),row?.visibility?.mode==='roles'?row.visibility.roles||[]:[]);
+      const storedRoles=row?.visibility?.mode==='roles'?row.visibility.roles||[]:[];
+      const roles=multi('Roles that see it',preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),storedRoles),storedRoles);
       const type=select('Kind',Object.entries(CONTACT_KINDS).map(([value,label])=>({value,label})),row?.kind||'phone');
       const order=field('Order on the card','number',row?.sort_order??Math.max(-1,...all(ctx,'contact_types').map(t=>Number(t.sort_order)||0))+10,{required:true,min:0,max:100000,step:1});
       const oneTap=check('One-tap call',!!row?.one_tap,'Call and Message dial it in one tap. Pagers and extensions also need the switchboard line.');
@@ -985,7 +993,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       const urgent=Boolean(base&&urgency.input.value==='urgent');const result=await command('workspace.create',{name:name.input.value,starts_on:fits?fits.starts_on:dateValue(start.input),
         ...(fits?.choice==='replace_from'?{replaces_publication_id:fits.publication_id}:{}),ends_on:base?base.ends_on:shift(dateValue(end.input),1),base_publication_id:base?.id||null,context_draft_id:context?.input.value||null,urgency:urgent?'urgent':'routine',urgency_reason:urgent?urgentReason.input.value:'',baseline:custom?{mode:'custom',sources}:{mode:'department'},source_workspace_id:!base&&setup.input.value==='previous'?source.input.value:null,source_revision:!base&&setup.input.value==='previous'?previous.find(r=>r.id===source.input.value)?.revision:null,copy_people:people.input.checked,series_ids:!base&&setup.input.value==='patterns'?templateIds():[],generate_assignments:!base&&setup.input.value!=='empty'&&automate.input.checked});
       if(!base&&setup.input.value!=='empty'&&automate.input.checked)window.dispatchEvent(new CustomEvent('rota-auto-schedule',{detail:{workspace:result.workspace.id}}));
-      ctx.setWorkspace(result.workspace.id);ctx.navigate('schedule');notifyAdded(ctx,base?'Amendment draft saved. Nothing published.':['Draft saved',result.setup?.created?plural(result.setup.created,'session')+' created':!base&&setup.input.value==='previous'&&!result.setup?.skipped?'0 sessions copied (the previous rota has none)':'',result.setup?.skipped?plural(result.setup.skipped,'date')+' skipped':'',result.template_skipped?.length?plural(result.template_skipped.length,'template place')+' left open (on leave, away or already booked)':''].filter(Boolean).join(' · ')+'. Nothing published.',result.left_out);await ctx.refresh();};
+      ctx.setWorkspace(result.workspace.id);ctx.navigate('schedule');notifyAdded(ctx,base?'Amendment draft saved. Nothing published.':['Draft saved',result.setup?.created?plural(result.setup.created,'session')+' created':!base&&setup.input.value==='previous'&&!result.setup?.skipped&&!result.setup?.closed?'0 sessions copied (the previous rota has none)':'',result.setup?.skipped?plural(result.setup.skipped,'date')+' skipped':'',result.setup?.closed?plural(result.setup.closed,'closed session')+' not copied':'',result.template_skipped?.length?plural(result.template_skipped.length,'template place')+' left open (on leave, away or already booked)':''].filter(Boolean).join(' · ')+'. Nothing published.',result.left_out,result.repeated_times);await ctx.refresh();};
   },'Create draft',e=>restoreRefused(e,()=>checkAgain()));
 }
 
@@ -1054,6 +1062,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   const ws=data.workspace;
   let dispose:()=>void;
   dockPanel({key:'session-edit',onClose:()=>dispose?.(),rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
+    const closeReadOrder=beginPlannerSessionEditor(form,ws.id);
     const base=typed||shift||like?.shift,filled=typed||shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
@@ -1162,7 +1171,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         const from=dateValue(start.input),to=dateValue(end.input),type=typ.input.value,place=location.input.value;
         return !from||!to||!type||!place?null:{from,to,same:s=>!known.has(String(s.id))&&s.assignment_type_id===type&&s.location_id===place&&toLocal(s.start,zone)===from&&toLocal(s.end,zone)===to};
       }});
-    dispose=reads.dispose;
+    dispose=()=>{reads.dispose();closeReadOrder();};
     let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
       service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
@@ -1257,6 +1266,19 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
         supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
       };
+      // Another person never takes over what was decided for the one before: role, overtime and Keep assigned start anew
+      // (on extra cover the overtime stays with the place), and choosing the first person again brings theirs back.
+      const first=[participation.input.value,overtime.input.checked,fixed.input.checked] as const;let seated=person.input.value;
+      person.input.addEventListener('change',()=>{
+        const was=seated,back=!!prior&&person.input.value===prior.person_id;
+        if(person.input.value===was)return;
+        seated=person.input.value;
+        if(!was&&!back)return;  // what was chosen before anybody was there is for whoever comes
+        participation.input.value=back?first[0]:'staff';
+        if(back)overtime.input.checked=first[1];
+        else if(!lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)overtime.input.checked=false;
+        fixed.input.checked=back&&first[2];
+      });
       person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
       const inspect=button('Check supervisors',()=>{
         if(!decision.canReuse()){
@@ -1287,7 +1309,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         }
         return true;
       },async()=>{
-        if(!previewReady())return null;
+        // The check needs only the people chosen here, not the whole list: it does not wait for that read.
+        if(!previewReady(false))return null;
         const duty=await shiftValues();
         return {workspace_id:ws.id,expected_revision:reads.revision(),trainee_person_id:person.input.value,
           ...(shift?{shift_id:shift.id}:{}),shift:duty};
@@ -1353,9 +1376,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const loadPeople=()=>void people.load(sessionDay());
     start.input.addEventListener('change',loadPeople);
     loadPeople();
-    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
+    const previewReady=(requirePeopleReady=true)=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
       &&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0)
-      &&(!rows.length||(people.ready(sessionDay())&&rows.every(row=>row.person()))));};
+      &&(!rows.length||(rows.every(row=>row.person())&&(!requirePeopleReady||people.ready(sessionDay())))));};
     // The choice between repeated clock times.
     const clockPicks=()=>[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value));
     // One proposed shift and one decision at a time, independent of roster size.
@@ -1401,10 +1424,11 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       if(started!==proposal||!form.isConnected)throw new Error('The session changed. Check the participants again.');
       return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
         payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
-    },true,undefined,people=>{
-        // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
+    },true,undefined,(people,byReason)=>{
+        // Save without the people the server named; the first is then one step from the fill panel's reasoned assign, if a
+        // reason can admit them at all.
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
-        assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
+        assignNext=byReason?people[0]:'';form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
         :'Check supervisors again, then choose an eligible supervisor or clear the link.',
@@ -2139,7 +2163,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const roleDef=CONDITION_FIELD_DEFINITIONS.find(d=>d.key==='roles');
         const triggerFields:ConditionField[]=[
           ...personFields.filter(f=>f.key==='category_ids'||f.key==='tags'),
-          ...(roleDef?[{key:'roles',label:roleDef.label,group:'Who · people',choices:ROLE_NAMES.map(r=>({value:r,label:ROLE_LABELS[r]||roleLabel(r)}))}]:[]),
+          ...(roleDef?[{key:'roles',label:roleDef.label,group:'Who · people',choices:DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:ROLE_LABELS[r]||roleLabel(r)}))}]:[]),
         ];
         const triggerConditions=conditionBuilder(triggerFields,given.when_conditions||null,{allOf:true,startEmpty:true,context:'rule'});
         const triggerConditionsField=el('fieldset',{class:'multi-field span-2'},el('legend',{},'Who triggers cover (optional)'),triggerConditions.root);
@@ -2411,10 +2435,20 @@ function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day
  *  joined by and / or, with groups). Older notices saved in the flat form open as the same conditions. */
 export function audienceFields(ctx:Context,given?:Row){
   const a:Record<string,any>=given||{everyone:true};
+  const storedRoles=new Set<string>();
+  const collectStoredRoles=(node:unknown):void=>{
+    if(!node||typeof node!=='object')return;
+    const value=node as Record<string,unknown>;
+    if(Array.isArray(value.conditions))value.conditions.forEach(collectStoredRoles);
+    else if(value.field==='roles'&&Array.isArray(value.values))value.values.forEach(item=>storedRoles.add(String(item)));
+  };
+  collectStoredRoles(a.where);
+  if(Array.isArray(a.roles))a.roles.forEach((item:unknown)=>storedRoles.add(String(item)));
   const who=select('For',[{value:'everyone',label:'Everyone in the department'},{value:'some',label:'People matching conditions'}],a.everyone?'everyone':'some');
+  const roleChoices=preserveStoredRoleChoices(DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),[...storedRoles]);
   const fields:ConditionField[]=[
     {key:'category_ids',label:'Rank',choices:rankOptions(ctx)},
-    {key:'roles',label:'Role',choices:ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)}))},
+    {key:'roles',label:'Role',choices:roleChoices},
     {key:'service_ids',label:'Clinic they can work',choices:[...options(all(ctx,'services')),...tagChoices(ctx,'service_ids')]},
     {key:'programme_ids',label:'Programme',choices:[...options(all(ctx,'programmes')),...tagChoices(ctx,'programme_ids')]},
     {key:'capability_ids',label:'Skill',choices:options(all(ctx,'capabilities'))},

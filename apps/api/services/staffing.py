@@ -25,7 +25,7 @@ from packages.domain.fix_list_facts import candidate_reason_short
 from packages.domain.participation import depends_on, hand_over
 from packages.domain.quotas import quota_deviation_direction
 from packages.domain.validation import evaluate, finding_observations, prepare_assignment_trials
-from packages.domain.validation_scope import edit_scope
+from packages.domain.validation_scope import edit_scope, reason_peers
 from .common import scoped, expected
 from .planner_tools import PLANNER_ROLES, assignment_stamp
 
@@ -154,7 +154,7 @@ def _candidate_finding_key(finding):
     detail_identity = {key: value for key, value in detail.items() if key not in {
         'actual', 'amount', 'difference', 'required', 'available', 'maximum', 'scheduled',
         'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
-        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier'}}
+        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier', 'stood_on'}}
     if (direction := quota_deviation_direction(finding)) is not None:
         # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound;
         # per-assignment attribution varies as duties are added or removed.
@@ -547,9 +547,9 @@ def _checkout_staffing_index(base_index, *, target_shift=None):
     return checked_out
 
 
-def _get_staffing_bundle(db, actor, workspace):
+def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_builder=None):
     """Return cached immutable draft snapshot + prebuilt people_index for consecutive staffing clicks."""
-    key, event_meta = _staffing_index_key(db, actor, workspace)
+    key, event_meta = precomputed_key if precomputed_key is not None else _staffing_index_key(db, actor, workspace)
     can_cache = key is not None
     if can_cache:
         with _STAFFING_INDEX_LOCK:
@@ -587,7 +587,10 @@ def _get_staffing_bundle(db, actor, workspace):
         is not None
     )
     shifts_by_id = {row['id']: row for row in source['shifts'] if row.get('workspace_id') == workspace.id}
-    base_index = people_index(source)
+    booked_type_ids = frozenset(row['assignment_type_id'] for row in shifts_by_id.values())
+    booked_location_ids = frozenset(row['location_id'] for row in shifts_by_id.values() if row.get('location_id'))
+    booked_service_ids = frozenset(sid for row in shifts_by_id.values() for sid in row.get('service_ids', ()))
+    base_index = (people_index if index_builder is None else index_builder)(source)
     event_local_date, dept_ids = event_meta if event_meta is not None else (None, None)
     event_window = _snapshot_event_window(workspace, source) if can_cache else None
     has_recurring_events = bool(
@@ -601,6 +604,9 @@ def _get_staffing_bundle(db, actor, workspace):
         'source': source,
         'focus_ids': focus_ids,
         'shifts_by_id': shifts_by_id,
+        'booked_type_ids': booked_type_ids,
+        'booked_location_ids': booked_location_ids,
+        'booked_service_ids': booked_service_ids,
         'department_people': department_people,
         'change_list': change_list,
         'safety': safety,
@@ -620,87 +626,265 @@ def _get_staffing_bundle(db, actor, workspace):
     return entry
 
 
-def cached_supervisor_context(db, actor, workspace, own_shifts, target):
-    """Reuse the cached draft snapshot for supervisor options when no new catalogue refs or publication scope apply."""
+def _shift_unchanged_raw(proposed_row, saved_row):
+    """True when `proposed_row` (raw shift dict before draft-label/series projection) matches `saved_row`."""
+    return (proposed_row['revision'] == saved_row['revision']
+            and proposed_row['start'] == saved_row['start']
+            and proposed_row['end'] == saved_row['end']
+            and proposed_row['assignment_type_id'] == saved_row['assignment_type_id']
+            and proposed_row.get('location_id') == saved_row.get('location_id')
+            and proposed_row.get('service_ids') == saved_row.get('service_ids')
+            and proposed_row.get('attributes') == saved_row.get('attributes')
+            and proposed_row.get('cancelled', False) == saved_row.get('cancelled', False)
+            and proposed_row.get('type_revision') == saved_row.get('type_revision')
+            and proposed_row['participants'] == saved_row['participants'])
+
+
+def _project_cached_shift(base_source, base_fast, workspace_status, saved_row, proposed_row):
+    """Apply live draft type labels and dynamic series state to one modified/new shift without rescanning the rota."""
+    from packages.domain.recurrence import SERIES_STATE_FIELDS, series_definition, series_state
+    from packages.domain.validation import TYPE_LABEL_FIELDS
+    from .schedule import LIVE
+
+    row = proposed_row
+    if workspace_status in LIVE:
+        live_typ = base_source['types'].get(row['assignment_type_id'])
+        if live_typ is not None and row.get('type_snapshot') is not None:
+            labels = {field: live_typ[field] for field in TYPE_LABEL_FIELDS if field in live_typ}
+            if any(row['type_snapshot'].get(field) != value for field, value in labels.items()):
+                row = {**row, 'type_snapshot': {**row['type_snapshot'], **labels}}
+    definition = series_definition(row)
+    is_dynamic = (not row.get('series_state_frozen') and (
+        definition.get('usual_assignees_fixed')
+        or definition.get('close_when_all_usual_unavailable')
+        or row.get('usual_assignee_unavailability')
+        or row.get('closure_reason') == 'usual_assignees_unavailable'))
+    if is_dynamic:
+        if (saved_row is not None
+                and row['start'] == saved_row['start']
+                and row['end'] == saved_row['end']
+                and row.get('cancelled', False) == saved_row.get('cancelled', False)
+                and row.get('series_snapshot') == saved_row.get('series_snapshot')):
+            state_fields = {field: saved_row[field] for field in SERIES_STATE_FIELDS if field in saved_row}
+        else:
+            state_fields = series_state(base_fast, row)
+        if any(row.get(field) != value for field, value in state_fields.items()):
+            row = {**row, **state_fields}
+    return row
+
+
+def cached_supervisor_context(db, actor, workspace, own_shifts, target, *, populate=False, index_builder=None,
+                              is_new_target=False):
+    """Reuse (and optionally warm) the cached draft snapshot + people_index for supervisor options.
+
+    `own_shifts` may be None when only `target` was edited or added in-memory; in that case the unchanged
+    sessions come directly from the cached bundle without re-reading the workspace's shifts from SQL.
+    Never mutates any cached snapshot, index, or shift container."""
     if getattr(workspace, 'base_publication_id', None) is not None:
         return None
-    key, _ = _staffing_index_key(db, actor, workspace)
+    key, event_meta = _staffing_index_key(db, actor, workspace)
     if key is None:
         return None
+    # Enforce the session scope bound before populating a large bundle on a cold miss.
+    saved_shift_count = key[8][0]
+    proposed_count = len(own_shifts) if own_shifts is not None else (saved_shift_count + (1 if is_new_target else 0))
+    require(proposed_count <= MAX_SCOPE_SHIFTS, 'STAFFING_SCOPE_LIMIT',
+            f'Supervisor options are bounded to {MAX_SCOPE_SHIFTS} sessions. Narrow the planning period.', 409)
     with _STAFFING_INDEX_LOCK:
         entry = _lru_get(_STAFFING_INDEX_CACHE, key)
-    if entry is None:
-        return None
-    if not _cached_events_current(
+    if entry is not None and not _cached_events_current(
             db, workspace,
             cached_at=entry['cached_at'],
             event_window=entry['event_window'],
             has_recurring_events=entry['has_recurring_events']):
         with _STAFFING_INDEX_LOCK:
             _STAFFING_INDEX_CACHE.pop(key, None)
-        return None
+        entry = None
+    if entry is None:
+        if not populate:
+            return None
+        entry = _get_staffing_bundle(db, actor, workspace, precomputed_key=(key, event_meta),
+                                     index_builder=index_builder)
     base_source = entry['source']
-    saved_target = entry['shifts_by_id'].get(target['id'])
-    if (saved_target is None
-            or target['assignment_type_id'] != saved_target['assignment_type_id']
-            or target.get('location_id') != saved_target.get('location_id')
-            or target.get('type_snapshot') != saved_target.get('type_snapshot')
-            or target['assignment_type_id'] not in base_source['types']
-            or (target.get('location_id') and target['location_id'] not in base_source['locations'])
-            or not set(target.get('service_ids', ())) <= base_source['services'].keys()
-            or not all(p['person_id'] in base_source['people']
-                       for row in own_shifts for p in row['participants'])):
-        return None
-    # Dynamic series state needs with_series_state if the draft contains any unfrozen series shift.
-    if any(row.get('series_id') and not row.get('series_state_frozen') for row in own_shifts):
-        return None
-    # Ensure target stays within the workspace's date span so external schedule bounds remain valid.
+    base_index = entry['base_index']
+    base_fast = base_index['fast']
+    shifts_by_id = entry['shifts_by_id']
+    booked_types = entry['booked_type_ids']
+    booked_locations = entry['booked_location_ids']
+    booked_services = entry['booked_service_ids']
+
     from datetime import date
     from packages.domain.time import aware, local_midnight
+    from packages.domain.validation import draft_type_safety_key, prepare_draft_type_safety
+
     zone = base_source['organisation']['timezone']
     ws_start = local_midnight(date.fromisoformat(str(workspace.starts_on)), zone)
     ws_end = local_midnight(date.fromisoformat(str(workspace.ends_on)), zone)
-    if aware(target['start']) < ws_start or aware(target['end']) > ws_end:
-        return None
-    external_shifts = [row for row in base_source['shifts'] if row.get('workspace_id') != workspace.id]
-    combined = [*own_shifts, *external_shifts]
-    source = {**base_source, 'shifts': combined,
-              'focus_ids': [row['id'] for row in own_shifts]}
-    # Fast incremental checkout when only one existing live shift changed participants (the common editor case).
-    base_index = entry['base_index']
+
+    def _row_fits_cache(row):
+        if (row['assignment_type_id'] not in booked_types
+                or row['assignment_type_id'] not in base_source['types']):
+            return False
+        if row.get('location_id') and (
+                row['location_id'] not in booked_locations
+                or row['location_id'] not in base_source['locations']):
+            return False
+        sids = set(row.get('service_ids', ()))
+        if not (sids <= booked_services and sids <= base_source['services'].keys()):
+            return False
+        if not all(p['person_id'] in base_source['people'] for p in row['participants']):
+            return False
+        if aware(row['start']) < ws_start or aware(row['end']) > ws_end:
+            return False
+        return True
+
     tid = target['id']
-    if (tid in base_index['by_id'] and not inactive(target)
-            and len(own_shifts) == len(entry['shifts_by_id'])
-            and target['start'] == base_index['by_id'][tid]['start']
-            and target['end'] == base_index['by_id'][tid]['end']
-            and all(row['id'] in entry['shifts_by_id']
-                    and (row['id'] == tid or row == entry['shifts_by_id'][row['id']])
-                    for row in own_shifts)):
-        old_shift = base_index['by_id'][tid]
-        checked_out = _checkout_staffing_index(base_index)
-        fast = checked_out['fast']
-        fast['shifts'] = combined
-        fast['focus_ids'] = source['focus_ids']
-        fast['_supervision_commitments'] = _trial_supervision_commitments(fast, old_shift, target['participants'])
-        checked_out['live'] = [target if row['id'] == tid else row for row in base_index['live']]
-        checked_out['by_id'] = {**base_index['by_id'], tid: target}
-        checked_out['times'] = {**base_index['times'], tid: (aware(target['start']), aware(target['end']))}
-        affected = ({p['person_id'] for p in old_shift['participants']}
-                    | {p['person_id'] for p in target['participants']})
+    saved_own = [row for row in base_source['shifts'] if row.get('workspace_id') == workspace.id]
+    external_shifts = [row for row in base_source['shifts'] if row.get('workspace_id') != workspace.id]
+
+    if own_shifts is None:
+        if not _row_fits_cache(target):
+            return None
+        saved_target = shifts_by_id.get(tid)
+        proj_target = _project_cached_shift(base_source, base_fast, workspace.status, saved_target, target)
+        changed_pairs = [(saved_target, proj_target)]
+        removed_ids = set()
+        if saved_target is not None:
+            projected_own = [proj_target if row['id'] == tid else row for row in saved_own]
+            if proj_target['start'] != saved_target['start']:
+                projected_own.sort(key=lambda r: (aware(r['start']), r['id']))
+        else:
+            projected_own = [*saved_own, proj_target]
+            projected_own.sort(key=lambda r: (aware(r['start']), r['id']))
+    else:
+        changed_pairs = []
+        projected_own = []
+        seen_ids = set()
+        for row in own_shifts:
+            rid = row['id']
+            seen_ids.add(rid)
+            saved_row = shifts_by_id.get(rid)
+            if rid != tid and saved_row is not None and _shift_unchanged_raw(row, saved_row):
+                projected_own.append(saved_row)
+                continue
+            if not _row_fits_cache(row):
+                return None
+            proj_row = _project_cached_shift(base_source, base_fast, workspace.status, saved_row, row)
+            changed_pairs.append((saved_row, proj_row))
+            projected_own.append(proj_row)
+        removed_ids = set(shifts_by_id) - seen_ids
+
+    combined = [*projected_own, *external_shifts]
+    source = {**base_source, 'shifts': combined,
+              'focus_ids': [row['id'] for row in projected_own]}
+
+    # Update per-shift draft type safety only for modified/new/removed shifts without mutating base_source.
+    safety_changed = bool(removed_ids) or any(
+        saved_row is None
+        or new_row['assignment_type_id'] != saved_row['assignment_type_id']
+        or new_row.get('type_revision') != saved_row.get('type_revision')
+        or new_row.get('type_snapshot') != saved_row.get('type_snapshot')
+        or new_row['start'] != saved_row['start']
+        or new_row['end'] != saved_row['end']
+        for saved_row, new_row in changed_pairs
+    )
+    if safety_changed:
+        extra_safety = prepare_draft_type_safety(base_source, [new_row for _, new_row in changed_pairs])
+        base_safety = base_source.get('_draft_type_safety')
+        if base_safety or extra_safety:
+            updated_safety = dict(base_safety or {})
+            for rid in removed_ids:
+                updated_safety.pop(draft_type_safety_key(shifts_by_id[rid]), None)
+            for saved_row, new_row in changed_pairs:
+                if saved_row is not None:
+                    updated_safety.pop(draft_type_safety_key(saved_row), None)
+                updated_safety.pop(draft_type_safety_key(new_row), None)
+            updated_safety.update(extra_safety)
+            if updated_safety:
+                source['_draft_type_safety'] = updated_safety
+            else:
+                source.pop('_draft_type_safety', None)
+
+    checked_out = _checkout_staffing_index(base_index)
+    fast = checked_out['fast']
+    fast['shifts'] = combined
+    fast['focus_ids'] = source['focus_ids']
+    if safety_changed:
+        if '_draft_type_safety' in source:
+            fast['_draft_type_safety'] = source['_draft_type_safety']
+        else:
+            fast.pop('_draft_type_safety', None)
+
+    same_order = (
+        not removed_ids
+        and all(
+            saved_row is not None
+            and saved_row['id'] in base_index['by_id']
+            and not inactive(new_row)
+            and new_row['start'] == saved_row['start']
+            and new_row['end'] == saved_row['end']
+            for saved_row, new_row in changed_pairs
+        )
+    )
+    if same_order:
+        changed_map = {new_row['id']: new_row for _, new_row in changed_pairs}
+        checked_out['live'] = [changed_map.get(row['id'], row) for row in base_index['live']]
+        checked_out['by_id'] = {**base_index['by_id'], **changed_map}
+    else:
+        live = [row for row in combined if not inactive(row)]
+        checked_out['live'] = live
+        checked_out['by_id'] = {row['id']: row for row in live}
+        checked_out['order'] = {row['id']: i for i, row in enumerate(live)}
+        new_times = dict(base_index['times'])
+        for rid in removed_ids:
+            new_times.pop(rid, None)
+        for _, new_row in changed_pairs:
+            if inactive(new_row):
+                new_times.pop(new_row['id'], None)
+            else:
+                new_times[new_row['id']] = (aware(new_row['start']), aware(new_row['end']))
+        checked_out['times'] = new_times
+
+    touched_ids = removed_ids | {new_row['id'] for _, new_row in changed_pairs}
+    affected = set()
+    for rid in removed_ids:
+        affected.update(p['person_id'] for p in shifts_by_id[rid]['participants'])
+    for saved_row, new_row in changed_pairs:
+        if saved_row is not None:
+            affected.update(p['person_id'] for p in saved_row['participants'])
+        affected.update(p['person_id'] for p in new_row['participants'])
+
+    if affected:
+        order = checked_out['order']
         new_duties = dict(base_index['duties'])
         for pid in affected:
-            kept_rows = [d for d in base_index['duties'].get(pid, ()) if d[0]['id'] != tid]
-            for p in target['participants']:
-                if p['person_id'] == pid:
-                    kept_rows.append((target, p, aware(p['start']), aware(p['end'])))
+            kept_rows = [d for d in base_index['duties'].get(pid, ()) if d[0]['id'] not in touched_ids]
+            for _, new_row in changed_pairs:
+                if not inactive(new_row):
+                    for p in new_row['participants']:
+                        if p['person_id'] == pid:
+                            kept_rows.append((new_row, p, aware(p['start']), aware(p['end'])))
             if kept_rows:
-                kept_rows.sort(key=lambda d: (d[0]['start'], checked_out['order'][d[0]['id']]))
+                kept_rows.sort(key=lambda d: (d[0]['start'], order[d[0]['id']]))
                 new_duties[pid] = kept_rows
             else:
                 new_duties.pop(pid, None)
         checked_out['duties'] = new_duties
-        return source, checked_out
-    return source, people_index(source)
+
+        base_commitments = fast.get('_supervision_commitments')
+        if base_commitments is not None:
+            new_commitments = {
+                pid: ([(sid, lo, hi) for sid, lo, hi in rows if sid not in touched_ids]
+                      if pid in affected else rows)
+                for pid, rows in base_commitments.items()
+            }
+            for _, new_row in changed_pairs:
+                if not inactive(new_row):
+                    for p in new_row['participants']:
+                        new_commitments.setdefault(p['person_id'], []).append(
+                            (new_row['id'], aware(p['start']), aware(p['end'])))
+            fast['_supervision_commitments'] = new_commitments
+    return source, checked_out
 
 
 def _trial_supervision_commitments(data, shift, participants):
@@ -745,8 +929,7 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
     if value.replace_assignment_id:
         replaced = next((row for row in shift['participants'] if row['id'] == value.replace_assignment_id), None)
         require(replaced is not None, 'NOT_FOUND', 'Participant not found in this session', 404)
-        slot = s.ParticipationInterval.model_validate({key: replaced[key] for key in
-            s.ParticipationInterval.model_fields if key in replaced})
+        slot = s.ParticipationInterval.model_validate({**fill_slot(shift, replaced), 'team_lead': bool(replaced.get('team_lead'))})
     else:
         require(len(shift['participants']) < 100, 'PARTICIPANT_LIMIT', 'This duty already has the supported maximum participants', 409)
         slot = value.slot or s.ParticipationInterval(start=shift['start'], end=shift['end'])
@@ -839,14 +1022,12 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
 
 
 
-QUALIFICATION_TEXT = {'PERSON_INACTIVE': 'Not an active person record.',
-                      'MEMBERSHIP_MISSING': 'No department membership on this date.',
-                      'RANK_NOT_ALLOWED': 'Their rank is not allowed on this duty.',
-                      'PROGRAMME_MISSING': 'No active required programme membership on this date.'}
+QUALIFICATION_TEXT = {code: s.FINDING_MESSAGES[code] for code in (
+    'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING')}
 # One short, private-safe sentence per person blocker: candidate rows and the reason refusal both say it.
 BLOCKER_TEXT = {
     'EXTERNAL_ROTATION': 'Away on a rotation during this duty.',
-    'UNAVAILABLE': 'Known unavailability overlaps this duty.',
+    'UNAVAILABLE': 'Recorded leave or unavailability at this time.',
     'RESTRICTION': 'A protected scheduling restriction applies.',
     'TIME_OVERLAP': 'Already working another duty at this time.',
     'MIN_REST': 'Minimum rest would be breached.',
@@ -866,6 +1047,28 @@ def blocker_text(code):
 def exclusion_text(code):
     """One sentence for any candidate exclusion: eligibility first, then the person blockers."""
     return QUALIFICATION_TEXT.get(code) or blocker_text(code)
+
+
+def reason_rows(findings, *, cause_codes=True):
+    """Why people can't take a duty, for the picker and a refused save: every reason once, with its own code and words.
+
+    The validator's one eligibility finding becomes its causes, each once for a person on a session; without `cause_codes`
+    they keep that finding's code. A double booking keeps the validator's own words: they name the two duties."""
+    from packages.domain.validation import remediation_type_for
+    rows, said = [], set()
+    for row in findings:
+        causes = (row.get('detail') or {}).get('qualification_failures') if row['code'] == 'NOT_ELIGIBLE' else None
+        for code in causes or ():
+            key = code, row.get('person_id'), row.get('shift_id')
+            if key not in said:
+                said.add(key)
+                rows.append({**row, 'code': code if cause_codes else row['code'], 'message': exclusion_text(code), 'detail': None,
+                             'remediation_type': remediation_type_for(code)})
+        if not causes:
+            code = row['code']
+            rows.append({**row, 'message': s.FINDING_MESSAGES.get(code) or blocker_text(code)} if code in {
+                'UNAVAILABLE', 'EXTERNAL_ROTATION', 'MAXIMUM_PARTICIPANTS'} else row)
+    return rows
 
 
 def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancelled=None,
@@ -953,8 +1156,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     base = {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
             **({'assignment_stamp': stamp} if stamp else {}),
             'replace_assignment_id': value.replace_assignment_id, 'replace_refusal': fixed_refusal,
-            'slot': {**fill_slot(shift, replaced), **(
-                {'participation': 'staff', 'overtime': joining_overtime(shift, replaced)} if change_list else {})},
+            'slot': {**fill_slot(shift, replaced), **({'overtime': joining_overtime(shift, replaced)} if change_list else {})},
             'source_fingerprint': source['fingerprint'],
             'evaluated_at': m.now().isoformat(),
             'basis': 'Checked against every active rule for this session and each person’s neighbouring duties. '
@@ -1012,9 +1214,12 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
 
 
 def fill_slot(shift, replaced=None):
-    """The exact participation checked and assigned, including a replacement's partial times."""
+    """The exact participation checked and assigned, including a replacement's partial times. What was decided for the
+    person before is no part of the place: nobody chose a role for whoever comes, so rank and skill say it."""
+    from packages.domain.validation import joining_overtime
     slot = {'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'overtime': False, 'segments': []}
-    return {key: replaced.get(key, value) for key, value in slot.items()} if replaced else slot
+    return {**slot, **{key: replaced.get(key, slot[key]) for key in ('start', 'end', 'segments')},
+            'overtime': joining_overtime(shift, replaced)} if replaced else slot
 
 
 def fill_options_workspace(db, actor, value, *, queued=False):
@@ -1198,7 +1403,8 @@ def pairing_check(index, data, shift, participants, people):
         '_reuse_supervision_commitments': True, 'quota_subjects': (),
         '_partial': {'shifts': {shift['id']}, 'people': set(people),
                      'setup_cache': index.setdefault('supervision_setup_cache', {})}},
-        explain_findings=False, trial_cache=index.setdefault('supervision_trial_cache', {}))
+        explain_findings=False, trial_cache=index.setdefault('supervision_trial_cache', {}),
+        workload_hours_cache=index.setdefault('hours_cache', {}))
     return {'findings': [*checked['session_findings'], *checked['person_findings']]}
 
 
@@ -1448,10 +1654,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    from packages.domain.time import aware
+    from packages.domain.time import aware, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
-        pair_scope, forbidden_transition_pairs, workload_selected, workload_gaps, workload_weekend_violations, exception_for,
+        pair_scope, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
+        workload_selected, workload_gaps, workload_weekend_violations, exception_for,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
@@ -1462,6 +1669,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = fill_slot(shift, replaced)
+    if retain_assignment and replaced:
+        slot = {key: replaced.get(key, value) for key, value in slot.items()}
 
     def seat_of(pid):
         return {**slot, **(joining_fields(index['fast'], shift, pid, replaced) if own_role else {}),
@@ -1482,7 +1691,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     week_lo = (local - timedelta(days=(local.weekday() - source['organisation'].get('week_start', 0)) % 7)).replace(hour=0, minute=0, second=0, microsecond=0)
     week_hi = week_lo + timedelta(days=7)
     definition = effective_type_definition(source, shift)
-    services = source.get('services') or {}
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
     quota_hi = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()
     assigned = {p['person_id'] for p in kept} | ({replaced['person_id']} if replaced else set())
@@ -1628,9 +1836,19 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     from packages.domain.conditions import active_rules
     active_policy_ids = {policy['id'] for policy in (source['_active_policies'] if '_active_policies' in source
                                                    else active_rules(source['policies'], context=source))}
-    safety_policies = [policy for policy in index['fast']['policies'] if policy['id'] in active_policy_ids
-                       if policy['definition'].get('severity', 'mandatory') == 'mandatory'
-                       and policy['definition']['rule']['kind'] in {'min_rest', 'travel_buffer', 'forbidden_transition'}]
+    open_type_id = shift.get('assignment_type_id')
+    safety_policies = [
+        (policy, rule, rule['kind'],
+         rest_required_hours(rule) if rule['kind'] in {'min_rest', 'travel_buffer'} else None,
+         named_people(policy['definition']['scope']))
+        for policy in index['fast']['policies']
+        if policy['id'] in active_policy_ids
+        and policy['definition'].get('severity', 'mandatory') == 'mandatory'
+        for rule in (policy['definition']['rule'],)
+        if rule['kind'] in {'min_rest', 'travel_buffer'}
+        or (rule['kind'] == 'forbidden_transition' and forbidden_transition_concerns(rule, open_type_id))
+    ]
+    local_zone = zone_info(source['organisation']['timezone'])
     # shortcut: retain the full trial when counting rules are active so their independent finding is preserved; remove
     # this fallback when a shared cheap counting precheck exists.
     counting_policies_present = any(policy['definition']['rule']['kind'] in {
@@ -1645,10 +1863,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     # before scoring or presenting the final opportunity.
     strict_session_safety = session_safety
 
-    def cheap_exclusion(pid, mine, qualification=None):
+    def cheap_exclusion(pid, mine):
         """Return an early blocker before a candidate reaches the full validator trial."""
-        failures = qualification if qualification is not None else qualification_failures(
-            index['fast'], pid, shift, definition, start, end)
+        failures = qualification_failures(index['fast'], pid, shift, definition, start, end)
         if failures:
             return failures[0]
         if rotation_blocks(index['fast'], pid, start, end):
@@ -1660,41 +1877,67 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             return {'code': 'RESTRICTION', 'rule_id': reported_rule_id(restriction)}
         if any(a < end and start < b for _, _, a, b in mine):
             return {'code': 'TIME_OVERLAP'}
-        candidate = seat_of(pid)
-        entries = sorted([*mine, (shift, candidate, start, end)], key=lambda row: (row[2], row[3], row[0]['id']))
-        zone = source['organisation']['timezone']
-        for policy in safety_policies:
-            rule = policy['definition']['rule']
-            # A rest or next-day limit may name the other duty of the pair, in this rota or a neighbouring one.
-            names = pair_scope(index['fast'], policy, pid)
-            if (rule['kind'] == 'travel_buffer' and not names((shift, candidate, start, end))
-                    or exception_for(index['fast'], policy, pid, start, end)):
-                continue
-            if counting_policies_present and not best:
-                continue
-            if rule['kind'] in {'min_rest', 'travel_buffer'}:
-                selected, _ = workload_selected(index['fast'], policy, pid, entries)
-                for gap in workload_gaps(index['fast'], rule, selected, {shift['id']},
-                                         names if rule['kind'] == 'min_rest' else None):
-                    if gap['actual_hours'] < gap['required_hours']:
-                        previous, current = gap['previous'], gap['current']
-                        return {'code': 'MIN_REST' if rule['kind'] == 'min_rest' else 'TRAVEL_BUFFER',
-                                'rule_id': reported_rule_id(policy), 'start': gap['start'].isoformat(),
-                                'end': gap['end'].isoformat(),
-                                'detail': {'required_hours': gap['required_hours'],
-                                           'actual_hours': gap['actual_hours'],
-                                           'previous_shift_id': previous['id'],
-                                           'next_shift_id': current['id']}}
-            else:
-                for i, j in forbidden_transition_pairs(rule, entries, ZoneInfo(zone), {shift['id']}, names):
-                    (earlier, _, detail_start, _), (later, _, _, detail_end) = entries[i], entries[j]
-                    return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
-                            'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
-                            'detail': {'from_shift_id': earlier['id'], 'to_shift_id': later['id']}}
+        check_safety = bool(safety_policies) and (best or not counting_policies_present)
+        if not check_safety and not weekend_policies:
+            return None
+        candidate = None
+        entries = None
+        rest_selected = None
+
+        def candidate_entries():
+            nonlocal candidate, entries
+            if entries is None:
+                candidate = seat_of(pid)
+                entries = sorted([*mine, (shift, candidate, start, end)], key=lambda row: (row[2], row[3], row[0]['id']))
+            return candidate, entries
+
+        if check_safety:
+            shortest_rest_ready = False
+            shortest_rest = None
+            for policy, rule, kind, required, scoped_people in safety_policies:
+                if scoped_people is not None and pid not in scoped_people:
+                    continue
+                if kind in {'min_rest', 'travel_buffer'}:
+                    if not shortest_rest_ready:
+                        shortest_rest = shortest_rest_hours(index['fast'], pid, mine, start, end)
+                        shortest_rest_ready = True
+                    if shortest_rest is None or shortest_rest >= required:
+                        continue
+                elif not mine:
+                    continue
+                cand, cand_entries = candidate_entries()
+                # A rest, travel or next-day limit may name the other duty of the pair, in this rota or a neighbouring one.
+                names = pair_scope(index['fast'], policy, pid)
+                if policy['definition'].get('exception_allowed') and not s.safety_rule(policy['definition']):
+                    continue  # An exception or a typed reason can answer for the pair: the full check reads both.
+                if kind in {'min_rest', 'travel_buffer'}:
+                    if kind == 'min_rest':
+                        if rest_selected is None:
+                            rest_selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
+                        selected = rest_selected
+                    else:
+                        selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
+                    for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}, names):
+                        if gap['actual_hours'] < gap['required_hours']:
+                            previous, current = gap['previous'], gap['current']
+                            return {'code': 'MIN_REST' if kind == 'min_rest' else 'TRAVEL_BUFFER',
+                                    'rule_id': reported_rule_id(policy), 'start': gap['start'].isoformat(),
+                                    'end': gap['end'].isoformat(),
+                                    'detail': {'required_hours': gap['required_hours'],
+                                               'actual_hours': gap['actual_hours'],
+                                               'previous_shift_id': previous['id'],
+                                               'next_shift_id': current['id']}}
+                else:
+                    for i, j in forbidden_transition_pairs(rule, cand_entries, local_zone, {shift['id']}, names):
+                        (earlier, _, detail_start, _), (later, _, _, detail_end) = cand_entries[i], cand_entries[j]
+                        return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
+                                'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
+                                'detail': {'from_shift_id': earlier['id'], 'to_shift_id': later['id']}}
         for policy in weekend_policies:
             if not policy_applies(index['fast'], policy, pid, shift, start, end):
                 continue
-            selected, _ = workload_selected(index['fast'], policy, pid, entries)
+            _, cand_entries = candidate_entries()
+            selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
             proposed = list(workload_weekend_violations(index['fast'], policy, pid, selected, {shift['id']}))
             if not proposed:
                 continue
@@ -1825,8 +2068,13 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         left = handing_over()[2]
         nobody.update({key: left[key] for key in ('supervision', 'pairs') if key in left})
 
-    def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
+    mandatory_rules = any(p['definition'].get('severity', 'mandatory') == 'mandatory' for p in index['fast']['policies'])
+    without_anyone = None  # this session before anybody is added: the same for the whole list, so checked once
+
+    def check(pid, mine, week, hours, exclusion=None, *, cover=False):
         def explained(row, report=None):
+            if 'findings' in row:
+                row = {**row, 'findings': reason_rows(row['findings'])}
             if pid in unproven:
                 findings = [f for f in row['findings'] if f['code'] not in PAIRING_CODES or f.get('person_id') not in trainees]
                 row = {**row, 'findings': findings, 'status': candidate_status(findings)}
@@ -1841,8 +2089,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                    'rule_version': finding.get('rule_version'),
                    'remediation_type': finding.get('remediation_type') or remediation_type_for(
                        finding['code'], detail=finding.get('detail')),
-                   'message': finding['message'], 'detail': finding.get('detail'),
-                   'start': finding['start'], 'end': finding['end']}
+                   'message': blocker_text('TIME_OVERLAP') if finding['code'] == 'TIME_OVERLAP' else finding['message'],
+                   'detail': finding.get('detail'), 'start': finding['start'], 'end': finding['end']}
             # Keep session-only identity and bind displaced-person workload findings to their owner.
             subject = finding.get('person_id')
             if subject != pid or _quota_finding(finding) or _standalone_balance_finding(finding):
@@ -1863,33 +2111,28 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 'can_lead': not lead_failures}
         if finding is not None:
             info['resolves'] = None
-        failures = None if exclusion is not None else (qualification_failures(index['fast'], pid, shift, definition, start, end)
-                                                       if qualification is None else qualification)
-        if exclusion is not None:
-            from packages.domain.validation import remediation_type_for
-            code = exclusion['code']
-            eligibility = {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}
-            message = ((QUALIFICATION_TEXT.get(code) or 'Not eligible for this duty.') if code in eligibility
-                       else blocker_text(code))
-            exclusion_finding = {'code': code, 'kind': 'NOT ELIGIBLE' if code in eligibility else REASON_KIND.get(code, 'RULE'),
-                                 'severity': 'error', 'rule_id': exclusion.get('rule_id'),
-                                 'rule_version': exclusion.get('rule_revision'),
-                                 'remediation_type': remediation_type_for(code, detail=exclusion.get('detail')),
-                                 'message': message,
-                                 'start': exclusion.get('start', shift['start']), 'end': exclusion.get('end', shift['end'])}
-            if exclusion.get('detail') is not None:
-                exclusion_finding['detail'] = exclusion['detail']
-            if prohibits_override is None or prohibits_override(pid, exclusion_finding):
-                return explained({**info, 'status': 'blocked', 'fills': False, 'findings': [exclusion_finding]})
-        if failures:
-            from packages.domain.validation import remediation_type_for
-            reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
-                        'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
-                        'start': shift['start'], 'end': shift['end'],
-                        'message': QUALIFICATION_TEXT.get(f['code'])
-                        or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
-                       for f in failures]
-            return explained({**info, 'status': 'blocked', 'fills': False, 'findings': reasons})
+        if exclusion is not None and (prohibits_override is None or prohibits_override(pid, {
+                'severity': 'error', 'kind': REASON_KIND.get(exclusion['code'], 'RULE'), **exclusion})):
+            # Can't come into question, so there is no full trial. Where a mandatory rule or a full session can add a reason,
+            # only this session and their own duties are checked; elsewhere their records say it all.
+            if mandatory_rules or any(r.get('maximum') is not None and len(kept) >= r['maximum']
+                                                for r in definition['requirements']):
+                nonlocal without_anyone
+                view = {**index['fast'], 'focus_ids': [shift['id']]}  # their limits count in this session's periods only
+                if without_anyone is None:
+                    without_anyone = pairing_check(index, view, shift, kept, ())
+                own = near | {shift['id'], *(row['id'] for row, _, _, _ in mine)}
+                found = _new_candidate_findings(without_anyone, pairing_check(
+                    index, {**view, 'shifts': [row for row in live if row['id'] in own]}, shift, candidate_participants, {pid}))
+            else:
+                codes = [f['code'] for f in qualification_failures(index['fast'], pid, shift, definition, start, end)]
+                codes += [code for code, *_ in attendance_blockers(index['fast'], shift, definition, pid, start, end) if code != 'NOT_ELIGIBLE']
+                codes += ['TIME_OVERLAP'] if any(a < end and start < b for _, _, a, b in mine) else []
+                found = [{'code': code, 'severity': 'error', 'rule_id': None, 'message': exclusion_text(code), 'person_id': pid,
+                          'start': shift['start'], 'end': shift['end']} for code in dict.fromkeys(codes)]
+            first = REASON_KIND.get(exclusion['code'], 'RULE')  # their own reason leads
+            return explained({**info, 'status': 'blocked', 'fills': False,
+                              'findings': sorted(map(reason, found), key=lambda f: f['kind'] != first)})
         seats = kept
         if led or trainees:
             seats, candidate, handed = handing_over(candidate)
@@ -1981,11 +2224,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         supervision = definition.get('supervision') or {}
         trainee = bool(supervision) and is_trainee(index['fast'], supervision,
                                                {'person_id': pid, 'participation': 'staff'}, start, end)
-        # Recheck session/global safety with coverage enabled; reduced candidate checks
-        # intentionally skip this expensive path but cannot certify lead/cover safety.
-        can_offer_override = (status == 'blocked' and prohibits_override is not None
-                              and not any(prohibits_override(pid, f) for f in new))
-        if trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover):
+        # Recheck session/global safety with coverage enabled: whoever can't take the duty also reads what stops everybody
+        # (a full session). The best mode names no reasons, so it skips this expensive path for them.
+        if (trainee or not best and strict_session_safety
+                or status != 'blocked' and (not best or status == 'ok' or cover)):
             covered_baseline = with_person_baseline(safety_baseline(), pid, mine)
             full = {'policies': index['fast']['policies'], '_active_policies': index['fast']['policies'],
                     '_counted_policies': index['fast']['_counted_policies'], 'skip_coverage': False,
@@ -2051,7 +2293,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         from packages.domain.validation import trainee_intervals
         for pid in named:
             mine, week, hours = load(pid)
-            known[pid] = mine, week, hours, cheap_exclusion(pid, mine, qualification=None)
+            known[pid] = mine, week, hours, cheap_exclusion(pid, mine)
         planned = {pid for pid in named if definition.get('supervision')
                    and trainee_intervals(index['fast'], shift, {**slot, 'person_id': pid})}
         queue = sorted(named, key=lambda pid: (known[pid][3] is not None, pid in planned,
@@ -2063,7 +2305,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             mine, week, hours, exclusion = known[pid]
         else:
             mine, week, hours = load(pid)
-            exclusion = cheap_exclusion(pid, mine, qualification=None)
+            exclusion = cheap_exclusion(pid, mine)
         # Keep an explicit supervision plan visible even when the trainee has
         # an independent live absence/restriction; the final trial still blocks
         # the placement on that factual finding.
@@ -2251,6 +2493,10 @@ def prepare_why(db, actor, value: s.WhyInput):
     # reuse it instead of evaluating the complete rota again.
     defaults = source['department'].get('generation_defaults')
     source['_why_validation'] = _current_validation(workspace, source, defaults)
+    if workspace.status in ('published', 'superseded'):
+        from .people import issued_roles
+        source['_why_issued_roles'] = {ident: role for roles in issued_roles(db, db.scalars(select(m.Publication.id).where(
+            m.Publication.workspace_id == workspace.id)).all()).values() for ident, role in roles.items()}
     # The answer shows names and the rota's revision, which the input fingerprint leaves out: key it like its source.
     # A check can be stored without a new revision; the answer is made from it.
     if can_cache_why and source_key is not None:
@@ -2283,7 +2529,9 @@ def why(source, options, value: s.WhyInput) -> dict:
     from packages.domain.score import placement_effects, schedule_score
     from packages.domain.validation import index_person_rows
     from packages.domain.solver_summary import WHY_GROUPS, why_group
-    workspace = source['workspace']
+    from packages.domain.supervision_teams import shown_role
+    from packages.domain.validation import role_on_duty
+    workspace, issued_roles = source['workspace'], source.get('_why_issued_roles') or {}
     focus = set(source['focus_ids'])
     by_id = {row['id']: row for row in source['shifts'] if row['id'] in focus}
     require(all(sid in by_id for sid in value.shift_ids), 'NOT_FOUND', 'Session not found in this rota', 404)
@@ -2316,7 +2564,10 @@ def why(source, options, value: s.WhyInput) -> dict:
             continue
         rows = [{'person_id': p['person_id'], 'display_name': source['people'][p['person_id']]['display_name'],
                  'group': 'assigned', 'assignment_id': p['id'], 'team_lead': bool(p.get('team_lead')),
-                 'participation': p.get('participation', 'staff'), 'supervisor_person_id': p.get('supervisor_person_id'), 'findings': []}
+                 # An issued rota is not read by today's ranks: it has the roles it was issued with.
+                 'participation': shown_role({**p, 'role_on_duty': issued_roles.get(p['id'])})
+                 if workspace['status'] in ('published', 'superseded') else role_on_duty(source, shift, p),
+                 'supervisor_person_id': p.get('supervisor_person_id'), 'findings': []}
                 for p in shift['participants'] if p['person_id'] in wanted and p['person_id'] in source['people']]
         checked, _ = check_people(source, shift, None, wanted, index=index)
         rows += [{**row, 'group': why_group(row)} for row in checked]
@@ -2340,8 +2591,14 @@ def why(source, options, value: s.WhyInput) -> dict:
                 base_score = schedule_score(source, validation, options, limit=0)
             start, end = index['times'][shift['id']]
             # Recheck simultaneous cover/supervision peers; every person and department report stays complete.
+            # Whoever comes or goes here may also be kept elsewhere at this time with a typed reason: that duty's peers too.
+            moved = {**shift, 'participants': [*shift['participants'], *(
+                {'person_id': pid, 'start': shift['start'], 'end': shift['end']} for pid in scored)]}
+            spans = [(start, end), *(index['times'][peer['id']] for peer in reason_peers(source['shifts'], [moved])
+                                     if peer['id'] in index['times'])]
             trial_source = {**source, '_partial': {
-                'shifts': {sid for sid, (a, b) in index['times'].items() if sid in focus and a < end and start < b},
+                'shifts': {sid for sid, (a, b) in index['times'].items()
+                           if sid in focus and any(a < hi and lo < b for lo, hi in spans)},
                 'people': set(source['people']), 'complete': True, 'previous': validation}}
             # With everyone's findings indexed, a score trial rechecks only the person it moves.
             own_seat = _reusable_parts(validation) is not None and not source.get('operational')

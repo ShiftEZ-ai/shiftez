@@ -20,7 +20,7 @@ from apps.api.snapshots import domain_snapshot, fingerprint, snapshot_hash, shif
 from packages.contracts import schemas as s
 from packages.domain.validation import evaluate
 from packages.domain.feasibility import compare_findings
-from packages.domain.rota_summary import normalized_check, issue_key
+from packages.domain.rota_summary import acceptance, accepted_by_key, normalized_check, issue_key
 from .common import scoped, expected
 from .staffing import check_people, move_seat, people_index, MAX_SCOPE_SHIFTS
 from . import planning
@@ -245,7 +245,7 @@ def batch(db, actor, command):
             require(seat is not None and seat.shift_id == r['shift_id'] and seat.person_id == r['person_id'],
                     'NOT_FOUND', 'Assignment not found', 404)
             seat.person_id, seat.supervisor_person_id, seat.team_lead, seat.fixed = r['replacement_id'], supervisors[r['assignment_id']], bool(r.get('team_lead')), False
-            seat.participation, seat.overtime = r['participation'], r['overtime']
+            seat.participation, seat.overtime = 'staff', r['overtime']  # Nobody chose a role: rank and skill decide.
             for key, field in planning.assignment_source(actor, 'manual').items():
                 setattr(seat, key, field)
             seat.revision += 1
@@ -271,10 +271,10 @@ def batch(db, actor, command):
         blocking = sum(f['severity'] == 'error' for f in findings)
         require(not blocking, 'ACCEPT_ADVISORY_ONLY', f'Only advisory issues can be accepted; {blocking} selected '
                 f'{"is" if blocking == 1 else "are"} mandatory', 409)
-        have = {a['key'] for a in workspace.accepted_issues or []}
+        have = accepted_by_key(workspace.accepted_issues)
         at = m.now().isoformat()
         workspace.accepted_issues = [*(workspace.accepted_issues or []),
-                                     *({'key': issue_key(f), 'by': actor.identity_id, 'at': at} for f in findings if issue_key(f) not in have)]
+                                     *({'key': issue_key(f), 'by': actor.identity_id, 'at': at} for f in findings if acceptance(have, f) is None)]
     for sid in touched:
         row = rows[sid]
         if row.series_id:

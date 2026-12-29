@@ -51,12 +51,25 @@ export function membershipCovers(rows:{starts_on:string;ends_on:string}[],start:
 }
 const monthNumber=(day:string)=>Number(day.slice(0,4))*12+Number(day.slice(5,7))-1;
 
-/** Does this interval touch the local day, or any day through the optional inclusive last day? */
-export function touchesDay(shift:Row,day:string,zone:string,through=day):boolean{
+/** Inclusive local `[firstDay, lastDay]` bounds an interval touches in `zone` (midnight-exclusive end does not add a day). */
+export function sessionDayBounds(shift:Row,zone:string):[string,string]{
   // Convert end minus one millisecond so a midnight-exclusive end does not add a day.
   const first=toLocal(shift.start,zone).slice(0,10);
   const last=toLocal(new Date(Date.parse(shift.end)-1).toISOString(),zone).slice(0,10);
+  return [first,last];
+}
+
+/** Does this interval touch the local day, or any day through the optional inclusive last day? */
+export function touchesDay(shift:Row,day:string,zone:string,through=day):boolean{
+  const [first,last]=sessionDayBounds(shift,zone);
   return first<=through&&day<=last;
+}
+
+/** Does this interval touch any local day in `days`, converting its bounds once instead of per day? */
+export function touchesAnyDay(shift:Row,days:readonly string[],zone:string):boolean{
+  if(!days.length)return false;
+  const [first,last]=sessionDayBounds(shift,zone);
+  return days.some(d=>first<=d&&d<=last);
 }
 
 /** How much of the rota one view shows. Every layout pages through the rota in these steps. */
@@ -252,11 +265,23 @@ export const waitsForCheck=(w:Checked,s:Row)=>!isClosed(s)&&(neverChecked(w)&&!s
 export const findingsNow=(w:Checked)=>heldCheck(w).findings;
 /** The coverage rows that may be shown now (heldCheck). */
 export const coverageNow=(w:Checked)=>heldCheck(w).coverage;
+/** Coverage rows by session, indexed once per draw (rows without a shift_id are skipped). */
+export function coverageIndex(rows:readonly Row[]):Map<string,Row[]>{
+  const byShift=new Map<string,Row[]>();
+  for(const r of rows){
+    const raw=r.shift_id;
+    if(raw==null||raw==='')continue;
+    const k=String(raw),l=byShift.get(k);
+    if(l)l.push(r);else byShift.set(k,[r]);
+  }
+  return byShift;
+}
 const rowsBySession=new WeakMap<object,Map<string,Row[]>>();
 /** One session's coverage rows that may be shown now, looked up: a layout asks for every cell. */
 export function coverageRowsOf(w:Checked,id:unknown):readonly Row[]{
+  if(id==null||id==='')return [];
   const rows=coverageNow(w);let by=rowsBySession.get(rows);
-  if(!by){rowsBySession.set(rows,by=new Map());for(const r of rows){const k=String(r.shift_id),l=by.get(k);if(l)l.push(r);else by.set(k,[r]);}}
+  if(!by)rowsBySession.set(rows,by=coverageIndex(rows));
   return by.get(String(id))||[];}
 export const checkWords=(w:Checked)=>heldCheck(w).ended?'Not checked since the last change':'Checking';
 export const waitSays=(w:Checked,n=1)=>n>1?`${checkWords(w)}: ${n} sessions`:checkWords(w);

@@ -182,7 +182,7 @@ def department_audience(db, actor, audience_values=(), *, shared_body=False):
         from packages.contracts.schemas import PERMISSIONS
         reader = sorted(name for name, roles in PERMISSIONS.items() if actor.permits(*roles))
         return digest([actor.department_id, reader, shared_only, *audience_values])
-    return digest([actor.identity_id, actor.person_id, sorted(actor.roles), shared_only, *audience_values])
+    return digest([actor.identity_id, actor.person_id, sorted(actor.roles), bool(actor.support_grant_id), shared_only, *audience_values])
 
 
 def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anchor=None, audience=None):

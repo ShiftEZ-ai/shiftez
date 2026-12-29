@@ -316,8 +316,23 @@ const data2={{
   shifts:nextShifts,
 }};
 
+const serializeDom=(node)=>{{
+  if(node.tagName==='#TEXT')return node.textContent;
+  const attrs=Object.keys(node.attrs||{{}}).sort().map(k=>`${{k}}=${{JSON.stringify(node.attrs[k])}}`).join(' ');
+  const data=Object.keys(node.dataset||{{}}).sort().map(k=>`data-${{k}}=${{JSON.stringify(node.dataset[k])}}`).join(' ');
+  const flags=`${{node.hidden?' hidden':''}}${{node.disabled?' disabled':''}}`;
+  const kids=(node.childNodes||[]).map(serializeDom).join('');
+  return `<${{node.tagName}}${{attrs?' '+attrs:''}}${{data?' '+data:''}}${{flags}}>${{kids}}</${{node.tagName}}>`;
+}};
+const srTexts=(root)=>root.querySelectorAll('.wk-coverage-state > .sr-only').map(s=>s.textContent);
+const beforeDryDom=serializeDom(host);
+const beforeDrySr=srTexts(host);
+
+// dryRun: true succeeds (fresh true -> false populates srCoverageUpdates for untouched s2/s3) — must leave DOM 100% unchanged.
 const dryOk=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(false),true);
 const dryUntouched=(cellOf(host,'s1')===beforeS1Cell);
+const afterDryOkDom=serializeDom(host);
+const afterDryOkSr=srTexts(host);
 const patched=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(false),false);
 
 // Compare DOM identity of touched vs untouched siblings
@@ -367,11 +382,14 @@ const failAdded=pw.patchWeekGrid(host,ctx,addedShift,addedShift.shifts,mkHooks(f
 host.remove();
 const failDetached=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(false));
 
-console.log(JSON.stringify({{dryOk,dryUntouched,patched,identity,parity,failMovedDay,failMovedGroup,failAdded,failDetached}}));
+console.log(JSON.stringify({{dryOk,dryUntouched,dryDomSame:beforeDryDom===afterDryOkDom,beforeDrySr,afterDryOkSr,patched,identity,parity,failMovedDay,failMovedGroup,failAdded,failDetached}}));
 """
     got = _run_node(script)
     assert got['dryOk'] is True
     assert got['dryUntouched'] is True
+    assert got['dryDomSame'] is True, "patchWeekGrid(..., dryRun=true) mutated the live DOM!"
+    assert got['beforeDrySr'] == got['afterDryOkSr'], f"dryRun mutated coverage .sr-only textContent: {got['beforeDrySr']} -> {got['afterDryOkSr']}"
+    assert 'Covered' in got['beforeDrySr']
     assert got['patched'] is True
     assert all(got['identity'].values()), f"DOM identity mismatch: {got['identity']}"
     assert got['parity']['s1'] is True
@@ -477,3 +495,126 @@ console.log(JSON.stringify({{dryOk,dryUntouched,patched,untouchedKept,day1Replac
     assert got['parityDay1'] is True
     assert got['parityDay2'] is True
     assert got['failMoved'] is False
+
+
+def test_week_grid_dry_run_never_mutates_dom_on_success_or_late_fail_closed(client_modules):
+    """Regression test for P0-Blocker on PR #5657: patchWeekGrid(..., dryRun=true) must never mutate
+    the live DOM or coverage .sr-only textContent—neither when dryRun succeeds nor when a later guard
+    (such as weekView.look.rows row-order change) causes dryRun to fail closed."""
+    script = FAKE_DOM + DOM_EXTRA + f"""
+globalThis.requestAnimationFrame=f=>f();
+
+const pw=await import({json.dumps((client_modules / 'planner_week.js').as_uri())});
+const pl=await import({json.dumps((client_modules / 'person_label.js').as_uri())});
+
+const ctx={{
+  me:{{person_id:'p1',organisation:{{timezone:'UTC',week_start:0}},roles:['coordinator']}},
+  permits:()=>true,
+  catalogues:{{
+    people:[
+      {{id:'p1',first_name:'Alex',last_name:'Smith',display_name:'Alex Smith',active:true}},
+      {{id:'p2',first_name:'Sam',last_name:'Khan',display_name:'Sam Khan',active:true}},
+      {{id:'p3',first_name:'Lee',last_name:'Patel',display_name:'Lee Patel',active:true}},
+    ],
+    locations:[{{id:'l1',name:'Ward A'}},{{id:'l2',name:'Ward B'}}],
+    services:[{{id:'svc1',name:'General'}}],
+    assignment_types:[
+      {{id:'t1',name:'Clinic AM',definition:{{}}}},
+      {{id:'t2',name:'Clinic PM',definition:{{}}}},
+    ],
+    categories:[],programmes:[],memberships:[],programme_memberships:[],
+  }},
+}};
+const mkShift=(id,day,typeId,locId,people,extra={{}})=>({{
+  id,assignment_type_id:typeId,location_id:locId,service_ids:['svc1'],
+  start:day+(typeId==='t1'?'T08:00:00Z':'T13:00:00Z'),
+  end:day+(typeId==='t1'?'T12:00:00Z':'T17:00:00Z'),
+  locked:false,cancelled:false,context:false,
+  type_snapshot:{{name:typeId==='t1'?'Clinic AM':'Clinic PM',definition:{{requirements:[{{minimum:1}}]}}}},
+  participants:people.map((pid,i)=>({{id:id+'-a'+i,person_id:pid,team_lead:false,supervisor_person_id:null}})),
+  ...extra,
+}});
+const days=['2027-03-01','2027-03-02'];
+const period={{days,unit:'week',start:days[0],end:days[1],label:'Mar 2027'}};
+// Two sibling rows inside the SAME group (svc1) so weekView.look.rows can reorder them.
+const baseShifts=[
+  mkShift('s1','2027-03-01','t1','l1',['p1']),
+  mkShift('s2','2027-03-02','t1','l1',['p2']),
+  mkShift('s3','2027-03-01','t2','l2',['p3']),
+];
+const mkCov=(shifts)=>shifts.map(s=>({{
+  shift_id:s.id,status:s.participants.length?'covered':'gap',required:1,
+  places_needed:1,places_filled:s.participants.length,places_open:Math.max(0,1-s.participants.length),
+  scheduled:s.participants.length,available_eligible:s.participants.length,
+}}));
+const data1={{
+  workspace:{{id:'w1',status:'draft',revision:1,starts_on:'2027-03-01',ends_on:'2027-03-08',
+    validation_current:true,validation:{{findings:[],coverage:mkCov(baseShifts)}}}},
+  shifts:baseShifts,
+}};
+const mkHooks=(fresh)=>({{
+  name:p=>pl.displayName(p),code:p=>p?.first_name||'',details(){{}},view(){{}},
+  dnd:n=>n,proposal:null,editable:true,fresh,selected:new Set(),onSelect(){{}},refresh:async()=>{{}},
+}});
+const serializeDom=(node)=>{{
+  if(node.tagName==='#TEXT')return node.textContent;
+  const attrs=Object.keys(node.attrs||{{}}).sort().map(k=>`${{k}}=${{JSON.stringify(node.attrs[k])}}`).join(' ');
+  const data=Object.keys(node.dataset||{{}}).sort().map(k=>`data-${{k}}=${{JSON.stringify(node.dataset[k])}}`).join(' ');
+  const flags=`${{node.hidden?' hidden':''}}${{node.disabled?' disabled':''}}`;
+  const kids=(node.childNodes||[]).map(serializeDom).join('');
+  return `<${{node.tagName}}${{attrs?' '+attrs:''}}${{data?' '+data:''}}${{flags}}>${{kids}}</${{node.tagName}}>`;
+}};
+const srTexts=(root)=>root.querySelectorAll('.wk-coverage-state > .sr-only').map(s=>s.textContent);
+
+const host=document.createElement('div');body.append(host);
+host.append(pw.weekGrid(ctx,data1,data1.shifts,period,()=>{{}},mkHooks(true)));
+
+// Lock s3 on row 2 and flip fresh true -> false so s1 and s2 enter srCoverageUpdates ("Covered" -> "Unknown").
+const nextShifts=[
+  baseShifts[0],
+  baseShifts[1],
+  mkShift('s3','2027-03-01','t2','l2',['p3'],{{locked:true}}),
+];
+const data2={{
+  workspace:{{id:'w1',status:'draft',revision:2,starts_on:'2027-03-01',ends_on:'2027-03-08',
+    validation_current:false,
+    validation:{{scope:'command_changes',changed_shift_ids:['s3'],findings:[],coverage:mkCov(nextShifts)}}}},
+  shifts:nextShifts,
+}};
+
+const beforeDom=serializeDom(host);
+const beforeSr=srTexts(host);
+
+// Case 1: dryRun succeeds -> serialized DOM and coverage .sr-only textContent must be 100% unchanged.
+const dryOk=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(false),true);
+const afterSuccessDom=serializeDom(host);
+const afterSuccessSr=srTexts(host);
+
+// Case 2: dryRun fails closed at the late weekView.look.rows row-order guard -> DOM and .sr-only must still be 100% unchanged.
+const prevLook=pw.weekView.look;
+pw.weekView.look={{rows:(a,b)=>(b.some(s=>s.locked)?1:0)-(a.some(s=>s.locked)?1:0)}};
+const dryFailOrder=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(false),true);
+pw.weekView.look=prevLook;
+const afterFailDom=serializeDom(host);
+const afterFailSr=srTexts(host);
+
+// Case 3: real patch (dryRun=false) now applies the srCoverageUpdates -> .sr-only updates to "Unknown".
+const applied=pw.patchWeekGrid(host,ctx,data2,data2.shifts,mkHooks(false),false);
+const afterApplySr=srTexts(host);
+
+console.log(JSON.stringify({{
+  beforeSr,dryOk,successDomSame:beforeDom===afterSuccessDom,afterSuccessSr,
+  dryFailOrder,failDomSame:beforeDom===afterFailDom,afterFailSr,
+  applied,afterApplySr,
+}}));
+"""
+    got = _run_node(script)
+    assert got['beforeSr'] == ['Covered', 'Covered', 'Covered']
+    assert got['dryOk'] is True
+    assert got['successDomSame'] is True, "dryRun=true mutated serialized DOM on success"
+    assert got['afterSuccessSr'] == got['beforeSr'], f"dryRun=true mutated .sr-only on success: {got['afterSuccessSr']}"
+    assert got['dryFailOrder'] is False, "expected weekView.look.rows row-order guard to fail closed"
+    assert got['failDomSame'] is True, "dryRun=true mutated serialized DOM before failing closed"
+    assert got['afterFailSr'] == got['beforeSr'], f"dryRun=true mutated .sr-only before failing closed: {got['afterFailSr']}"
+    assert got['applied'] is True
+    assert got['afterApplySr'] == ['Unknown', 'Unknown', 'Unknown']

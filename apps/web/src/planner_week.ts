@@ -1943,11 +1943,6 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       }
     }
     if(!bands){
-      for(const [id,full] of srCoverageUpdates){
-        const slot=shiftWeekSlot.get(id),cell=slot?weekRowNodes.get(slot.rowKey)?.cells.get(slot.day):undefined;
-        const sr=cell?.querySelector<HTMLElement>(`.wk-coverage-state[data-cov-shift="${CSS.escape(id)}"] > .sr-only`);
-        if(sr)sr.textContent=full;
-      }
       for(const gid of touchedGroups){
         const gm=groupSumMeta.get(gid);
         if(!gm)return false;

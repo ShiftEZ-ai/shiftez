@@ -6,10 +6,11 @@ from pathlib import Path
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, insert, inspect, select, text
+from sqlalchemy import create_engine, func, insert, inspect, select, text
 from sqlalchemy.schema import CreateIndex
 
 from apps.api import models as m
+from apps.api.services import availability
 from migrations import safety
 
 
@@ -20,6 +21,10 @@ EXPECTED_INDEXES = {
         m.RequestRecord.__table__,
         ("department_id", "status", "start", "id"),
     ),
+    "ix_requests_department_person_status_end": (
+        m.RequestRecord.__table__,
+        ("department_id", "person_id", "status", "end"),
+    ),
     "ix_role_bindings_department_role_live": (
         m.RoleBinding.__table__,
         ("department_id", "role", "revoked", "starts_on", "ends_on", "identity_id"),
@@ -27,10 +32,6 @@ EXPECTED_INDEXES = {
     "ix_swap_requests_department_status_expires": (
         m.SwapRequest.__table__,
         ("department_id", "status", "expires_at", "id"),
-    ),
-    "ix_assignments_person_start": (
-        m.Assignment.__table__,
-        ("person_id", "start", "id", "end", "shift_id"),
     ),
     "ix_scheduling_facts_department_person_status": (
         m.SchedulingFact.__table__,
@@ -372,47 +373,56 @@ def test_hot_path_read_indexes_improve_explain_plans_and_eliminate_scans():
                 "SELECT id FROM requests WHERE department_id = 'dept-0' AND status = 'submitted' "
                 "ORDER BY start, id LIMIT 2",
                 True,
+                3.0,
+            ),
+            "ix_requests_department_person_status_end": (
+                "SELECT id FROM requests WHERE department_id = 'dept-0' AND person_id = 'p-0' "
+                "AND status = 'approved' AND \"end\" > '2026-06-01 12:00:00'",
+                False,
+                2.0,
             ),
             "ix_role_bindings_department_role_live": (
                 "SELECT identity_id FROM role_bindings WHERE department_id = 'dept-0' "
                 "AND role IN ('approver', 'programme_lead', 'admin') AND revoked = 0 "
                 "AND starts_on <= '2026-06-01' AND (ends_on IS NULL OR ends_on > '2026-06-01')",
                 False,
+                3.0,
             ),
             "ix_swap_requests_department_status_expires": (
                 "SELECT id FROM swap_requests WHERE department_id = 'dept-0' AND status = 'offered' "
                 "AND expires_at > '2026-06-01 12:00:00'",
                 False,
-            ),
-            "ix_assignments_person_start": (
-                "SELECT id, shift_id FROM assignments WHERE person_id = 'p-0' "
-                "AND start > '2026-06-01 12:00:00' ORDER BY start, id LIMIT 201",
-                True,
+                3.0,
             ),
             "ix_scheduling_facts_department_person_status": (
                 "SELECT id FROM scheduling_facts WHERE department_id = 'dept-0' "
                 "AND person_id = 'p-0' AND status IN ('active', 'proposed')",
                 False,
+                3.0,
             ),
             "ix_staff_wishes_department_status_days": (
                 "SELECT id FROM staff_wishes WHERE department_id = 'dept-0' "
                 "AND status = 'open' AND first_day < '2026-07-01' ORDER BY first_day",
                 True,
+                3.0,
             ),
             "ix_staff_wishes_department_person_status_days": (
                 "SELECT id FROM staff_wishes WHERE department_id = 'dept-0' "
                 "AND person_id = 'p-0' AND status = 'open' AND first_day < '2026-07-01' ORDER BY first_day",
                 True,
+                3.0,
             ),
             "ix_availability_patterns_department_status_starts": (
                 "SELECT count(*) FROM availability_patterns WHERE department_id = 'dept-0' "
                 "AND status = 'proposed'",
                 False,
+                3.0,
             ),
             "ix_audit_events_department_action_at": (
                 "SELECT id FROM audit_events WHERE department_id = 'dept-0' "
                 "AND action = 'organisation.update' ORDER BY created_at DESC LIMIT 50",
                 True,
+                3.0,
             ),
         }
 
@@ -426,19 +436,177 @@ def test_hot_path_read_indexes_improve_explain_plans_and_eliminate_scans():
         for index in indexes:
             index.drop(conn)
         conn.execute(text("ANALYZE"))
-        before = {name: _explain_and_steps(conn, sql) for name, (sql, _) in target_queries.items()}
+        before = {name: _explain_and_steps(conn, sql) for name, (sql, _, _) in target_queries.items()}
 
         with Operations.context(MigrationContext.configure(conn)):
             MIGRATION.upgrade()
         conn.execute(text("ANALYZE"))
-        after = {name: _explain_and_steps(conn, sql) for name, (sql, _) in target_queries.items()}
+        after = {name: _explain_and_steps(conn, sql) for name, (sql, _, _) in target_queries.items()}
 
-        for index_name, (_, no_temp_sort) in target_queries.items():
+        for index_name, (_, no_temp_sort, min_speedup) in target_queries.items():
             before_plan, before_steps = before[index_name]
             after_plan, after_steps = after[index_name]
             assert "SCAN " not in after_plan, (index_name, after_plan)
             assert index_name in after_plan, (index_name, before_plan, after_plan)
             if no_temp_sort:
                 assert "USE TEMP B-TREE FOR ORDER BY" not in after_plan, (index_name, after_plan)
-            assert after_steps * 3 < before_steps, (index_name, before_steps, after_steps, before_plan, after_plan)
+            assert after_steps * min_speedup < before_steps, (
+                index_name, before_steps, after_steps, before_plan, after_plan
+            )
+    engine.dispose()
+
+
+def test_migration_0189_keeps_home_overlap_join_bounded_without_analyze():
+    """Migration 0189 must never flip Home's draft overlap join onto persisted history or department-wide request scans."""
+    engine = create_engine("sqlite:///:memory:")
+    m.Base.metadata.create_all(engine)
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    today = date(2026, 6, 1)
+    start = datetime(2026, 10, 6, 6, tzinfo=timezone.utc)
+
+    with engine.begin() as conn:
+        # Recreate 0189 indexes after pre-existing indexes so SQLite sees the exact Alembic LIFO order.
+        for name in EXPECTED_INDEXES:
+            conn.execute(text(f"DROP INDEX {name}"))
+        with Operations.context(MigrationContext.configure(conn)):
+            MIGRATION.upgrade()
+
+        conn.execute(insert(m.Organisation), [{"id": "org-0", "name": "Org 0"}])
+        conn.execute(insert(m.Department), [{"id": "dept-0", "organisation_id": "org-0", "name": "Dept 0"}])
+        conn.execute(
+            insert(m.Person),
+            [{"id": f"p-{i}", "organisation_id": "org-0", "display_name": f"Person {i}"} for i in range(50)],
+        )
+        conn.execute(
+            insert(m.Identity),
+            [{"id": "id-0", "issuer": "test", "subject": "sub-0", "display_name": "User 0", "person_id": "p-0"}],
+        )
+        conn.execute(insert(m.LocationType), [{"id": "lt-0", "department_id": "dept-0", "name": "LT", "starts_on": today}])
+        conn.execute(
+            insert(m.Location),
+            [{"id": "loc-0", "department_id": "dept-0", "location_type_id": "lt-0", "name": "Loc", "starts_on": today}],
+        )
+        conn.execute(
+            insert(m.AssignmentType),
+            [{"id": "at-0", "department_id": "dept-0", "name": "Duty", "definition": {}, "starts_on": today}],
+        )
+        conn.execute(
+            insert(m.Workspace),
+            [
+                {
+                    "id": "ws-draft",
+                    "department_id": "dept-0",
+                    "name": "Live draft",
+                    "starts_on": date(2026, 10, 1),
+                    "ends_on": date(2026, 11, 1),
+                    "status": "draft",
+                    "created_by": "id-0",
+                    "last_edited_by": "id-0",
+                },
+                {
+                    "id": "ws-hist",
+                    "department_id": "dept-0",
+                    "name": "Retained history",
+                    "starts_on": date(2025, 10, 1),
+                    "ends_on": date(2025, 11, 1),
+                    "status": "published",
+                    "created_by": "id-0",
+                    "last_edited_by": "id-0",
+                },
+            ],
+        )
+        draft_shifts = [
+            {
+                "id": f"sh-live-{i}",
+                "workspace_id": "ws-draft",
+                "assignment_type_id": "at-0",
+                "type_revision": 1,
+                "type_snapshot": {},
+                "location_id": "loc-0",
+                "start": start,
+                "end": start + timedelta(hours=4),
+            }
+            for i in range(50)
+        ]
+        hist_shifts = [
+            {
+                "id": f"sh-h-{i}",
+                "workspace_id": "ws-hist",
+                "assignment_type_id": "at-0",
+                "type_revision": 1,
+                "type_snapshot": {},
+                "location_id": "loc-0",
+                "start": start - timedelta(days=365),
+                "end": start - timedelta(days=365) + timedelta(hours=4),
+            }
+            for i in range(1000)
+        ]
+        conn.execute(insert(m.Shift), draft_shifts + hist_shifts)
+        conn.execute(
+            insert(m.Assignment),
+            [
+                {"id": f"asg-d-{i}", "shift_id": s["id"], "person_id": f"p-{i}", "start": s["start"], "end": s["end"]}
+                for i, s in enumerate(draft_shifts)
+            ]
+            + [
+                {"id": f"asg-h-{i}", "shift_id": s["id"], "person_id": "p-0", "start": s["start"], "end": s["end"]}
+                for i, s in enumerate(hist_shifts)
+            ],
+        )
+        conn.execute(
+            insert(m.RequestRecord),
+            [
+                {
+                    "id": f"req-p0-{i}",
+                    "department_id": "dept-0",
+                    "person_id": "p-0",
+                    "kind": "leave",
+                    "start": start,
+                    "end": start + timedelta(hours=4),
+                    "status": "approved",
+                    "counts_as_unavailable": True,
+                    "private_reason": "synthetic",
+                    "created_by": "id-0",
+                }
+                for i in range(200)
+            ]
+            + [
+                {
+                    "id": f"req-other-{i}",
+                    "department_id": "dept-0",
+                    "person_id": f"p-{1 + i % 49}",
+                    "kind": "leave",
+                    "start": start - timedelta(days=30),
+                    "end": start - timedelta(days=29),
+                    "status": "approved",
+                    "counts_as_unavailable": True,
+                    "private_reason": "synthetic",
+                    "created_by": "id-0",
+                }
+                for i in range(1000)
+            ],
+        )
+
+        A, S, R, W = m.Assignment, m.Shift, m.RequestRecord, m.Workspace
+        query = (
+            availability.impact_duties("dept-0", R.start, R.end)
+            .join(R, R.person_id == A.person_id)
+            .where(
+                S.workspace_id.in_(["ws-draft"]),
+                W.status == "draft",
+                R.department_id == "dept-0",
+                R.status == "approved",
+                R.counts_as_unavailable.is_(True),
+                R.end > now,
+                A.end > now,
+            )
+            .with_only_columns(func.count(A.id.distinct()))
+        )
+        compiled = query.compile(dialect=engine.dialect, compile_kwargs={"literal_binds": True})
+        plan, steps = _explain_and_steps(conn, str(compiled))
+        assert "ix_shifts_workspace_id" in plan, plan
+        assert "ix_assignments_shift_end" in plan, plan
+        assert "ix_requests_department_person_status_end" in plan, plan
+        assert "ix_requests_department_status_start" not in plan, plan
+        assert steps < 50_000, (steps, plan)
     engine.dispose()

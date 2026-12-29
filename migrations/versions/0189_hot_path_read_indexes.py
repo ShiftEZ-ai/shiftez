@@ -19,6 +19,11 @@ def upgrade():
         ["department_id", "status", "start", "id"],
     )
     op.create_index(
+        "ix_requests_department_person_status_end",
+        "requests",
+        ["department_id", "person_id", "status", "end"],
+    )
+    op.create_index(
         "ix_role_bindings_department_role_live",
         "role_bindings",
         ["department_id", "role", "revoked", "starts_on", "ends_on", "identity_id"],
@@ -27,11 +32,6 @@ def upgrade():
         "ix_swap_requests_department_status_expires",
         "swap_requests",
         ["department_id", "status", "expires_at", "id"],
-    )
-    op.create_index(
-        "ix_assignments_person_start",
-        "assignments",
-        ["person_id", "start", "id", "end", "shift_id"],
     )
     op.create_index(
         "ix_scheduling_facts_department_person_status",

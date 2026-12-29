@@ -1663,8 +1663,7 @@ class Assignment(Record, Base):
     segments: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     __table_args__ = (CheckConstraint('"end" > start'), UniqueConstraint("shift_id", "person_id"),
                      CheckConstraint("participation IN ('staff','trainee','supervisor')"),
-                     Index("ix_assignments_shift_end", "shift_id", "end"),
-                     Index("ix_assignments_person_start", "person_id", "start", "id", "end", "shift_id"))
+                     Index("ix_assignments_shift_end", "shift_id", "end"))
 
 
 class RecurringSeries(Record, Effective, DepartmentRecord, Base):
@@ -1750,7 +1749,8 @@ class RequestRecord(InsertionOrdered, Record, DepartmentRecord, Base):
     __table_args__ = (CheckConstraint('"end" > start'),
                      CheckConstraint("status IN ('submitted','approved','rejected','withdrawn')"),
                      Index("ix_requests_person_status_end", "person_id", "status", "end"),
-                     Index("ix_requests_department_status_start", "department_id", "status", "start", "id"))
+                     Index("ix_requests_department_status_start", "department_id", "status", "start", "id"),
+                     Index("ix_requests_department_person_status_end", "department_id", "person_id", "status", "end"))
 
 
 class PublicationChangeList(Record, DepartmentRecord, Base):

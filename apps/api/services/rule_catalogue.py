@@ -2467,9 +2467,25 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
             # are not read by the live editor. Keep only the focused updates in
             # this reply. All aggregate findings remain complete below.
             result['lines'] = [line for line in result.get('lines', []) if line.get('id') in changed_ids]
+            def touches(value):
+                if isinstance(value, dict):
+                    return any(value.get(key) in changed_ids for key in ('id', 'line_id', 'other_id', 'line_ids', 'winner_ids')) or any(touches(item) for item in value.values())
+                if isinstance(value, list):
+                    return any(item in changed_ids for item in value if isinstance(item, str)) or any(touches(item) for item in value)
+                return False
+            for key in ('duplicates', 'overlaps', 'warnings', 'counting_attention'):
+                if isinstance(result.get(key), list):
+                    result[key] = [item for item in result[key] if touches(item)]
+            if isinstance(result.get('relations'), dict):
+                result['relations'] = {line_id: value for line_id, value in result['relations'].items()
+                                      if line_id in changed_ids or touches(value)}
             for key in ('reach', 'dated', 'applied_strengths', 'line_specificity', 'inherited', 'line_replaces'):
                 if isinstance(result.get(key), dict):
-                    result[key] = {line_id: value for line_id, value in result[key].items() if line_id in changed_ids}
+                    if key in ('reach', 'dated', 'applied_strengths', 'line_specificity'):
+                        result[key] = {line_id: value for line_id, value in result[key].items() if line_id in changed_ids}
+                    else:
+                        result[key] = {line_id: value for line_id, value in result[key].items()
+                                       if line_id in changed_ids or touches(value)}
         result['incremental'] = {
             'applied': bool(valid_incremental),
             'changed_line_ids': changed_ids if valid_incremental else [],

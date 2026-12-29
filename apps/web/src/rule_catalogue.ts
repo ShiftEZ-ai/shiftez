@@ -2047,14 +2047,21 @@ export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues
 export function mergeIncrementalCheck(held:Check, next:Check):Check{
   if(!next.incremental?.applied||!held.reach_details||!next.reach_details)return next;
   const changed=new Set(next.incremental.changed_line_ids);
+  const touches=(value:unknown):boolean=>typeof value==='string'?changed.has(value):Array.isArray(value)?value.some(item=>touches(item)):
+    !!value&&typeof value==='object'&&Object.values(value as Record<string,unknown>).some(touches);
+  const rows=(old:unknown,fresh:unknown)=>Array.isArray(old)&&Array.isArray(fresh)?[...old.filter(item=>!touches(item)),...fresh]:fresh;
+  const related=(old:unknown,fresh:unknown)=>old&&typeof old==='object'&&fresh&&typeof fresh==='object'?{
+    ...(old as Record<string,unknown>),...(Object.fromEntries(Object.entries(fresh as Record<string,unknown>).filter(([id,value])=>changed.has(id)||touches(value))))}:fresh;
   const lines=[...held.reach_details.lines.filter(row=>!changed.has(String(row.line_id))),...next.reach_details.lines];
   const ids=[...new Set([...(held.reach_details.ids||[]),...(next.reach_details.ids||[])])];
   const merge=(old:Record<string,unknown>|undefined, fresh:Record<string,unknown>|undefined)=>old||fresh?{...(old||{}),...(fresh||{})}:undefined;
-  return {...next,reach:merge(held.reach,next.reach) as Check['reach'],dated:merge(held.dated,next.dated) as Check['dated'],
+  return {...next,duplicates:rows(held.duplicates,next.duplicates) as Row[],overlaps:rows(held.overlaps,next.overlaps) as Row[],
+    warnings:rows(held.warnings,next.warnings) as Row[],counting_attention:rows(held.counting_attention,next.counting_attention) as Check['counting_attention'],
+    relations:related(held.relations,next.relations) as Check['relations'],reach:merge(held.reach,next.reach) as Check['reach'],dated:merge(held.dated,next.dated) as Check['dated'],
     applied_strengths:merge(held.applied_strengths,next.applied_strengths) as Check['applied_strengths'],
     line_specificity:merge(held.line_specificity,next.line_specificity) as Check['line_specificity'],
-    inherited:merge(held.inherited,next.inherited) as Check['inherited'],
-    line_replaces:merge(held.line_replaces,next.line_replaces) as Check['line_replaces'],reach_details:{ids,lines}};
+    inherited:related(held.inherited,next.inherited) as Check['inherited'],
+    line_replaces:related(held.line_replaces,next.line_replaces) as Check['line_replaces'],reach_details:{ids,lines}};
 }
 /** The check in words (the server numbers lines in the order they were added, which a sorted table does not show). */
 export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer){

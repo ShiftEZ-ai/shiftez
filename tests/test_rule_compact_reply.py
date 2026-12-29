@@ -222,11 +222,11 @@ def test_client_merges_incremental_reach_without_losing_held_lines(client_module
     from .test_client_read_recovery import run
     run(client_modules, r"""
 const {mergeIncrementalCheck}=await mod('rule_catalogue.js');
-const held={duplicates:[{line_ids:['a','b']}],overlaps:[{line_id:'a'}],warnings:[{line_id:'b'}],issues:[],
+const held={duplicates:[{line_ids:['a','b']}],overlaps:[{line_id:'a'}],warnings:[{line_id:'a'}],issues:[],
   reach:{a:1,b:1},line_specificity:{a:1,b:2},reach_details:{ids:['p1','p2'],lines:[
     {line_id:'a',people:[{person_id:'p1',matched_paths:['who.0']}],clinics:[],places:[]},
     {line_id:'b',people:[{person_id:'p2',matched_paths:['who.1']}],clinics:[],places:[]}]}};
-const patch={duplicates:held.duplicates,overlaps:held.overlaps,warnings:held.warnings,issues:held.issues,
+const patch={duplicates:held.duplicates,overlaps:[],warnings:[],issues:held.issues,
   reach:{a:1,b:2},line_specificity:held.line_specificity,incremental:{applied:true,changed_line_ids:['b'],reason:null},
   reach_details:{ids:['p2'],lines:[{line_id:'b',people:[{person_id:'p2',matched_paths:['who.2']}],clinics:[],places:[]}]}};
 const merged=mergeIncrementalCheck(held,patch);

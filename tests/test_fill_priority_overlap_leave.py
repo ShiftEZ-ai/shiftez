@@ -300,3 +300,37 @@ def test_double_booked_built_once_per_call_and_reused_from_evaluate(monkeypatch)
     assert [(r['worst_deficit'], r['worst_row']['available'], r['worst_row']['filled']) for r in direct] == [(2, 2, 0)]
     # Direct _order_rounds call builds DoubleBooked once across all shifts and intervals.
     assert calls == 1
+
+
+def test_apply_round_source_builds_fresh_double_booked_for_saved_snapshot(monkeypatch):
+    """When apply_round_source is set, saved measurement does not reuse data's DoubleBooked."""
+    data = _credit_condition_rota([(D0, P0, REASON), (D1, P0, REASON), (D0, P1, None)], kinds=SAME_TIME)
+    launch = _credit_condition_rota([(D0, P0, REASON), (D0, P1, None)], kinds=SAME_TIME)
+    data['_round_launch'] = (launch, launch, ())
+
+    real_measure = fill_priority.allocation_round_measurements
+    seen_calls = []
+
+    def spy_measure(snapshot_arg, *args, **kwargs):
+        seen_calls.append((snapshot_arg, kwargs.get('original'), kwargs.get('overlap_pairs')))
+        # Simulate saved having non-overlapping shifts (e.g. D1 removed) while data still overlaps.
+        if kwargs.get('original') is None:
+            saved_without_overlap = {
+                **snapshot_arg,
+                'shifts': [s if s['id'] != D1 else {**s, 'participants': []} for s in snapshot_arg['shifts']],
+            }
+            return real_measure(saved_without_overlap, *args, **kwargs)
+        return real_measure(snapshot_arg, *args, **kwargs)
+
+    monkeypatch.setattr(fill_priority, 'allocation_round_measurements', spy_measure)
+
+    result = evaluate(data, apply_round_source=launch)
+    assert len(seen_calls) == 2
+    # First call measures apply_rounds on data using evaluate()'s double_booked.
+    assert seen_calls[0][1] is launch and isinstance(seen_calls[0][2], validation.DoubleBooked)
+    # Second call measures allocation_rounds on saved with overlap_pairs=None so it builds from saved['shifts'].
+    assert seen_calls[1][1] is None and seen_calls[1][2] is None
+    assert [(r['worst_deficit'], r['worst_row']['available'], r['worst_row']['filled'])
+            for r in result['_apply_rounds']] == [(1, 1, 0)]
+    assert _round_summary(result) == [(0, 1, 1)]
+

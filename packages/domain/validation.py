@@ -81,7 +81,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 113: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
 # 116: in an amendment, a finding about two duties stands on the amendment's own (#4891).
-ENGINE_VERSION = "manual-core-116"
+# 119: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
+ENGINE_VERSION = "manual-core-119"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -5271,9 +5272,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if apply_round_source is not None:
             apply_rounds = allocation_round_measurements(data, *args, original=apply_round_source,
                                                          overlap_pairs=double_booked)
-        allocation_rounds = allocation_round_measurements(saved if apply_round_source is not None else data, *args,
-                                                          original=allocation_round_source,
-                                                          overlap_pairs=double_booked)
+        allocation_rounds = allocation_round_measurements(
+            saved if apply_round_source is not None else data, *args,
+            original=allocation_round_source,
+            overlap_pairs=None if apply_round_source is not None else double_booked,
+        )
 
     rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,

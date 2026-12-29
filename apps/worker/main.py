@@ -701,18 +701,20 @@ def due_cover_checks(engine, now, limit):
             with transaction(organisation_engine(engine, organisation_id)) as db:
                 checks = cover_alerts.due_checks(db, organisation_id, now, left)
         except Exception as exc:
-            if not organisation_faults.failed(engine, 'cover alerts', organisation_id, exc, 'cover_alert_look_failed'):
+            if not organisation_faults.failed(engine, 'cover alerts', organisation_id, exc, 'cover_alert_look_failed',
+                                              one_may_fill_the_disk=True):
                 continue
             if organisation_faults.database_fault(exc):
                 raise
             return found
+        organisation_faults.passed(engine, 'cover alerts')
         if checks:
             found[organisation_id] = checks
             left -= len(checks)
             if left <= 0:
                 break
     _cover_look_ended.pop(engine, None)
-    organisation_faults.passed(engine, 'cover alerts')
+    organisation_faults.finished(engine, 'cover alerts')
     if not found:
         _cover_checked[engine] = minute
     return found
@@ -805,17 +807,16 @@ def dispatch_due(engine):
             departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
                             if cover or remind else retry_write(bound, dispatch_batch))
         except Exception as exc:
-            log.warning('outbox_pass_failed', extra={'error_code': failure_code(exc)})
-            failed = organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed')
-            if organisation_faults.REST_SECONDS <= 0:
-                organisation_faults.rest(engine, 'notices', organisation_id, seconds=0)
-            if failed:
+            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed',
+                                          one_may_fill_the_disk=True):
                 if organisation_faults.database_fault(exc):
                     raise
                 return departments
+        else:
+            organisation_faults.passed(engine, 'notices')
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
-    organisation_faults.passed(engine, 'notices')
+    organisation_faults.finished(engine, 'notices')
     return departments
 
 
@@ -910,6 +911,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.state, event.last_error = "available_in_app", None
             event.attempts += 1
         except Exception as exc:
+            if organisation_faults.everyones(exc):
+                raise  # it says nothing about this notice: no try is counted, and the whole batch is delivered again
             # No private payloads or raw exception messages enter operator-visible logs.
             event.attempts += 1
             event.state = "failed" if event.attempts >= 5 else "retry"
@@ -2782,7 +2785,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
     if not record_worker:
         _touch_alive_file()
         return
-    if time.monotonic() - _beat.get(engine, -60.0) < 10:
+    if time.monotonic() - _beat.get(engine, -60.0) < 10 or organisation_faults.lasting():
         return
     def write(db):
         H = m.WorkerHeartbeat
@@ -2798,7 +2801,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
         retry_write(engine, write, deadline=deadline, serialize=False)
         _beat[engine] = time.monotonic()
         _touch_alive_file()
-        if ping and not organisation_faults.lasting():
+        if ping:
             ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
         log.warning("worker_heartbeat_failed", extra={"error_code": type(exc).__name__})
@@ -3345,6 +3348,8 @@ def sent_or_later(message, send, **fields):
         if is_transient_database_error(exc) or getattr(getattr(exc, 'orig', None), 'sqlstate', None) == '57014':
             raise
         log.warning(message, extra={**fields, 'error_code': failure_code(exc), **job_exception_fields(exc)})
+        if message == 'outbox_pass_failed':
+            raise
         return set()
 
 
@@ -3453,7 +3458,11 @@ def housekeeping(engine, settings):
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("supersession_fill_failed", extra={"error_code": type(exc).__name__})
     # Clear the notification backlog in one pass (bounded), rather than one event every two seconds.
-    departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine))
+    try:
+        departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine))
+    except Exception:
+        healthy = False
+        raise
     try:
         from . import push_delivery
         departments |= push_delivery.dispatch_pending(engine, settings)

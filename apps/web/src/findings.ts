@@ -208,18 +208,29 @@ export const reasonText=(r:{kind?:string;code?:string;rule?:string|null})=>
 /** Typed candidate exclusions are the canonical code source when the summary's legacy `unusable` label is generic. */
 const exclusionReasons=(p:Row):[string,number][]=>{
   const rows=Object.entries((p.unusable||{}) as Record<string,number>);
-  const typed=((p.exclusion_counts||[]) as SolverExclusionCount[]).filter(x=>REASON_CODE_WORDS[x.code]);
-  const generic=rows.findIndex(([label])=>label==='not eligible for this session');
-  const typedPeople=typed.reduce((sum,x)=>sum+Number(x.people||0),0);
-  if(generic>=0){
-    const remaining=Number(rows[generic][1])-typedPeople;
-    if(remaining>0)rows[generic][1]=remaining;
-    else rows.splice(generic,1);
+  const typed=new Map<string,number>();
+  for(const x of (p.exclusion_counts||[]) as SolverExclusionCount[]){
+    const label=REASON_CODE_WORDS[x.code],count=Number(x.people||0);
+    if(label&&count>0)typed.set(label,(typed.get(label)||0)+count);
   }
-  for(const x of typed){
-    const label=REASON_CODE_WORDS[x.code],count=Number(x.people||0),existing=rows.findIndex(([word])=>word===label);
-    if(existing>=0)rows[existing]=[label,Number(rows[existing][1])+count];
-    else rows.push([label,count]);
+  if(!typed.size)return rows;
+  let absorbed=0;
+  for(const [label,count] of typed){
+    const existing=rows.findIndex(([word])=>word===label);
+    if(existing>=0){
+      const prior=Number(rows[existing][1]);
+      absorbed+=Math.max(0,count-prior);
+      rows[existing]=[label,Math.max(prior,count)];
+    }else{
+      absorbed+=count;
+      rows.push([label,count]);
+    }
+  }
+  const generic=rows.findIndex(([label])=>label==='not eligible for this session');
+  if(generic>=0){
+    const remaining=Number(rows[generic][1])-absorbed;
+    if(remaining>0)rows[generic]=[rows[generic][0],remaining];
+    else rows.splice(generic,1);
   }
   return rows;
 };
@@ -454,7 +465,7 @@ export function placeReason(p:Row,who:(id:string)=>string):{text:string;fix:Plac
 /** An open place from the auto-schedule summary: the main reason on the card, everyone's reasons behind Why. */
 export function openPlaceIssue(p:Row,who:(id:string)=>string,title:string,session:string,actions:Issue['actions']=[]):Issue{
   const people:Row[]=p.people||[];
-  return {severity:'error',words:title,session,reason:p.people||p.unusable?placeReason(p,who).text:String(p.message||''),fold:true,
+  return {severity:'error',words:title,session,reason:p.people||p.unusable||p.exclusion_counts?.length?placeReason(p,who).text:String(p.message||''),fold:true,
     why:people.map(x=>({who:who(x.person_id),reason:x.leave?leaveText(x.leave):reasonText({kind:x.kind,code:x.code,rule:x.rule})})),
     // The people listed by name are not counted again ("3 people unavailable"): only those ruled out by eligibility.
     more:exclusionReasons(p).filter(([why])=>!people.length||!/^(unavailable|away on rotation|restricted by)/.test(why)).map(([why,n])=>`${plural(n,'person','people')} ${why}`),actions};

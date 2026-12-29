@@ -808,8 +808,10 @@ def test_multi_minimum_dates_targets_multiple_maximums_and_choice_guards():
         line('max 4', most=4),
     )
     # Mandatory mins alone already need 3 + 2 = 5 > 4, so the mandatory conflict is reported (not target).
+    # Neither raising to 5 nor lowering a min settles line 2's target of 3 (3 + 3 = 6 > 5, 2 + 3 = 5 > 4), so no fix is offered.
     [one] = cannot_be_met(tight_target, DATA, TODAY)
     assert one['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 2 need 5; line 3 at most 4'
+    assert one['choices'] == []
 
     # Multiple maximums in the way: raise changes all of them.
     multi_max = rule(
@@ -875,6 +877,89 @@ def test_multi_minimum_dates_targets_multiple_maximums_and_choice_guards():
         entry='team_leads',
     ), DATA, TODAY)
     assert leads['message'] == 'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3'
+
+
+def test_choices_are_withheld_when_a_fix_still_leaves_another_multi_minimum_conflict():
+    # Exact 4-line repro: raising line 4 from 1 to 3 still leaves line 1 (3) + line 2 (3) = 6 > line 3 (5).
+    # Lowering line 1 from 3 to 1 settles both findings (1 <= 1 and 1 + 3 = 4 <= 5), so only lower is offered.
+    raise_blocked = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), weekdays=[1]),
+        line('rank b pm', least=3, who=tree(RANK_B), start_time='12:00', end_time='18:00'),
+        line('max 5', most=5),
+        line('max 1 am', most=1, start_time='08:00', end_time='12:00'),
+    )
+    pair, multi = cannot_be_met(raise_blocked, DATA, TODAY)
+    assert pair['message'] == 'Cannot be met: line 1 at least 3; line 4 at most 1'
+    assert multi['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 3 need 6; line 3 at most 5'
+    assert [changes(c) for c in pair['choices']] == [('lower', [(0, 'min', 3, 1)])]
+    assert cannot_be_met(after(raise_blocked, pair['choices'][0]), DATA, TODAY) == []
+    assert multi['choices'] == []
+
+    # Sibling lower-candidate case (pairwise): lowering line 1 to 1 still leaves line 1 (1) + line 2 (5) = 6 > line 3 (5).
+    lower_blocked_pair = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), weekdays=[1]),
+        line('rank b pm', least=5, who=tree(RANK_B), start_time='12:00', end_time='18:00'),
+        line('max 5', most=5),
+        line('max 1 am', most=1, start_time='08:00', end_time='12:00'),
+    )
+    pair2, multi2 = cannot_be_met(lower_blocked_pair, DATA, TODAY)
+    assert pair2['message'] == 'Cannot be met: line 1 at least 3; line 4 at most 1'
+    assert multi2['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 5 need 8; line 3 at most 5'
+    assert pair2['choices'] == [] and multi2['choices'] == []
+
+    # Sibling lower-candidate case (multi-minimum): on finding 1 (line 1 + line 2 > line 4), lowering line 1 to 2 or
+    # lowering line 2 to 1 or raising line 4 to 5 all still leave line 1 + line 3 > line 5 unresolved.
+    # On finding 2 (line 1 + line 3 > line 5), only lowering line 1 from 3 to 1 settles both findings.
+    lower_blocked_multi = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), weekdays=[1]),
+        line('rank b am', least=2, who=tree(RANK_B), start_time='08:00', end_time='12:00'),
+        line('rank c pm', least=4, who=tree(RANK_C), start_time='12:00', end_time='18:00'),
+        line('max 4 am', most=4, start_time='08:00', end_time='12:00'),
+        line('max 5 pm', most=5, start_time='12:00', end_time='18:00'),
+    )
+    am_conflict, pm_conflict = cannot_be_met(lower_blocked_multi, DATA, TODAY)
+    assert am_conflict['message'] == 'Cannot be met: line 1 at least 3 and line 2 at least 2 need 5; line 4 at most 4'
+    assert pm_conflict['message'] == 'Cannot be met: line 1 at least 3 and line 3 at least 4 need 7; line 5 at most 5'
+    assert am_conflict['choices'] == []
+    assert [changes(c) for c in pm_conflict['choices']] == [('lower', [(0, 'min', 3, 1)])]
+    assert cannot_be_met(after(lower_blocked_multi, pm_conflict['choices'][0]), DATA, TODAY) == []
+
+    # Sibling may-meet case: Ward max 5 may meet Clinic lines 1 and 2, so raising Clinic max 1 to 3 is withheld.
+    may_meet_blocked = rule(
+        line('rank a tue', least=3, who=tree(RANK_A), where=tree(CLINIC), weekdays=[1]),
+        line('rank b pm', least=3, who=tree(RANK_B), where=tree(CLINIC), start_time='12:00', end_time='18:00'),
+        line('ward max 5', most=5, where=tree(WARD)),
+        line('max 1 am', most=1, where=tree(CLINIC), start_time='08:00', end_time='12:00'),
+    )
+    [pair_mm] = cannot_be_met(may_meet_blocked, DATA, TODAY)
+    assert [changes(c) for c in pair_mm['choices']] == [('lower', [(0, 'min', 3, 1)])]
+
+    # Sibling 3-way extra disjoint case: lowering line 2 ({B,C,D}) from 3 to 2 still leaves A (2) + C (2) + D (2) = 6 > 4.
+    three_way = rule(
+        line('a', least=2, who=tree(RANK_A)),
+        line('bcd', least=3, who=tree(is_('category_ids', 'rankb', 'rankc', 'rankd'))),
+        line('c', least=2, who=tree(RANK_C)),
+        line('d', least=2, who=tree(RANK_D)),
+        line('max 4', most=4),
+    )
+    f_pair, f_triple = cannot_be_met(three_way, DATA, TODAY)
+    assert f_pair['choices'] == []
+    assert [changes(c) for c in f_triple['choices']] == [('raise', [(4, 'max', 4, 6)])]
+    assert cannot_be_met(after(three_way, f_triple['choices'][0]), DATA, TODAY) == []
+
+    # Healthy independent conflicts in separate clinics still offer their own fixes cleanly.
+    other_clinic = is_('service_ids', 'other-clinic')
+    independent = rule(
+        line('c1 a', least=2, who=tree(RANK_A), where=tree(CLINIC)),
+        line('c1 b', least=2, who=tree(RANK_B), where=tree(CLINIC)),
+        line('c1 max', most=3, where=tree(CLINIC)),
+        line('c2 a', least=2, who=tree(RANK_A), where=tree(other_clinic)),
+        line('c2 b', least=2, who=tree(RANK_B), where=tree(other_clinic)),
+        line('c2 max', most=3, where=tree(other_clinic)),
+    )
+    c1, c2 = cannot_be_met(independent, DATA, TODAY)
+    assert [c['kind'] for c in c1['choices']] == ['raise', 'lower', 'lower']
+    assert [c['kind'] for c in c2['choices']] == ['raise', 'lower', 'lower']
 
 
 def test_disjoint_minimums_surface_in_check_proposal_approver_attention_and_explained_view(h):

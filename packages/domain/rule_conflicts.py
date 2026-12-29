@@ -306,6 +306,12 @@ class _Rule:
         return (not clinics or bool(frozenset.intersection(*clinics))) and self.somewhere(k, n) and (
             self.day_together(k, n, unknown=True) is not None)
 
+    def can_meet(self, k, n):
+        """Whether line k may meet line n, reusing an already-proven `meet` answer without re-checking days."""
+        if self.met.get(('meet', self.alike[k], self.alike[n])) is not None:
+            return True
+        return self.once(self.may_meet, k, n)
+
     def may_meet_group(self, *at):
         """Whether a session could fall under all of these lines at the same moment (sessions of two clinics are not looked for)."""
         if any(self.parts[x] is None for x in at):
@@ -500,60 +506,228 @@ def _multi_groups(rule, on, limits):
     return found_mandatory
 
 
-def _choices(rule, items, others, limits, all_needs, max_needed_on):
+def _exceeds_cap(rule, pool, u, cap, must_hit=None):
+    """Whether any pairwise-disjoint, jointly may-meet subset of `pool` (`[(m, need), ...]`) exceeds `cap` with `u`
+    (and intersects `must_hit` when given). Fail-closed if the search budget is exhausted."""
+    if not pool or (must_hit is not None and not must_hit):
+        return False
+    for i, (_, need) in enumerate(pool):
+        if need > cap and (must_hit is None or i in must_hit):
+            return True
+    by_who = {}
+    for m, need in pool:
+        w = id(rule.who[m])
+        if need > by_who.get(w, 0):
+            by_who[w] = need
+    if len(by_who) < 2 or sum(by_who.values()) <= cap:
+        return False
+    kept_idx = [i for i, (m, _) in enumerate(pool) if rule.who[m] is not None]
+    if len(kept_idx) < 2:
+        return False
+    if must_hit is not None:
+        must_hit = {new_i for new_i, old_i in enumerate(kept_idx) if old_i in must_hit}
+        if not must_hit:
+            return False
+    sub = [pool[i] for i in kept_idx]
+    if must_hit is not None:
+        viable = set()
+        for h in must_hit:
+            mh, nh = sub[h]
+            rem_who = {}
+            for j, (mj, nj) in enumerate(sub):
+                if j != h and rule.disjoint_who(mh, mj):
+                    wj = id(rule.who[mj])
+                    if nj > rem_who.get(wj, 0):
+                        rem_who[wj] = nj
+            if nh + sum(rem_who.values()) > cap:
+                viable.add(h)
+        if not viable:
+            return False
+        # Keep only viable anchors and lines disjoint from at least one viable anchor.
+        keep = [i for i, (m, _) in enumerate(sub)
+                if i in viable or any(rule.disjoint_who(sub[h][0], m) for h in viable)]
+        if len(keep) < 2:
+            return False
+        must_hit = {new_i for new_i, old_i in enumerate(keep) if old_i in viable}
+        sub = [sub[i] for i in keep]
+
+    size = len(sub)
+    compat = [set() for _ in range(size)]
+    for i in range(size):
+        mi = sub[i][0]
+        for j in range(i + 1, size):
+            mj = sub[j][0]
+            if rule.disjoint_who(mi, mj) and rule.may_meet_group(mi, mj, u):
+                compat[i].add(j)
+                compat[j].add(i)
+
+    def scope_sig(m):
+        return None if rule.parts[m] is None else (id(rule.where[m]), rule.time_sig[m])
+
+    u_sig = scope_sig(u)
+    sub_sigs = [scope_sig(m) for m, _ in sub]
+    sub_whos = [id(rule.who[m]) for m, _ in sub]
+
+    def fits_scope(idx, chosen_lines, active_sigs):
+        if not chosen_lines:
+            return True
+        sig = sub_sigs[idx]
+        if sig is None or sig in active_sigs:
+            return True
+        return rule.may_meet_group(*chosen_lines, sub[idx][0], u)
+
+    def upper_bound(candidates):
+        best_by_who = {}
+        for idx in candidates:
+            w, need = sub_whos[idx], sub[idx][1]
+            if need > best_by_who.get(w, 0):
+                best_by_who[w] = need
+        return sum(best_by_who.values())
+
+    found = [False]
+    aborted = [False]
+    steps = [0]
+
+    def search(chosen_lines, chosen_sum, active_sigs, candidates, hit_anchor):
+        if found[0] or aborted[0]:
+            return
+        while candidates:
+            rem_sigs = {sub_sigs[v] for v in candidates}
+            peeled = None
+            for pos, v in enumerate(candidates):
+                sig = sub_sigs[v]
+                if sig is not None and all(w in compat[v] for w in candidates if w != v):
+                    if sig in active_sigs or (len(rem_sigs) == 1 and fits_scope(v, chosen_lines, active_sigs)):
+                        peeled = pos
+                        break
+            if peeled is None:
+                break
+            v = candidates[peeled]
+            chosen_lines = [*chosen_lines, sub[v][0]]
+            chosen_sum += sub[v][1]
+            active_sigs = active_sigs | {sub_sigs[v]}
+            if must_hit is not None and v in must_hit:
+                hit_anchor = True
+            candidates = candidates[:peeled] + candidates[peeled + 1:]
+
+        if len(chosen_lines) >= 2 and chosen_sum > cap and (must_hit is None or hit_anchor):
+            found[0] = True
+            return
+        if not candidates or chosen_sum + upper_bound(candidates) <= cap:
+            return
+        if must_hit is not None and not hit_anchor and not any(v in must_hit for v in candidates):
+            return
+        if steps[0] >= CLIQUE_SEARCH_BUDGET:
+            aborted[0] = True
+            return
+        steps[0] += 1
+        v, rest = candidates[0], candidates[1:]
+        if fits_scope(v, chosen_lines, active_sigs):
+            next_cands = [w for w in rest if w in compat[v]]
+            next_sigs = active_sigs if sub_sigs[v] is None else (active_sigs | {sub_sigs[v]})
+            search([*chosen_lines, sub[v][0]], chosen_sum + sub[v][1], next_sigs,
+                   next_cands, hit_anchor or (must_hit is not None and v in must_hit))
+            if found[0] or aborted[0]:
+                return
+        search(chosen_lines, chosen_sum, active_sigs, rest, hit_anchor)
+
+    order = sorted(range(size), key=lambda i: (0 if (must_hit is not None and i in must_hit) else 1, -sub[i][1], sub[i][0]))
+    init_sigs = set() if u_sig is None else {u_sig}
+    search([], 0, init_sigs, order, False)
+    return found[0] or aborted[0]
+
+
+def _choices(rule, items, others, limits, kept, line_needs, max_buckets, cands_for_bucket):
     """The numbers that settle it: raise every maximum in the way, or lower one line that needs people. Each is offered
-    only when nothing in the rule is left that may stand in the way of that number. Never "no maximum" or "no minimum":
-    these lines all apply, so a number left out of one would hide the conflict and change nothing. A line cannot ask for
-    nobody, so it is not lowered to 0 (nor a target below its line's own minimum)."""
+    only when nothing in the rule is left that may stand in the way of any involved line (neither pairwise nor via any
+    disjoint minimum group on any maximum). Never "no maximum" or "no minimum": these lines all apply, so a number left
+    out of one would hide the conflict and change nothing. A line cannot ask for nobody, so it is not lowered to 0 (nor
+    a target below its line's own minimum)."""
     named, lowest = {n for _, n in others}, others[0][0]
     mins = {k for k, _, _ in items}
     total = sum(need for _, _, need in items)
     max_kind = MAXIMUM_OF[rule.slots[items[0][0]][items[0][1]]['kind']]
+    base_limits = {u: limit for limit, u, kind in limits if kind == max_kind}
+    base_needs = {k: max(min_v, tgt_v) for k, (mk, min_v, tgt_v) in line_needs.items() if mk == max_kind}
 
-    def blocked_by_max(need_map):
-        for limit, u, kind in limits:
-            if kind != max_kind or u in named:
+    def choice_is_safe(eff_limits, eff_needs, lowered_key=None):
+        # Fast path: reject if any already-proven conflict touching `mins | named` still exceeds its effective maximum.
+        for other_items, other_hits in kept:
+            other_mins = {m for m, _, _ in other_items}
+            touches_mins = bool(other_mins & mins)
+            if not touches_mins and not any(u in named for _, u, _ in other_hits):
                 continue
-            under = [k for k in need_map if k != u and rule.implies(rule.who[k], rule.who[u]) and rule.once(rule.may_meet, k, u)]
-            if under and sum(need_map[k] for k in under) > limit and (len(under) == 1 or rule.may_meet_group(*under, u)):
-                return True
-        return False
+            other_total = sum(
+                lowered_key[2] if (lowered_key and m == lowered_key[0] and m_key == lowered_key[1]) else m_need
+                for m, m_key, m_need in other_items
+            )
+            for _, u, _ in other_hits:
+                if (touches_mins or u in named) and u in eff_limits and other_total > eff_limits[u]:
+                    return False
 
-    def blocked_by_extra_need(need_map, limit_for):
-        for limit, n in others:
-            cap = limit_for(limit)
-            for e, e_kind, e_need in all_needs:
-                if e in mins or e == n or MAXIMUM_OF.get(e_kind) != max_kind:
-                    continue
-                alone_exceeds = cap > limit and e_need > cap
-                compat_mins = [k for k in need_map if rule.disjoint_who(k, e)]
-                group_exceeds = bool(compat_mins) and sum(need_map[k] for k in compat_mins) + e_need > cap
-                if not alone_exceeds and not group_exceeds:
-                    continue
-                if not rule.implies(rule.who[e], rule.who[n]) or not rule.once(rule.may_meet, e, n):
-                    continue
-                if alone_exceeds or (group_exceeds and rule.may_meet_group(*compat_mins, e, n)):
+        # Full check across every maximum bucket: neither `named` maximums nor any other maximum meeting `mins` may remain
+        # exceeded by any single line or pairwise-disjoint group under `may_meet`.
+        for (kind, alike_u), bucket in max_buckets.items():
+            if kind != max_kind:
+                continue
+            in_named = [u for _, u in bucket if u in named]
+            not_named = [u for _, u in bucket if u not in named]
+            cands = cands_for_bucket(max_kind, alike_u, bucket[0][1])
+            if not cands:
+                continue
+
+            def check_group(group, must_hit_lines):
+                if not group:
                     return True
-        return False
+                if must_hit_lines is not None and not any(m in must_hit_lines for m in cands):
+                    return True
+                reps = group[:2] if group[0] in line_needs else group[:1]
+                for u in reps:
+                    cap = eff_limits[u]
+                    by_alike = {}
+                    for m in cands:
+                        if m == u:
+                            continue
+                        need = eff_needs.get(m, 0)
+                        if need <= 0:
+                            continue
+                        is_anchor = must_hit_lines is not None and m in must_hit_lines
+                        key = (rule.alike[m], is_anchor)
+                        prev = by_alike.get(key)
+                        if prev is None or need > prev[1]:
+                            by_alike[key] = (m, need)
+                    pool = list(by_alike.values())
+                    must_hit = ({i for i, (m, _) in enumerate(pool) if m in must_hit_lines}
+                                if must_hit_lines is not None else None)
+                    if _exceeds_cap(rule, pool, u, cap, must_hit=must_hit):
+                        return False
+                return True
+
+            if not check_group(in_named, None):
+                return False
+            if not check_group(not_named, mins):
+                return False
+        return True
 
     def changed(at, number, by):
         numbers = rule.lines[at]['numbers']
         was = numbers[number]['value']
         return {'line': at, 'number': number, 'from': was, 'to': was + by, 'numbers': {**numbers, number: {**numbers[number], 'value': was + by}}}
 
-    current_needs = {k: need for k, _, need in items}
     out = []
-    if (not blocked_by_max(current_needs) and not blocked_by_extra_need(current_needs, lambda _: total)
-            and not any(max_needed_on.get(n, 0) > total for _, n in others)):
+    raised_limits = {**base_limits, **{n: total for _, n in others}}
+    if choice_is_safe(raised_limits, base_needs):
         out.append({'kind': 'raise', 'lines': [changed(n, 'max', total - limit) for n, limit in sorted((n, limit) for limit, n in others)]})
     excess = total - lowest
     for k, key, need in items:
         to = need - excess
-        floor = max(1, (rule.lines[k]['numbers'].get('min') or {}).get('value') or 0) if key == 'target' else 1
+        _, min_v, tgt_v = line_needs[k]
+        floor = max(1, min_v) if key == 'target' else 1
         if to < floor:
             continue
-        lowered = {**current_needs, k: to}
-        if not blocked_by_max(lowered) and not blocked_by_extra_need(lowered, lambda limit: limit):
+        new_k_need = max(to, tgt_v) if key == 'min' else max(min_v, to)
+        lowered_needs = {**base_needs, k: new_k_need}
+        if choice_is_safe(base_limits, lowered_needs, lowered_key=(k, key, to)):
             out.append({'kind': 'lower', 'lines': [changed(k, key, -excess)]})
     return out
 
@@ -612,13 +786,34 @@ def _answer(text, rest):
     if not limits:
         return json.dumps(out)
 
-    # All positive lower-bound lines (highest of min/target per line) for choice-soundness guards.
-    all_needs = []
+    # Per-line positive min/target needs and maximum buckets for choice-soundness verification.
+    line_needs = {}
+    needs_by_kind_alike = {}
     for k in on:
         min_b, tgt_b = rule.bound(k, 'min'), rule.bound(k, 'target')
-        best_b = tgt_b if (tgt_b and (min_b is None or tgt_b[1] > min_b[1])) else min_b
-        if best_b and best_b[1] > 0:
-            all_needs.append((k, best_b[0], best_b[1]))
+        min_v = min_b[1] if min_b and min_b[1] > 0 else 0
+        tgt_v = tgt_b[1] if tgt_b and tgt_b[1] > 0 else 0
+        if min_v or tgt_v:
+            mk = MAXIMUM_OF[(min_b or tgt_b)[0]]
+            line_needs[k] = (mk, min_v, tgt_v)
+            needs_by_kind_alike.setdefault(mk, {}).setdefault(rule.alike[k], []).append(k)
+
+    max_buckets = {}
+    for limit, u, kind in limits:
+        max_buckets.setdefault((kind, rule.alike[u]), []).append((limit, u))
+
+    bucket_cands_cache = {}
+
+    def cands_for_bucket(mk, alike_u, rep_u):
+        key = (mk, alike_u)
+        if key not in bucket_cands_cache:
+            cands = []
+            for ks in needs_by_kind_alike.get(mk, {}).values():
+                rep_m = ks[0]
+                if rule.implies(rule.who[rep_m], rule.who[rep_u]) and rule.can_meet(rep_m, rep_u):
+                    cands.extend(ks)
+            bucket_cands_cache[key] = cands
+        return bucket_cands_cache[key]
 
     # 1. Pairwise conflicts (one minimum/target line vs maximums).
     raw_entries = []
@@ -665,14 +860,6 @@ def _answer(text, rest):
         if remaining:
             kept.append((items, remaining))
 
-    # Highest proven total demand on each maximum line (prevents offering a raise that still leaves another conflict broken).
-    max_needed_on = {}
-    for items, hits in kept:
-        total = sum(need for _, _, need in items)
-        for _, n, _ in hits:
-            if total > max_needed_on.get(n, 0):
-                max_needed_on[n] = total
-
     kept.sort(key=lambda pair: (pair[0][0][0], len(pair[0]), tuple(k for k, _, _ in pair[0])))
     for items, found in kept:
         others = [(limit, n) for limit, n, _ in found]
@@ -686,7 +873,7 @@ def _answer(text, rest):
             'others': [{'line': n, 'limit': limit} for limit, n in others],
             'first_day': first.isoformat(), 'later': later,
             'message': f'Cannot be met{since}: {_needs(items, numbers)}; {_at_most(others, numbers)}',
-            'choices': _choices(rule, items, others, limits, all_needs, max_needed_on),
+            'choices': _choices(rule, items, others, limits, kept, line_needs, max_buckets, cands_for_bucket),
         }
         out.append(entry)
     return json.dumps(out)

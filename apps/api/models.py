@@ -129,6 +129,27 @@ class OrganisationSettings(Record, Base):
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
 
+class OrganisationComplianceFloor(Record, Base):
+    """An organisation-owned mandatory rule that is projected into every department snapshot."""
+    __tablename__ = "organisation_compliance_floors"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(160))
+    kind: Mapped[str] = mapped_column(String(40))
+    status: Mapped[str] = mapped_column(String(16), default="proposed", server_default="proposed")
+    definition: Mapped[dict] = mapped_column(JSON, nullable=False)
+    starts_on: Mapped[date] = mapped_column(Date, nullable=False)
+    ends_on: Mapped[date | None] = mapped_column(Date)
+    proposed_by: Mapped[str] = mapped_column(ForeignKey("identities.id"), nullable=False)
+    approved_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("status IN ('proposed','active','retired')"),
+        CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
+        Index("ix_org_compliance_floors_active", "organisation_id", "status", "starts_on"),
+    )
+
+
 class OrganisationFeatureFlag(Record, Base):
     """One optional feature switched on or off for one organisation; no row means off (services/feature_flags.py)."""
     __tablename__ = "organisation_feature_flags"

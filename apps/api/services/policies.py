@@ -579,6 +579,8 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     if not person_active_for_interval(data, person.id, a, b):
         return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
+    from .org_floors import active_rows as active_org_floors
+    policies.extend(active_org_floors(db, actor.organisation_id, as_of=day))
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id") or
                          workspace is not None and p["definition"].get("workspace_id") == workspace.id]
     if workspace is not None and workspace.rule_adjustments:
@@ -726,9 +728,10 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                               'rule_name': policy['name'], 'kind': copy.get('kind'),
                               'tier': tier(source_lines.get(line_id) or {}),
                               'scope': scope, 'where_summary': scope.get('where') or scope,
-                              'source_surface': 'rota_adjustment' if status == 'adjusted_by_rota' else
+                              'source_surface': 'org_floor' if policy.get('org_floor') else
+                                                ('rota_adjustment' if status == 'adjusted_by_rota' else
                                                 ('exception' if status == 'lifted_by_exception' else
-                                                 ('person_quota' if policy['definition']['rule']['kind'] != 'catalogue' else 'catalogue')),
+                                                 ('person_quota' if policy['definition']['rule']['kind'] != 'catalogue' else 'catalogue'))),
                               'outranked_by': sorted(winner_ids) if status == 'outranked' else [],
                               'inherited_from': copy.get('inherited_from_publication_id'),
                               'unresolved': status == 'unknown_context',
@@ -2467,6 +2470,9 @@ def restore_policy(db, actor, policy, reason, shown=None):
 def create_exception(db, actor, value):
     """A proposed exception for one person to one rule (approved separately); its record."""
     require_role(actor, "coordinator")
+    from .org_floors import active_rows as active_org_floors
+    require(value.policy_id not in {row['id'] for row in active_org_floors(db, actor.organisation_id)},
+            'ORG_FLOOR_EXCEPTION', 'Organisation compliance floors cannot have person exceptions', 409)
     row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
     if row is None:
         from . import scheduling_facts

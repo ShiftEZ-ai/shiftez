@@ -5404,6 +5404,38 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return organisation_settings.members(db, actor_for(request, db))
 
+    @app.get("/api/organisation/compliance-floors")
+    def organisation_compliance_floors(request: Request):
+        from .services import org_floors
+        with transaction(engine) as db:
+            return org_floors.list_floors(db, actor_for(request, db))
+
+    @app.post("/api/organisation/compliance-floors")
+    def propose_organisation_compliance_floor(value: s.OrganisationComplianceFloorInput, request: Request):
+        from .services import org_floors
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_floors.propose(db, actor_for(request, db, write=True), value)
+
+    def change_organisation_compliance_floor(floor_id: s.ID, request: Request, operation: str):
+        from .services import org_floors
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            return getattr(org_floors, operation)(db, actor, floor_id)
+
+    @app.post("/api/organisation/compliance-floors/{floor_id}/activate")
+    def activate_organisation_compliance_floor(floor_id: s.ID, request: Request):
+        return change_organisation_compliance_floor(floor_id, request, 'activate')
+
+    @app.post("/api/organisation/compliance-floors/{floor_id}/retire")
+    def retire_organisation_compliance_floor(floor_id: s.ID, request: Request):
+        return change_organisation_compliance_floor(floor_id, request, 'retire')
+
+    @app.post("/api/organisation/compliance-floors/{floor_id}/restore")
+    def restore_organisation_compliance_floor(floor_id: s.ID, request: Request):
+        return change_organisation_compliance_floor(floor_id, request, 'restore')
+
     @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
     def organisation_feature_flags(request: Request):
         from .services import feature_flags

@@ -343,6 +343,8 @@ def with_safety_rules(policies, today):
 
     def part(policy, safety):
         definition = policy["definition"]
+        if policy.get('org_floor'):
+            return policy if safety else None
         if definition["rule"]["kind"] == "catalogue":
             return _catalogue_numbers(policy, lambda slot: binds(slot) is safety)
         advisory = definition["rule"]["kind"] == "minimum_cover" and definition.get("severity") == "advisory"

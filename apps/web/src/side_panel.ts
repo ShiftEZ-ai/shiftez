@@ -164,7 +164,9 @@ const backLink=(b:{label:string;go:()=>void})=>{const n=el('button',{type:'butto
  *  guard) and setHead (a title or subtitle known only once the item has loaded; `back`: a step inside the panel, e.g.
  *  Replace inside a session, offers "‹ Back to <it>"; null removes it) and clean (a step left without saving, e.g. Keep
  *  session after typing a cancel reason: nothing unsaved remains). */
-export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void;/** It opens with values that are not saved: closing asks about them. */touched:()=>void};
+export type Parked={back:(then?:()=>void)=>void;end:()=>void};
+let parking:HTMLElement|null=null;
+export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void;/** It opens with values that are not saved: closing asks about them. */touched:()=>void;/** Keeps this form alive while its save is in flight. */park:()=>Parked|null};
 export type DockOptions={key:string;/** Which record a panel that shows many kinds of record has open (details.ts): another one opened from inside it
    *  goes on top, with "‹ Back to <it>", as a panel of another key does. */item?:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
   /** A message action can disappear before its panel opens. Only that exact control may take focus back. */
@@ -377,7 +379,34 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(sub===undefined)return;
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
-  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch()});
+  const park=():Parked|null=>{
+    const mine=open;if(mine?.aside!==aside)return null;
+    if(covered?.back){stack=[];finish(false,false,true);uncover(true);}
+    else{stack=[];const c=covered;covered=null;finish(true,false,true);if(c?.dismiss)c.dismiss();else if(c)uncover();}
+    // Out of sight it is no panel, holds no unsaved changes of the page, and nothing in it can be reached.
+    const cls=aside.className;aside.className='';delete inner.dataset.guarded;
+    if(!parking?.isConnected)document.body.append(parking=el('div',{hidden:true,inert:true,'data-parked-forms':''}));
+    parking.append(aside);
+    const put=(then?:()=>void)=>{
+      const at=pageShown();if(live())finish(false);covered=null;stack=[];if(at)giveWay(at,false);
+      aside.className=cls;inner.dataset.guarded='';mountDock(document.querySelector<HTMLElement>('.shell')||document.body,aside);
+      syncDockClasses(dockShell(aside),aside);
+      open={...mine,at:++sequence};pending=null;
+      then?.();
+      aside.querySelector('form')?.dispatchEvent(new Event('rota-form-restored'));
+      (body.querySelector<HTMLElement>('.form-footer .primary:not(:disabled)')||mine.h2).focus();
+    };
+    return {
+      end:()=>{if(open?.aside===aside||!aside.isConnected)return;mine.g.dispose();aside.remove();mine.onClose?.(false);},
+      back:(then?:()=>void)=>{
+        const cur=live(),slot=cur?null:pageShown(),leave=slot?leaves.get(slot):undefined;
+        if(cur?.aside===aside||!aside.isConnected)return;
+        const go=()=>put(then);
+        if(cur?.g.dirty()){pending=go;cur.g.tryClose();}else if(leave)leave(go);else go();
+      },
+    };
+  };
+  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch(),park});
   syncDockClasses(dockShell(aside),aside);
   sections?.(body);  // before the scroll: an open section is part of the height
   if(scrollTop)body.scrollTop=scrollTop;
@@ -390,12 +419,12 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   if(!aside.contains(document.activeElement))focusWhenModalCloses(aside);
   if(scrollTop)body.scrollTop=scrollTop;
 }
-function finish(back:boolean,leaving=false){
+function finish(back:boolean,leaving=false,keep=false){
   stopRefocus?.();
   const cur=open;if(!cur)return;open=null;pending=null;
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
   // Out before the frame lets go of its width: what holds the focus styles the page as it leaves.
-  const shell=dockShell(cur.aside);cur.aside.remove();shell?.style.removeProperty('--panel-w');shell?.classList?.remove?.('has-dock-panel','has-dock-decide');cur.g.dispose();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
+  const shell=dockShell(cur.aside);cur.aside.remove();shell?.style.removeProperty('--panel-w');shell?.classList?.remove?.('has-dock-panel','has-dock-decide');if(!keep)cur.g.dispose();if(!keep&&cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();if(!keep)cur.onClose?.(leaving);
   if(!back)return;
   // Back to the opener (or its redrawn replacement / popover trigger); when that is gone, to the open item's row.
   const row=cur.mark?document.querySelector(cur.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');

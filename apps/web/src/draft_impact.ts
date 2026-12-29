@@ -6,6 +6,7 @@ import {neverSent,maybeSavedKind,mayLackOwnSave,SAVED_WITHOUT_EDITS,UNCONFIRMED_
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
+import type {SavingTurn} from './saving_shown.js';
 import type {Row} from './types.js';
 import {findingNumbers} from './findings.js';
 import {changeEffect,changeLines,effectLines,effectWords,sinceSeen,type Effect} from './change_effect.js';
@@ -150,7 +151,7 @@ const NOT_SENT='Your sign-in was renewed before this change was sent, so nothing
  *  too and offers its button only while no check is on screen; `CheckFirst` checks as it opens (the form refuses to save
  *  without, by `checkShown`). */
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live:boolean|'quiet'|CheckFirst=false,focus:()=>string[]=()=>[],without?:(people:string[],byReason:boolean)=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
-  supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined){
+  supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined,savingTurn?:(form:HTMLFormElement,value:Command)=>SavingTurn|null){
   refreshAfterDraftSave(form,ctx);settlesItself.add(form);
   const first=live==='first',auto=live===true||live==='quiet';
   // The reason is no part of what a check-first form checks: it is typed while the check is already on screen. Typed while
@@ -505,7 +506,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     };
     soon=()=>{wanted=true;cancelLive();timer=window.setTimeout(()=>{timer=0;void check();},900);};
     onEdit(soon);
-    form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured&&(wanted||!rechecking))soon();});window.setTimeout(soon,50);}
+    form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured&&(wanted||!rechecking))soon();});
+    form.addEventListener('rota-form-restored',()=>{if(!running&&!saving&&!captured&&(rechecking||wanted))soon();});window.setTimeout(soon,50);}
   if(first)window.setTimeout(()=>void calc(),50);
   // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a
   // change to what would be sent counts: a list that loaded and changed nothing keeps the preview, refusal or validation
@@ -652,11 +654,15 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const seen=!running&&started===epoch&&!!fingerprint&&same(value)===captured;
       // The rota moved on and its new check is not on screen: it comes before the save, and only a new finding waits for a press.
       const before=(of:Command)=>reviewed?.values===valuesOf(of)?reviewed.preview:null;
-      if(session&&rechecking&&!seen&&!sameRetry)return await reconcileStaleDraft(value,before(value),started,submitted);
+      const turn=savingTurn?.(form,value)||null;
+      if(session&&rechecking&&!seen&&!sameRetry&&!turn?.waits)return await reconcileStaleDraft(value,before(value),started,submitted);
       const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);
       if(!sameRetry)recovery=undefined;
       retryAttempt={body:now,fingerprint:saveFingerprint};
-      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(async error=>{
+      form.dispatchEvent(new CustomEvent('rota-form-sending',{detail:value}));
+      const afterOwn=turn?()=>edits===submitted&&(!session||session.valid())&&turn.still():session?()=>edits===submitted&&session.valid():undefined;
+      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged,afterOwn,turn?.wait).catch(async error=>{
+        if(error instanceof ApiError&&error.code==='HELD_BACK')throw error;
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
         if(!session){
           noteOutcome(error,now);

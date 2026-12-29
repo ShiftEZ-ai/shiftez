@@ -2,6 +2,7 @@ import {ApiError,UnavailableChange,reopenForReview,knownRevision,mayLackOwnSave,
 import {alive,bidi,button,el,formatDutySpan,hasAccess,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 import {dutyNow,isStaleDraftError} from './duty_now.js';
+import {sameButOwn} from './saving_shown.js';
 import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
 import {working} from './loading.js';
@@ -98,7 +99,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
         if(++rounds>MOST_ROUNDS){waiting=KEEPS_CHANGING;return;}
         const opened=duties.opened(),adds=duties.adds?.()||undefined;
         // A press asks for the rota's stage too, and so does a new session, which has none of its own to compare.
-        const now=await dutyNow(workspace,opened,adds,undefined,!refused&&!pressed&&opened.length>0);
+        const now=await dutyNow(workspace,opened,adds,undefined,!refused&&!pressed&&opened.length>0,sameButOwn);
         if(!valid())return;
         if(now.answer!=='closed'&&Number(now.workspace.revision)>(from??0))leave();
         if(now.answer==='closed'){requireReopen(now.said);return;}
@@ -208,6 +209,12 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   },{signal});
   window.addEventListener('rota-saved',e=>{
     if(managed()&&(e as CustomEvent).detail?.kind==='grant.undo_create')refresh();
+  },{signal});
+  // A parked form brought back after navigating away may have had its supervisor read aborted by leavePage.
+  form.addEventListener('rota-form-restored',()=>{
+    if(!valid())return;
+    if(news||behind())void follow(false,true).catch(()=>{});
+    else if(!current()&&!unconfigured())recheck();
   },{signal});
   const current=()=>last?.configured!==undefined&&valid();
   // The catalogue can settle an ordinary duty without a request. For any other, only a current answer can.

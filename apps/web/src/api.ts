@@ -1019,10 +1019,14 @@ function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:str
   return run(token).catch(e=>{
     // Still counted here: it ended without being sent. Its caller has the reason; the page says it if that has closed (app.ts tellSaves).
     if(pendingSaves.has(token)){endedUnsaved();
-      if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-unsent',{detail:{...detail,message:(e as ApiError)?.code==='SESSION_CHANGED'?'':(e as Error)?.message}}));}
+      if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-unsent',{detail:{...detail,message:['SESSION_CHANGED','HELD_BACK'].includes(String((e as ApiError)?.code))?'':(e as Error)?.message}}));}
     throw e;}).finally(()=>{if(pendingSaves.delete(token)&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));});
 }
-export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
+/** `afterOwn` (#4591): the proposal was made from what is on screen, this tab's own waiting saves included. When only those
+ *  have moved the rota on since, it is sent at the version they led to, in its place in the queue, while `afterOwn` holds;
+ *  `current` then no longer asks. Anybody else's change in between is refused by the server as before.
+ *  `before`: waits for earlier open saves in strict order inside `countedSave` so Submit/Approve/Publish stay held throughout. */
+export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,afterOwn?:()=>boolean,before?:()=>Promise<{waited:boolean;led?:number}|void>):Promise<T> {
   // Send-boundary refusal: never queue or dispatch Submit, Approve, Publish, or Merge while an own save is pending or unconfirmed.
   if(STEP_DECISIONS.has(kind)){
     const blocked=stepDecisionBlock(kind,payload,target_id);
@@ -1030,15 +1034,21 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
   }
   const undo=kind==='workspace.undo'||kind==='workspace.redo';
   const id=payload.workspace_id??(kind.startsWith('workspace.')?target_id:undefined);
-  return countedSave<T>(kind,payload,target_id,token=>{
+  return countedSave<T>(kind,payload,target_id,async token=>{
+    const turn=before?await before():undefined;
     if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)
       return sendCommand<T>(kind,payload,target_id,expected_revision,expected_fingerprint,undefined,token);
     return queueDraft(id,writes=>{
       let revision=expected_revision;
       // Session proposals (including grid actions) describe the roster at dispatch, even without a preview.
       const exact=kind==='draft.move'||kind==='shift.create'||kind==='shift.update'||!!current;
-      if(!undo&&!exact&&revision!==undefined&&followsOwnWrites(writes,revision))revision=writes.workspace!.revision;
-      return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint,current,token);
+      const fromWrites=!undo&&revision!==undefined&&followsOwnWrites(writes,revision)?writes.workspace!.revision:revision;
+      const led=turn?.led;
+      const latest=!undo&&led!==undefined&&(fromWrites===undefined||led>fromWrites)?led:fromWrites;
+      const own=exact&&!!afterOwn&&(latest!==revision||!!turn?.waited);
+      if(!exact||own)revision=latest;
+      // A check seen before those saves is of another version: the server then answers for the change as it is now.
+      return writeDraft<T>(writes,id,kind,payload,target_id,revision,own?undefined:expected_fingerprint,own?afterOwn:current,token);
     });
   });
 }

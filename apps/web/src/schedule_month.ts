@@ -1,6 +1,7 @@
 /** Month: a calendar of day cards. Each day says who leads each group (or what is wrong there), only what stands out, or
  *  one mark per group, as the view chooses. A day opens its details; a line opens the session it is about. */
-import {el,formatDate,formatTime,hoverCard,keepFocus,nameByShown,plural,announce} from './dom.js';
+import {el,formatDate,formatTime,hoverCard,icon,keepFocus,nameByShown,plural,announce} from './dom.js';
+import {savingMark} from './loading.js';
 import {overflowMore} from './dom.js';
 import {addDays,isWeekend,outsideWords} from './planner_logic.js';
 import {drawnPeople,markToday,markWeekend,ownDutyNotice,uncountedNote,weekRowLabel} from './planner_week.js';
@@ -13,6 +14,7 @@ import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type Pro
 import type {ViewProperty} from './generated.js';
 import {factsOf,ownAway,placesQuiet,placesWords,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
 import {diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
+import {rowsWithSaving,withSaving} from './saving_shown.js';
 import type {Row} from './types.js';
 
 export type MonthShow='names'|'diff'|'marks'|'rows';
@@ -42,6 +44,8 @@ type Line={node:HTMLElement;urgent:boolean};
 const WRITTEN=new Set<PropKey>([...ITEM_DRAWS.pill].filter(k=>!['label','lead','overtime','supervisor','open','rule'].includes(k)));
 
 export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
+  let rawB=b;
+  b={...b,data:withSaving(b.data),sessions:rowsWithSaving(b.sessions,String(b.data.workspace.id))};
   let facts=factsOf(b),byDay=facts.byDay(b.sessions),shows=b.shows||(()=>true);
   const key=b.legend,{heads,cells}=monthCells(b.days,b.weekStart),buttons=new Map<string,HTMLElement>(),dayCards=new Map<string,HTMLElement>();
   const weekHeads:{row:(string|null)[];node:HTMLElement}[]=[],outDays:string[]=[];
@@ -59,14 +63,25 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   interface Said{tip:string;/** Drawn before the words, which it completes. */sign?:HTMLElement|null;/** The day has this one to fix, and its head says so: no second sign, unless it counts more than one. */told?:boolean;go:()=>void;/** What the line stands for. */sessions:readonly Row[];person?:string;bad?:boolean;cls?:string;/** Kept on the card when it is full. */wanting?:boolean;/** Open places its words do not name, and closed sessions it stands for beside the others. */open?:number;closed?:number;marks?:readonly (HTMLElement|null)[];
     /** When the reader's own duties here run: never cut, whatever else gives way; and what is wrong with them, in full under it. */times?:readonly string[];notice?:string}
   // A pointer finds every line; the keyboard has one stop per day, then the lines of that day with Tab.
+  const savingBadge=(sessions:readonly Row[]):HTMLElement|null=>{
+    const state=sessions.some(s=>s.saving==='unconfirmed')?'unconfirmed':sessions.some(s=>s.saving)?'saving':'';
+    if(!state)return null;
+    const n=state==='unconfirmed'
+      ?el('span',{class:'save-mark failed',role:'status','aria-live':'polite'},icon('alert'),el('span',{},'Not confirmed'))
+      :savingMark('Saving…');
+    if(state!=='unconfirmed'){n.setAttribute('role','status');n.setAttribute('aria-live','polite');}
+    n.classList.add('wk-saving');
+    return n;
+  };
   const line=(shown:Shown|null,words:string,more:string,x:Said):Line=>{
-    const locks=lockWords(b,x.sessions),waits=waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
+    const saving=savingBadge(x.sessions);
+    const locks=lockWords(b,x.sessions),waits=saving?'':waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
     const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words||x.times?.join(', ')}:{'data-tip':x.tip})},
-      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,x.sign||null,words?el('b',{class:'truncate'},words):null,x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
+      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,x.sign||null,words?el('b',{class:'truncate'},words):null,x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),saving||waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
     n.addEventListener('click',e=>{e.stopPropagation();x.go();});
     dressSessions(b,n,x.sessions,{person:x.person,title:shown?.name});
     // The day says its Could improve once; a view that chose its own properties has them on every line too.
-    const issues=b.hooks&&(props||x.sessions.some(s=>facts.of(s).state==='fix'))?issuesMark(b,x.sessions,shown?.name||words,{inside:true,person:x.person}):null;if(issues&&!(x.told&&!issues.querySelector('.iss-n'))){n.append(issues);openMarkerFrom(n);}
+    const issues=!saving&&b.hooks&&(props||x.sessions.some(s=>facts.of(s).state==='fix'))?issuesMark(b,x.sessions,shown?.name||words,{inside:true,person:x.person}):null;if(issues&&!(x.told&&!issues.querySelector('.iss-n'))){n.append(issues);openMarkerFrom(n);}
     nameByShown(n,x.tip);
     // Two places at once: its own small window, where one of the two can be cancelled.
     const clash=b.hooks&&x.sessions.map(s=>clashMark(s,()=>b.hooks!.refresh(),()=>b.hooks!.live?.().shifts.find(y=>y.id===s.id)||s)).find(Boolean);
@@ -187,9 +202,10 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   for(const n of root.querySelectorAll<HTMLElement>('.wl-day :is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
   host.replaceChildren(root);
   if(!o.whole)registerSchedulePatcher(host,(raw)=>{
-    const next=raw as {board:LayoutBoard;options:MonthOptions;dryRun?:boolean}|null|undefined;
-    if(!next||!root.isConnected||o.whole||next.options.whole)return false;
-    const nb=next.board,no=next.options;
+    const next=raw as {savingOnly?:boolean;board?:LayoutBoard;options?:MonthOptions;dryRun?:boolean}|null|undefined;
+    if(!next||!root.isConnected||o.whole||next.options?.whole)return false;
+    const baseB=next.savingOnly?rawB:next.board!,no=next.savingOnly?o:next.options!;
+    const nb:LayoutBoard={...baseB,data:withSaving(baseB.data),sessions:rowsWithSaving(baseB.sessions,String(baseB.data.workspace.id))};
     if(b.density!==nb.density||b.shadeWeekends!==nb.shadeWeekends||b.weekStart!==nb.weekStart||b.today!==nb.today||b.zone!==nb.zone||b.groupLabel!==nb.groupLabel)return false;
     if(o.show!==no.show||o.cells!==no.cells||!!b.hooks!==!!nb.hooks||b.hooks?.proposal!==nb.hooks?.proposal)return false;
     if(b.days.length!==nb.days.length||b.days.some((d,i)=>d!==nb.days[i]))return false;
@@ -225,7 +241,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     for(const d of affectedDays)if(!dayCards.get(d)?.isConnected)return false;
     if(next.dryRun)return true;
     // Commit state with the existing live legend so newly added marks update it in place.
-    b={...nb,legend:key};o=no;facts=nextFacts;byDay=nextByDay;shows=b.shows||(()=>true);groupsAll=nextGroupsAll;
+    rawB=baseB;b={...nb,legend:key};o=no;facts=nextFacts;byDay=nextByDay;shows=b.shows||(()=>true);groupsAll=nextGroupsAll;
     for(const d of affectedDays){
       const oldCard=dayCards.get(d)!,oldHead=buttons.get(d),tab=oldHead?.tabIndex??-1,wasNear=near===oldCard;
       const newCard=buildDayCard(d),newHead=buttons.get(d);

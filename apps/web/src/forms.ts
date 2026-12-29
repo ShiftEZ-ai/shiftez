@@ -3,6 +3,7 @@ import {skeleton,working} from './loading.js';
 import {sessionChanges} from './session_tabs.js';
 import {fullNameOf} from './person_label.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
+import {savingTurn} from './saving_shown.js';
 import type {HeldIssues} from './change_effect.js';
 import {choiceBox,compareSessions,typedText} from './duty_choice.js';
 import {helpButton,attachHelp,icon,multiPick,type Choice,emptyLine,CAPABILITY,departmentToday,helpHeading} from './dom.js';
@@ -21,7 +22,7 @@ import {warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
-import {dockPanel,rowMark} from './side_panel.js';
+import {dockPanel,rowMark,type Parked} from './side_panel.js';
 import {everOpen,attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
@@ -67,7 +68,11 @@ export interface Context {me:Me;catalogues:Catalogues;ready:()=>Promise<void>;re
   /** The findings of the rota's own complete check at this revision, and the footer's count: what a change is compared with. */
   issuesAt?:(workspace:string,revision:number)=>HeldIssues|null;
   /** Opens a draft session's fill panel on the Schedule, its search set to `person` (a name). */
-  fill?:(workspace:string,shift:Row,person?:string)=>void}
+  fill?:(workspace:string,shift:Row,person?:string)=>void;
+  /** Shows a same-day edit on the grid while its command remains in flight. */
+  showSaving?:(o:{form:HTMLFormElement;rota:string;shift:Row;sent:Row;from?:number;park:()=>Parked|null})=>boolean;
+  /** The confirmed session currently held by the page for a rota, if loaded. */
+  sessionNow?:(rota:string,id:string)=>Row|undefined}
 /** A participant's own times and presence segments as the server holds them. */
 export type Attendance={start:string;end:string;segments?:{start:string;end:string}[]};
 /** What a session save keeps of one participant's attendance. The server books every person for the whole session
@@ -1437,7 +1442,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         if(!reads.unconfigured()||dayOf(start.input)===savedDay)return undefined;
         const ended=rows.flatMap(row=>row.ended()??[]);
         return ended.length?()=>ended.map(say=>say()).join(' '):undefined;
-      });
+      },
+      shift?(f,v)=>v.kind==='shift.update'?savingTurn(f,ws.id,shift,id=>ctx.sessionNow?.(ws.id,id)):null:undefined);
+    if(shift)form.addEventListener('rota-form-sending',e=>{
+      const sent=(e as CustomEvent<{kind?:string;payload?:Row;expected_revision?:number}>).detail;
+      if(sent?.kind==='shift.update'&&sent.payload)ctx.showSaving?.({form,rota:ws.id,shift,sent:sent.payload,from:sent.expected_revision,park:d.park});
+    });
     // Nothing more can be saved here: what was typed can be taken along, unless its names are no longer this account's to see.
     form.addEventListener('session-stopped',event=>void (async()=>{
       const text=typedText(ctx,shift||{id:'',revision:0},await asTyped());

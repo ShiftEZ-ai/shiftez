@@ -2249,7 +2249,7 @@ const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
  *  the page is not one that is drawn again for it. */
 let saveDrawn:()=>Promise<boolean>|null=()=>null;
 export const onSaveDrawn=(ask:()=>Promise<boolean>|null)=>{saveDrawn=ask;};
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean; /** Has no dismiss button and keeps the message open until the caller's action removes it (held changes). */ decides?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -2285,6 +2285,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
   // Other actions (Retry a read, Open…) close their message at once, as before.
   let working=false;const SAVE_EVENTS=['rota-saving','rota-save-checking','rota-saved'];
   if(action){const run=action.run,first=action.label===REPORT_PROBLEM,b=button(action.label,()=>{if(first){const r=run();done();return r;}
+    if(options?.decides)return run();
     if(!(action!.saves??['Undo','Redo'].includes(action!.label))){done();return run();}
     const r=run();if(!(r instanceof Promise)){done();return r;}
     const had=item.contains(document.activeElement);
@@ -2296,7 +2297,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
     b.classList.remove('button');item.append(b);}
   // A next step beside the Undo (e.g. "Assign A in the fill panel" after saving without A): it closes the message.
   if(next){const b=button(next.label,()=>{done();return next.run(b);},'toast-action');b.classList.remove('button');item.append(b);}
-  item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
+  if(!options?.decides)item.append(iconButton('Dismiss message','close',()=>done(),{class:'bare toast-close'}));
   // When draft history advances (supersedesUndo), dismiss older Undo/Redo toasts so only the current message offers an
   // action. When a new undoable save lands, dismiss any stale Redo toast without stripping Undo from earlier
   // independent committed changes (D42).
@@ -4072,10 +4073,10 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
-      const sentBefore=ownSavesSent(),end=holdWhileSent(form);let sentValues='';
+      const sentBefore=ownSavesSent(),end=holdWhileSent(form);let sentValues='',refusal:unknown=null;
       try {if(unsure&&await settled())return;
         if(!settlesItself.has(form)){sentValues=values();touched=false;}
-        await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
+        await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {refusal=e;
         // Several saves from one press have no single receipt: such a form stays as it was. A refusal of this press, an ended
         // session above all, says nothing about an earlier one: that is still asked about.
         if(ownSavesSent()===sentBefore+1&&!settlesItself.has(form)&&maybeSavedKind(e))unsure={error:e,values:sentValues};
@@ -4096,7 +4097,8 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();end();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
-        restoreFocus();}
+        if(!form.closest('[data-parked-forms]'))restoreFocus();
+        if(refusal)form.dispatchEvent(new CustomEvent('rota-form-refused',{detail:{error:refusal,said:(refusal as Error).message||error.textContent||form.querySelector('.notice')?.textContent||''}}));}
     });body.append(form);
 }
 /** Forms in steps. Nodes marked data-step (or, failing that, each .form-section after the basics) become steps, then

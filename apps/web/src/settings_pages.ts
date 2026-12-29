@@ -8,7 +8,7 @@ import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_A
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
-import {SWAP_KIND_WORDS} from './governance.js';
+import {SWAP_KIND_WORDS} from './settings_defs.js';
 import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,same,savedSettings,settingsPayload,type Values} from './settings_defs.js';

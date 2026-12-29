@@ -27,8 +27,10 @@ import {AMBIGUOUS_COUNT,ambiguousCountText,RULE_ENDING_DAYS,TERMS} from './terms
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
 import type {Context} from './forms.js';
 import {conditionsText,operands} from './conditions.js';
-import {exportDialog} from './schedule_export.js';
-import {rulesPackHost,type RuleScope} from './rules_pack.js';
+import {lazy} from './lazy.js';
+import type {RuleScope} from './rules_pack.js';
+const rulesExportCode=lazy(async()=>{const [exp,pack]=await Promise.all([import('./schedule_export.js'),import('./rules_pack.js')]);return {exportRules:(o:Parameters<typeof pack.rulesPackHost>[0])=>exp.exportDialog(pack.rulesPackHost(o))};});
+const exportRules=rulesExportCode.here('exportRules');
 import type {RuleLine,RulesViewSettings} from './generated.js';
 import type {Row} from './types.js';
 import {WAITING,isOn,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,pills,numbersNode,sourceWords,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,leaving,missingNeeds,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,unlistedRules,unlistedName,unlistedNote,type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
@@ -375,7 +377,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const setWrapped=(key:string,on:boolean)=>{s.wrap=s.wrap.filter(k=>k!==key);if(on)s.wrap.push(key);changed();};
   const setWrapAll=(on:boolean)=>{const keys=wrapKeys();s.wrap=s.wrap.filter(k=>!keys.includes(k));if(on)s.wrap.push(...keys);changed();};
   const simplify=captured?null:simplifyButton(ctx,refresh,o);
-  const print=(views:{id:string;name:string}[])=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views,scope,sourceLabel}));
+  const print=(views:{id:string;name:string}[])=>exportRules({ctx,data,names,byQuestion,views,scope,sourceLabel});
   // Add, Discard and Propose stay buttons; the rest is one ⋯ menu that says what waits (RUL-02). Older department rules
   // and their pending proposals keep their own panels there (legacy compatibility until a governed conversion); the
   // proposals are rows of Waiting for approval too, counted from the same list.

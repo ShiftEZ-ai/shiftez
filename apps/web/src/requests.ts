@@ -1,5 +1,6 @@
 import {bidi,keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
-import {calendarProtectionPanel,runBulk,openChange,ruleReview} from './openers.js';
+import {availabilityEditForm,calendarProtectionPanel,leaveForms,runBulk,openChange,ruleReview} from './openers.js';
+import {lazy} from './lazy.js';
 import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -14,11 +15,12 @@ import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableA
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
 import {type Context} from './forms.js';
-import {availabilityFields,availabilityEditForm} from './leave_forms.js';
 import {peopleChoices,REQUEST_FORM_KINDS} from './form_facts.js';
-import {wishData,wishFields,wishesPanel,periodName,rotaWish,wishForRota,ROTA_WISH} from './wishes.js';
+import {periodName,rotaWish,ROTA_WISH} from './wish_words.js';
 import {turnaroundNode,turnaroundWords} from './agenda.js';
-import {swapActions,swapNext,swapOptions,offerFields,type SwapHistoryEvent} from './governance.js';
+import {swapActions,swapNext,swapOptions,type SwapHistoryEvent} from './swap_actions.js';
+const wishesCode=lazy(()=>import('./wishes.js'));
+const governanceCode=lazy(()=>import('./governance.js'));
 import {swapDeclinedBy} from './review_facts.js';
 import {addDays} from './planner_logic.js';
 import {personRef,fullName,fullNameOf} from './person_label.js';
@@ -451,12 +453,12 @@ function newRequest(base:Context,kinds:KindChoice[],preset:string|undefined,duty
       try{
         const today=departmentToday();
         const who=held?{person_id:held}:{};
-        const build=k==='leave'?availabilityFields(ctx,box,true,{kinds:['leave'],...who}):k==='other'?availabilityFields(ctx,box,true,{kinds:['clinic_change','meeting','administrative'],...who})
-          :k==='record'?availabilityFields(ctx,box,false,who):k==='weekly'?weeklyFields(ctx,box,held):k==='overtime'?overtimeFields(ctx,box,held,allowed)
-          :k==='wish'?await (async()=>{const data=await wishData(today,ctx.me.person_id||'');
+        const build=k==='leave'?(await leaveForms.load()).availabilityFields(ctx,box,true,{kinds:['leave'],...who}):k==='other'?(await leaveForms.load()).availabilityFields(ctx,box,true,{kinds:['clinic_change','meeting','administrative'],...who})
+          :k==='record'?(await leaveForms.load()).availabilityFields(ctx,box,false,who):k==='weekly'?weeklyFields(ctx,box,held):k==='overtime'?overtimeFields(ctx,box,held,allowed)
+          :k==='wish'?await (async()=>{const {wishData,wishFields}=await wishesCode.load(),data=await wishData(today,ctx.me.person_id||'');
             if(!data.budget_points){box.append(note('Wishes are switched off for this department.'));return async()=>{throw new Error('Wishes are switched off.');};}
             return wishFields(ctx,box,data,ctx.me.person_id||'',coordinator,today,undefined,ctx.refresh);})()
-          :offerFields(ctx,box,await swapOptions(),duty,kinds.some(x=>x[0]==='other')?()=>{const other=group.querySelector<HTMLInputElement>('input[value=other]');if(other){other.checked=true;void pick('other');}}:undefined);
+          :(await governanceCode.load()).offerFields(ctx,box,await swapOptions(),duty,kinds.some(x=>x[0]==='other')?()=>{const other=group.querySelector<HTMLInputElement>('input[value=other]');if(other){other.checked=true;void pick('other');}}:undefined);
         if(mine!==serial)return;
         // Required fields are marked as the dialog marks its own.
         markFields(box);
@@ -805,15 +807,15 @@ function actions(ctx:Context,r:Row,hooks:RequestHooks,contextual=false):{buttons
     buttons.push(button('Manage protection',()=>calendarProtectionPanel(ctx,ctx.catalogues.programme_calendar_entries?.find(e=>e.id===r.calendar_entry_id)||{id:r.calendar_entry_id,name:r.calendar_entry_name} as Row),'secondary small'));
   if(r.source==='swap'){const s=swapActions(ctx,r);buttons.push(...s.buttons);menu.push(...s.menu);}
   const editableWish=r.source==='wish'&&r.stage==='open'&&!r.locked&&(coordinator||r.person_id===ctx.me.person_id);
-  if(r.source==='wish'&&r.stage==='open'&&rotaWish(ctx,r))menu.push({label:ROTA_WISH,icon:'calendar',form:true,run:()=>wishForRota(ctx,r,ctx.refresh)});
+  if(r.source==='wish'&&r.stage==='open'&&rotaWish(ctx,r))menu.push({label:ROTA_WISH,icon:'calendar',form:true,run:()=>void wishesCode.load().then(m=>m.wishForRota(ctx,r,ctx.refresh))});
   if(editableWish){
-    buttons.push(button('Change',async()=>{const data=await wishData(r.first_day,r.person_id);
+    buttons.push(button('Change',async()=>{const {wishData,wishFields}=await wishesCode.load(),data=await wishData(r.first_day,r.person_id);
       formDialog('Change wish',`Wish points: ${data.budget_points} per ${data.period}.`,form=>wishFields(ctx,form,data,r.person_id,false,r.first_day,r,ctx.refresh),'Save wish');},'ghost small'));
     menu.push({label:'Withdraw wish',icon:'close',danger:true,run:async()=>{await command('wish.withdraw',{reason:'Withdrawn'},r.id,r.revision);notify('Wish withdrawn. Its points are free again.');await ctx.refresh();}});
   }
   // Their own "Can't make it" waiting for cover: Withdraw is one press on the row (the coordinator is told), with Undo.
   if(r.source==='request'&&r.stage==='waiting'&&r.created_by===ctx.me.identity_id&&REQUEST_FORM_KINDS.some(kind=>kind.value===r.kind))
-    buttons.push(formButton('Change request',()=>formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes'),'ghost small'));
+    buttons.push(formButton('Change request',async()=>{const {availabilityFields}=await leaveForms.load();formDialog('Change request','',form=>availabilityFields(ctx,form,true,{edit:r}),'Save changes');},'ghost small'));
   if(isAbsenceReport(r)&&r.stage==='waiting'&&mine(ctx,r))buttons.push(withdrawReport(r,()=>void ctx.refresh(),contextual?zone:undefined));
   else if(r.source==='request'&&(r.stage==='waiting'||r.stage==='approved'&&(isOvertime(r)||r.can_withdraw_approved_leave===true))
       &&(r.created_by===ctx.me.identity_id||ownRequest(ctx,r))){
@@ -875,7 +877,7 @@ function wishControls(ctx:Context,w:WishPoints){
   // Open, the calendar's own meter (for the month it shows) is the one shown, and the tool keeps the shared open mark (.is-open).
   const show=()=>{box.hidden=!calendarOpen;if(summary)summary.hidden=calendarOpen;syncToolbar();calendar.setAttribute('aria-expanded',String(calendarOpen));toggleClass(calendar,'is-open',calendarOpen);if(!calendarOpen){box.replaceChildren();return;}
     box.replaceChildren(skeleton('lines'));
-    wishesPanel(ctx,ctx.refresh).then(n=>box.replaceChildren(n),e=>box.replaceChildren(readFailed('the wish calendar',e,show)));};
+    wishesCode.load().then(m=>m.wishesPanel(ctx,ctx.refresh)).then(n=>box.replaceChildren(n),e=>box.replaceChildren(readFailed('the wish calendar',e,show)));};
   // Visible label on desktop; collapses to an icon tool at narrow widths via the shared toolbar rules.
   const calendar=el('button',{type:'button',class:'dt-tool','aria-controls':'request-wish-calendar','aria-label':'Wish calendar','data-tip':'Wish calendar'},icon('calendar'),el('span',{class:'dt-tool-label'},'Wish calendar'));
   calendar.addEventListener('click',()=>{calendarOpen=!calendarOpen;show();});

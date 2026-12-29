@@ -1,0 +1,147 @@
+"""Cold-render bundle isolation, GPU-composited skeleton CSS, and incremental patch parity guards."""
+import json
+import re
+from pathlib import Path
+
+from scripts.check_web_import_cycles import graph
+
+from .test_client_app_fragments import node
+
+ROOT = Path(__file__).resolve().parents[1]
+APP_CSS = ROOT / 'apps/web/public/assets/app.css'
+
+
+def reached(edges, entry):
+    seen, todo = set(), [entry]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo += edges.get(name, [])
+    return seen
+
+
+def test_config_requests_and_rules_cold_graphs_stay_decoupled_from_heavy_subpages(client_modules):
+    edges = graph(client_modules)
+    app = reached(edges, 'app')
+    config_extra = reached(edges, 'config_pages') - app
+    requests_extra = reached(edges, 'requests') - app
+    rules_extra = reached(edges, 'rules_pages') - app
+    wb_rules_extra = reached(edges, 'wb_rules') - app
+    home_graph = reached(edges, 'home')
+
+    # Configuration cold bundle must not pull in Schedule, Forms, or lazy sub-pages.
+    assert config_extra.isdisjoint({
+        'forms', 'leave_forms', 'bulk_change', 'draft_impact', 'supervisor_options',
+        'planner_week', 'planner_rules', 'schedule', 'view_settings',
+        'governance', 'sheet', 'rotation_board', 'branding_settings', 'autoschedule_settings',
+        'scheduling_groups', 'ai_provider', 'integrations', 'sign_in_config', 'notifications',
+        'agent_access', 'staff_import', 'leave_balances',
+    }), sorted(config_extra)
+
+    # Requests cold bundle must not pull in Leave forms, Wish calendar, Governance routing, or Schedule.
+    assert requests_extra.isdisjoint({
+        'leave_forms', 'wishes', 'governance', 'forms', 'planner_week', 'schedule',
+    }), sorted(requests_extra)
+
+    # Rules & Rules workbench cold bundles must not pull in Print/Export, Schedule, or (for wb_rules) Forms.
+    assert rules_extra.isdisjoint({
+        'schedule_export', 'rules_pack', 'schedule_print', 'export_layout', 'export_render',
+        'planner_week', 'planner_rules', 'schedule', 'view_settings', 'zip',
+    }), sorted(rules_extra)
+    assert wb_rules_extra.isdisjoint({
+        'schedule_export', 'rules_pack', 'schedule_print', 'export_layout', 'export_render',
+        'planner_week', 'planner_rules', 'schedule', 'view_settings', 'zip', 'forms',
+    }), sorted(wb_rules_extra)
+
+    # Home must not pull in the full Wishes calendar module just for wish wording helpers.
+    assert 'wishes' not in home_graph
+
+
+def test_skeleton_and_top_progress_animations_are_gpu_composited_and_paused_while_hidden():
+    css = APP_CSS.read_text(encoding='utf-8')
+    assert '.loading.sk-wait .sk' in css and 'animation:none' in css
+    shimmer = re.search(r'@keyframes shimmer\{([^}]*)\}', css)
+    assert shimmer and 'background-position' not in shimmer.group(1)
+    top_progress = re.search(r'@keyframes top-progress\{([^}]*)\}', css)
+    assert top_progress and 'left:' not in top_progress.group(1) and 'transform:' in top_progress.group(1)
+
+
+def test_cached_date_formatters_and_weakmap_lookups_preserve_exact_output(client_modules):
+    got = node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
+globalThis.window=globalThis;
+globalThis.addEventListener=()=>{};globalThis.dispatchEvent=()=>true;
+globalThis.location={hash:'',href:'http://x/'};
+globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
+const [rrw, sl, td, sa, ww, js, det, cfg] = await Promise.all([
+  import(base + 'rota_rule_words.js'),
+  import(base + 'schedule_layout.js'),
+  import(base + 'timeline_dates.js'),
+  import(base + 'schedule_axes.js'),
+  import(base + 'wish_words.js'),
+  import(base + 'job_state_api.js'),
+  import(base + 'details.js'),
+  import(base + 'config_pages.js'),
+]);
+const listA = [{id: 'p1', display_name: 'Dr Alice'}, {id: 'p2', display_name: 'Dr Bob'}];
+const listB = [{id: 'p1', display_name: 'Dr Alice Updated'}];
+const ctxA = {catalogues: {people: listA, policies: [
+  {id: 'old', status: 'retired', created_at: '2026-02-01T00:00:00Z', definition: {calendar_entry_id: 'e1'}},
+  {id: 'a', status: 'active', created_at: '2026-01-01T00:00:00Z', definition: {calendar_entry_id: 'e1'}},
+  {id: 'b', status: 'proposed', created_at: '2026-01-15T00:00:00Z', definition: {calendar_entry_id: 'e1'}},
+]}};
+const ctxB = {catalogues: {people: listB}};
+console.log(JSON.stringify({
+  dayTitle: [rrw.dayTitle('2026-10-05'), rrw.dayTitle('2026-10-05')],
+  weekday: [sl.weekdayName('2026-10-05', 'short'), sl.weekdayName('2026-10-05', 'narrow'), sl.weekdayName('2026-10-05', 'long')],
+  timelineFmt: td.shortDay('2026-09-10'),
+  buckets: sa.bucketsOf(['2026-10-05', '2026-10-06'], 'day', 0, 'UTC', '2026-10-05').list.map(b => [b.head, b.sub]),
+  periodName: [ww.periodName('month', '2026-10-01'), ww.periodName('quarter', '2026-10-01')],
+  causeWords: js.causeWords({kind: 'wish', actor: 'Dr Alice', about: '', date: '2026-12-17'}),
+  nameA: [det.nameIn(ctxA, 'p1'), det.nameIn(ctxA, 'p2')],
+  nameB: det.nameIn(ctxB, 'p1'),
+  protectedId: cfg.protectedTimeRule(ctxA, 'e1')?.id ?? null,
+}));
+process.exit(0);
+""")
+    assert got['dayTitle'] == ['Monday 5 Oct', 'Monday 5 Oct']
+    assert got['weekday'] == ['Mon', 'M', 'Monday']
+    assert got['timelineFmt'] == '10 Sep'
+    assert got['buckets'] == [['Mon', '5'], ['Tue', '6']]
+    assert got['periodName'] == ['October 2026', 'the quarter from Oct 2026']
+    assert got['causeWords'] == 'Dr Alice added a wish for Thu 17 Dec while it ran.'
+    assert got['nameA'] == ['Dr Alice', 'Dr Bob']
+    assert got['nameB'] == 'Dr Alice Updated'
+    assert got['protectedId'] == 'b'
+
+
+def test_service_worker_install_caps_concurrent_precaching():
+    web = ROOT / 'apps/web/dist'
+    got = node(f"const swPath={json.dumps(str(web / 'sw.js'))};" + r"""
+import fs from 'node:fs';import vm from 'node:vm';
+const origin='https://rota.test', handlers={};
+let active=0, peak=0, count=0;
+const cache={
+  entries:new Map(),
+  async keys(){return [];},
+  async add(f){
+    active++; peak=Math.max(peak, active); count++;
+    await new Promise(r=>setTimeout(r, 1));
+    this.entries.set(f, true);
+    active--;
+  },
+};
+const caches={async open(){return cache;}, async keys(){return [];}, async delete(){return true;}};
+vm.runInNewContext(fs.readFileSync(swPath, 'utf8'), {
+  URL, Response, caches, location:{origin}, setTimeout,
+  self:{addEventListener:(n,f)=>handlers[n]=f, skipWaiting:async()=>{}, clients:{claim:async()=>{}, matchAll:async()=>[]}},
+});
+let done;
+handlers.install({waitUntil:p=>done=p});
+await done;
+console.log(JSON.stringify({peak, count}));
+process.exit(0);
+""")
+    assert got['count'] > 10
+    assert got['peak'] <= 2, got
+

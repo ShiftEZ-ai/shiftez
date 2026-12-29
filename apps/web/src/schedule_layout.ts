@@ -63,7 +63,12 @@ export const placesWords=(b:LayoutBoard,t:{have:number;need:number},sessions:rea
 export const dayNumber=(day:string)=>String(Number(day.slice(8)));
 /** Monday 0 … Sunday 6. */
 export const weekdayOf=(day:string)=>(new Date(day+'T12:00:00Z').getUTCDay()+6)%7;
-export const weekdayName=(day:string,form:'short'|'narrow'|'long'='short')=>new Intl.DateTimeFormat('en-GB',{weekday:form,timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
+const WEEKDAY_FMTS:Record<'short'|'narrow'|'long',Intl.DateTimeFormat>={
+  short:new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'}),
+  narrow:new Intl.DateTimeFormat('en-GB',{weekday:'narrow',timeZone:'UTC'}),
+  long:new Intl.DateTimeFormat('en-GB',{weekday:'long',timeZone:'UTC'}),
+};
+export const weekdayName=(day:string,form:'short'|'narrow'|'long'='short')=>WEEKDAY_FMTS[form].format(new Date(day+'T12:00:00Z'));
 /** "2 to fix" beside the warning triangle, in the key as Must fix. */
 export function fixCount(key:Legend,n:number,words=false):HTMLElement|null{
   if(!n)return null;

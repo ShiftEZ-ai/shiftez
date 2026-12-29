@@ -78,7 +78,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 106: a mandatory problem that a published rota had already is marked in the check of a change to it (#4952).
 # 109: a limit the department has replaced since the draft was made is a hint, as Submit reads only today's (#4746).
 # 110: a gap that a rule finds on the draft's lists and on today's is reported once (#4744).
-ENGINE_VERSION = "manual-core-110"
+# 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
+ENGINE_VERSION = "manual-core-111"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

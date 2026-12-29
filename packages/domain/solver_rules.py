@@ -71,7 +71,8 @@ from .rule_serialization import stored_definition
 # 104: Allocation-order fill credits are aggregated per eligible tier where source credit is whole and unambiguous (#4828).
 # 105: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 107: CP-SAT counts shared team-lead bounds and open extra-cover triggers exactly as the validator (#5052).
-COMPILER_VERSION = 'cp-sat-107'
+# 108: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
+COMPILER_VERSION = 'cp-sat-108'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

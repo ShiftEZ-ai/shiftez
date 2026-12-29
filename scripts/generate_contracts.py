@@ -91,7 +91,8 @@ CLASSES += [s.ReleaseItem, s.ReleaseNoteInput, s.ReleaseNoteEntry, s.ReleaseList
             s.FeatureRolloutInput, s.FeatureRolloutEntry, s.RolloutOrganisation, s.FeatureRolloutList]
 CLASSES += [s.SupportRequest, s.SupportGrantView, s.SupportGrantList, s.PlatformSupport]
 CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview,
-            s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount]
+            s.BillingDetailsInput, s.InvoiceSettingsInput, s.InvoiceSettingsReply, s.PaymentInput, s.Invoice, s.BillingAccount,
+            s.PaymentProviderInput, s.CheckoutReply, s.CheckoutRefresh]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
 for collection in s.BULK_COLLECTIONS.values():
@@ -215,7 +216,10 @@ def render():
     content += "\nexport const APP_VERSION = " + json.dumps(__version__) + ";\n"
     content += "export type WorkspaceDetailView = " + ts(TypeAdapter(s.WorkspaceDetailView).json_schema()) + ";\n"
     content += "export const SCHEDULE_DETAIL_FIELDS = " + json.dumps(s.SCHEDULE_DETAIL_FIELDS) + " as const;\n"
+    content += "export const LIVE_EDIT_SESSIONS = " + json.dumps(s.LIVE_EDIT_SESSIONS) + ";\n"
+    content += "export type WorkspacePart = WorkspacePartPage['part'];\n"
     content += "export const ROLE_NAMES = " + json.dumps(list(s.ROLE_NAMES)) + " as const;\n"
+    content += "export const DEPARTMENT_MEMBER_ROLES = " + json.dumps(list(s.DEPARTMENT_MEMBER_ROLES)) + " as const;\n"
     content += "export type JobCurrency = " + " | ".join(json.dumps(value) for value in typing.get_args(s.JobCurrency)) + ";\n"
     content += "export const RUN_SUPERSEDED = " + json.dumps(s.RUN_SUPERSEDED) + " as const;\n"
     content += "export const RULES_NOT_KNOWN = " + json.dumps(s.RULES_NOT_KNOWN) + " as const;\n"
@@ -352,7 +356,7 @@ def render():
     for name, field in times.items():
         field['unit'] = 'minutes' if name.endswith('_minutes') else 'seconds'
     content += "export const GENERATION_TIME_FIELDS = " + json.dumps(times) + " as const;\n"
-    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS'):
+    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS', 'INVOICE_LIMITS', 'PAYMENT_PROVIDERS'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const SEARCH_DEFAULTS = " + json.dumps(s.SearchOptions().model_dump(mode='json')) + " as const;\n"
     content += "export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];\n"
@@ -420,8 +424,9 @@ def render():
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
                  'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT', 'PRINT_DIMENSIONS', 'PRINT_CALENDAR_AXES', 'PRINT_COLOUR_LABELS', 'PRINT_COVERAGE_KEYS', 'PRINT_TEAM_KEYS', 'PRINT_SORT_LABELS',
+                 'PRINT_PAGE_PARTS', 'PRINT_PAGE_ASKED',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
-                 'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS',
+                 'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS', 'PUBLISHED_CHANGE_DEFAULTS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"

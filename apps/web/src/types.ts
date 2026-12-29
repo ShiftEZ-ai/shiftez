@@ -64,6 +64,8 @@ export interface WorkspaceData {/** For paper from a check that is out of date: 
   /** The swap this amendment carries out; its check's scope is `published_changes`. */
   swap_id?: string | null;
   /** The department's named dates in view, by day (date_sets.ts dateMarks): from the published window's read. */
-  date_set_markers?: Record<string,DateSetMarker[]>}
+  date_set_markers?: Record<string,DateSetMarker[]>;
+  /** The rest that reads as tight on the viewer's own duties, in hours: from the same read. */
+  tight_turnaround_hours?: number | null}
 export type DutyRevisions=Pick<WorkspaceData,'current_input_revision'|'current_availability_revision'>;
-export interface PublicData extends DutyRevisions {summary?: PublishedScheduleSummary; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}
+export interface PublicData extends DutyRevisions {summary?: PublishedScheduleSummary; tight_turnaround_hours?: number | null; publication: Row; snapshot: {workspace: Row; shifts: Row[]; timezone: string; people: Record<string, Row>; locations: Record<string, Row>; services: Record<string, Row>}; original_validation: unknown; /** Current absences on its issued duties (published_operational.py), apart from the issued check. */ operational?: Row}

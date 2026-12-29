@@ -200,7 +200,8 @@ export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
     sources,shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
     coverage:perSession(p=>p.coverage),findings:perSession(p=>p.findings),events:once(parts.flatMap(p=>p.events),r=>r.id),
     people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
-    services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers))};
+    services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers)),
+    tight_turnaround_hours:parts.at(-1)!.tight_turnaround_hours};
 }
 /** The anchor one period earlier (-1) or later (+1). */
 export function stepAnchor(view:SchedRange,anchor:string,dir:number,days=7){

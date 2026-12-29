@@ -12,7 +12,7 @@ const get=async path=>{reads.push(path);return {workspace_id:'rota',revision:8,w
 const mergeJob=async(kind,_payload,rota,revision)=>{previews.push([kind,rota.revision,revision]);queueMicrotask(()=>setImmediate(ready));
   if(previews.length===1)throw new Error('The draft or the rota changed meanwhile. Preview the merge again.');return null;};
 const body={isConnected:true,append(){},replaceChildren(){}},dockPanel=o=>o.build({body,close(){}});
-const working=()=>null,note=()=>null,el=()=>null,sessionChanged=()=>false,button=(label,run)=>buttons.push([label,run]);
+const working=()=>null,note=()=>null,el=()=>null,bidi=s=>s,labelOf=r=>r?.name||'',sessionChanged=()=>false,button=(label,run)=>buttons.push([label,run]);
 """ + cut(source, r'\n(?:export )?(async function mergePanel\(.*?\n\})\n') + r"""
 let done=previewed();await mergePanel({id:'draft',name:'Synthetic draft'},{rota:{id:'rota',name:'Synthetic rota',revision:7}});await done;
 const before=[...reads],[label,again]=buttons.at(-1);

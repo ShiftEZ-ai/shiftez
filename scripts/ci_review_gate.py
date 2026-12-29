@@ -56,16 +56,63 @@ CRITICAL_PATHS = (
     "apps/api/services/audit_log.py",
     "apps/api/services/auth_configuration.py",
     "apps/api/services/billing.py",
+    "apps/api/services/invoices.py",
+    "apps/api/services/checkouts.py",
+    "apps/api/services/payment_providers.py",
     "apps/api/services/feature_flags.py",
     "apps/api/services/independence.py",
     "apps/api/services/leave_disclosure.py",
     "apps/api/services/person_accounts.py",
     "apps/api/services/releases.py",
     "apps/api/services/workspace_access.py",
+    # Organisation, support, GitHub integration, agent authority, and tenant safety boundaries
+    "apps/api/services/support_access.py",
+    "apps/api/services/github_integrations.py",
+    "apps/api/services/organisations.py",
+    "apps/api/services/organisation_pause.py",
+    "apps/api/services/organisation_settings.py",
+    "apps/api/main.py",
+    "apps/api/agent_tools.py",
+    "apps/api/models.py",
+    "apps/api/schema.py",
+    "apps/api/publication_rules.py",
+    "apps/api/services/approved_rules.py",
+    "apps/api/services/policies.py",
+    "packages/contracts/agent_access.py",
+    "packages/contracts/agent_tools.py",
+    "packages/contracts/audit.py",
+    "packages/contracts/rule_catalogue.py",
+    # CI, release, recovery, and dependency supply-chain controls
+    "scripts/ci_change_scope.py",
+    "scripts/ci_test_history.py",
+    "scripts/deploy_smoke.py",
+    "scripts/backup.py",
+    "scripts/backup_job.py",
+    "scripts/restore_drill.py",
+    "scripts/manage.py",
+    "scripts/preflight.py",
+    "scripts/generate_contracts.py",
+    "requirements/audit-tool.lock",
+    "requirements/build.lock",
+    "requirements/ci-postgres.lock.json",
+    "requirements/ci-toolchain.lock.json",
+    "requirements/hosted-lint.lock",
+    "requirements/policy.lock",
+    "requirements/postgres.lock",
+    "requirements/runtime.lock",
+    "requirements/test.lock",
+    "requirements/uv-tool.lock",
+    "package.json",
+    "package-lock.json",
+    "pyproject.toml",
+    "alembic.ini",
 )
 REVIEWERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 WRITERS = {"admin", "maintain", "write"}
 LOGIN = re.compile(r"[a-z0-9][a-z0-9_-]*")
+ISSUE_REFERENCE = re.compile(r"(?i)\b(?:closes|fixes|resolves|refs)[^\S\r\n]+#[1-9]\d*\b")
+NO_ISSUE = re.compile(r"(?i)\bno issue:[^\S\r\n]*\S+")
+BOT_AUTHORS = {"dependabot[bot]", "renovate[bot]", "github-actions[bot]"}
 # The verdict must be a line of its own, so prose that quotes one never counts.
 VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-F]{7,40})\)?[*`]*[^\S\n]*$")
 FILES_LIMIT = 3000  # GitHub lists no more files than this, so a longer change cannot be checked by path.
@@ -207,25 +254,54 @@ def check(environment):
 
     files = pages(f"{root}/pulls/{number}/files?per_page=100", token)
     issue, _ = request(f"{root}/issues/{number}", token)
+    if not isinstance(issue, dict) or not isinstance(issue.get("labels"), list):
+        raise GateError("GitHub returned malformed pull request metadata")
+    if not all(isinstance(label, dict) and isinstance(label.get("name"), str) for label in issue["labels"]):
+        raise GateError("GitHub returned malformed pull request labels")
+    user = issue.get("user")
+    author = user.get("login") if isinstance(user, dict) else None
+    is_bot = isinstance(author, str) and author.lower() in BOT_AUTHORS
+    body = issue.get("body")
+    if body is None:
+        body = ""
+    elif not isinstance(body, str):
+        raise GateError("GitHub returned malformed pull request body")
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    metadata_missing = []
+    if not is_bot:
+        if not (ISSUE_REFERENCE.search(body) or NO_ISSUE.search(body)):
+            metadata_missing.append("PR body must include `Closes #N`, `Fixes #N`, `Resolves #N`, `Refs #N`, or `No issue: <reason>`")
+        if not any(label["name"].startswith("kind:") and bool(label["name"][len("kind:"):].strip())
+                   for label in issue["labels"]):
+            metadata_missing.append("PR labels must include a non-empty `kind:*` label")
+
     reasons = [f"`{name}`" for name in critical_files(files)]
     if any(label["name"] == LABEL for label in issue["labels"]):
         reasons.append(f"label `{LABEL}`")
     if len(files) >= FILES_LIMIT:
         reasons.append(f"{FILES_LIMIT} or more changed files, more than GitHub lists")
-    if not reasons:
+    if not reasons and not metadata_missing:
         return True, ["Routine PR — no critical review required"]
 
-    entries = (pages(f"{root}/issues/{number}/comments?per_page=100", token)
-               + pages(f"{root}/pulls/{number}/reviews?per_page=100", token))
-    refusal = reviewer_check(root, token, environment.get("CI_REVIEW_APPROVERS") or "")
-    verdict, ignored = find_verdict(entries, head_sha, refusal)
-    if verdict:
-        return True, [f"Critical review passed: {verdict[0]} approved {verdict[1]}"]
-    lines = [f"Waiting for independent cross-provider review: post VERDICT: GO ({head_sha[:7]}) on a line of its own",
-             "", "Review is required for:", *(f"- {reason}" for reason in reasons)]
-    if ignored:
-        lines += ["", "Verdicts that do not count:", *(f"- {reason}" for reason in ignored)]
-    return False, lines
+    lines = []
+    critical_passed = True
+    if metadata_missing:
+        lines += ["PR metadata is incomplete:", *(f"- {reason}" for reason in metadata_missing),
+                  "Fix the PR body and labels, then re-run `review-gate` (there is no need to re-run `ci.yml`)."]
+    if reasons:
+        entries = (pages(f"{root}/issues/{number}/comments?per_page=100", token)
+                   + pages(f"{root}/pulls/{number}/reviews?per_page=100", token))
+        refusal = reviewer_check(root, token, environment.get("CI_REVIEW_APPROVERS") or "")
+        verdict, ignored = find_verdict(entries, head_sha, refusal)
+        if verdict:
+            lines += [f"Critical review passed: {verdict[0]} approved {verdict[1]}"]
+        else:
+            critical_passed = False
+            lines += [f"Waiting for independent cross-provider review: post VERDICT: GO ({head_sha[:7]}) on a line of its own",
+                      "", "Review is required for:", *(f"- {reason}" for reason in reasons)]
+            if ignored:
+                lines += ["", "Verdicts that do not count:", *(f"- {reason}" for reason in ignored)]
+    return (not metadata_missing and critical_passed), lines
 
 
 def rerun_from_comment(environment):

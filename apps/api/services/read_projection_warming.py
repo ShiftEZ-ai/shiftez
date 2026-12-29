@@ -1,19 +1,20 @@
 """Warm one stale workspace per pass; unchanged successes and cooling failures do no work."""
 import logging
 from weakref import WeakKeyDictionary
-from sqlalchemy import and_, case, or_, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, organisation_engine, transaction
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy, organisation_engine, transaction
 from apps.api.settings import Settings
 from apps.api.snapshots import _baseline_hint, current_toolchain_digest
 from apps.api.workspace_baselines import latest_baseline_id
 from packages.domain.input_manifest import digest
-from packages.domain.time import LocalTimeChoiceMismatch, LocalTimeUnresolved
+from packages.domain.time import LocalTimeChoiceMismatch, LocalTimeUnresolved, zone_info
 from .events import projection_expiry
 from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE, FINGERPRINT_VERSION
+from .schedule import LIVE
 
 log = logging.getLogger('rota.worker')
 
@@ -46,22 +47,50 @@ _last_warmed = WeakKeyDictionary()  # engine -> the organisation the last pass e
 
 def _organisations(engine):
     with transaction(engine) as db:
-        return list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)))
+        return list(db.execute(
+            select(m.Organisation.id, m.Organisation.timezone)
+            .where(m.Organisation.paused_at.is_(None))
+            .order_by(m.Organisation.id)
+        ))
+
+
+def _warm_priority(today):
+    """Order stale workspaces: today's current published rotas, active drafts by recent activity, then older rotas."""
+    W, P = m.Workspace, m.Publication
+    current_published_today = and_(
+        W.status == 'published',
+        P.id.is_not(None),
+        P.starts_on <= today,
+        func.coalesce(P.effective_until, P.ends_on) > today,
+    )
+    tier = case(
+        (current_published_today, 0),
+        (W.status.in_(LIVE), 1),
+        else_=2,
+    )
+    latest_edit = (
+        select(func.max(m.ChangeSet.created_at))
+        .where(m.ChangeSet.workspace_id == W.id)
+        .correlate(W)
+        .scalar_subquery()
+    )
+    activity_at = func.coalesce(P.created_at, W.submitted_at, latest_edit, W.created_at)
+    return (tier, activity_at.desc(), W.id)
 
 
 def warm_one(engine, *, settings=None):
     """Warm one stale workspace, if the organisations of this pass have any."""
     organisations, last = _organisations(engine), _last_warmed.get(engine, '')
-    turn = [o for o in organisations if o > last] + [o for o in organisations if o <= last]
-    for organisation_id in turn[:ORGANISATIONS_PER_PASS]:
+    turn = [row for row in organisations if row[0] > last] + [row for row in organisations if row[0] <= last]
+    for organisation_id, timezone in turn[:ORGANISATIONS_PER_PASS]:
         _last_warmed[engine] = organisation_id
-        warmed = _warm_organisation(engine, organisation_id, settings=settings)
+        warmed = _warm_organisation(engine, organisation_id, timezone=timezone, settings=settings)
         if warmed is not None:
             return warmed
     return False
 
 
-def _warm_organisation(engine, organisation_id, *, cursor_key='workspaces', blocking=False, settings=None):
+def _warm_organisation(engine, organisation_id, *, timezone=None, cursor_key='workspaces', blocking=False, settings=None):
     """Warm the organisation's next stale workspace: None if it has none, False if that failed or another warmer is busy.
 
     Every reader shares what is stored, so it is worked out with the published rules they can read."""
@@ -71,7 +100,8 @@ def _warm_organisation(engine, organisation_id, *, cursor_key='workspaces', bloc
     failed, report_failure = None, False
     with transaction(reader) as db:
         W, D, O, C = m.Workspace, m.Department, m.Organisation, m.WorkspaceReadProjection
-        B = m.WorkspaceBaseline
+        B, P = m.WorkspaceBaseline, m.Publication
+        today = m.now().astimezone(zone_info(timezone)).date() if timezone else m.now().date()
         compiler = current_toolchain_digest()
         fields = {'input': O.input_revision, 'availability': O.availability_revision,
                   'workspace': W.revision, 'content': W.content_revision, 'department': D.revision}
@@ -100,9 +130,11 @@ def _warm_organisation(engine, organisation_id, *, cursor_key='workspaces', bloc
         stale.append(failure['error_code'].as_string().is_not(None) if blocking else
                      retry_due)
         query = select(W).options(defer(W.validation), defer(W.review_snapshot)).join(D).join(O).outerjoin(
-            B, B.id == latest_baseline_id()).outerjoin(C,
+            B, B.id == latest_baseline_id()).outerjoin(
+            P, and_(P.workspace_id == W.id, P.current.is_(True))).outerjoin(C,
             (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'warm')).where(
-            W.archived_at.is_(None), O.id == organisation_id, O.paused_at.is_(None), or_(*stale)).order_by(W.id).limit(1)
+            W.archived_at.is_(None), O.id == organisation_id, O.paused_at.is_(None), or_(*stale)).order_by(
+            *_warm_priority(today)).limit(1)
         workspace = db.scalar(query)
         if workspace is None:
             return None
@@ -160,7 +192,7 @@ def _warm_organisation(engine, organisation_id, *, cursor_key='workspaces', bloc
                 stage = 'summary_check'
                 full = tokens[workspace.id][0] if under_review else tokens[workspace.id]
                 summary_check(db, workspace, current_fingerprint=full)
-        except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout):
+        except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy):
             raise  # Connection/transaction failures belong to the worker's database retry policy.
         except Exception as exc:
             stamp = digest(revisions)
@@ -199,7 +231,7 @@ def _warm_organisation(engine, organisation_id, *, cursor_key='workspaces', bloc
 def warm_all(engine, *, settings=None):
     """Drain current stale revisions; subsequent calls are read-only until inputs move."""
     count = 0
-    for organisation_id in _organisations(engine):
-        while _warm_organisation(engine, organisation_id, cursor_key='deployment', blocking=True, settings=settings):
+    for organisation_id, timezone in _organisations(engine):
+        while _warm_organisation(engine, organisation_id, timezone=timezone, cursor_key='deployment', blocking=True, settings=settings):
             count += 1
     return count

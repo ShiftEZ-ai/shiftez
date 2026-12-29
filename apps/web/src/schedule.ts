@@ -163,7 +163,7 @@ export function scheduleNav(view:SchedRange,p:Period,today:string,move:(anchor:s
 }
 
 /** The render layer also accepts a stored publication, whose rows use the snapshot format. */
-export type ScheduleLayer=DutyRevisions & Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'shifts'> &
+export type ScheduleLayer=DutyRevisions & Pick<ScheduleWindow,'summary'|'starts_on'|'ends_on'|'colleague_people'> & Pick<WorkspaceData,'date_set_markers'|'tight_turnaround_hours'|'shifts'> &
   {sources:Array<Row|ScheduleWindow['sources'][number]>;coverage:ScheduleWindow['coverage']|Row[];
     findings:ScheduleWindow['findings']|Row[];people:ScheduleWindow['people']|Record<string,Row>;
     locations:ScheduleWindow['locations']|Record<string,Row>;services:ScheduleWindow['services']|Record<string,Row>};
@@ -174,14 +174,14 @@ export function layered(draft:WorkspaceData|null,win:ScheduleLayer|null,mode:Lay
   if(!draft){
     const validation=live||(win?.coverage.length&&{valid:!win.findings.some(f=>f.severity==='error'),error_count:win.findings.filter(f=>f.severity==='error').length,
       warning_count:win.findings.filter(f=>f.severity!=='error').length,findings:win.findings,coverage:win.coverage} as unknown as Evaluation)||null;
-    return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,
+    return {workspace:{id:'published',revision:0,status:'published',starts_on:period.days[0],ends_on:addDays(period.days.at(-1)!,1),validation},shifts:published,date_set_markers:win?.date_set_markers,tight_turnaround_hours:win?.tight_turnaround_hours,
       current_fingerprint:'',current_input_revision:win?.current_input_revision??0,current_availability_revision:win?.current_availability_revision??0,approvals:[],review_progress:{route:null,steps:[],pending_step:null,complete:true}};
   }
   const w=draft.workspace,inDraft=(s:Row)=>{const d=toLocal(s.start,zone).slice(0,10);return d>=w.starts_on&&d<w.ends_on;};
   const spans=(win?.sources||[]).filter(s=>s.kind!=='draft').map(s=>[s.starts_on,s.in_force_until||s.ends_on] as [string,string]);
   return {...draft,current_input_revision:Math.max(draft.current_input_revision,win?.current_input_revision??0),
     current_availability_revision:Math.max(draft.current_availability_revision,win?.current_availability_revision??0),
-    context:true,published:spans,date_set_markers:win?.date_set_markers,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
+    context:true,published:spans,date_set_markers:win?.date_set_markers,tight_turnaround_hours:win?.tight_turnaround_hours,shifts:[...draft.shifts,...published.filter(s=>mode==='overlay'||!inDraft(s))]};
 }
 
 // ---- Year and Month: one dot per day from the day summaries (GET /api/schedule/days) ----
@@ -434,7 +434,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       if(s.uncounted_people)who0.push(uncountedNote(key,s.uncounted_people));text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
       const shownWords=[text.map(n=>n.textContent||'').filter(Boolean).join(' · '),time?.text].filter(Boolean).join(' ')||s.type_snapshot.name;
       const unshown=[s.type_snapshot.name,...(time?[]:[`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`]),...said,...(on('people')?[fullWho]:[])].filter(x=>!shownWords.includes(x));
-      const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
+      const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}${boxed.length?' has-team-box':''}`,
         // The bar's own words as drawn (what · who, when), so saying them names it; then what it does not show.
         'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${away?', '+away.words:''}${layer==='draft'&&outOfDate(data.workspace).has(String(s.id))?', '+checkWords(data.workspace).toLowerCase():''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,

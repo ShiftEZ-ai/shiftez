@@ -510,7 +510,7 @@ def _alert_date(db, source, identity, note):
         zone = db.get(m.Organisation, department.organisation_id).timezone
         return aware(structured).astimezone(ZoneInfo(zone)).date().isoformat()
     changes = (source.payload.get('person_changes') or {}).get(identity.person_id) or {}
-    duties = changes.get('added') or changes.get('removed') or []
+    duties = changes.get('added') or changes.get('removed') or changes.get('goes_on') or []
     if duties and isinstance(duties[0], dict):
         from datetime import datetime
         try:
@@ -701,7 +701,7 @@ def versions(db, actor, cls, limit, offset):
 
 
 def destination(db, actor, notification_id, *, kinds=None):
-    rows = notifications._rows(db, actor, m.Notification.id == notification_id, *notifications.shown(kinds), limit=1)
+    rows = notifications._rows(db, actor, m.Notification.id == notification_id, *notifications.shown(db, actor, kinds), limit=1)
     require(bool(rows), 'NOT_FOUND', 'Notification not found in this department', 404)
     note = db.get(m.Notification, notification_id)
     require(notification_reaches(db, note, viewer=actor), 'NOT_FOUND', 'This notification destination is no longer available', 404)

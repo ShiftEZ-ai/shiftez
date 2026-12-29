@@ -42,12 +42,14 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
 /** Whether an urgent approval route is configured (D5): Urgent is offered only when `active`. */
 export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
-export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute}
+export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute;
+  /** Every problem that stops the list from being sent, at its published session: also one of somebody no change touches. */
+  stopping?:Row[]}
 export interface ChangeCommand{kind:ChangeKind;shift_id:string;assignment_id?:string;person_id?:string;target_shift_id?:string;
   target_assignment_id?:string;supervisor_person_id?:string|null;supervisors?:Record<string,string>;absence_reason?:string;reason:string;handover?:DutyHandover}
 /** A change's reply: the hidden workspace (its revision binds the next change), the scoped check (summary) and the
  *  findings it added. */
-export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute}
+export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute;stopping?:Row[]}
 
 /** What a refused swap or move asks (SUPERVISOR_CHOICE_REQUIRED): each trainee who comes, and who may supervise them. */
 export type SupervisorQuestion={shift_id:string;person_id:string;supervisor_person_ids:string[]};
@@ -63,7 +65,7 @@ export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)
 export const makeChange=(publication:string,change:ChangeCommand,set?:{workspace?:Row|null})=>
   command<ChangeReply>('publication.change',{...change},publication,set?revisionOf(set):undefined);
 export const undoChange=(publication:string,id:string,set:{workspace?:Row|null},reason='Undo')=>
-  command<{workspace:Row;changes:PublishedChange[]}>('publication.change.undo',{change_id:id,reason},publication,revisionOf(set));
+  command<{workspace:Row;changes:PublishedChange[];stopping?:Row[]}>('publication.change.undo',{change_id:id,reason},publication,revisionOf(set));
 /** Sends changes for approval: omitted ids send every unsent change; a subset must be urgent (D12). */
 export const submitChanges=(publication:string,o:{ids?:string[];urgency:Urgency;reason:string},set:{workspace?:Row|null})=>
   command<{workspace:Row;changes:PublishedChange[]}>('publication.changes.submit',{...(o.ids?{change_ids:o.ids}:{}),urgency:o.urgency,reason:o.reason},publication,revisionOf(set));

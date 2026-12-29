@@ -6,9 +6,10 @@ import pytest
 
 from packages.contracts.schemas import FindingCause, FindingFixHint, PolicyDefinition, SeriesDefinition, TypeDefinition
 from packages.domain.validation import evaluate, finding_observations
-from packages.domain import validation
+from packages.domain import quotas, validation
 from packages.domain.time import aware
 from packages.domain.finding_causes import approved_leave_duty_ids
+from packages.domain.quota_capacity import DutyCapacity
 
 
 def uid(name):
@@ -31,12 +32,12 @@ def cause_data(cause_snapshot):
     return copy.deepcopy(cause_snapshot)
 
 
-def policy(data, rule, scope=None, name='quota'):
+def policy(data, rule, scope=None, name='quota', severity='mandatory'):
     row = {'id': uid(name), 'name': 'Constructed ' + name, 'department_id': data['workspace']['department_id'],
            'revision': 1, 'status': 'active', 'active': True, 'kind': rule['kind'],
            'starts_on': '2020-01-01', 'ends_on': None,
            'definition': PolicyDefinition.model_validate({'rule': rule, 'scope': scope or {},
-                                                        'severity': 'mandatory'}).model_dump(mode='json')}
+                                                        'severity': severity}).model_dump(mode='json')}
     data['policies'].append(row)
     return row
 
@@ -240,6 +241,43 @@ def test_quota_opportunity_uses_canonical_metric_credit(cause_data, metric, expe
     assert result['cause']['code'] == 'unfilled'
     assert result['cause']['possible'] == expected and result['detail']['actual'] == 0
     assert [h['action'] for h in result['fix_hints']] == ['run_auto_schedule']
+
+
+@pytest.mark.parametrize('metric', ['duties', 'scheduled_hours', 'lead_turns'])
+@pytest.mark.parametrize('overtime', ['include', 'only'])
+@pytest.mark.parametrize('supervised', [False, True])
+def test_people_share_what_a_duty_earns_and_keep_their_own_answers(cause_data, monkeypatch, metric, overtime, supervised):
+    data, pid = cause_data
+    capability, rank = next(iter(data['capabilities'])), data['memberships'][0]['category_id']
+    data['memberships'][-1]['category_id'] = next(key for key in data['categories'] if key != rank)
+    if supervised:
+        type_definition(data, supervision={'capability_id': capability, 'trainee_category_ids': [rank], 'trainees_per_supervisor': 2})
+    named = quota(data, pid, metric=metric, overtime=overtime)
+    rule = named['definition']['rule']
+    rows = [named, policy(data, rule, {'category_ids': [rank]}, 'ranked'),
+            *(policy(data, {**rule, 'participation': [role]}, {}, role) for role in ('staff', 'trainee', 'supervisor'))]
+    # Only one rank may have overtime, so its answers differ between people too.
+    policy(data, {'kind': 'allocation_overtime'}, {'category_ids': [rank]}, 'overtime', severity='advisory')
+    shift, window = data['shifts'][0], (aware('2026-10-04T00:00:00+02:00'), aware('2026-10-11T00:00:00+02:00'))
+    capacity, earned = DutyCapacity(data), []
+    credit = quotas._quota_credit
+    monkeypatch.setattr(quotas, '_quota_credit', lambda *args: earned.append(1) or credit(*args))
+    shared = {(row['id'], person): capacity.opportunity(row, person, shift, *window) for row in rows for person in data['people']}
+    calculations = len(earned)
+    fresh = {(row['id'], person): quotas.quota_opportunity(capacity.data, row, person, shift, *window, subject=person,
+                                                           can_lead=capacity.can_lead)
+             for row in rows for person in data['people']}
+    assert shared == fresh
+    # One calculation for each rule and part in the duty, however many people there are.
+    roles = {validation.participation_for(data, person, shift, aware(shift['start']), aware(shift['end']))
+             for person in data['people']}
+    assert (len(roles) > 1) is supervised and calculations <= len(rows) * len(roles) < len(shared)
+    if metric != 'lead_turns':  # The answers do differ, so a mixed-up part or permission would show.
+        if overtime == 'only':
+            counted = {person for row in rows for person in data['people'] if fresh[row['id'], person]}
+            assert counted and counted < set(data['people'])
+        else:
+            assert all(any(fresh[uid(role), person] for person in data['people']) for role in roles)
 
 
 def test_overlapping_hour_opportunities_are_not_counted_twice(cause_data):

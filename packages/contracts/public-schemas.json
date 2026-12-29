@@ -10366,7 +10366,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -10577,6 +10578,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -11496,6 +11507,17 @@
             },
             "title": "Rotation Decisions",
             "type": "array"
+          },
+          "work_limits": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/WorkLimitReach"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "GenerationSummary",
@@ -14419,6 +14441,44 @@
         "title": "WishReason",
         "type": "object"
       },
+      "WorkLimitReach": {
+        "additionalProperties": false,
+        "description": "Who a mandatory rest, hours or days-in-a-row limit holds for (packages/domain/work_limits.py). `people` is 0 where\nthe rules alone answer it: none is mandatory, or one holds for everybody, every day.",
+        "properties": {
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "advised": {
+            "title": "Advised",
+            "type": "boolean"
+          },
+          "people": {
+            "minimum": 0,
+            "title": "People",
+            "type": "integer"
+          },
+          "without": {
+            "minimum": 0,
+            "title": "Without",
+            "type": "integer"
+          },
+          "partly": {
+            "minimum": 0,
+            "title": "Partly",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mandatory",
+          "advised",
+          "people",
+          "without",
+          "partly"
+        ],
+        "title": "WorkLimitReach",
+        "type": "object"
+      },
       "WorkspaceBaselineManifest": {
         "additionalProperties": true,
         "properties": {
@@ -15968,6 +16028,18 @@
         ],
         "default": null,
         "title": "Offline Duties Ttl Hours"
+      },
+      "older_problems_stop": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Older Problems Stop"
       },
       "bulk_settings": {
         "anyOf": [
@@ -26106,6 +26178,17 @@
             "default": null,
             "title": "Fix List Delta"
           },
+          "edit": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LiveEdit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "command": {
             "anyOf": [
               {
@@ -26124,6 +26207,49 @@
           "id"
         ],
         "title": "LiveChange",
+        "type": "object"
+      },
+      "LiveEdit": {
+        "additionalProperties": false,
+        "description": "Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them.\nThey are what changed from the check stored before it to the one stored with it (planning.check_name).",
+        "properties": {
+          "base_revision": {
+            "minimum": 0,
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "base_check": {
+            "title": "Base Check",
+            "type": "string"
+          },
+          "check": {
+            "title": "Check",
+            "type": "string"
+          },
+          "shift_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Shift Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "base_revision",
+          "revision",
+          "base_check",
+          "check",
+          "shift_ids"
+        ],
+        "title": "LiveEdit",
         "type": "object"
       }
     },
@@ -27266,7 +27392,8 @@
       "part": {
         "enum": [
           "shifts",
-          "validation"
+          "validation",
+          "edit"
         ],
         "title": "Part",
         "type": "string"
@@ -27310,6 +27437,277 @@
     "type": "object"
   },
   "WorkspacePartPage": {
+    "$defs": {
+      "ChangedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "change": {
+            "enum": [
+              "changed",
+              "added",
+              "removed"
+            ],
+            "title": "Change",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "change"
+        ],
+        "title": "ChangedRule",
+        "type": "object"
+      },
+      "ReviewedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name"
+        ],
+        "title": "ReviewedRule",
+        "type": "object"
+      },
+      "ReviewedRuleChanges": {
+        "additionalProperties": false,
+        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.\n`same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known.",
+        "properties": {
+          "state": {
+            "enum": [
+              "same",
+              "changed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/$defs/ChangedRule"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "not_checked": {
+            "items": {
+              "$ref": "#/$defs/ReviewedRule"
+            },
+            "title": "Not Checked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "changed",
+          "not_checked"
+        ],
+        "title": "ReviewedRuleChanges",
+        "type": "object"
+      },
+      "WorkspaceCompactDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "view": {
+            "const": "compact",
+            "default": "compact",
+            "title": "View",
+            "type": "string"
+          },
+          "workspace": {
+            "additionalProperties": true,
+            "title": "Workspace",
+            "type": "object"
+          },
+          "current_input_revision": {
+            "title": "Current Input Revision",
+            "type": "integer"
+          },
+          "current_availability_revision": {
+            "title": "Current Availability Revision",
+            "type": "integer"
+          },
+          "current_fingerprint": {
+            "title": "Current Fingerprint",
+            "type": "string"
+          },
+          "health": {
+            "additionalProperties": true,
+            "title": "Health",
+            "type": "object"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "review_progress": {
+            "additionalProperties": true,
+            "title": "Review Progress",
+            "type": "object"
+          },
+          "review_items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Review Items",
+            "type": "array"
+          },
+          "reviewer_involved": {
+            "title": "Reviewer Involved",
+            "type": "boolean"
+          },
+          "can_change_fixed": {
+            "title": "Can Change Fixed",
+            "type": "boolean"
+          },
+          "can_redo": {
+            "title": "Can Redo",
+            "type": "boolean"
+          },
+          "swap_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swap Id"
+          },
+          "approvals": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Approvals",
+            "type": "array"
+          },
+          "planning_context": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Planning Context"
+          },
+          "rule_changes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ReviewedRuleChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "workspace",
+          "current_input_revision",
+          "current_availability_revision",
+          "current_fingerprint",
+          "health",
+          "summary",
+          "review_progress",
+          "review_items",
+          "reviewer_involved",
+          "can_change_fixed",
+          "can_redo",
+          "swap_id",
+          "approvals"
+        ],
+        "title": "WorkspaceCompactDetail",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "workspace_id": {
@@ -27324,7 +27722,8 @@
       "part": {
         "enum": [
           "shifts",
-          "validation"
+          "validation",
+          "edit"
         ],
         "title": "Part",
         "type": "string"
@@ -27386,6 +27785,49 @@
         },
         "title": "Wishes",
         "type": "array"
+      },
+      "shift_ids": {
+        "anyOf": [
+          {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Shift Ids"
+      },
+      "findings": {
+        "anyOf": [
+          {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Findings"
+      },
+      "detail": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/WorkspaceCompactDetail"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
@@ -27738,6 +28180,30 @@
         ],
         "default": null,
         "title": "Validation Job Id"
+      },
+      "base_check": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Base Check"
+      },
+      "check": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Check"
       }
     },
     "required": [
@@ -28566,6 +29032,24 @@
           ]
         },
         "title": "Names",
+        "type": "object"
+      },
+      "codes": {
+        "additionalProperties": {
+          "patternProperties": {
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "propertyNames": {
+          "enum": [
+            "rotation_types",
+            "services"
+          ]
+        },
+        "title": "Codes",
         "type": "object"
       },
       "choices": {
@@ -29850,10 +30334,22 @@
               "partial_window",
               "unfilled",
               "above_limit",
+              "maximum_below_minimum",
               "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpposingMaximum"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "eligible_people_basis": {
             "anyOf": [
@@ -30011,6 +30507,7 @@
               "partial_window",
               "unfilled",
               "above_limit",
+              "maximum_below_minimum",
               "allocation_order_skipped"
             ],
             "title": "Code",
@@ -30077,6 +30574,7 @@
               "open_leave",
               "open_rotation",
               "open_rota",
+              "open_rule",
               "raise_capacity",
               "run_auto_schedule",
               "review_assignments"
@@ -30210,6 +30708,30 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
           },
           "scope": {
             "additionalProperties": true,
@@ -30719,7 +31241,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -30930,6 +31453,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -31350,6 +31883,127 @@
         "title": "IssueCounts",
         "type": "object"
       },
+      "OpposingMaximum": {
+        "additionalProperties": false,
+        "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "periods": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Periods",
+            "type": "integer"
+          },
+          "period_days": {
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "amount",
+          "starts_on",
+          "ends_on",
+          "period_days",
+          "text"
+        ],
+        "title": "OpposingMaximum",
+        "type": "object"
+      },
       "PeopleCounts": {
         "additionalProperties": false,
         "properties": {
@@ -31764,6 +32418,58 @@
             ],
             "default": null,
             "title": "Remaining"
+          },
+          "tentative_commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tentative Commitments"
+          },
+          "earlier_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Days"
+          },
+          "earlier_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Amount"
+          },
+          "unmatched_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unmatched Days"
           }
         },
         "required": [
@@ -32634,6 +33340,7 @@
               "partial_window",
               "unfilled",
               "above_limit",
+              "maximum_below_minimum",
               "allocation_order_skipped"
             ],
             "title": "Code",
@@ -32700,6 +33407,7 @@
               "open_leave",
               "open_rotation",
               "open_rota",
+              "open_rule",
               "raise_capacity",
               "run_auto_schedule",
               "review_assignments"
@@ -32833,6 +33541,30 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
           },
           "scope": {
             "additionalProperties": true,
@@ -33863,6 +34595,23 @@
         "default": "",
         "title": "Rank",
         "type": "string"
+      },
+      "role_on_duty": {
+        "anyOf": [
+          {
+            "enum": [
+              "staff",
+              "trainee",
+              "supervisor"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Role On Duty"
       },
       "id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -59683,6 +60432,30 @@
             ],
             "default": null,
             "title": "Validation Job Id"
+          },
+          "base_check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Check"
+          },
+          "check": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check"
           }
         },
         "required": [
@@ -60303,6 +61076,15 @@
           "$ref": "#/$defs/CatalogueWorkspaceImpact"
         },
         "title": "Impacts",
+        "type": "array"
+      },
+      "repeated_times": {
+        "description": "Each start or end that \"Move by days\" put on a time that comes twice, where the first was taken; absent when none.",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Repeated Times",
         "type": "array"
       },
       "undo": {
@@ -62695,6 +63477,15 @@
         "default": null,
         "title": "Undo",
         "type": "null"
+      },
+      "repeated_times": {
+        "description": "Each start or end that \"Move by days\" put on a time that comes twice, where the first was taken; absent when none.",
+        "items": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Repeated Times",
+        "type": "array"
       },
       "source_fingerprint": {
         "title": "Source Fingerprint",
@@ -72547,6 +73338,42 @@
               }
             ],
             "default": null
+          },
+          "page": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "people",
+                    "time",
+                    "hours",
+                    "duty",
+                    "code",
+                    "service",
+                    "location",
+                    "rank",
+                    "programme",
+                    "tags",
+                    "lead",
+                    "overtime",
+                    "supervisor",
+                    "open",
+                    "places",
+                    "away",
+                    "rotations",
+                    "targets"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 18,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
           }
         },
         "title": "PrintSettings",
@@ -76720,6 +77547,42 @@
               }
             ],
             "default": null
+          },
+          "page": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "people",
+                    "time",
+                    "hours",
+                    "duty",
+                    "code",
+                    "service",
+                    "location",
+                    "rank",
+                    "programme",
+                    "tags",
+                    "lead",
+                    "overtime",
+                    "supervisor",
+                    "open",
+                    "places",
+                    "away",
+                    "rotations",
+                    "targets"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 18,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
           }
         },
         "title": "PrintSettings",
@@ -82551,7 +83414,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -82762,6 +83626,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -83871,6 +84745,61 @@
   },
   "NotificationList": {
     "$defs": {
+      "NotificationRequest": {
+        "additionalProperties": false,
+        "description": "The request a notice is about, as this reader could open it in Requests at this moment. It is read with the list and\nnever stored with the notice, so it is in no push message or email either.",
+        "properties": {
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absent where the notice says the dates itself, or they are not one span.",
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "stage": {
+            "description": "Where it stands now: waiting, approved, declined or withdrawn.",
+            "title": "Stage",
+            "type": "string"
+          },
+          "sent": {
+            "description": "The notice says that it was sent, not what was decided.",
+            "title": "Sent",
+            "type": "boolean"
+          },
+          "decide": {
+            "description": "It waits for this reader.",
+            "title": "Decide",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stage",
+          "sent",
+          "decide"
+        ],
+        "title": "NotificationRequest",
+        "type": "object"
+      },
       "NotificationRow": {
         "additionalProperties": false,
         "properties": {
@@ -83959,6 +84888,17 @@
             },
             "title": "Link",
             "type": "object"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NotificationRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "acknowledgement_required": {
             "title": "Acknowledgement Required",
@@ -84219,6 +85159,61 @@
         "title": "NotificationReceiptReadBefore",
         "type": "object"
       },
+      "NotificationRequest": {
+        "additionalProperties": false,
+        "description": "The request a notice is about, as this reader could open it in Requests at this moment. It is read with the list and\nnever stored with the notice, so it is in no push message or email either.",
+        "properties": {
+          "start": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Absent where the notice says the dates itself, or they are not one span.",
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "stage": {
+            "description": "Where it stands now: waiting, approved, declined or withdrawn.",
+            "title": "Stage",
+            "type": "string"
+          },
+          "sent": {
+            "description": "The notice says that it was sent, not what was decided.",
+            "title": "Sent",
+            "type": "boolean"
+          },
+          "decide": {
+            "description": "It waits for this reader.",
+            "title": "Decide",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "stage",
+          "sent",
+          "decide"
+        ],
+        "title": "NotificationRequest",
+        "type": "object"
+      },
       "NotificationRow": {
         "additionalProperties": false,
         "properties": {
@@ -84307,6 +85302,17 @@
             },
             "title": "Link",
             "type": "object"
+          },
+          "request": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NotificationRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "acknowledgement_required": {
             "title": "Acknowledgement Required",
@@ -90026,10 +91032,22 @@
               "partial_window",
               "unfilled",
               "above_limit",
+              "maximum_below_minimum",
               "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpposingMaximum"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "eligible_people_basis": {
             "anyOf": [
@@ -90180,6 +91198,7 @@
               "open_leave",
               "open_rotation",
               "open_rota",
+              "open_rule",
               "raise_capacity",
               "run_auto_schedule",
               "review_assignments"
@@ -90314,6 +91333,30 @@
             "default": null,
             "title": "Rule Id"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
           "scope": {
             "additionalProperties": true,
             "title": "Scope",
@@ -90383,6 +91426,127 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "OpposingMaximum": {
+        "additionalProperties": false,
+        "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "periods": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Periods",
+            "type": "integer"
+          },
+          "period_days": {
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "amount",
+          "starts_on",
+          "ends_on",
+          "period_days",
+          "text"
+        ],
+        "title": "OpposingMaximum",
         "type": "object"
       },
       "OverlapCancelAction": {
@@ -90801,6 +91965,58 @@
             ],
             "default": null,
             "title": "Remaining"
+          },
+          "tentative_commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tentative Commitments"
+          },
+          "earlier_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Days"
+          },
+          "earlier_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Amount"
+          },
+          "unmatched_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unmatched Days"
           }
         },
         "required": [
@@ -91417,10 +92633,22 @@
               "partial_window",
               "unfilled",
               "above_limit",
+              "maximum_below_minimum",
               "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpposingMaximum"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "eligible_people_basis": {
             "anyOf": [
@@ -91571,6 +92799,7 @@
               "open_leave",
               "open_rotation",
               "open_rota",
+              "open_rule",
               "raise_capacity",
               "run_auto_schedule",
               "review_assignments"
@@ -91705,6 +92934,30 @@
             "default": null,
             "title": "Rule Id"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
           "scope": {
             "additionalProperties": true,
             "title": "Scope",
@@ -91774,6 +93027,127 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "OpposingMaximum": {
+        "additionalProperties": false,
+        "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "periods": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Periods",
+            "type": "integer"
+          },
+          "period_days": {
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "amount",
+          "starts_on",
+          "ends_on",
+          "period_days",
+          "text"
+        ],
+        "title": "OpposingMaximum",
         "type": "object"
       },
       "QuotaExcludedDate": {
@@ -92124,6 +93498,58 @@
             ],
             "default": null,
             "title": "Remaining"
+          },
+          "tentative_commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tentative Commitments"
+          },
+          "earlier_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Days"
+          },
+          "earlier_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Amount"
+          },
+          "unmatched_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unmatched Days"
           }
         },
         "required": [
@@ -93231,10 +94657,22 @@
               "partial_window",
               "unfilled",
               "above_limit",
+              "maximum_below_minimum",
               "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpposingMaximum"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "eligible_people_basis": {
             "anyOf": [
@@ -93385,6 +94823,7 @@
               "open_leave",
               "open_rotation",
               "open_rota",
+              "open_rule",
               "raise_capacity",
               "run_auto_schedule",
               "review_assignments"
@@ -93519,6 +94958,30 @@
             "default": null,
             "title": "Rule Id"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
           "scope": {
             "additionalProperties": true,
             "title": "Scope",
@@ -93588,6 +95051,127 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "OpposingMaximum": {
+        "additionalProperties": false,
+        "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "periods": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Periods",
+            "type": "integer"
+          },
+          "period_days": {
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "amount",
+          "starts_on",
+          "ends_on",
+          "period_days",
+          "text"
+        ],
+        "title": "OpposingMaximum",
         "type": "object"
       },
       "QuotaExcludedDate": {
@@ -93938,6 +95522,58 @@
             ],
             "default": null,
             "title": "Remaining"
+          },
+          "tentative_commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tentative Commitments"
+          },
+          "earlier_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Days"
+          },
+          "earlier_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Amount"
+          },
+          "unmatched_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unmatched Days"
           }
         },
         "required": [
@@ -94287,10 +95923,22 @@
               "partial_window",
               "unfilled",
               "above_limit",
+              "maximum_below_minimum",
               "allocation_order_skipped"
             ],
             "title": "Code",
             "type": "string"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpposingMaximum"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "eligible_people_basis": {
             "anyOf": [
@@ -94441,6 +96089,7 @@
               "open_leave",
               "open_rotation",
               "open_rota",
+              "open_rule",
               "raise_capacity",
               "run_auto_schedule",
               "review_assignments"
@@ -94575,6 +96224,30 @@
             "default": null,
             "title": "Rule Id"
           },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
           "scope": {
             "additionalProperties": true,
             "title": "Scope",
@@ -94644,6 +96317,127 @@
           "action"
         ],
         "title": "FindingSeriesMatch",
+        "type": "object"
+      },
+      "OpposingMaximum": {
+        "additionalProperties": false,
+        "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "periods": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Periods",
+            "type": "integer"
+          },
+          "period_days": {
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "amount",
+          "starts_on",
+          "ends_on",
+          "period_days",
+          "text"
+        ],
+        "title": "OpposingMaximum",
         "type": "object"
       },
       "QuotaExcludedDate": {
@@ -94994,6 +96788,58 @@
             ],
             "default": null,
             "title": "Remaining"
+          },
+          "tentative_commitments": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tentative Commitments"
+          },
+          "earlier_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Days"
+          },
+          "earlier_amount": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Earlier Amount"
+          },
+          "unmatched_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unmatched Days"
           }
         },
         "required": [
@@ -95798,6 +97644,19 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "maximum_rule_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Maximum Rule Id"
           }
         },
         "title": "AutoschedulePrecheckReference",
@@ -96331,7 +98190,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -96542,6 +98402,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -97416,7 +99286,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -97655,6 +99526,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "new": {
@@ -98413,7 +100294,8 @@
               "open_eligibility",
               "open_leave",
               "open_rotation",
-              "refresh_sessions"
+              "refresh_sessions",
+              "review_changes"
             ],
             "title": "Kind",
             "type": "string"
@@ -98624,6 +100506,16 @@
           },
           "acknowledgeable": {
             "title": "Acknowledgeable",
+            "type": "boolean"
+          },
+          "already_published": {
+            "default": false,
+            "title": "Already Published",
+            "type": "boolean"
+          },
+          "from_absence": {
+            "default": false,
+            "title": "From Absence",
             "type": "boolean"
           },
           "acknowledgement": {
@@ -101793,6 +103685,127 @@
         "title": "JobScopeWindow",
         "type": "object"
       },
+      "OpposingMaximum": {
+        "additionalProperties": false,
+        "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "periods": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Periods",
+            "type": "integer"
+          },
+          "period_days": {
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "amount",
+          "starts_on",
+          "ends_on",
+          "period_days",
+          "text"
+        ],
+        "title": "OpposingMaximum",
+        "type": "object"
+      },
       "ReadinessGroup": {
         "additionalProperties": false,
         "properties": {
@@ -102092,7 +104105,8 @@
             "enum": [
               "RECURRING_SESSIONS_ENDED",
               "SUPERVISED_MINIMUM_SHORTFALL",
-              "PERSON_MINIMUM_SHORTFALL"
+              "PERSON_MINIMUM_SHORTFALL",
+              "MINIMUM_ABOVE_MAXIMUM"
             ],
             "title": "Code",
             "type": "string"
@@ -102170,6 +104184,17 @@
           "possible": {
             "title": "Possible",
             "type": "number"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpposingMaximum"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -102729,6 +104754,7 @@
               "open_leave",
               "open_rotation",
               "open_rota",
+              "open_rule",
               "raise_capacity",
               "run_auto_schedule",
               "review_assignments"
@@ -102862,6 +104888,30 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
           },
           "scope": {
             "additionalProperties": true,
@@ -103169,6 +105219,127 @@
           "end"
         ],
         "title": "JobScopeWindow",
+        "type": "object"
+      },
+      "OpposingMaximum": {
+        "additionalProperties": false,
+        "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "slot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slot"
+          },
+          "metric": {
+            "enum": [
+              "duties",
+              "session_units",
+              "scheduled_hours",
+              "reserved_hours",
+              "workload_credit",
+              "training_credit",
+              "lead_turns",
+              "weekends"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "amount": {
+            "minimum": 0,
+            "title": "Amount",
+            "type": "number"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          },
+          "periods": {
+            "default": 1,
+            "minimum": 1,
+            "title": "Periods",
+            "type": "integer"
+          },
+          "period_days": {
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "amount",
+          "starts_on",
+          "ends_on",
+          "period_days",
+          "text"
+        ],
+        "title": "OpposingMaximum",
         "type": "object"
       },
       "PlanningCandidate": {
@@ -103789,7 +105960,8 @@
             "enum": [
               "RECURRING_SESSIONS_ENDED",
               "SUPERVISED_MINIMUM_SHORTFALL",
-              "PERSON_MINIMUM_SHORTFALL"
+              "PERSON_MINIMUM_SHORTFALL",
+              "MINIMUM_ABOVE_MAXIMUM"
             ],
             "title": "Code",
             "type": "string"
@@ -103867,6 +106039,17 @@
           "possible": {
             "title": "Possible",
             "type": "number"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpposingMaximum"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -115749,6 +117932,23 @@
             "title": "Rank",
             "type": "string"
           },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
+          },
           "trainee_ids": {
             "items": {
               "type": "string"
@@ -115790,6 +117990,11 @@
             ],
             "default": null,
             "title": "Own Report Status"
+          },
+          "rota_archived": {
+            "default": false,
+            "title": "Rota Archived",
+            "type": "boolean"
           },
           "turnaround": {
             "anyOf": [
@@ -117290,6 +119495,23 @@
           "rank": {
             "title": "Rank",
             "type": "string"
+          },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
           }
         },
         "required": [
@@ -117435,6 +119657,23 @@
           "rank": {
             "title": "Rank",
             "type": "string"
+          },
+          "role_on_duty": {
+            "anyOf": [
+              {
+                "enum": [
+                  "staff",
+                  "trainee",
+                  "supervisor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role On Duty"
           }
         },
         "required": [
@@ -117769,6 +120008,11 @@
               }
             ],
             "default": null
+          },
+          "rota_archived": {
+            "default": false,
+            "title": "Rota Archived",
+            "type": "boolean"
           }
         },
         "required": [
@@ -118539,6 +120783,19 @@
         },
         "title": "Date Set Markers",
         "type": "object"
+      },
+      "tight_turnaround_hours": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Rest up to this reads as tight on the viewer's own duties; absent for a viewer who is not on the rota.",
+        "title": "Tight Turnaround Hours"
       }
     },
     "required": [
@@ -126896,6 +129153,11 @@
         "title": "Number Prefix",
         "type": "string"
       },
+      "bill_paused": {
+        "default": false,
+        "title": "Bill Paused",
+        "type": "boolean"
+      },
       "reason": {
         "maxLength": 500,
         "minLength": 3,
@@ -126960,6 +129222,10 @@
           "number_prefix": {
             "title": "Number Prefix",
             "type": "string"
+          },
+          "bill_paused": {
+            "title": "Bill Paused",
+            "type": "boolean"
           }
         },
         "required": [
@@ -126969,9 +129235,51 @@
           "tax_name",
           "tax_rate_bp",
           "due_days",
-          "number_prefix"
+          "number_prefix",
+          "bill_paused"
         ],
         "title": "InvoiceSettings",
+        "type": "object"
+      },
+      "PaymentProviderView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "provider": {
+            "const": "moyasar",
+            "title": "Provider",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "key_hint": {
+            "title": "Key Hint",
+            "type": "string"
+          },
+          "live": {
+            "title": "Live",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "provider",
+          "enabled",
+          "key_hint",
+          "live"
+        ],
+        "title": "PaymentProviderView",
         "type": "object"
       }
     },
@@ -126986,10 +129294,31 @@
             "type": "null"
           }
         ]
+      },
+      "provider": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PaymentProviderView"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "key_storage": {
+        "title": "Key Storage",
+        "type": "boolean"
+      },
+      "test_keys": {
+        "title": "Test Keys",
+        "type": "boolean"
       }
     },
     "required": [
-      "settings"
+      "settings",
+      "provider",
+      "key_storage",
+      "test_keys"
     ],
     "title": "InvoiceSettingsReply",
     "type": "object"
@@ -127544,6 +129873,25 @@
         },
         "title": "Payments",
         "type": "array"
+      },
+      "pay_online": {
+        "anyOf": [
+          {
+            "enum": [
+              "live",
+              "test"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pay Online"
+      },
+      "checkout_open": {
+        "title": "Checkout Open",
+        "type": "boolean"
       }
     },
     "required": [
@@ -127553,9 +129901,83 @@
       "balance_minor",
       "details",
       "invoices",
-      "payments"
+      "payments",
+      "pay_online",
+      "checkout_open"
     ],
     "title": "BillingAccount",
+    "type": "object"
+  },
+  "PaymentProviderInput": {
+    "additionalProperties": false,
+    "description": "How organisations pay online. The key is write-only: leave it out to keep the saved one.",
+    "properties": {
+      "provider": {
+        "const": "moyasar",
+        "title": "Provider",
+        "type": "string"
+      },
+      "secret_key": {
+        "anyOf": [
+          {
+            "maxLength": 300,
+            "minLength": 8,
+            "pattern": "^sk_(test|live)_[!-~]+$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Secret Key"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "provider",
+      "enabled",
+      "reason"
+    ],
+    "title": "PaymentProviderInput",
+    "type": "object"
+  },
+  "CheckoutReply": {
+    "additionalProperties": false,
+    "description": "The provider's own payment page, where the card is typed.",
+    "properties": {
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "title": "CheckoutReply",
+    "type": "object"
+  },
+  "CheckoutRefresh": {
+    "additionalProperties": false,
+    "properties": {
+      "received": {
+        "title": "Received",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "received"
+    ],
+    "title": "CheckoutRefresh",
     "type": "object"
   },
   "PlatformOrganisationCreate": {
@@ -128024,6 +130446,10 @@
       "organisation": {
         "$ref": "#/$defs/PlatformOrganisation"
       },
+      "pause_billed": {
+        "title": "Pause Billed",
+        "type": "boolean"
+      },
       "events": {
         "items": {
           "$ref": "#/$defs/PlatformOrganisationEvent"
@@ -128048,6 +130474,7 @@
     },
     "required": [
       "organisation",
+      "pause_billed",
       "events",
       "department_admins"
     ],

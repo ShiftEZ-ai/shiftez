@@ -407,6 +407,7 @@ CACHES = {
     "api/snapshots:_PREVIEW_EDIT_BASE_CACHE": scoped("workspaces"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
+    "api/services/swaps:_ELIGIBILITY_BASE_CACHE": scoped("publications"),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",

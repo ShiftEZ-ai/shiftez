@@ -59,7 +59,8 @@ def fingerprint_stamp(db, workspace, *, context_hint=None):
     from .events import projection_expiry
 
     stamp = input_stamp(db, workspace, context_hint=context_hint)
-    department = db.get(m.Department, workspace.department_id)
+    held = db.info.setdefault('read_projection_inputs', {})
+    department = held.get((m.Department, workspace.department_id)) or db.get(m.Department, workspace.department_id)
     return digest([FINGERPRINT_VERSION, stamp, _baseline_hint(db, workspace),
                    projection_expiry(db, department.organisation_id), *advice_cache_hint(workspace.status).values()])
 

@@ -901,13 +901,17 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
     shared, result, pending, department_revisions = {}, {}, {}, {}
     context_hints = context_draft_hints(db, workspaces)
     current_toolchain = current_toolchain_digest()
+    dept_ids = {w.department_id for w in workspaces}
+    depts = {row.id: row for row in db.scalars(select(m.Department).where(m.Department.id.in_(dept_ids)))}
+    org_ids = {row.organisation_id for row in depts.values()}
+    orgs = {row.id: row for row in db.scalars(select(m.Organisation).where(m.Organisation.id.in_(org_ids)))}
 
     def currency(manifest):
         return [manifest['token'], manifest['review_token']] if review else manifest['token']
 
     for workspace in workspaces:
-        department = db.get(m.Department, workspace.department_id)
-        org = db.get(m.Organisation, department.organisation_id)
+        department = depts[workspace.department_id]
+        org = orgs[department.organisation_id]
         revisions = department_revisions.get(org.id)
         if revisions is None:
             revisions = department_revisions[org.id] = sorted(
@@ -937,8 +941,8 @@ def fingerprints(db, workspaces, *, checks=None, rebuild=None, reload=True, revi
         workspace = pending[wid]
         if review and (existing := db.info.get('read_snapshots', {}).get(wid)) is not None:
             return currency(existing['input_manifest'])
-        department = db.get(m.Department, workspace.department_id)
-        org = db.get(m.Organisation, department.organisation_id)
+        department = depts[workspace.department_id]
+        org = orgs[department.organisation_id]
         if org.id not in shared:
             shared[org.id] = _fingerprint_shared_inputs(db, workspace)
         data = domain_snapshot(db, workspace, shared_inputs=shared[org.id])

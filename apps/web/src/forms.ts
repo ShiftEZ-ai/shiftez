@@ -1387,7 +1387,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // The choice between repeated clock times.
     const clockPicks=()=>[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value));
     // One proposed shift and one decision at a time, independent of roster size.
-    let proposal=0,inputs='';
+    let proposal=0,localEdits=0,inputs='';
     // The answer expired, but a list redraw with the same local inputs is still the same proposal.
     form.addEventListener('supervisors-stale',()=>{proposal++;});
     function refreshSupervisors(event?:Event){
@@ -1397,8 +1397,10 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       // Only the resolved instants from shiftValues go to the server.
       const local=shiftAt({start:dateValue(start.input),end:dateValue(end.input)});
       const key=JSON.stringify([local,previewReady(),rows.map(row=>[row.name(),row.replaced()]),clockPicks()]);
-      const changed=key!==inputs||event?.type==='credentials-changed';
+      const localChanged=key!==inputs;
+      const changed=localChanged||event?.type==='credentials-changed';
       if(event&&!changed)return;
+      if(localChanged)localEdits++;
       inputs=key;
       // A local edit sets the answer aside: read() takes it back only when the new values ask the same question.
       if(changed){proposal++;if(event?.type==='credentials-changed')reads.clear();else reads.setAside();}
@@ -1418,17 +1420,31 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     form.addEventListener('supervision-unconfigured',()=>refreshSupervisors());
     refreshSupervisors();
     const save=draftImpact(form,ctx,async comparingRefusal=>{
-      await reads.settled();
-      if(rows.length)people.requireReady(sessionDay());
-      if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
-      const started=proposal;
-      // A refusal describes the dispatched values, even while another row is still being inspected.
-      if(!comparingRefusal)await Promise.all(rows.map(row=>row.supervisor.check()));
-      const duty=await shiftValues();
-      reads.requireAccess();
-      if(started!==proposal||!form.isConnected)throw new Error('The session changed. Check the participants again.');
-      return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
-        payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
+      for(let tries=0;;tries++){
+        await reads.settled();
+        if(rows.length)people.requireReady(sessionDay());
+        if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
+        const started=proposal,startedEdits=localEdits;
+        // A refusal describes the dispatched values, even while another row is still being inspected.
+        if(!comparingRefusal){
+          try{await Promise.all(rows.map(row=>row.supervisor.check()));}
+          catch(error){
+            // If supervisor-options returned 409 STALE_REVISION (for instance after our own optimistic save committed)
+            // and triggered follow() with unchanged local inputs, wait for follow() and re-check at the new revision.
+            if(tries<3&&startedEdits===localEdits&&form.isConnected&&reads.valid()&&(reads.following()||reads.behind()||started!==proposal))continue;
+            throw error;
+          }
+        }
+        const duty=await shiftValues();
+        reads.requireAccess();
+        if(!form.isConnected||startedEdits!==localEdits)throw new Error('The session changed. Check the participants again.');
+        if(started!==proposal){
+          if(!comparingRefusal&&tries<3&&reads.valid())continue;
+          throw new Error('The session changed. Check the participants again.');
+        }
+        return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
+          payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
+      }
     },true,undefined,(people,byReason)=>{
         // Save without the people the server named; the first is then one step from the fill panel's reasoned assign, if a
         // reason can admit them at all.

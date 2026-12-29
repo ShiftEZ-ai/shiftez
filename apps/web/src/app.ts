@@ -14959,11 +14959,11 @@ function noticeNewVersion(build:string|null|undefined){
 /** Entries not yet saved on screen: a form's unsaved-changes guard, a docked panel, staged sheet cells. */
 const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
 /** What a reload would lose of them: also a popover's or side panel's form (guard) and a typed reason to break a rule. */
-const reloadLoses=()=>unsavedNow()||guardedDirty()||[...document.querySelectorAll<HTMLInputElement>('form.wk-override input')].some(i=>!!i.value);
+const reloadLoses=()=>unsavedNow()||guardedDirty()||heldChanges()>0||[...document.querySelectorAll<HTMLInputElement>('form.wk-override input')].some(i=>!!i.value);
 // maintenance: any failure in an outdated tab (stale_bundle.ts updateAfter) keeps the dirty-close rule: unsaved or a dialog open, the update bar.
 // An unconfirmed own save counts too: its reload would take the "Check the rota" away.
 let reloadWaiting:(()=>void)|null=null;
-staleHooks({unsaved:()=>reloadLoses()||ownUnconfirmedNow()||heldChanges()>0||!!document.querySelector('dialog[open]'),ask:()=>newVersion(),
+staleHooks({unsaved:()=>reloadLoses()||ownUnconfirmedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion(),
   waiting:on=>{reloadWaiting?.();reloadWaiting=on?notify('The page reloads once your last change is saved.','info',undefined,undefined,undefined,{stay:true})||null:null;}});
 function newVersion(later=()=>{}){
   const shown=document.querySelector<HTMLElement>('.update-bar .update-detail');

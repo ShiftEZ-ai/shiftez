@@ -268,7 +268,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   };
   return {read,clear,setAside,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
     settled,follow,behind,asked,moved,byNews:()=>byNews,sessions:()=>duties.opened().map(s=>String(s.id)),waiting:()=>waiting,twin:()=>twin,asking:()=>asking,hold:(own:typeof held)=>{held=own;},
-    problem:()=>problem,refreshing:()=>queued&&valid()};
+    problem:()=>problem,refreshing:()=>queued&&valid(),following:()=>!!following};
 }
 
 /** The server owns the decision, including attendance gaps, skill dates and restricted reasons.

@@ -1045,7 +1045,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
       const fromWrites=!undo&&revision!==undefined&&followsOwnWrites(writes,revision)?writes.workspace!.revision:revision;
       const led=turn?.led;
       const latest=!undo&&led!==undefined&&(fromWrites===undefined||led>fromWrites)?led:fromWrites;
-      const own=exact&&!!afterOwn&&(latest!==revision||!!turn?.waited);
+      const own=exact&&!!afterOwn&&!!turn?.waited;
       if(!exact||own)revision=latest;
       // A check seen before those saves is of another version: the server then answers for the change as it is now.
       return writeDraft<T>(writes,id,kind,payload,target_id,revision,own?undefined:expected_fingerprint,own?afterOwn:current,token);

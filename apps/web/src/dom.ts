@@ -4098,7 +4098,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();end();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
         if(!form.closest('[data-parked-forms]'))restoreFocus();
-        if(refusal)form.dispatchEvent(new CustomEvent('rota-form-refused',{detail:{error:refusal,said:(refusal as Error).message||error.textContent||form.querySelector('.notice')?.textContent||''}}));}
+        if(refusal)form.dispatchEvent(new CustomEvent('rota-form-refused',{detail:{error:refusal,said:((refusal as Error).message&&refusalWords(refusal,form))||error.textContent||form.querySelector('.notice')?.textContent||''}}));}
     });body.append(form);
 }
 /** Forms in steps. Nodes marked data-step (or, failing that, each .form-section after the basics) become steps, then

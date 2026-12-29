@@ -660,7 +660,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(!sameRetry)recovery=undefined;
       retryAttempt={body:now,fingerprint:saveFingerprint};
       form.dispatchEvent(new CustomEvent('rota-form-sending',{detail:value}));
-      const afterOwn=turn?()=>edits===submitted&&(!session||session.valid())&&turn.still():session?()=>edits===submitted&&session.valid():undefined;
+      const afterOwn=turn?()=>edits===submitted&&(!session||session.valid())&&turn.still():undefined;
       const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged,afterOwn,turn?.wait).catch(async error=>{
         if(error instanceof ApiError&&error.code==='HELD_BACK')throw error;
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}

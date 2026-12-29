@@ -385,7 +385,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     else{stack=[];const c=covered;covered=null;finish(true,false,true);if(c?.dismiss)c.dismiss();else if(c)uncover();}
     // Out of sight it is no panel, holds no unsaved changes of the page, and nothing in it can be reached.
     const cls=aside.className;aside.className='';delete inner.dataset.guarded;
-    if(!parking?.isConnected)document.body.append(parking=el('div',{hidden:true,inert:true,'data-parked-forms':''}));
+    if(!parking||!document.body.contains(parking)){parking=el('div',{hidden:true,inert:true,'data-parked-forms':''});document.body.append(parking);}
     parking.append(aside);
     const put=(then?:()=>void)=>{
       const at=pageShown();if(live())finish(false);covered=null;stack=[];if(at)giveWay(at,false);

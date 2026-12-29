@@ -642,6 +642,15 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
             lo = hi = None
         whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
         return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}
+
+    # Populate the complete answer cache before selecting a copy or producing a
+    # trace.  A lazy ``next(filter(...))`` leaves later copies unevaluated, which
+    # the trace then misreports as not matching instead of preserving unknown,
+    # both-apply and outranked semantics.
+    if include_trace or context or workspace_id:
+        for copy in [*data['policies'], *plain]:
+            matched(copy)
+
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]

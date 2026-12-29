@@ -1,15 +1,17 @@
 """Parity, safety, concurrency, and query-bound tests for single publication.change edits (#5138)."""
 import copy
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, select
 
-from apps.api import models as m, snapshots
+from apps.api import models as m
+from apps.api import snapshots
 from apps.api.db import transaction
-from apps.api.services import planning, published_changes, swaps
+from apps.api.services import published_changes, swaps
+
 from .test_bulk_published_duties_batched import supervised_type
 
 POSTGRES = pytest.param('postgresql', marks=pytest.mark.postgres)
@@ -70,7 +72,7 @@ def test_same_semantic_shift_matches_semantic_content_across_edge_cases():
         # Equivalent instants in different offset / datetime forms
         _sample_shift(
             start='2026-10-05T08:00:00+02:00',
-            end=datetime(2026, 10, 5, 10, 0, tzinfo=timezone.utc),
+            end=datetime(2026, 10, 5, 10, 0, tzinfo=UTC),
         ),
         # Different service_ids and participant ordering
         _sample_shift(service_ids=['svc-a', 'svc-b'], participants=list(reversed(copy.deepcopy(a['participants'])))),
@@ -122,6 +124,30 @@ def test_same_semantic_shift_matches_semantic_content_across_edge_cases():
     assert swaps.same_semantic_shift(with_list, with_tuple) is (
         swaps.semantic_content([with_list]) == swaps.semantic_content([with_tuple])
     )
+
+
+def test_change_list_is_loaded_once_per_command_transaction(h):
+    """Response helpers share one immutable ORM row instead of issuing duplicate SELECTs."""
+    pub, shifts = _seed_published_rota(h, n_days=1)
+    h.command('coordinator', 'publication.change', {
+        'kind': 'cancel', 'shift_id': shifts[0]['id'], 'reason': 'Seed change list',
+    }, target=pub, hydrate_validation=False)
+    calls = []
+
+    def counted(_conn, _cursor, statement, _parameters, _context, _many):
+        if 'publication_change_lists' in statement and statement.lstrip().startswith('SELECT'):
+            calls.append(statement)
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', counted)
+    try:
+        with transaction(h.app.state.engine) as db:
+            first = published_changes.change_list(db, pub)
+            second = published_changes.change_list(db, pub)
+            assert first is second
+            assert published_changes._transaction_cache(db, 'change_lists')[pub] is first
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', counted)
+    assert len(calls) <= 2
 
 
 def _seed_published_rota(h, *, n_days=4):
@@ -178,7 +204,7 @@ def _count_operations(engine, monkeypatch):
 @both
 def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h, monkeypatch):
     pub, shifts = _seed_published_rota(h, n_days=4)
-    p0, p1, p2 = h.seed['people'][:3]
+    _p0, _p1, p2 = h.seed['people'][:3]
 
     # 1. Cold start (replace): creates change list + hidden workspace, at most 2 passes (no wasted 2nd prep pass)
     with _count_operations(h.app.state.engine, monkeypatch) as cold:
@@ -187,6 +213,7 @@ def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h,
             'assignment_id': shifts[0]['participants'][0]['id'],
             'person_id': p2, 'reason': 'Cover shift 0',
         }, target=pub, hydrate_validation=False)
+    assert cold['sql'] <= 145
     assert cold['command_passes'] == 2
     assert cold['semantic_content'] == 0
     assert cold['workspace_shifts'] <= 2
@@ -203,6 +230,7 @@ def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h,
             'assignment_id': shifts[1]['participants'][0]['id'],
             'person_id': p2, 'reason': 'Cover shift 1',
         }, target=pub, revision=rev, key=key, hydrate_validation=False)
+    assert warm_replace['sql'] <= 145
     assert warm_replace['command_passes'] == 2
     assert warm_replace['domain_snapshots'] <= 2
     assert warm_replace['workspace_shifts'] <= 4

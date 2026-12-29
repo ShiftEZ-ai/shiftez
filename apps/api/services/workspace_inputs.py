@@ -595,7 +595,11 @@ class ItemRead:
         if all(value is ABSENT for value in values):
             self._rows[item] = None
             return None
-        captured_hash, draft_hash, department_hash = (item_hash(family, value) for value in values)
+        captured_hash = item_hash(family, values[0])
+        draft_hash = captured_hash if values[1] is values[0] or values[1] == values[0] else item_hash(family, values[1])
+        department_hash = (draft_hash if values[2] is values[1] or values[2] == values[1]
+                           else captured_hash if values[2] is values[0] or values[2] == values[0]
+                           else item_hash(family, values[2]))
         value_entry = self._entry(item, VALUE_ACTIONS)
         keep_entry = self._entry(item, {"keep"})
         # The department value this draft last adopted, else its capture; an adopted deletion is ABSENT_HASH.
@@ -697,6 +701,7 @@ def preview(db, actor, command):
     from .workspace_access import require_visible
 
     require_role(actor, "coordinator")
+    db.info.setdefault("_request_parents", {})
     # A read needs neither the saved check nor the review evidence, which grow with the rota.
     workspace = scoped(db, m.Workspace, command.target_id, actor, options=(
         defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))

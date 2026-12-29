@@ -24,7 +24,8 @@ export function causeOf(details:unknown):StopCause|null{
   return null;
 }
 
-const day=(iso:string)=>/^\d{4}-\d{2}-\d{2}/.test(iso)?new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(iso.slice(0,10)+'T12:00:00Z')):'';
+const CAUSE_DAY_FMT=new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
+const day=(iso:string)=>/^\d{4}-\d{2}-\d{2}/.test(iso)?CAUSE_DAY_FMT.format(new Date(iso.slice(0,10)+'T12:00:00Z')):'';
 const DID:Record<CauseKind,[string,string,string]>={wish:['added a wish','A wish','was added'],leave:['recorded leave','Leave','was recorded'],edit:['changed the rota','A change','was made']};
 
 /** "Dr. Felix Parker added a wish for Thu 17 Dec while it ran."; without a named actor, "A wish for Sam Lee on

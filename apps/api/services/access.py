@@ -422,7 +422,9 @@ def department_settings(db, actor, command, settings):
         if value.swap_review_route_id != department.swap_review_route_id:
             require(route.status == 'active', 'ROUTE_STATE', 'Choose an active review route for swaps', 409)
     changed_swaps = any(getattr(department, key) != val for key, val in swap_settings.items())
-    bulk_settings = value.bulk_settings.model_dump() if value.bulk_settings is not None else department.bulk_settings
+    bulk_settings = ({**bulk_limits(db, actor, settings),
+                      **value.bulk_settings.model_dump(mode='json', exclude_unset=True)}
+                     if value.bulk_settings is not None else department.bulk_settings)
     changed_bulk = department.bulk_settings != bulk_settings
     policy_approvals = (value.policy_retire_approvals_required if value.policy_retire_approvals_required is not None
                         else department.policy_retire_approvals_required)

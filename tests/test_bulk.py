@@ -504,6 +504,29 @@ def test_bulk_mandatory_impact_is_attributed_to_indirect_configuration(h, collec
     assert refused["error"]["code"] == code
 
 
+@pytest.mark.parametrize("collection", ["services", "locations", "assignment_types"])
+def test_mixed_person_and_shift_configuration_batch_attributes_mandatory_finding_to_both(h, collection):
+    tag = h.configure("tags", {"name": "Mixed safety tag", "labels": ["people"]})["record"]
+    person_id = h.seed["people"][0]
+    cap = h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, {"tags": [tag["name"]]})
+    h.shift(h.workspace(), people=[person_id])
+    catalogue = h.get("admin", "/api/catalogues")[collection]
+    target_id = h.seed["type"] if collection == "assignment_types" else h.seed[collection][0]
+    target = next(row for row in catalogue if row["id"] == target_id)
+    person = next(row for row in h.get("admin", "/api/catalogues")["people"] if row["id"] == person_id)
+    value = {"item_kind": "catalogue.update", "reason": REASON,
+             "items": [
+                 {"payload": {"catalogue": "people"}, "target_id": person_id, "expected_revision": person["revision"],
+                  "changes": [{"field": "tags", "how": "add", "value": [tag["name"]]}]},
+                 {"payload": {"catalogue": collection}, "target_id": target["id"], "expected_revision": target["revision"],
+                  "changes": [{"field": "name", "value": "Synthetic mixed safety rename"}]},
+             ]}
+    check = preview(h, "admin", value)
+    assert check["counts"]["problem"] == 2
+    assert all(any(issue["code"] == "MAX_DUTIES" for issue in item["issues"])
+               for item in check["items"])
+
+
 def test_single_record_and_bulk_pool_capacity_previews_match(h):
     from .test_resources_calendars import pool, typ
 

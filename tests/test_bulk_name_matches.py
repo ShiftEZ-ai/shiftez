@@ -161,9 +161,11 @@ def test_expanded_match_ids_are_bounded_before_building_the_output():
 
 def test_excessive_child_match_expansion_is_a_clear_api_refusal(h):
     with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed["department_id"]).bulk_settings = {
+            "bulk_resolve_max": 100, "bulk_max_items": 100, "bulk_direct_max": 50}
         db.add(m.Eligibility(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
             service_id=h.seed["services"][0], starts_on=date(2030, 1, 1)))
     response = h.client("coordinator").post("/api/bulk/resolve", json={
-        "collection": "eligibilities", "names": ["Staff 01(test)"] * (s.BULK_MAX_ITEMS + 1)})
+        "collection": "eligibilities", "names": ["Staff 01(test)"] * 101})
     assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "SCHEMA_INVALID"
+    assert response.json()["error"]["code"] == "BULK_SELECTION_LIMIT"

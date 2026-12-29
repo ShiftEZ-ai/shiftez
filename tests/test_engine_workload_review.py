@@ -153,7 +153,7 @@ def test_shared_department_workload_is_anchored_by_policy_department(h, kind, ru
     data = one_person(h.snapshot(workspace), pid)
     data['types'][second_type['id']]['department_id'] = 'synthetic-other-department'
     data['organisation']['share_people_between_departments'] = True
-    data['focus_ids'] = {data['shifts'][1]['id']}
+    data['focus_ids'] = [data['shifts'][1]['id']]
     data['policies'] = [policy(data, rule)]
 
     findings = [f for f in evaluate(data)['findings'] if f.get('rule_id') == POLICY]
@@ -175,7 +175,7 @@ def test_shared_department_workload_does_not_anchor_filtered_or_advisory_policy(
     data = one_person(h.snapshot(workspace), pid)
     data['types'][second_type['id']]['department_id'] = 'synthetic-other-department'
     data['organisation']['share_people_between_departments'] = True
-    data['focus_ids'] = {data['shifts'][1]['id']}
+    data['focus_ids'] = [data['shifts'][1]['id']]
     data['policies'] = [policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
                                {'assignment_type_id': first_type['id']}, severity='advisory')]
 

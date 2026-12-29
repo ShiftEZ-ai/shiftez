@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
+# Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
+# state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
@@ -999,7 +1001,8 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
+             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None,
+             row_first_cancel=False):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1007,7 +1010,6 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     activation_command = (command.kind in {'policy.activate', 'policy.activate_many'}
                           and not duty_staffing.handles(command.kind, command.payload))
     fresh_activation = False
-
     def existing_receipt(db, actor):
         existing = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == actor.identity_id,
                                                             m.CommandReceipt.key == idempotency_key))
@@ -1305,6 +1307,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         existing = existing_receipt(db, actor)
         if existing:
             return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
+        if command.kind == "job.cancel":
+            db.info['_idempotency_receipt_lookup'] = lambda: existing_receipt(db, actor)
         if activation_command:
             db.info['_activation_timing'] = True
             policies.activation_phase_timings(db)
@@ -1337,6 +1341,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 if command.kind == 'workspace.validate' else (workspace_check[1], workspace_check[2])))
         else:
             reply = dispatch(db, actor, command, settings, github_check=github_check, github_export=github_export)
+        replay = db.info.pop('_idempotency_replay', None)
+        if replay is not None:
+            return receipt_result(replay.command_kind, replay.result, db=db, actor=actor, settings=settings,
+                                  receipt=replay)
         if planning_plan is not None:
             require(db.info['_planning_preparation']['next_check'] == len(planning_plan['checks']), 'STALE_INPUTS',
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
@@ -1567,7 +1575,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             try:
                 result = retry_write(engine, operation, attempts=1 if external_export or command.kind.startswith("integration.github.") else 3,
                                      context={"correlation_id": correlation_id, "command_kind": logged_command_kind(command.kind)},
-                                     deadline=deadline, serialize=command.kind not in NON_SERIALIZED_COMMANDS)
+                                     deadline=deadline,
+                                     serialize=command.kind not in NON_SERIALIZED_COMMANDS
+                                     and not (command.kind == "job.cancel" and row_first_cancel))
                 break
             except planning_groups.GenerationAdmissionChanged:
                 require(attempt < 2, 'STALE_INPUTS',
@@ -1648,6 +1658,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
     from .services import planning_preparation
     actor = None
+    row_first_cancel = False
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
@@ -1660,6 +1671,11 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
+            if command.kind == "job.cancel":
+                row_first_cancel = (db.scalar(select(m.Job.kind).where(
+                    m.Job.id == command.target_id,
+                    m.Job.department_id == actor.department_id,
+                )) == "generation")
             if command.kind == 'workspace.baseline.refresh.preview':
                 from .workspace_baselines import refresh_preview
                 return refresh_preview(db, actor, command)
@@ -1695,7 +1711,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
                         assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
-                        deadline=deadline)
+                        deadline=deadline, row_first_cancel=row_first_cancel)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

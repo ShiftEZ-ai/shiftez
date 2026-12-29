@@ -3,13 +3,15 @@ import hashlib
 import json
 import uuid
 from bisect import bisect_left
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from collections.abc import Mapping
 from packages.contracts.schemas import GENERATION_RUNTIME_OPTIONS
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from operator import itemgetter
+from threading import Lock
 from typing import Literal, NamedTuple
+from weakref import ref
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import JSON, Date, DateTime, Text, and_, case, cast, column, false, func, inspect, literal, or_, select, true, tuple_
 from sqlalchemy.engine import Row, RowMapping
@@ -2605,8 +2607,40 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     _event_currency=None, _edit_sources=None,
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
                     keep_override_adjustments: bool = False, explain_rules: bool = False,
-                    include_external: bool = True) -> dict:
+                    include_external: bool = True, cache_preview_base: bool = False) -> dict:
     current_scheduling = current_scheduling or current_goals
+    # Opt-in preview base caching only applies to unedited, unmodified default draft snapshots.
+    can_cache_preview = (
+        cache_preview_base
+        and own_shifts is None
+        and coverage_window is None
+        and context_shifts is None
+        and external_snapshot is None
+        and not operational
+        and policy_overrides is None
+        and fact_overrides is None
+        and not current_scheduling
+        and not current_safety
+        and mandatory_rules
+        and not current_mandatory
+        and not current_openings
+        and not current_goals
+        and not current_generation_defaults
+        and not live_memberships
+        and not keep_override_adjustments
+        and not explain_rules
+        and include_external
+        and wish_debt_cap is None
+        and lead_balance is None
+        and not rule_map_bindings
+        and _event_now is None
+        and workspace.status == 'draft'
+        and workspace.archived_at is None
+        and not workspace.base_publication_id
+        and not _in_write_transaction(db)
+    )
+    if can_cache_preview and shared_inputs is None and _edit_sources is None:
+        shared_inputs = _fingerprint_shared_inputs(db, workspace)
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
                    current_scheduling=current_scheduling, current_safety=current_safety, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
@@ -2632,6 +2666,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     (result, department_settings, org, department_ids, own_publication, baseline,
      live_inputs, _department, captured_locations) = context
     read_quality = result.read_quality
+    base_read_quality = dict(read_quality) if can_cache_preview else None
     lo, hi = coverage_window or snapshot_window(workspace, org.timezone, padding_days=context_padding(result))
     from packages.domain.quotas import applicable_policies, MAX_SHIFTS, MAX_ROWS
     policy_limit = result["quota_policy_limit"]
@@ -2666,26 +2701,44 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         buffer = max((p['definition']['rule'].get('leave_buffer_days') or 0 for p in active_rules(result)), default=0)
         availability_lo -= timedelta(days=buffer)
         absence_hi += timedelta(days=buffer)
-    window_inputs = _snapshot_window_inputs(db, department_ids, list(result['people']), lo, hi,
-                                            availability_lo, _edit_sources,
-                                            **({'availability_hi': absence_hi} if absence_hi != hi else {}))
-    # Draft baselines freeze governed rules/configuration, but approved leave and
-    # recorded absence remain current person facts and must be read at run time.
-    result['rotation_leave_availability'] = [record(r, exclude=("private_reason",))
-                                             for r in window_inputs['availability']]
-    result['availability'] = [row for row in result['rotation_leave_availability'] if row['counts_as_unavailable']]
-    # Approved weekly patterns count as ordinary unavailability for the same window.
-    weekly = availability_patterns.expand(db, department_ids, list(result["people"]), availability_lo, hi, org.timezone,
-                                         acquired=window_inputs['patterns'])
-    result["availability"] += weekly
+    preview_events = [] if (can_cache_preview and _event_currency is None) else _event_currency
+    window_derived_key = (tuple(department_ids), tuple(result['people']), lo, hi, availability_lo, absence_hi, org.timezone)
+    window_derived = (_edit_sources.get('window_derived') if _edit_sources is not None and _event_now is None else None)
+    if (window_derived is not None and window_derived[0] == window_derived_key
+            and (not window_derived[1][3] or prepared_event_currency_matches(db, window_derived[1][3]))):
+        rot_leave, avail_rows, facts, cached_events = window_derived[1]
+        result['rotation_leave_availability'] = list(rot_leave)
+        result['availability'] = list(avail_rows)
+        if preview_events is not None and cached_events:
+            preview_events.extend(cached_events)
+    else:
+        window_inputs = _snapshot_window_inputs(db, department_ids, list(result['people']), lo, hi,
+                                                availability_lo, _edit_sources,
+                                                **({'availability_hi': absence_hi} if absence_hi != hi else {}))
+        # Draft baselines freeze governed rules/configuration, but approved leave and
+        # recorded absence remain current person facts and must be read at run time.
+        result['rotation_leave_availability'] = [record(r, exclude=("private_reason",))
+                                                 for r in window_inputs['availability']]
+        result['availability'] = [row for row in result['rotation_leave_availability'] if row['counts_as_unavailable']]
+        # Approved weekly patterns count as ordinary unavailability for the same window.
+        weekly = availability_patterns.expand(db, department_ids, list(result["people"]), availability_lo, hi, org.timezone,
+                                             acquired=window_inputs['patterns'])
+        result["availability"] += weekly
+        occurrences = None
+        recorded_events = []
+        if (preview_events is not None or _event_now is not None) and any(row.repeat for row in window_inputs['events']):
+            occurrences = events.blocking_occurrences(db, department_ids, lo, hi, acquired=window_inputs, now=_event_now)
+            if preview_events is not None:
+                recorded_events = [department_ids, lo, hi, _event_occurrence_currency(occurrences)]
+                preview_events.extend(recorded_events)
+        facts = events.protected_facts(db, department_ids, list(result["people"]), lo, hi, org.timezone,
+                                       acquired=window_inputs, occurrences=occurrences)
+        if _edit_sources is not None and _event_now is None:
+            _edit_sources['window_derived'] = (
+                window_derived_key,
+                (list(result['rotation_leave_availability']), list(result['availability']), list(facts), recorded_events),
+            )
     from packages.domain.rule_lines import fact_policy
-    occurrences = None
-    if (_event_currency is not None or _event_now is not None) and any(row.repeat for row in window_inputs['events']):
-        occurrences = events.blocking_occurrences(db, department_ids, lo, hi, acquired=window_inputs, now=_event_now)
-        if _event_currency is not None:
-            _event_currency.extend((department_ids, lo, hi, _event_occurrence_currency(occurrences)))
-    facts = events.protected_facts(db, department_ids, list(result["people"]), lo, hi, org.timezone,
-                                   acquired=window_inputs, occurrences=occurrences)
     if facts:
         result["scheduling_facts"] = [*result["scheduling_facts"], *facts]
         result["policies"] = [*result["policies"], *(fact_policy(fact) for fact in facts)]
@@ -2695,6 +2748,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     from packages.contracts.schemas import GenerationOptions
     scoring = GenerationOptions.model_validate(department_settings.get('generation_defaults') or {}).scoring
     own = own_shifts if own_shifts is not None else _own_snapshot_shifts(db, workspace, window=coverage_window)
+    raw_own_for_cache = list(own) if can_cache_preview else None
     if own_publication is not None and own_publication.effective_until:
         # A published rota partly replaced by a later one: only the days it is still in force.
         own = in_force_shifts(own_publication, own, org.timezone)
@@ -2793,7 +2847,15 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     # on the immutable snapshot avoids a people x rows scan in conditions.
     # Resolver/trial snapshots opt in separately because they can mutate source rows.
     from packages.domain.validation import index_person_rows
-    result['_person_rows'] = index_person_rows(result)
+    person_rows_memo = _edit_sources.get('person_rows_index') if _edit_sources is not None else None
+    if (person_rows_memo is not None and not result['wishes']
+            and person_rows_memo[0] == window_derived_key and person_rows_memo[1] == len(result['availability'])):
+        result['_person_rows'] = person_rows_memo[2]
+    else:
+        indexed_rows = index_person_rows(result)
+        result['_person_rows'] = indexed_rows
+        if _edit_sources is not None and not result['wishes']:
+            _edit_sources['person_rows_index'] = (window_derived_key, len(result['availability']), indexed_rows)
     if coverage_window is None:
         result = with_series_state(result)
     focus = set(result['focus_ids'])
@@ -2820,7 +2882,16 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 for p in own_department if p.workspace_id in used]
             result["quota_context"]["planned_publication_intervals"] = planned_intervals
     from .services.planning_population import applied_population
-    population = applied_population(db, workspace, result) if coverage_window is None else ...
+    if coverage_window is None:
+        pop_key = workspace.id
+        if _edit_sources is not None and 'applied_population' in _edit_sources and _edit_sources['applied_population'][0] == pop_key:
+            population = _edit_sources['applied_population'][1]
+        else:
+            population = applied_population(db, workspace, result)
+            if _edit_sources is not None:
+                _edit_sources['applied_population'] = (pop_key, population)
+    else:
+        population = ...
     if population is not ...:
         result['applied_planning_population'] = population
     # Balance goals and duty alternation read each person's history from the fairness ledger (earlier publications).
@@ -2832,19 +2903,45 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         fairness_goals_out.extend(goals)
     from packages.domain.patterns import duty_alternation_policies
     alternations = duty_alternation_policies(result) if include_fairness and include_fairness_history else []
+    overtime_history_applied = False
     if (goals or alternations) and include_fairness_history:
         from .services.fairness import history
         if any(g['definition']['rule']['metric'] in ('overtime_duties', 'overtime_hours') for g in goals):
             result['scheduling_facts'] = _offer_history(db, result['scheduling_facts'],
                 own_publication.created_at if own_publication and not current_scheduling else None)
+            overtime_history_applied = True
         result["fairness_history"] = history(db, result, goals, alternations)
     if score_context:
         result["score_context"] = score_context
+    manifest_components = {} if (can_cache_preview and include_manifest) else None
     if include_manifest:
         from packages.domain.input_manifest import manifest
         result['input_manifest'] = manifest(result, include_sources=include_manifest_sources,
-            include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')))
+            include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')),
+            components_out=manifest_components)
         result['fingerprint'] = result['input_manifest']['token']
+    if (can_cache_preview and raw_own_for_cache is not None and availability_lo == lo
+            and offer_start == workspace.starts_on and baseline is None and not overtime_history_applied):
+        ext_context = result.get('context_draft')
+        ext_limit = MAX_SHIFTS + 1 if quota_policies else None
+        ext_key = (workspace.id, workspace.base_publication_id, workspace.replaces_publication_id, workspace.starts_on,
+                   tuple(department_ids), lo, hi, org.timezone, ext_limit,
+                   tuple(ext_context.values()) if ext_context else None)
+        _store_preview_edit_base_from_snapshot(
+            db, workspace, result, raw_own_for_cache,
+            shared_inputs=shared_inputs if _edit_sources is None else _edit_sources.get('shared_inputs'),
+            base_read_quality=base_read_quality,
+            events=list(preview_events or ()),
+            window_derived=(window_derived_key, (
+                list(result['rotation_leave_availability']),
+                list(result['availability']),
+                list(facts),
+                list(preview_events or ()),
+            )),
+            applied_population=population,
+            empty_external_key=ext_key if (not publications and not external and not earlier) else None,
+            manifest_components=manifest_components,
+        )
     return result
 
 
@@ -2860,9 +2957,258 @@ class PreparedEdit:
     options: dict = field(default_factory=lambda: ADMISSION_SNAPSHOT)  # what ``data`` was asked for with
 
 
-ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False}
+ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False, 'include_manifest_sources': False}
 # Named by a caller to save a read, never to change what a snapshot holds.
-SNAPSHOT_READ_HINTS = {'_edit_sources', '_event_currency', 'external_snapshot'}
+SNAPSHOT_READ_HINTS = {'_edit_sources', '_event_currency', 'external_snapshot', 'cache_preview_base'}
+
+
+_PREVIEW_EDIT_BASE_CACHE: OrderedDict = OrderedDict()
+_PREVIEW_EDIT_BASE_LOCK = Lock()
+_PREVIEW_EDIT_BASE_LIMIT = 8
+_FAIRNESS_OBJECTIVE_ONLY_KEYS = frozenset({
+    'fairness_history_archived', 'fairness_default_window', 'fairness_history_start',
+    'fairness_history', 'score_baseline', 'score_context',
+})
+
+
+def clear_preview_edit_base_cache():
+    with _PREVIEW_EDIT_BASE_LOCK:
+        _PREVIEW_EDIT_BASE_CACHE.clear()
+
+
+def _in_write_transaction(db) -> bool:
+    if db.new or db.dirty or db.deleted:
+        return True
+    if db.info.get('_snapshot_input_revisions'):
+        return True
+    if getattr(db, 'in_nested_transaction', None) and db.in_nested_transaction():
+        return True
+    bind = getattr(db, 'bind', None)
+    if bind is not None and getattr(bind, 'info', None) and bind.info.get('rota_write') is not None:
+        return True
+    if hasattr(db, 'get_bind'):
+        try:
+            conn_bind = db.get_bind()
+            if getattr(conn_bind, 'info', None) and conn_bind.info.get('rota_write') is not None:
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def _json_safe_stamp(value):
+    if isinstance(value, datetime):
+        return aware(value).isoformat()
+    if isinstance(value, Mapping):
+        return {k: _json_safe_stamp(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_stamp(v) for v in value]
+    return value
+
+
+def _preview_edit_base_prefix(db, workspace):
+    """Fast 0-SQL key prefix to short-circuit cold misses before running any guard SQL."""
+    if (not hasattr(db, 'get_bind')
+            or _in_write_transaction(db)
+            or workspace.status != 'draft'
+            or workspace.archived_at is not None
+            or workspace.base_publication_id is not None):
+        return None
+    dept = db.get(m.Department, workspace.department_id)
+    if dept is None:
+        return None
+    org = db.get(m.Organisation, dept.organisation_id)
+    if org is None:
+        return None
+    bind = db.get_bind()
+    engine = getattr(bind, 'engine', bind)
+    engine_ref, pool_ref = ref(engine), ref(engine.pool)
+    actor = db.info.get('workspace_actor')
+    actor_scope = ((actor.identity_id, bool(actor.permits('coordinator') and not db.info.get('workspace_shared_only')))
+                   if actor is not None else None)
+    return (
+        engine_ref,
+        pool_ref,
+        org.id,
+        workspace.department_id,
+        workspace.id,
+        actor_scope,
+        workspace.revision,
+        workspace.content_revision,
+        workspace.status,
+        workspace.archived_at,
+        (org.revision, org.input_revision, org.availability_revision,
+         org.timezone, org.week_start, org.share_people_between_departments),
+    )
+
+
+def _preview_edit_base_key(db, workspace, stamp, *, prefix=None):
+    """Complete fail-closed tenant/department/workspace/revision currency key for preview snapshot reuse."""
+    if not currency_match(stamp, stamp):
+        return None
+    prefix = _preview_edit_base_prefix(db, workspace) if prefix is None else prefix
+    if prefix is None:
+        return None
+    from sqlalchemy import String, union_all
+    dept_ids = [row[0] for row in stamp['department_revisions']]
+    # Single compact 4-branch union_all (1 scan per table instead of 12 scalar subqueries)
+    # proves no out-of-band direct DB edits moved shifts, applied jobs, policies, or publications.
+    S, J, P, Pub = m.Shift, m.Job, m.Policy, m.Publication
+    guard_rows = tuple(sorted(db.execute(union_all(
+        select(literal(0).label('k'), func.count(S.id).label('c'),
+               func.coalesce(func.max(S.revision), 0).label('r'),
+               cast(func.min(S.id), String).label('a'), cast(func.max(S.id), String).label('b'))
+        .where(S.workspace_id == workspace.id),
+        select(literal(1).label('k'), func.count(J.id).label('c'),
+               func.coalesce(func.max(J.revision), 0).label('r'),
+               literal('').label('a'), literal('').label('b'))
+        .where(J.workspace_id == workspace.id, J.kind == 'generation', J.status == 'applied'),
+        select(literal(2).label('k'), func.count(P.id).label('c'),
+               func.coalesce(func.sum(P.revision), 0).label('r'),
+               cast(func.max(P.revision), String).label('a'), literal('').label('b'))
+        .where(P.department_id.in_(dept_ids), P.status.in_(('active', 'proposed'))),
+        select(literal(3).label('k'), func.count(Pub.id).label('c'),
+               func.coalesce(func.sum(Pub.revision), 0).label('r'),
+               cast(func.max(Pub.revision), String).label('a'), literal('').label('b'))
+        .where(Pub.department_id.in_(dept_ids)),
+    )).all()))
+    from packages.domain import quotas as _quotas
+    quota_limits = (quota_policy_limit(), _quotas.MAX_POLICIES, _quotas.MAX_ROWS,
+                    _quotas.MAX_SUBJECTS, _quotas.MAX_SUBJECT_CONTEXTS)
+    return (
+        *prefix,
+        snapshot_hash(_json_safe_stamp(stamp)),
+        guard_rows,
+        quota_limits,
+    )
+
+
+def _store_preview_edit_base_from_snapshot(db, workspace, snapshot, raw_shifts, *, shared_inputs,
+                                           base_read_quality, events, window_derived, applied_population,
+                                           empty_external_key=None, manifest_components=None):
+    from apps.api.db import overtime_offer_organisations, require_compatible_formats
+    from apps.api.errors import Problem
+    from apps.api.services.planner_tools import clock_projected_inputs
+    if shared_inputs is None or _in_write_transaction(db):
+        return
+    try:
+        require_compatible_formats(raw_shifts)
+    except Problem:
+        return
+    stamp = preparation_stamp(db, workspace)
+    key = _preview_edit_base_key(db, workspace, stamp)
+    if key is None:
+        return
+    # Build an immutable ADMISSION_SNAPSHOT (include_fairness=False, include_objectives=False) copy
+    # preserving exact key order of _gather_snapshot(..., include_fairness=False, include_objectives=False).
+    base_dict = DomainSnapshot(read_quality=dict(base_read_quality or {}))
+    had_wishes = bool(snapshot.get('wishes'))
+    for k, v in snapshot.items():
+        if k in _FAIRNESS_OBJECTIVE_ONLY_KEYS or k in ('input_manifest', 'fingerprint'):
+            continue
+        if k == 'wishes':
+            base_dict['wishes'] = []
+        elif k == '_person_rows' and had_wishes and isinstance(v, dict):
+            base_dict['_person_rows'] = {**v, 'wishes': {}}
+        else:
+            base_dict[k] = v
+    base_manifest = None
+    base_content_component = None
+    base_selection_sig = None
+    if manifest_components and snapshot.get('input_manifest') is not None:
+        from packages.domain.input_manifest import admission_manifest_from_full, selected_population
+        derived = admission_manifest_from_full(snapshot['input_manifest'], manifest_components)
+        if derived is not None:
+            base_manifest = derived
+            base_content_component = dict(manifest_components['content'])
+            lo_s, hi_s, depts_s, people_s = selected_population(base_dict)
+            base_selection_sig = (lo_s, hi_s, tuple(sorted(depts_s)), tuple(sorted(people_s)))
+    draft_refs = _draft_catalogue_refs(db, workspace, own_shifts=raw_shifts)
+    projected_own_by_id = {row['id']: row for row in base_dict['shifts'] if row.get('workspace_id') == workspace.id}
+    has_recurring_blockers = clock_projected_inputs(db, workspace)
+    has_overtime_offers = bool(overtime_offer_organisations(db, {workspace.department_id}))
+    entry = {
+        'raw_shifts': raw_shifts,
+        'draft_refs': draft_refs,
+        'base_snapshot': base_dict,
+        'projected_own_by_id': projected_own_by_id,
+        'shared_inputs': shared_inputs,
+        'window_derived': window_derived,
+        'applied_population': applied_population,
+        'empty_external_key': empty_external_key,
+        'events': events,
+        'has_recurring_blockers': has_recurring_blockers,
+        'has_overtime_offers': has_overtime_offers,
+        'base_manifest': base_manifest,
+        'base_content_component': base_content_component,
+        'base_selection_sig': base_selection_sig,
+    }
+    with _PREVIEW_EDIT_BASE_LOCK:
+        for old_key in [k for k in _PREVIEW_EDIT_BASE_CACHE if k[0]() is None or k[1]() is None]:
+            _PREVIEW_EDIT_BASE_CACHE.pop(old_key, None)
+        _PREVIEW_EDIT_BASE_CACHE[key] = entry
+        _PREVIEW_EDIT_BASE_CACHE.move_to_end(key)
+        while len(_PREVIEW_EDIT_BASE_CACHE) > _PREVIEW_EDIT_BASE_LIMIT:
+            _PREVIEW_EDIT_BASE_CACHE.popitem(last=False)
+
+
+def preview_edit_base(db, workspace, stamp):
+    """Look up an immutable preview edit base matching exact tenant/workspace/input revisions and event currency."""
+    prefix = _preview_edit_base_prefix(db, workspace)
+    if prefix is None:
+        return None
+    # Short-circuit cold misses in O(cache_size) memory with 0 SQL before running the guard aggregate.
+    with _PREVIEW_EDIT_BASE_LOCK:
+        if not any(k[:len(prefix)] == prefix for k in _PREVIEW_EDIT_BASE_CACHE):
+            return None
+    key = _preview_edit_base_key(db, workspace, stamp, prefix=prefix)
+    if key is None:
+        return None
+    with _PREVIEW_EDIT_BASE_LOCK:
+        entry = _PREVIEW_EDIT_BASE_CACHE.get(key)
+        if entry is not None:
+            _PREVIEW_EDIT_BASE_CACHE.move_to_end(key)
+    if entry is None:
+        return None
+    if not prepared_event_currency_matches(db, entry['events']):
+        with _PREVIEW_EDIT_BASE_LOCK:
+            _PREVIEW_EDIT_BASE_CACHE.pop(key, None)
+        return None
+    return entry
+
+
+def prepared_edit_snapshot_from_base(workspace, entry, prior, edited, own_shifts, sources):
+    """Build a fresh PreparedEdit from an immutable cached preview base without re-querying or mutating cached state."""
+    from packages.domain.input_manifest import manifest, update_shift_manifest
+
+    base = entry['base_snapshot']
+    projected_prior = entry['projected_own_by_id'].get(prior['id'])
+    if projected_prior is None:
+        return None
+    # Assignment-only edit leaves start, end, cancelled, series_snapshot, location, type, and services unchanged,
+    # so any derived series state fields on this shift stay identical to projected_prior.
+    projected_edited = {
+        **edited,
+        **{field: projected_prior[field] for field in SERIES_STATE_FIELDS if field in projected_prior},
+    }
+    data = DomainSnapshot(base, read_quality=dict(base.read_quality))
+    data['shifts'] = [projected_edited if row['id'] == prior['id'] else row for row in base['shifts']]
+    # Populate _edit_sources with read-only detached components so write_shift's own_shifts=[] check runs with 0 SQL.
+    sources['shared_inputs'] = entry['shared_inputs']
+    sources['window_derived'] = entry['window_derived']
+    sources['applied_population'] = (workspace.id, entry['applied_population'])
+    if entry.get('empty_external_key') is not None:
+        sources['external'] = {entry['empty_external_key']: ([], [])}
+    updated_manifest = (
+        update_shift_manifest(entry['base_manifest'], entry['base_content_component'], data, projected_edited,
+                              base_selection_sig=entry['base_selection_sig'], include_sources=False)
+        if entry.get('base_manifest') is not None else None
+    )
+    if updated_manifest is None:
+        updated_manifest = manifest(data, include_sources=False, include_review=False)
+    data['input_manifest'] = updated_manifest
+    data['fingerprint'] = updated_manifest['token']
+    return PreparedEdit(data, own_shifts, list(entry['events']))
 
 
 def _domain_snapshot(db, workspace, *args, **kwargs):
@@ -2893,7 +3239,7 @@ def _domain_snapshot(db, workspace, *args, **kwargs):
             data['input_manifest'] = {**known, 'dirty_hint': {**known['dirty_hint'], **moved}}
         else:
             from packages.domain.input_manifest import manifest
-            data['input_manifest'] = manifest(data)
+            data['input_manifest'] = manifest(data, include_sources=kwargs.get('include_manifest_sources', True))
         data['fingerprint'] = data['input_manifest']['token']
         return data
     prepared.holds = True
@@ -3008,7 +3354,7 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
     supported = not args and all(key in {'shared_inputs', 'own_shifts', 'complete_own_shifts', 'mandatory_rules',
                                          'current_mandatory', 'current_openings',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
-                                         'include_manifest', 'include_external'} or value is None
+                                         'include_manifest', 'include_manifest_sources', 'include_external'} or value is None
                                  for key, value in kwargs.items())
     prepared_kinds = {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
                       'publication.change', 'publication.change.undo'}

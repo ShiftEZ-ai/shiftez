@@ -446,8 +446,7 @@ def test_each_new_portion_before_the_finish_keeps_the_run_alive(run, monkeypatch
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_busy_lock_of_all_saves_does_not_silence_a_run_that_adds_rows(run, monkeypatch):
-    """The renewal needs that lock and is put off, as in the monitor. The worker's own sign does not, and the page takes
-    either (run_watch.ts). Once the lock is free, the next portion renews the lease."""
+    """The worker renews its lease while the lock of all saves is busy and keeps adding rows."""
     seen, busy = [], ExitStack()
 
     def signs():
@@ -471,8 +470,8 @@ def test_a_busy_lock_of_all_saves_does_not_silence_a_run_that_adds_rows(run, mon
     with busy:
         assert worker.process_one(run.engine)
     (first, beat, _), (second, same, _), (third, still, renewals) = seen
-    assert first < second < third and beat == same == still and renewals == 0
-    assert run.renewals.count(get_ident()) == 1
+    assert first < second < third and beat < same < still
+    assert run.renewals.count(get_ident()) >= 1
     assert_delivered(run.h, run.job_id, run.rows())
 
 

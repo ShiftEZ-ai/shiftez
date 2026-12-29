@@ -549,7 +549,7 @@ def selected_population(data):
     return lo, hi, departments, people
 
 
-def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
+def manifest(data, *, content_revision=None, include_sources=True, include_review=False, components_out=None):
     from .validation import duty_places, inactive, location_authorities, place_capacity_inputs
 
     period = data['workspace']
@@ -734,6 +734,8 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     add('objective_inputs', 'generation_options', 'generation_options', generation_input(data.get('generation_options')),
         {'id': period['department_id']})
     components['toolchain'] = toolchain(data.get('quota_policy_limit'))
+    if components_out is not None:
+        components_out.update(components)
     hashes = {key: digest(value) for key, value in components.items()}
     dirty_hint = {**advice_cache_hint(period.get('status')),
                   'input_revision': data['organisation'].get('input_revision'),
@@ -777,3 +779,96 @@ def bind_generation_admission(base, data):
                                'generation_scope', 'lookahead'))
     components = {**base['components'], 'generation_admission': digest(admission)}
     return {**base, 'components': components, 'token': digest({'format': base['format'], **components})}
+
+
+_ADMISSION_NONE_OBJECTIVE_KEYS = frozenset({
+    'fairness_history:fairness_history',
+    'fairness_history_start:fairness_history_start',
+    'score_context:score_context',
+})
+
+
+def admission_manifest_from_full(full_manifest: dict, full_components: dict) -> dict | None:
+    """Derive the exact ``include_fairness=False, include_objectives=False, include_sources=False`` manifest
+    from a full draft preview manifest when window/overtime bounds are identical."""
+    if not full_manifest or not full_components or 'review_token' in full_manifest:
+        return None
+    none_digest = digest(None)
+    obj = {
+        k: (none_digest if k in _ADMISSION_NONE_OBJECTIVE_KEYS else v)
+        for k, v in full_components['objective_inputs'].items()
+        if not k.startswith('wishes:')
+    }
+    hashes = {
+        **full_manifest['components'],
+        'objective_inputs': digest(obj),
+    }
+    return {
+        'format': full_manifest['format'],
+        'components': hashes,
+        'token': digest({'format': full_manifest['format'], **hashes}),
+        'dirty_hint': dict(full_manifest['dirty_hint']),
+        'sources': {},
+        'selection': dict(full_manifest['selection']),
+    }
+
+
+def update_shift_manifest(base_manifest: dict, base_content: dict, data: dict, shift_row: dict, *,
+                          base_selection_sig: tuple | None = None, include_sources: bool = True) -> dict | None:
+    """Incrementally update a single focus shift in a base manifest when population and non-participant inputs match.
+
+    Returns a new manifest dict bit-for-bit identical to ``manifest(data, include_sources=include_sources, include_review=False)``
+    without mutating ``base_manifest`` or ``base_content``, or ``None`` (fail-closed) when a full recompute is needed.
+    """
+    if (not base_manifest or not base_content or 'review_token' in base_manifest
+            or data.get('_overtime_observations') or 'planning_population' in data):
+        return None
+    if include_sources and not base_manifest.get('sources'):
+        return None
+    period = data['workspace']
+    if period.get('content_revision') != (base_manifest.get('dirty_hint') or {}).get('content_revision'):
+        return None
+    shift_id = shift_row['id']
+    source_key = f'shifts:{shift_id}'
+    if source_key not in base_content:
+        return None
+    lo, hi, departments, people = selected_population(data)
+    sig = (lo, hi, tuple(sorted(departments)), tuple(sorted(people)))
+    if base_selection_sig is None:
+        sel = base_manifest.get('selection') or {}
+        if (sel.get('workspace_id') != period['id']
+                or sel.get('end') != hi.isoformat()
+                or sel.get('department_ids') != list(sig[2])
+                or sel.get('person_ids') != list(sig[3])):
+            return None
+        lo_eff = min([lo, *[aware(r['start']) for r in data.get('rotation_leave_availability', []) if r['person_id'] in people]])
+        if sel.get('start') != lo_eff.isoformat():
+            return None
+    elif sig != base_selection_sig:
+        return None
+    value = shift_input(shift_row)
+    token = digest(value)
+    new_content = {**base_content, source_key: token}
+    new_hashes = {**base_manifest['components'], 'content': digest(new_content)}
+    if include_sources:
+        new_sources = dict(base_manifest['sources'])
+        new_sources[source_key] = {
+            'kind': 'shifts',
+            'id': str(shift_id),
+            'source_id': str(shift_row.get('standing_wish_id') or shift_row.get('pattern_id')
+                             or shift_row.get('event_occurrence_id') or shift_row.get('id', shift_id)),
+            'hash': token,
+            **{k: shift_row[k] for k in ('person_id', 'first_day', 'last_day', 'starts_on', 'ends_on',
+                                         'start', 'end', 'kind', 'created_by') if k in shift_row},
+            'facts': value,
+        }
+    else:
+        new_sources = {}
+    return {
+        'format': base_manifest['format'],
+        'components': new_hashes,
+        'token': digest({'format': base_manifest['format'], **new_hashes}),
+        'dirty_hint': dict(base_manifest['dirty_hint']),
+        'sources': new_sources,
+        'selection': dict(base_manifest['selection']),
+    }

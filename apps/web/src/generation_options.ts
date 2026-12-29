@@ -336,9 +336,15 @@ export function searchClock(job:Row){
 export function liveSolution(job:Row):{seq:number;pairs:LivePair[]}|null{
   const s=(job.progress as AutoscheduleProgress|undefined)?.solution;return s?{seq:s.seq,pairs:pairs(s.pairs)}:null;
 }
-/** A step awaited for a view that may have gone meanwhile (another rota, a redraw): its value while `fresh()` still
- *  holds; otherwise it never settles, so nothing after it runs for the view that is gone. */
-export const whileFresh=(fresh:()=>boolean)=><T>(step:Promise<T>):Promise<T>=>step.then(v=>fresh()?v:new Promise<T>(()=>{}));
+/** A step awaited for a view that may have gone meanwhile (another rota, a redraw). */
+export class StaleViewError extends Error {
+  constructor(){super('View is no longer current');this.name='StaleViewError';}
+}
+export const isStaleViewError=(error:unknown):error is StaleViewError=>error instanceof StaleViewError;
+export const whileFresh=(fresh:()=>boolean)=><T>(step:Promise<T>):Promise<T>=>step.then(v=>{
+  if(fresh())return v;
+  throw new StaleViewError();
+});
 /** A run's stage (job.progress.stage) in the contract's words (GENERATION_PROGRESS_STAGES, the one source of labels). */
 export const stageLabel=(stage:string)=>(GENERATION_PROGRESS_STAGES as Record<string,string>)[stage]||stage;
 /** The run's steps in order, each with the stages it covers; the footer reads "n/5 <label>" (Done is the fifth). */

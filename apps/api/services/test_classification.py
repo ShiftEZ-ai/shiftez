@@ -3,6 +3,7 @@ from sqlalchemy import delete, event, insert, select
 
 from apps.api import models as m
 from apps.api.db import OrganisationContextError
+from .common import id_chunks
 
 
 def _forget(session, *_):
@@ -62,7 +63,8 @@ def is_test_identity(value, db=None, *, organisation_id=None):
 
 def classified_ids(db, model, ids, *, organisation_id=None):
     marked = is_test_identity(model, db, organisation_id=organisation_id)
-    return set(db.scalars(select(model.id).where(model.id.in_(ids), marked))) if ids else set()
+    return {record_id for chunk in id_chunks(ids) for record_id in db.scalars(
+        select(model.id).where(model.id.in_(chunk), marked))} if ids else set()
 
 
 def preload(db, model, ids, *, organisation_id):

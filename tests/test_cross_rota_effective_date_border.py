@@ -16,9 +16,6 @@ from packages.domain.validation import evaluate
 from tests.rota_strategies import ROOM, ROTA, participant, snapshot, uid
 from tests.test_cross_rota_scoped_rest_safety import border, proposed, with_control
 
-pytestmark = pytest.mark.invariant(guards=(
-    'tests/rota_strategies.py', 'tests/test_cross_rota_scoped_rest_safety.py', 'apps/api/services/staffing.py', 'packages/domain/'))
-
 FROM, TO, AWAY = uid('travel-from'), uid('travel-to'), uid('travel-away')
 OWN = ['this rota is the later one', 'this rota is the earlier one', 'one rota']
 

@@ -6,6 +6,7 @@ import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
 import {working} from './loading.js';
 import {isClosed} from './planner_logic.js';
+import {holdPlannerRules,settlePlannerRules} from './planner_read_order.js';
 import type {Row} from './types.js';
 
 export type MatchesSeat=(assignment:string,person:string)=>boolean;
@@ -292,6 +293,10 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     refused='';confirmation='';
     form.dispatchEvent(new Event('supervisor-edited'));
   };
+  const settleController=()=>{
+    const previous=controller;
+    if(previous)settlePlannerRules(form,previous);
+  };
   // The shared picker sends input before change. Check the choice before the form refreshes its options.
   for(const event of ['input','change'])input.addEventListener(event,()=>{
     if(!reads.valid())return;
@@ -399,6 +404,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     const previous=managed,hidden=wrap.hidden&&!input.value;
     managed=active(!!refused);
     if(!managed){
+      settleController();
       if(refused){refuseLegacy();return;}
       if(replaced()){
         mask();input.disabled=true;wrap.hidden=false;
@@ -422,6 +428,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     input.disabled=document.activeElement!==input;
     input.setAttribute('aria-busy','true');
     if(parked){
+      settleController();
       // Preserve the actual link, including the option to clear it. No names from an older roster are offered.
       input.removeAttribute('aria-busy');
       wrap.hidden=!held;
@@ -434,6 +441,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       return;
     }
     const stop=controller=new AbortController();
+    holdPlannerRules(form,stop);
     const current=()=>!stop.signal.aborted&&reads.valid()&&input.isConnected;
     // A pair of input/change events can describe one edit. Invalidate both immediately, read only the latest.
     pending=Promise.resolve().then(async()=>{
@@ -552,7 +560,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       if(focused)focusNearby();
       input.disabled=true;
       wrap.hidden=false;
-    });
+    }).finally(()=>settlePlannerRules(form,stop));
   };
   const inspect=async(button:HTMLButtonElement)=>{
     const wait=pending;
@@ -570,5 +578,5 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
     }
   };
   return {refresh,ready,check,inspect,available:()=>managed,canReuse:()=>!parked&&!needsChoice()&&reads.current(),
-    dispose:()=>{release();controller?.abort();form.removeEventListener('supervisors-stale',stale);}};
+    dispose:()=>{release();settleController();controller?.abort();form.removeEventListener('supervisors-stale',stale);}};
 }

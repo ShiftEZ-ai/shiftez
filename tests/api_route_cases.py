@@ -199,7 +199,7 @@ def _seed_policy_blueprint(h, *, status='published', revision=1, hours=11,
         for dept_id, adopted_rev, adopted_hours, policy_status in adopt_in_departments:
             pol_def = {**definition, 'rule': {'kind': 'min_rest', 'hours': adopted_hours}}
             pol_hash = content_hash('min_rest', pol_def)
-            db.add(m.Policy(
+            policy = m.Policy(
                 department_id=dept_id,
                 name='Synthetic rest blueprint',
                 kind='min_rest',
@@ -211,6 +211,13 @@ def _seed_policy_blueprint(h, *, status='published', revision=1, hours=11,
                 active=True,
                 created_by=h.seed['identities']['coordinator'],
                 approved_by=h.seed['identities']['approver'] if policy_status == 'active' else None,
+            )
+            db.add(policy)
+            db.flush()
+            db.add(m.PolicyBlueprintAdoption(
+                organisation_id=h.seed['organisation_id'],
+                department_id=dept_id,
+                policy_id=policy.id,
                 blueprint_id=bp.id,
                 blueprint_revision=adopted_rev,
                 blueprint_content_hash=pol_hash,

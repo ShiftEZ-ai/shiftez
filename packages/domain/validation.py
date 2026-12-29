@@ -1427,11 +1427,15 @@ class QualifiedPeople:
                 return asked(self.data['people'])
             return (asked(self._service_pool(self.active_by_service, self.active, sids))
                     | asked(self._service_pool(self.inactive_by_service, self.inactive, sids)))
+        duty_cats, duty_progs = self.data.get('_duty_categories'), self.data.get('_duty_programmes')
         key = _qualification_setup(self.data, shift, definition), position
-        if key not in self.found:
-            self.found[key] = asked(self._service_pool(self.active_by_service, self.active, sids))
+        entry = self.found.get(key)
+        if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
+            # Keep duty lookup maps alive beside their address-keyed setup so a later map cannot reuse an address.
+            entry = self.found[key] = (duty_cats, duty_progs,
+                                       asked(self._service_pool(self.active_by_service, self.active, sids)))
         inact = self._service_pool(self.inactive_by_service, self.inactive, sids)
-        return self.found[key] | asked(inact) if inact else self.found[key]
+        return entry[2] | asked(inact) if inact else entry[2]
 
 
 def _cached_qualification_failures(data, person_id, shift, definition, a, b):
@@ -1445,12 +1449,13 @@ def _cached_qualification_failures(data, person_id, shift, definition, a, b):
         points = _qualification_points(data, person_id, dates_cache)
         idx_a = bisect_right(points, a)
         if idx_a == bisect_left(points, b):
+            duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
             ikey = ('q_interval', person_id, *_qualification_setup(data, shift, definition), idx_a)
-            failures = failures_cache.get(ikey)
-            if failures is None:
-                failures = tuple(qualification_failures(data, person_id, shift, definition, a, b))
-                failures_cache[ikey] = failures
-            return failures
+            entry = failures_cache.get(ikey)
+            if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
+                entry = failures_cache[ikey] = (duty_cats, duty_progs,
+                                                tuple(qualification_failures(data, person_id, shift, definition, a, b)))
+            return entry[2]
     key = _qualification_key(data, person_id, shift, definition, a, b)
     failures = failures_cache.get(key)
     if failures is None:
@@ -1472,10 +1477,13 @@ def qualified(data, person_id, shift, definition, a, b):
         points = _qualification_points(data, person_id, dates_cache)
         idx_a = bisect_right(points, a)
         if idx_a == bisect_left(points, b):
+            duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
             ikey = ('q_interval', person_id, *_qualification_setup(data, shift, definition), idx_a)
-            if ikey not in cache:
-                cache[ikey] = not qualification_failures(data, person_id, shift, definition, a, b)
-            return cache[ikey]
+            entry = cache.get(ikey)
+            if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
+                entry = cache[ikey] = (duty_cats, duty_progs,
+                                       not qualification_failures(data, person_id, shift, definition, a, b))
+            return entry[2]
     key = _qualification_key(data, person_id, shift, definition, a, b)
     if key not in cache:
         cache[key] = not qualification_failures(data, person_id, shift, definition, a, b)

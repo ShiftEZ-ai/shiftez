@@ -145,13 +145,13 @@ BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=
 
 @contextmanager
 def before_the_update(monkeypatch):
-    """Checks as engine 113 made them: a finding stood on the duty the limit names, else on the first that was read."""
+    """Checks as engine 115 made them: a finding stood on the duty the limit names, else on the first that was read."""
     def placed(data, focus, *duties, named=()):
         return max(duties, key=lambda row: (row['id'] in named, row['id'] in focus)), {}
     with monkeypatch.context() as patch:
         patch.setattr('packages.domain.validation.stands_on', placed)
-        patch.setattr('packages.domain.validation.ENGINE_VERSION', 'manual-core-113')
-        patch.setattr('apps.api.snapshots.ENGINE_VERSION', 'manual-core-113')
+        patch.setattr('packages.domain.validation.ENGINE_VERSION', 'manual-core-115')
+        patch.setattr('apps.api.snapshots.ENGINE_VERSION', 'manual-core-115')
         yield
 
 

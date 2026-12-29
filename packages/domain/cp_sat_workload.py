@@ -15,7 +15,7 @@ from .cp_sat import runs, session_reach
 from .conditions import counting_views, has_session_lines, safety_scope_inputs, scope_tree
 from .draft_assignment_rules import LIMIT_CODES
 from .time import aware, local_midnight, overlaps
-from .validation import (ancestor_ids, exception_for, named_people, policy_applies, week_parts,
+from .validation import (ancestor_ids, exception_for, named_people, pair_scope, policy_applies, week_parts,
                          workload_matches, workload_windows, person_rows, workload_gap_blockers,
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
@@ -156,12 +156,14 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                     and policy_applies(data, policy, pid, row[0], row[2], row[3]))
             focal = [row for row in entries if row[0]['id'] in focus and applies[row[0]['id'], row[2], row[3]]
                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
-            if not focal:
+            travel = rule['kind'] == 'travel_buffer'
+            # Travel binds a pair, and the duty it names can stand in the rota before or after (`pair_scope`).
+            if not focal and not (travel and any(row[0]['id'] in focus for row in entries)):
                 continue
             # Every mandatory row here cites the same rule, person and sessions: name it once, on first use.
             focal_name = cache(lambda: policy_name(policy, data=data, person_ids=[pid],
                                                    session_ids=[row[0]['id'] for row in focal]))
-            selected = [row for row in entries if workload_matches(data, policy, pid, row[0], row[2], row[3])
+            selected = [row for row in entries if (travel or workload_matches(data, policy, pid, row[0], row[2], row[3]))
                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
             for r in person_rows(data, 'availability', pid):
                 if r['person_id'] != pid or r['kind'] != 'external_commitment':
@@ -175,6 +177,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     or scope.get('start_time', '00:00') != '00:00' or scope.get('end_time', '24:00') != '24:00'
                     or not rule.get('include_overtime', True) or has_session_lines(scope_tree(scope)))
                 if unknown:
+                    if not focal:
+                        continue  # The unknown kind of external work matters for the duties the limit names here.
                     near = [x for _, _, c, d, x in focal if a < d + timedelta(days=31) and c - timedelta(days=31) < b]
                     if policy['definition']['severity'] == 'mandatory':
                         model.add(sum(near) == 0).with_name(focal_name())
@@ -183,18 +187,17 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             penalise(x, policy)
                     continue
                 selected.append(({'id': 'external:' + r['id'], 'location_id': None}, {'overtime': False}, a, b, model.new_constant(1)))
-            if rule['kind'] == 'travel_buffer':
+            if travel:
+                names = pair_scope(data, policy, pid)
                 places = safety_scope_inputs(data, rule)
                 # Focus duties at identical times and place are one run (see cp_sat.runs): one pair per pair of slots.
-                applying = {(row[0]['id'], row[2], row[3], row[1]['overtime']) for row in focal}
                 ordered = runs(sorted(selected, key=lambda row: (row[2], row[3])), lambda row: (
-                    row[2], row[3], row[0]['location_id'], (row[0]['id'], row[2], row[3], row[1]['overtime']) in applying)
+                    row[2], row[3], row[0]['location_id'], names(row))
                     if row[0]['id'] in focus and row[2] < row[3] else None)
-                enabled = None
-                for i, (s, sp, a, b, x) in enumerate(ordered):
+                for i, (s, _, a, b, x) in enumerate(ordered):
                     blockers = None
                     for j in range(i + 1, len(ordered)):
-                        t, tp, c, d, y = ordered[j]
+                        t, _, c, d, y = ordered[j]
                         if c - b >= timedelta(minutes=rule['minutes']):
                             break
                         if s['id'] not in focus and t['id'] not in focus:
@@ -209,21 +212,17 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             continue
                         if known and (excused(ordered[i]) or excused(ordered[j])):
                             continue
+                        if not (names(ordered[i]) or names(ordered[j])):
+                            continue
                         if blockers is None:
                             blockers = workload_gap_blockers(ordered, i)
                         expression = x + y - sum(choice for k, choice in blockers if k < j)
-                        # The rule is on while any duty it applies to is chosen: when one of this pair is such a
-                        # duty, the pair itself switches it on, so no condition is needed.
-                        if ((s['id'], a, b, sp['overtime']) in applying or (t['id'], c, d, tp['overtime']) in applying):
-                            active = []
-                        else:
-                            if enabled is None:
-                                enabled = either([x for _, _, _, _, x in focal])
-                            active = [enabled]
                         if policy['definition']['severity'] == 'mandatory':
-                            model.add(expression <= 1).with_name(focal_name()).only_enforce_if(active)
+                            # The two duties of the pair, as for rest: the named one need not be of this rota.
+                            model.add(expression <= 1).with_name(policy_name(
+                                policy, data=data, person_ids=[pid], session_ids=[s['id'], t['id']], start=a, end=d))
                         else:
-                            violation = soft_excess(expression, 1, active, 1, 'travel_preference')
+                            violation = soft_excess(expression, 1, [], 1, 'travel_preference')
                             penalise(violation, policy)
                 continue
             if rule['kind'] == 'max_consecutive_weekends':

@@ -1096,7 +1096,7 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
 
     columns = []
     column_values = {}
-    from packages.domain.rule_lines import tier
+    from packages.domain.rule_lines import specificity_rank
     for rule in workload:
         policy = originals.get(rule['rule_id']) or {}
         lines = policy.get('definition', {}).get('rule', {}).get('lines') or []
@@ -1110,9 +1110,9 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
                 column['rule_ids'].append(rule['rule_id'])
             scope = line_scope(line)
             # Keep catalogue display precedence identical to the resolver.  The
-            # canonical tier includes every supported audience predicate, including
-            # rotations, programmes, cohorts, skills and tags.
-            specificity = (tier(line), line.get('id', ''))
+            # canonical specificity rank includes every supported audience predicate
+            # and strict same-tier logical subsets (e.g. Rank ∧ Rotation > Rank).
+            specificity = (specificity_rank(line), line.get('id', ''))
             column['values'][line['id']] = (specificity, sentence, line, rule['rule_id'])
             if key not in columns:
                 columns.append(key)

@@ -9976,6 +9976,34 @@ class PlatformOrganisationCreate(Schema):
     reason: Reason
 
 
+class OrganisationSignupInput(Schema):
+    """Public self-serve organisation request. Consent versions are retained with the request."""
+    email: Email
+    display_name: Name
+    organisation_name: Name
+    department_name: Name
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
+    week_start: int = Field(default=6, ge=0, le=6, strict=True)
+    terms_version: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    privacy_version: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+
+
+class OrganisationSignupAccepted(Schema):
+    signup_id: ID
+    status: Literal['pending', 'already_pending']
+    expires_at: AwareDatetime
+
+
+class OrganisationSignupVerificationInput(Schema):
+    token: Annotated[str, StringConstraints(min_length=20, max_length=256)]
+
+
+class OrganisationSignupVerification(Schema):
+    organisation_id: ID
+    department_id: ID
+    status: Literal['promoted']
+
+
 class PlatformOrganisationAdmin(Schema):
     """The administrator invited when the organisation was created: the only person the platform page names."""
     display_name: str

@@ -4533,6 +4533,33 @@ export type OrganisationSettingsInput = {
   "reason": string;
 };
 
+export type OrganisationSignupAccepted = {
+  "signup_id": string;
+  "status": "pending" | "already_pending";
+  "expires_at": string;
+};
+
+export type OrganisationSignupInput = {
+  "email": string;
+  "display_name": string;
+  "organisation_name": string;
+  "department_name": string;
+  "timezone": string;
+  "week_start"?: number;
+  "terms_version": string;
+  "privacy_version": string;
+};
+
+export type OrganisationSignupVerification = {
+  "organisation_id": string;
+  "department_id": string;
+  "status": "promoted";
+};
+
+export type OrganisationSignupVerificationInput = {
+  "token": string;
+};
+
 export type OverlapCancelAction = {
   "label": "Cancel this occurrence" | "Cancel the other occurrence";
   "side": "this" | "other";

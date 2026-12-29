@@ -12,7 +12,7 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
+from sqlalchemy import Date, Text, and_, case, cast, func, literal, or_, select, true, tuple_, union_all
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import aliased
 
@@ -20,7 +20,7 @@ from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
-from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
+from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
 from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
                                       SYSTEM_ROLE_GRANT_LABELS, audit_summary)
 from packages.contracts import schemas as s
@@ -694,30 +694,57 @@ def displayed_reason(db, actor, event):
     return masked_reason(event, hidden_withdrawal_reason(db, actor, event), actor=actor)
 
 
+def _relevant_withdrawal_receipt_clause(db, receipt, event=None):
+    """Prefilter receipts that could ever produce a non-NULL `hidden_withdrawal_reason`."""
+    if db.bind.dialect.name == 'postgresql':
+        result = cast(receipt.result, JSONB)
+        transitions = result.path_exists(cast(literal(
+            'lax $.*[*] ? (@.before.status == "withdrawn" || exists(@.results[*] ? ('
+            '@.record.status == "withdrawn" || @.authorization_command.kind == "request.undo")))'), JSONPATH))
+        single = [receipt.command_kind == 'request.decide', receipt.result['record']['status'].as_string() == 'withdrawn']
+        if event is not None:
+            single.append(event.action == 'request.decide')
+        return or_(
+            and_(*single),
+            and_(receipt.command_kind == 'bulk.apply', or_(transitions,
+                and_(result.has_key('staged_count'), receipt.result['staged_count'].as_integer() > 0))))
+    raw_result = cast(receipt.result, Text)
+    single = [receipt.command_kind == 'request.decide', receipt.result['record']['status'].as_string() == 'withdrawn']
+    if event is not None:
+        single.append(event.action == 'request.decide')
+    return or_(
+        and_(*single),
+        and_(receipt.command_kind == 'bulk.apply', or_(
+            raw_result.contains('"status":"withdrawn"', autoescape=True),
+            raw_result.contains('"status": "withdrawn"', autoescape=True),
+            raw_result.contains('"request.undo"', autoescape=True),
+            receipt.result['staged_count'].as_integer() > 0)))
+
+
 def with_displayed_reason(db, actor, query):
     """Project historical overrides once for the scoped audit query."""
     event = m.AuditEvent
-    if db.bind.dialect.name != 'postgresql':
-        return query, displayed_reason(db, actor, event)
-
     receipt = m.CommandReceipt
     linked = and_(receipt.id == event.detail['receipt_id'].as_string(),
                   receipt.department_id == event.department_id, receipt.actor_id == event.actor_id)
-    result = cast(receipt.result, JSONB)
-    # The path is a prefilter for the retained result envelopes. The projection below still
-    # checks the exact aliases, transitions, execution events and viewer permissions.
-    transitions = result.path_exists(cast(literal(
-        'lax $.*[*] ? (@.before.status == "withdrawn" || exists(@.results[*] ? ('
-        '@.record.status == "withdrawn" || @.authorization_command.kind == "request.undo")))'), JSONPATH))
-    relevant = or_(
-        and_(receipt.command_kind == 'request.decide', event.action == 'request.decide',
-             receipt.result['record']['status'].as_string() == 'withdrawn'),
-        and_(receipt.command_kind == 'bulk.apply', or_(transitions,
-            and_(result.has_key('staged_count'), receipt.result['staged_count'].as_integer() > 0))))
-    # Keep PostgreSQL from expanding the receipt subqueries separately in search, sort and output.
+    relevant = _relevant_withdrawal_receipt_clause(db, receipt, event)
+    # Skip building and compiling the full withdrawal-override SQL AST when no receipt in this organisation can match.
+    depts = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
+    has_relevant = db.scalar(
+        select(receipt.id).where(
+            receipt.department_id.in_(depts),
+            receipt.command_kind.in_(('request.decide', 'bulk.apply')),
+            _relevant_withdrawal_receipt_clause(db, receipt),
+        ).limit(1)
+    ) is not None
+    if not has_relevant:
+        return query, masked_reason(event, actor=actor)
     overrides = (query.order_by(None).join(receipt, linked).where(relevant)
         .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
-        .cte().prefix_with('MATERIALIZED'))
+        .cte())
+    if db.bind.dialect.name == 'postgresql':
+        # Keep PostgreSQL from expanding the receipt subqueries separately in search, sort and output.
+        overrides = overrides.prefix_with('MATERIALIZED')
     return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason, actor=actor)
 
 
@@ -978,20 +1005,30 @@ RELATIONSHIP_ITEMS = {'membership': 'category_id', 'eligibility': 'service_id', 
 SUBJECT_FIELDS = ('person_id', 'category_id', 'service_id', 'capability_id', 'programme_id', 'starts_on', 'ends_on')
 
 
-def _names(db, department_id, values):
-    """Display names for every account, person and catalogue item these subjects mention, one query per table."""
-    ids = {value[key] for value in values if value for key in
-           ('identity_id', 'delegator_id', 'delegate_id', 'person_id', *RELATIONSHIP_ITEMS.values()) if value.get(key)}
-    if not ids:
+def _names(db, department_id, values, *, org_id=None):
+    """Display names for every account, person and catalogue item these subjects mention, in one batched read."""
+    identity_ids = {value[key] for value in values if value for key in ('identity_id', 'delegator_id', 'delegate_id') if value.get(key)}
+    person_ids = {value['person_id'] for value in values if value and value.get('person_id')}
+    category_ids = {value['category_id'] for value in values if value and value.get('category_id')}
+    service_ids = {value['service_id'] for value in values if value and value.get('service_id')}
+    capability_ids = {value['capability_id'] for value in values if value and value.get('capability_id')}
+    programme_ids = {value['programme_id'] for value in values if value and value.get('programme_id')}
+    arms = []
+    if identity_ids:
+        arms.append(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(identity_ids)))
+    if person_ids:
+        if org_id is None:
+            org_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
+        arms.append(select(m.Person.id, m.Person.display_name).where(
+            m.Person.organisation_id == org_id, m.Person.id.in_(person_ids)))
+    for ids, model in ((category_ids, m.Category), (service_ids, m.Service),
+                       (capability_ids, m.Capability), (programme_ids, m.Programme)):
+        if ids:
+            arms.append(select(model.id, model.name).where(model.department_id == department_id, model.id.in_(ids)))
+    if not arms:
         return {}
-    names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all())
-    for model, label in ((m.Person, m.Person.display_name), (m.Category, m.Category.name),
-                         (m.Service, m.Service.name), (m.Capability, m.Capability.name), (m.Programme, m.Programme.name)):
-        query = select(model.id, label).where(model.id.in_(ids))
-        query = query.where(model.organisation_id == db.get(m.Department, department_id).organisation_id) \
-            if model is m.Person else query.where(model.department_id == department_id)
-        names.update(db.execute(query).all())
-    return names
+    query = arms[0] if len(arms) == 1 else union_all(*arms)
+    return dict(db.execute(query).all())
 
 
 def _result_value(result):
@@ -1053,13 +1090,16 @@ def _rule_history_labels(db, department_id, event_ids):
             for ident, old_name, revision, name, initial_revision in rows}
 
 
-def _historical_rule_labels(db, department_id, events):
+def _historical_rule_labels(db, department_id, events, *, receipts=None):
     """Resolve event-time names in page-sized batches. A current record alone cannot prove a past revision."""
-    receipt_ids = {event['detail']['receipt_id'] for event in events if (event.get('detail') or {}).get('receipt_id')}
-    r = m.CommandReceipt
-    receipts = {(ident, actor_id): (result, kind) for ident, actor_id, result, kind in db.execute(
-        select(r.id, r.actor_id, r.result, r.command_kind).where(r.department_id == department_id,
-            r.id.in_(receipt_ids)))} if receipt_ids else {}
+    if not events:
+        return {}
+    if receipts is None:
+        receipt_ids = {event['detail']['receipt_id'] for event in events if (event.get('detail') or {}).get('receipt_id')}
+        r = m.CommandReceipt
+        receipts = {(ident, actor_id): (result, kind) for ident, actor_id, result, kind in db.execute(
+            select(r.id, r.actor_id, r.result, r.command_kind).where(r.department_id == department_id,
+                r.id.in_(receipt_ids)))} if receipt_ids else {}
     bulk_labels = {key: _bulk_rule_labels(result) for key, (result, kind) in receipts.items() if kind == 'bulk.apply'}
     labels, unresolved = {}, set()
     for event in events:
@@ -1215,29 +1255,27 @@ def _erased_event_context(db, department_id, events, receipts, erased_ids):
         ):
             if identity_id in erased_identity_person:
                 target_erased_pid[('notification', row_id)] = erased_identity_person[identity_id]
-        for source_outbox_id, person_id, identity_id in db.execute(
-            select(m.EmailDelivery.source_outbox_id, m.EmailDelivery.person_id, m.EmailDelivery.identity_id)
-            .where(m.EmailDelivery.department_id == department_id,
-                   m.EmailDelivery.source_outbox_id.in_(notification_ids))
-        ):
-            pid = _erased_person_for_id(person_id, erased_ids, erased_identity_person) \
-                or _erased_person_for_id(identity_id, erased_ids, erased_identity_person)
-            if pid is not None:
-                target_erased_pid[('notification', source_outbox_id)] = pid
-    if outbox_ids:
+    delivery_source_ids = notification_ids | outbox_ids
+    if delivery_source_ids:
+        delivery_filter = (
+            or_(m.EmailDelivery.outbox_id.in_(outbox_ids), m.EmailDelivery.source_outbox_id.in_(delivery_source_ids))
+            if outbox_ids else m.EmailDelivery.source_outbox_id.in_(delivery_source_ids)
+        )
         for outbox_id, source_outbox_id, person_id, identity_id in db.execute(
             select(m.EmailDelivery.outbox_id, m.EmailDelivery.source_outbox_id,
                    m.EmailDelivery.person_id, m.EmailDelivery.identity_id)
-            .where(m.EmailDelivery.department_id == department_id,
-                   or_(m.EmailDelivery.outbox_id.in_(outbox_ids), m.EmailDelivery.source_outbox_id.in_(outbox_ids)))
+            .where(m.EmailDelivery.department_id == department_id, delivery_filter)
         ):
             pid = _erased_person_for_id(person_id, erased_ids, erased_identity_person) \
                 or _erased_person_for_id(identity_id, erased_ids, erased_identity_person)
             if pid is not None:
+                if source_outbox_id in notification_ids:
+                    target_erased_pid[('notification', source_outbox_id)] = pid
                 if outbox_id in outbox_ids:
                     target_erased_pid[('outbox', outbox_id)] = pid
                 if source_outbox_id in outbox_ids:
                     target_erased_pid[('outbox', source_outbox_id)] = pid
+    if outbox_ids:
         for row_id, payload in db.execute(
             select(m.Outbox.id, m.Outbox.payload)
             .where(m.Outbox.department_id == department_id, m.Outbox.id.in_(outbox_ids))
@@ -1294,41 +1332,65 @@ def subjects(db, department_id, events):
     if not events:
         return events
     pending = [event for event in events if not (event.get('detail') or {}).get('target_label') and not _stored(event)]
-    rule_labels = _historical_rule_labels(db, department_id, [event for event in pending
-        if event['action'] in RULE_SUBJECT_ACTIONS])
-    receipt_ids = {(event.get('detail') or {}).get('receipt_id') for event in pending if event['kind'] in SUBJECT_MODELS}
-    # Check for removed people once per batch; when present, also inspect receipts on events carrying stored labels.
-    org_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
-    erased_ids = set(db.scalars(erased_people(org_id))) if org_id is not None else set()
+    rule_events = [event for event in pending if event['action'] in RULE_SUBJECT_ACTIONS]
+    # Check organisation scope and removed people once per batch; when present, also inspect receipts on labelled events.
+    d1, d2, ae = aliased(m.Department), aliased(m.Department), aliased(m.AuditEvent)
+    erased_rows = db.execute(
+        select(d1.organisation_id, ae.target_id)
+        .select_from(d1)
+        .outerjoin(d2, d2.organisation_id == d1.organisation_id)
+        .outerjoin(ae, and_(ae.department_id == d2.id, ae.action == 'person.anonymise', ae.target_id.is_not(None)))
+        .where(d1.id == department_id)
+    ).all()
+    org_id = erased_rows[0][0] if erased_rows else None
+    erased_ids = {target_id for _, target_id in erased_rows if target_id is not None}
+    receipt_ids = {(event.get('detail') or {}).get('receipt_id') for event in pending
+                   if event['kind'] in SUBJECT_MODELS or event['action'] in RULE_SUBJECT_ACTIONS}
     if erased_ids:
         for event in events:
             detail = event.get('detail') or {}
             if detail.get('receipt_id') and (detail.get('target_label') or any(k in detail for k in _PERSON_NAME_DETAIL_KEYS)):
                 receipt_ids.add(detail['receipt_id'])
     receipt_ids.discard(None)
-    receipts = {ident: _result_value(result) for ident, result in db.execute(
-        select(m.CommandReceipt.id, m.CommandReceipt.result).where(m.CommandReceipt.department_id == department_id,
-            m.CommandReceipt.id.in_(receipt_ids)))} if receipt_ids else {}
-    records = {}
+    r = m.CommandReceipt
+    receipt_rows = list(db.execute(
+        select(r.id, r.actor_id, r.result, r.command_kind)
+        .where(r.department_id == department_id, r.id.in_(receipt_ids))
+    )) if receipt_ids else []
+    receipts = {ident: _result_value(result) for ident, _, result, _ in receipt_rows}
+    rule_receipts = {(ident, actor_id): (result, kind) for ident, actor_id, result, kind in receipt_rows}
+    rule_labels = _historical_rule_labels(db, department_id, rule_events, receipts=rule_receipts) if rule_events else {}
+    subject_sources, kind_to_source, identity_ids = {}, {}, set()
     for kind, model in SUBJECT_MODELS.items():
         ids = {event['target_id'] for event in pending if event['kind'] == kind and event.get('target_id')
-            and not receipts.get((event.get('detail') or {}).get('receipt_id'))}
+               and not receipts.get((event.get('detail') or {}).get('receipt_id'))}
         if not ids:
             continue
-        query = select(model).where(model.id.in_(ids))
         if model is m.Identity:
-            query = query.where(model.id.in_(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id == department_id)))
+            identity_ids.update(ids)
+            kind_to_source[kind] = '_identity'
         else:
-            query = query.where(model.department_id == department_id)
-        for row in db.scalars(query):
-            records[kind, row.id] = record(row, exclude=('password_hash',))
+            subject_sources[kind] = (model, and_(model.department_id == department_id, model.id.in_(ids)))
+            kind_to_source[kind] = kind
+    if identity_ids:
+        subject_sources['_identity'] = (
+            m.Identity,
+            and_(m.Identity.id.in_(identity_ids),
+                 m.Identity.id.in_(select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id == department_id))),
+        )
+    records = {}
+    if subject_sources:
+        fetched = records_many(db, subject_sources, exclude={'_identity': ('password_hash',)})
+        for kind, source_key in kind_to_source.items():
+            for row in fetched[source_key]:
+                records[kind, row['id']] = row
     erased_identity_person, erased_records, event_erased_pid = (
         _erased_event_context(db, department_id, events, receipts, erased_ids) if erased_ids else ({}, {}, {})
     )
     values = {id(event): _stored(event) or erased_records.get((event['kind'], event.get('target_id')))
               or receipts.get((event.get('detail') or {}).get('receipt_id'))
               or records.get((event['kind'], event.get('target_id'))) for event in events}
-    names = _names(db, department_id, values.values())
+    names = _names(db, department_id, values.values(), org_id=org_id)
     for pid in erased_ids:
         names[pid] = former_staff_label(pid)
     for iid, pid in erased_identity_person.items():

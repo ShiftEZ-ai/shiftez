@@ -7,6 +7,7 @@ from migrations.source_safety import CLASSES, analyze as _analyze, parse, read_j
 
 VERSIONS = Path(__file__).resolve().parent / 'versions'
 MIN_REASON = 40  # a sentence, not "ok"
+ORDER = {name: index for index, name in enumerate(CLASSES)}
 
 # Closed historical review inventory. Pending class-3 IDs still require owner confirmation:
 #   0001_core                   downgrade drops every table (initial schema; never run by the pipeline)
@@ -80,8 +81,10 @@ def declaration_errors(path):
     if declared != inferred:
         # A landed migration may retain its published class after the source
         # proof becomes more precise. The declaration is accepted only when
-        # its exact source hash is sealed in the catalogue.
-        if record and record.get('class') == declared:
+        # its exact source hash is sealed in the catalogue, and the published
+        # class is at least as strict as the current proof.
+        if (record and record.get('class') == declared
+                and ORDER[declared] >= ORDER[inferred]):
             return []
         return [f'SAFETY_CLASS {declared!r} contradicts source classification {inferred!r}']
     return []
@@ -97,7 +100,8 @@ def classification(path):
         # Preserve the published class of an exact-hash landed revision. New
         # revisions have no catalogue record and therefore use the proof result.
         if record and declared in CLASSES:
-            return declared
+            inferred = _analyze(path)['class']
+            return declared if ORDER[declared] >= ORDER[inferred] else inferred
         return _analyze(path)['class']
 
 
@@ -107,7 +111,8 @@ def analyze(path):
     declared, record = declaration(path)
     if record and declared in CLASSES:
         result = dict(result)
-        result['class'] = declared
+        inferred = result['class']
+        result['class'] = declared if ORDER[declared] >= ORDER[inferred] else inferred
     return result
 
 

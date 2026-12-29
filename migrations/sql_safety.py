@@ -719,7 +719,7 @@ def _new_table_insert(tokens, schema):
         return False
     columns = [_identifier(c) for c in columns]
     tail = tail[end + 1:]
-    if not set(columns) <= set(info['columns']) or tail.count('CONFLICT') != 1:
+    if not set(columns) <= set(info.get('columns', [])) or tail.count('CONFLICT') != 1:
         return False
     conflict = tail.index('CONFLICT')
     suffix = tail[conflict - 1:]
@@ -920,20 +920,33 @@ def _additive_trigger(tokens, schema=None):
     if 'WHEN' in header and not _read_expression(header[header.index('WHEN') + 1:]):
         return False
     statements = _statements(tokens[begin + 1:-1])
-    append_observer = any(_new_table_insert(statement, schema) for statement in statements)
-    known_retained = trigger_table in schema.get('tables', {}) and not _new_table(trigger_table, schema)
-    if schema.get('strict_new_table_operations') and known_retained and not append_observer:
-        return False
+    target_is_new = _new_table(trigger_table, schema)
+    append_observer = False
+    blocked_write = False
     for statement in statements:
         if (len(statement) == 7 and statement[:5] == ['SELECT', 'RAISE', '(', 'ABORT', ',']
                 and statement[5].startswith("'") and statement[-1] == ')'):
+            # A write-blocking trigger is safe only on a table explicitly created
+            # by this migration.  In particular, an append observer cannot hide
+            # one of these statements on a retained table.
+            if not target_is_new or append_observer:
+                return False
+            blocked_write = True
             continue
         if _new_table_insert(statement, schema):
+            if blocked_write:
+                return False
+            append_observer = True
             schema.setdefault('append_targets', set()).add(_name(statement[2:])[0])
             continue
         if statement[:1] != ['SELECT'] or not _read_expression(statement):
             return False
-    return bool(statements)
+    # Existing-table triggers are allowed only as append observers whose every
+    # write is into a proven new table.  A trigger with no body proof remains
+    # destructive even when its table happens to be named in the schema.
+    return bool(statements) and (target_is_new or append_observer or all(
+        statement[:1] == ['SELECT'] and _read_expression(statement) for statement in statements
+    ))
 
 
 def _clause(tokens):
@@ -965,7 +978,7 @@ def _policy_expression(tokens):
     return bool(expression) and _read_expression(expression)
 
 
-def _permissive_policy(tokens, schema=None):
+def _permissive_policy(tokens, schema=None, *, require_new=True):
     """A permissive row policy never narrows what row security admits, and is inert until a table enables it."""
     if tokens[:2] != ['CREATE', 'POLICY']:
         return False
@@ -973,18 +986,22 @@ def _permissive_policy(tokens, schema=None):
     if not name or tail[:1] != ['ON']:
         return False
     table, tail = _name(tail[1:])
-    if not table or not _new_table(table, schema or {}) or tail[:5] != ['AS', 'PERMISSIVE', 'FOR', 'ALL', 'USING']:
+    if not table or (require_new and not _new_table(table, schema or {})) \
+            or tail[:5] != ['AS', 'PERMISSIVE', 'FOR', 'ALL', 'USING']:
         return False
     using, tail = _clause(tail[5:])
     check, tail = _clause(tail[2:]) if tail[:2] == ['WITH', 'CHECK'] else (using, tail)
     return using is not None and check is not None and not tail and _policy_expression(using) and _policy_expression(check)
 
 
-def permissive_policies(sql, schema=None):
+def permissive_policies(sql, schema=None, *, require_new=True):
     """Whether sql is only permissive row policies (PostgreSQL syntax that leaves every table and column as it was)."""
     try:
         statements = _statements(_tokens(sql))
-        return bool(statements) and all(_parts(tokens, ',') and _permissive_policy(tokens, schema) for tokens in statements)
+        return bool(statements) and all(
+            _parts(tokens, ',') and _permissive_policy(tokens, schema, require_new=require_new)
+            for tokens in statements
+        )
     except (ValueError, IndexError, RecursionError):
         return False
 
@@ -1019,6 +1036,35 @@ def _row_security(tokens, schema):
         ['ENABLE', 'ROW', 'LEVEL', 'SECURITY'],
         ['FORCE', 'ROW', 'LEVEL', 'SECURITY'],
     ))
+
+
+def postgres_policies_or_rls(sql, schema):
+    """Prove a static PostgreSQL policy/RLS-only statement block.
+
+    A policy by itself remains an inert additive operation for retained tables.
+    Once the block also enables or forces row security, every policy in that
+    block must target a table proven new in this migration as well.
+    """
+    try:
+        statements = _statements(_tokens(sql))
+        if not statements:
+            return False
+        has_rls = any(
+            tokens[:2] == ['ALTER', 'TABLE'] and tokens[-4:] in (
+                ['ENABLE', 'ROW', 'LEVEL', 'SECURITY'],
+                ['FORCE', 'ROW', 'LEVEL', 'SECURITY'],
+            )
+            for tokens in statements
+        )
+        return all(
+            _parts(tokens, ',') and (
+                _row_security(tokens, schema)
+                or _permissive_policy(tokens, schema, require_new=has_rls)
+            )
+            for tokens in statements
+        )
+    except (ValueError, IndexError, RecursionError):
+        return False
 
 
 def _pragma(tokens):
@@ -1056,13 +1102,13 @@ def _pure_dml(tokens):
     return _read_expression(tail)
 
 
-def preserves_schema(sql):
+def preserves_schema(sql, *, schema=None):
     """Whether known SQL leaves inherited table/column/primary-key facts valid."""
     try:
         for tokens in _statements(_tokens(sql)):
             _parts(tokens, ',')
             if (_routine(tokens) or _trigger(tokens) or _index(tokens) or _drop_routine(tokens) or _grant(tokens)
-                    or _permissive_policy(tokens)
+                    or _permissive_policy(tokens, schema or {}, require_new=False)
                     or tokens[:2] == ['CREATE', 'SEQUENCE'] and _create_sequence(tokens)
                     or _role_grant(tokens) or _pure_dml(tokens)
                     or tokens[:1] == ['SELECT'] and _read_expression(tokens)
@@ -1104,7 +1150,8 @@ def analyze_sql(sql, *, schema=None, replace_checks=True):
                 table, _ = _name(relation)
                 _forget_publication_guard(proof, table)
             if (_additive_routine(tokens) or _grant(tokens) or _schema_statement(tokens, proof)
-                    or _row_security(tokens, proof) or _permissive_policy(tokens, proof)
+                    or _row_security(tokens, proof)
+                    or _permissive_policy(tokens, proof, require_new=not proof.get('allow_retained_policies'))
                     or (tokens[:1] == ['SELECT'] and _read_expression(tokens))):
                 continue
             if replace_checks and _replace_check(proof, tokens):

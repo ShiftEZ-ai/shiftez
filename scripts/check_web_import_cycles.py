@@ -15,7 +15,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from packages.web_assets import COMPILED  # noqa: E402
+from packages.web_assets import COMPILED, WEB, bundle_directory  # noqa: E402
 
 # A top-level static import or re-export of a sibling module, possibly over several lines.
 # Either quote, as tsc keeps the source's; the clause before `from` stops at `=`, `(`, `)` or a backtick, so a later
@@ -96,6 +96,25 @@ def cycles(edges: dict[str, set[str]]) -> list[frozenset[str]]:
     return sorted(found, key=sorted)
 
 
+def built_assets(dist: Path | None = None) -> Path | None:
+    """Return the built bundle when the compiled-module cache is unavailable.
+
+    ``bundle_directory`` reads ``dist/index.html`` to discover the bundle hash. A clean checkout has no index yet,
+    so check that prerequisite first and let the caller report an actionable build error instead of exposing a
+    ``FileNotFoundError`` traceback.
+    """
+    dist = WEB if dist is None else dist
+    assets = dist / "assets"
+    if (assets / "app.js").is_file():
+        return assets
+    if not (dist / "index.html").is_file():
+        return None
+    try:
+        return bundle_directory(dist)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
 def findings(assets: Path, known: tuple[frozenset[str], ...] = KNOWN) -> list[str]:
     if not any(assets.glob("*.js")):
         return [f"{assets}: no compiled modules; run the web build first"]
@@ -116,9 +135,16 @@ def outdated(modules: Path, sources: Path) -> bool:
 
 
 def main() -> int:
-    modules = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / COMPILED
-    stale = len(sys.argv) < 2 and outdated(modules, ROOT / "apps/web/src")
-    errors = ["compiled modules older than the sources: build first"] if stale else findings(modules)
+    explicit = len(sys.argv) > 1
+    modules = Path(sys.argv[1]) if explicit else ROOT / COMPILED
+    if explicit or modules.exists():
+        stale = not explicit and outdated(modules, ROOT / "apps/web/src")
+        errors = ["compiled modules older than the sources: build first"] if stale else findings(modules)
+    else:
+        assets = built_assets(ROOT / "apps/web/dist")
+        errors = findings(assets) if assets is not None else [
+            f"{ROOT / 'apps/web/dist'}: web build output is missing; run the web build first"
+        ]
     if errors:
         print("Web import-cycle check failed:", file=sys.stderr)
         print("\n".join(errors), file=sys.stderr)

@@ -2,7 +2,7 @@
 import os
 
 from scripts import check_web_import_cycles
-from scripts.check_web_import_cycles import COMPILED, KNOWN, cycles, findings, graph
+from scripts.check_web_import_cycles import COMPILED, KNOWN, built_assets, cycles, findings, graph
 
 
 def modules(folder, sources):
@@ -55,6 +55,19 @@ def test_a_pinned_cycle_that_changes_must_be_repinned(tmp_path):
 
 def test_an_empty_folder_is_a_finding_not_a_pass(tmp_path):
     assert findings(tmp_path) == [f"{tmp_path}: no compiled modules; run the web build first"]
+
+
+def test_clean_checkout_fails_closed_before_bundle_directory_reads_missing_index(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(check_web_import_cycles, "ROOT", tmp_path)
+    monkeypatch.setattr("sys.argv", ["check"])
+
+    assert built_assets(tmp_path / "apps/web/dist") is None
+    assert check_web_import_cycles.main() == 1
+
+    error = capsys.readouterr().err
+    assert "Traceback" not in error
+    assert "run the web build first" in error
+    assert str(tmp_path / "apps/web/dist") in error
 
 
 def test_modules_older_than_a_source_are_no_pass(tmp_path, monkeypatch, capsys):

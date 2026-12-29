@@ -219,7 +219,8 @@ export const sourceWords=(lines:()=>RuleLine[],names:Namer)=>(id:string)=>{const
 const specificity=new Map<string,number>();
 const whoKey=(l:Pick<RuleLine,'who'>)=>JSON.stringify(l.who?.conditions?.length?l.who:null);
 const learn=(lines:RuleLine[],tiers:Record<string,number>|undefined)=>{for(const l of lines)if(tiers?.[l.id])specificity.set(whoKey(l),tiers[l.id]);};
-export const tier=(l:RuleLine)=>l.who?.conditions?.length?specificity.get(whoKey(l))??2:1;
+const pureExclusion=(tree:Conditions|null|undefined):boolean=>!!tree?.conditions?.length&&tree.conditions.every(c=>'conditions' in c?pureExclusion(c):negativeOp(c.op));
+export const tier=(l:RuleLine)=>!l.who?.conditions?.length||pureExclusion(l.who)?1:specificity.get(whoKey(l))??2;
 /** One order wherever a rule's lines are listed (the Rules list and a rule's page): the most specific who first, as
  *  it wins (a person, then a group or #tag, then everyone); all clinics before a set where. Sort ascending. */
 export const specificFirst=(l:RuleLine)=>-tier(l)*2+(l.where?.conditions?.length?1:0);
@@ -265,7 +266,7 @@ export function replacedWords(e:RuleCatalogueEntry,l:RuleLine,lines:readonly Rul
 
 export type Namer=ReturnType<typeof namer>;
 /** True when every leaf condition excludes values (`op: 'none'` or equivalent). */
-export const isNegatedTree=(tree:Conditions|null|undefined):boolean=>!!tree?.conditions?.length&&tree.conditions.every(c=>'conditions' in c?isNegatedTree(c):negativeOp(c.op));
+export const isNegatedTree=(tree:Conditions|null|undefined):boolean=>pureExclusion(tree);
 /** Concise exclusion group heading: show up to `limit` leading labels and keep the remainder inspectable. */
 export function exclusionHeading(items:readonly string[],limit=2):{text:string;remainder:string[];full:string}{
   const clean=items.map(x=>x.trim()).filter(Boolean);
@@ -1256,6 +1257,7 @@ const weekdaysOverlap=(a:Pick<RuleLine,'weekdays'>,b:Pick<RuleLine,'weekdays'>)=
   !a.weekdays?.length||!b.weekdays?.length||a.weekdays.some(d=>b.weekdays!.includes(d));
 const earlyTier=(l:RuleLine)=>{
   if(!l.who?.conditions?.length)return 1;
+  if(pureExclusion(l.who))return 1;
   const known=specificity.get(whoKey(l));
   if(known!=null)return known;
   if(l.who.conditions.every(c=>!('conditions' in c)&&c.field==='person_ids'&&!negativeOp(c.op)))return 3;

@@ -1626,13 +1626,28 @@ def _edited_copy(definition, rule):
 FLAT_MANY = {'person_ids': 500, 'category_ids': 100, 'service_ids': 32}
 
 
+_NEGATIVE_WHO_OPS = frozenset({'none', 'is_not'})
+
+
+def _pure_exclusion_who(tree):
+    """Whether a who tree contains only exclusion operators and therefore still means everyone."""
+    conditions = (tree or {}).get('conditions') or []
+    return bool(conditions) and all(
+        _pure_exclusion_who(condition) if 'conditions' in condition
+        else condition.get('op', 'any') in _NEGATIVE_WHO_OPS
+        for condition in conditions
+    )
+
+
 def tier(line):
-    """How specific a line's who is: a person 3, any other who 2, everyone 1."""
+    """How specific a line's who is: a person 3, a group 2, everyone or exclusions 1."""
     if '_source_tier' in line:
         return line['_source_tier']  # Rota projections retain the binding line's precedence.
     from .validation import named_people as scope_people
     who = line.get('who')
     if not who or not who.get('conditions'):
+        return 1
+    if _pure_exclusion_who(who):
         return 1
     if line.get('_who_group'):  # people named by a tag (conditions.with_tags)
         return 2

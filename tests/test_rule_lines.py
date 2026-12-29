@@ -130,6 +130,23 @@ def test_most_specific_line_wins_only_on_the_same_where():
     assert internal(copies[mine['id']]) == [] and internal(copies[vip['id']]) == []  # a different where: both apply
 
 
+@pytest.mark.parametrize('field,op', [('person_ids', 'none'), ('category_ids', 'none'), ('category_ids', 'is_not')])
+def test_pure_exclusion_who_stays_at_everyone_tier(field, op):
+    everyone = line(numbers={'max': {'value': 5}})
+    excluded = line(who={'conditions': [{'field': field, 'op': op, 'values': [A]}]}, numbers={'max': {'value': 2}})
+    policy = rule('duties_per_week', everyone, excluded)
+
+    assert rule_lines.tier(excluded) == 1
+    assert rule_lines.outranking_by_number(policy) == {}
+    assert rule_lines.both_apply(policy) == [(0, 1)]
+
+
+def test_positive_group_with_exclusion_keeps_group_tier():
+    excluded_rank = {'field': 'category_ids', 'op': 'none', 'values': [A]}
+    who = {'conditions': [{'field': 'programme_ids', 'values': [B]}, excluded_rank]}
+    assert rule_lines.tier(line(who=who, numbers={'max': {'value': 2}})) == 2
+
+
 def test_equal_tiers_other_dates_and_other_settings_both_apply():
     ranks = line(who={'conditions': [{'field': 'category_ids', 'values': [B]}]}, numbers={'max': {'value': 4}})
     tagged = line(who={'conditions': [{'field': 'tags', 'values': ['exceptional_trainee']}]}, numbers={'max': {'value': 6}})

@@ -31,7 +31,7 @@ from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import defer, load_only, undefer
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.datastructures import UploadFile
@@ -284,7 +284,8 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
     # Large rotas are megabytes of repetitive JSON; compressed they are a small fraction. CSRF tokens travel in cookies, not bodies.
     # Calendar validators describe the ICS bytes, so do not transform that representation.
-    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
+    from .read_io import AcceptAwareGZipMiddleware
+    app.add_middleware(AcceptAwareGZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
     session_header = "X-Session-Id"
@@ -3458,16 +3459,18 @@ def create_app(settings: Settings | None = None, engine=None):
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
-            from .serialization import cached_workspace_json_response
-            warm = cached_workspace_json_response(
-                cache_key=(workspace.id, view, tag), headers=cached,
-                gzip_accepted="gzip" in request.headers.get("accept-encoding", ""))
-            if warm is not None:
-                return warm
             if view == 'compact':
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
+            from .read_io import accepted_encodings
+            from .serialization import cached_workspace_json_response, workspace_cache_key
+            cache_key = workspace_cache_key(db, actor, workspace.id, view, tag)
+            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            warm = cached_workspace_json_response(
+                cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
+            if warm is not None:
+                return warm
             # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
             outdated = set()
             if review_progress is None:
@@ -3483,6 +3486,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if review_progress is None:
                 review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
             # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
+            department = db.get(m.Department, actor.department_id)
             org = db.get(m.Organisation, actor.organisation_id)
             publication_id = (db.scalar(select(m.Publication.id).where(
                 m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace.id))
@@ -3597,8 +3601,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .serialization import schedule_projection
             data = schedule_projection(data)
         from .serialization import workspace_json_response
-        return workspace_json_response(data, cache_key=(workspace.id, view, tag), headers=cached,
-                                       gzip_accepted="gzip" in request.headers.get("accept-encoding", ""))
+        return workspace_json_response(data, cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
 
     @app.get("/api/publications")
     def publications(request: Request):

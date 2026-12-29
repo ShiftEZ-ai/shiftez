@@ -111,79 +111,146 @@ def fast_json_response(value, *, headers=None):
 
 # Full workspace responses are immutable for the ETag that authorized them. Keep a
 # small byte cache so polling the same rota does not rebuild or re-encode its
-# multi-megabyte shift projection. The key is supplied by the route and includes
-# the actor-scoped ETag, so a changed workspace or reader cannot reuse old bytes.
-class _WorkspaceJsonStore:
-    def __init__(self):
-        self.values: OrderedDict[tuple, tuple[bytes, bytes | None]] = OrderedDict()
-        self.lock = Lock()
-        self.bytes = 0
-
-
-_WORKSPACE_JSON_STORE = _WorkspaceJsonStore()
+# multi-megabyte shift projection. Keys are scoped by (engine_ref, pool_ref,
+# organisation_id, department_id, workspace_id, view, tag), so a changed workspace,
+# tenant, reader, or disposed engine pool cannot reuse old bytes.
+_WORKSPACE_JSON_CACHE: OrderedDict[tuple, tuple[bytes, bytes | None]] = OrderedDict()
+_WORKSPACE_JSON_LOCK = Lock()
+_WORKSPACE_JSON_BYTES = 0
 _WORKSPACE_JSON_ENTRY_LIMIT = 8
 _WORKSPACE_JSON_MAX_BYTES = 64 * 1024 * 1024
 
 
+def workspace_cache_key(db, actor, workspace_id, view, tag):
+    """Return an engine-, pool-, tenant-, workspace-, view-, and ETag-scoped byte-cache key."""
+    from .db import engine_cache_refs
+    return (*engine_cache_refs(db), actor.organisation_id, actor.department_id, workspace_id, view, tag)
+
+
+def _workspace_entry_bytes(entry):
+    body, compressed = entry
+    return len(body) + (len(compressed) if compressed is not None else 0)
+
+
+def _prune_dead_workspace_json_entries():
+    global _WORKSPACE_JSON_BYTES
+    from .db import EngineRef
+    for existing in list(_WORKSPACE_JSON_CACHE):
+        if any(isinstance(part, EngineRef) and part() is None for part in existing[:2]):
+            evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
+            if evicted is not None:
+                _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+
+
+def _merge_vary(headers, token="Accept-Encoding"):
+    existing_key = next((key for key in headers if key.lower() == "vary"), None)
+    if existing_key is None:
+        headers["Vary"] = token
+        return
+    parts = [part.strip() for part in str(headers[existing_key]).split(",") if part.strip()]
+    if not any(part.lower() == token.lower() for part in parts):
+        parts.append(token)
+        headers[existing_key] = ", ".join(parts)
+
+
 def workspace_json_response(value, *, cache_key, headers=None, gzip_accepted=False):
     """Return a bounded cached workspace JSON response for an immutable ETag."""
-    with _WORKSPACE_JSON_STORE.lock:
-        cached = _WORKSPACE_JSON_STORE.values.get(cache_key)
+    global _WORKSPACE_JSON_BYTES
+    with _WORKSPACE_JSON_LOCK:
+        _prune_dead_workspace_json_entries()
+        cached = _WORKSPACE_JSON_CACHE.get(cache_key)
         if cached is not None:
-            _WORKSPACE_JSON_STORE.values.move_to_end(cache_key)
+            _WORKSPACE_JSON_CACHE.move_to_end(cache_key)
     if cached is None:
         body = fast_json_bytes(value)
         compressed = gzip.compress(body, compresslevel=4, mtime=0) if gzip_accepted and len(body) >= 1024 else None
-        if len(body) <= _WORKSPACE_JSON_MAX_BYTES:
-            with _WORKSPACE_JSON_STORE.lock:
-                previous = _WORKSPACE_JSON_STORE.values.pop(cache_key, None)
+        entry = (body, compressed)
+        entry_bytes = _workspace_entry_bytes(entry)
+        store_entry = entry if entry_bytes <= _WORKSPACE_JSON_MAX_BYTES else (
+            (body, None) if len(body) <= _WORKSPACE_JSON_MAX_BYTES else None
+        )
+        if store_entry is not None:
+            store_bytes = _workspace_entry_bytes(store_entry)
+            with _WORKSPACE_JSON_LOCK:
+                _prune_dead_workspace_json_entries()
+                previous = _WORKSPACE_JSON_CACHE.pop(cache_key, None)
                 if previous is not None:
-                    _WORKSPACE_JSON_STORE.bytes -= len(previous[0])
-                _WORKSPACE_JSON_STORE.values[cache_key] = (body, compressed)
-                _WORKSPACE_JSON_STORE.bytes += len(body)
-                while (_WORKSPACE_JSON_STORE.values
-                       and (len(_WORKSPACE_JSON_STORE.values) > _WORKSPACE_JSON_ENTRY_LIMIT
-                            or _WORKSPACE_JSON_STORE.bytes > _WORKSPACE_JSON_MAX_BYTES)):
-                    _, evicted = _WORKSPACE_JSON_STORE.values.popitem(last=False)
-                    _WORKSPACE_JSON_STORE.bytes -= len(evicted[0])
-        cached = (body, compressed)
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(previous)
+                _WORKSPACE_JSON_CACHE[cache_key] = store_entry
+                _WORKSPACE_JSON_BYTES += store_bytes
+                while (_WORKSPACE_JSON_CACHE
+                       and (len(_WORKSPACE_JSON_CACHE) > _WORKSPACE_JSON_ENTRY_LIMIT
+                            or _WORKSPACE_JSON_BYTES > _WORKSPACE_JSON_MAX_BYTES)):
+                    _, evicted = _WORKSPACE_JSON_CACHE.popitem(last=False)
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+        cached = entry
     return _workspace_cached_response(cached, cache_key=cache_key, headers=headers, gzip_accepted=gzip_accepted)
 
 
 def cached_workspace_json_response(*, cache_key, headers=None, gzip_accepted=False):
     """Return cached workspace bytes before rebuilding the read projection, if present."""
-    with _WORKSPACE_JSON_STORE.lock:
-        cached = _WORKSPACE_JSON_STORE.values.get(cache_key)
+    with _WORKSPACE_JSON_LOCK:
+        _prune_dead_workspace_json_entries()
+        cached = _WORKSPACE_JSON_CACHE.get(cache_key)
         if cached is not None:
-            _WORKSPACE_JSON_STORE.values.move_to_end(cache_key)
+            _WORKSPACE_JSON_CACHE.move_to_end(cache_key)
     return (None if cached is None else
             _workspace_cached_response(cached, cache_key=cache_key, headers=headers, gzip_accepted=gzip_accepted))
 
 
 def _workspace_cached_response(cached, *, cache_key, headers, gzip_accepted):
+    global _WORKSPACE_JSON_BYTES
     body, compressed = cached
     response_headers = dict(headers or {})
     if len(body) >= 1024:
-        response_headers.setdefault("Vary", "Accept-Encoding")
+        _merge_vary(response_headers, "Accept-Encoding")
     if gzip_accepted and len(body) >= 1024:
         if compressed is None:
             compressed = gzip.compress(body, compresslevel=4, mtime=0)
-            with _WORKSPACE_JSON_STORE.lock:
-                current = _WORKSPACE_JSON_STORE.values.get(cache_key)
-                if current is not None and current[0] is body:
-                    _WORKSPACE_JSON_STORE.values[cache_key] = (body, compressed)
-        response_headers.setdefault("Content-Encoding", "gzip")
-        response_headers.setdefault("Vary", "Accept-Encoding")
-        response_headers.setdefault("Content-Length", str(len(compressed)))
+            with _WORKSPACE_JSON_LOCK:
+                _prune_dead_workspace_json_entries()
+                current = _WORKSPACE_JSON_CACHE.get(cache_key)
+                if current is not None and current[0] is body and current[1] is None:
+                    if len(body) + len(compressed) <= _WORKSPACE_JSON_MAX_BYTES:
+                        _WORKSPACE_JSON_CACHE[cache_key] = (body, compressed)
+                        _WORKSPACE_JSON_CACHE.move_to_end(cache_key)
+                        _WORKSPACE_JSON_BYTES += len(compressed)
+                        while len(_WORKSPACE_JSON_CACHE) > 1 and _WORKSPACE_JSON_BYTES > _WORKSPACE_JSON_MAX_BYTES:
+                            _, evicted = _WORKSPACE_JSON_CACHE.popitem(last=False)
+                            _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+        response_headers["Content-Encoding"] = "gzip"
+        _merge_vary(response_headers, "Accept-Encoding")
+        response_headers["Content-Length"] = str(len(compressed))
         body = compressed
     return Response(content=body, media_type="application/json", headers=response_headers)
 
 
 def clear_workspace_json_cache():
     """Clear process-local workspace response bytes after an application lifecycle reset."""
-    with _WORKSPACE_JSON_STORE.lock:
-        _WORKSPACE_JSON_STORE.values.clear()
-        _WORKSPACE_JSON_STORE.bytes = 0
+    global _WORKSPACE_JSON_BYTES
+    with _WORKSPACE_JSON_LOCK:
+        _WORKSPACE_JSON_CACHE.clear()
+        _WORKSPACE_JSON_BYTES = 0
+
+
+def invalidate_workspace_json_cache(engine, *, organisation_id=None):
+    """Drop process-local workspace response bytes for one engine (and organisation when bound)."""
+    global _WORKSPACE_JSON_BYTES
+    from .db import EngineRef, unwrap_engine
+    root = unwrap_engine(engine)
+    with _WORKSPACE_JSON_LOCK:
+        for existing in list(_WORKSPACE_JSON_CACHE):
+            if len(existing) < 3 or not isinstance(existing[0], EngineRef):
+                continue
+            if existing[0]() is None or (isinstance(existing[1], EngineRef) and existing[1]() is None):
+                evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
+                if evicted is not None:
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
+                continue
+            if existing[0]() is root and (organisation_id is None or existing[2] == organisation_id):
+                evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
+                if evicted is not None:
+                    _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
 
 
 def response_model_value(model, value):

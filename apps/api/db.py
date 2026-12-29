@@ -22,7 +22,7 @@ from threading import BoundedSemaphore, Event, Lock, Thread, get_native_id
 import time
 from typing import Callable
 import uuid
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, ref
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text, tuple_
 from sqlalchemy.exc import (DisconnectionError, DontWrapMixin, OperationalError, SQLAlchemyError,
                             TimeoutError as PoolTimeout)
@@ -33,6 +33,39 @@ from sqlalchemy.util.queue import Empty, Queue
 from packages.contracts import schemas as s
 from .errors import Problem
 from .settings import Settings
+
+class EngineRef:
+    """Deepcopy-safe weak reference wrapper for SQLAlchemy Engine/Pool cache keys."""
+    __slots__ = ("_ref",)
+
+    def __init__(self, target):
+        self._ref = ref(target)
+
+    def __call__(self):
+        return self._ref()
+
+    def __hash__(self):
+        return hash(self._ref)
+
+    def __eq__(self, other):
+        return isinstance(other, EngineRef) and self._ref == other._ref
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def unwrap_engine(eng):
+    """Unwrap SQLAlchemy OptionEngine wrappers (e.g. engine.execution_options(...)) to the pooled root Engine."""
+    while getattr(eng, "_proxied", None) is not None:
+        eng = eng._proxied
+    return eng
+
+
+def engine_cache_refs(db):
+    """Return weak refs to (root_engine, current_pool) so OptionEngine hits and dispose() invalidates."""
+    root = unwrap_engine(db.get_bind().engine)
+    return EngineRef(root), EngineRef(root.pool)
+
 
 # Security/integrity primitive, not a departmental operational setting.
 WRITE_LOCK_KEY = 704391602
@@ -2244,6 +2277,13 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     raise DatabaseCommitUnconfirmed() from None
                 raise
         committed = True
+        if write:
+            from .serialization import invalidate_workspace_json_cache
+            org_id = session.info.get("rota_organisation_id")
+            if org_id is None:
+                actor = session.info.get("workspace_actor")
+                org_id = getattr(actor, "organisation_id", None)
+            invalidate_workspace_json_cache(engine, organisation_id=org_id)
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:

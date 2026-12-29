@@ -969,6 +969,9 @@ def _clear_postgres_process_caches():
             if identity not in cleared and callable(clear):
                 clear()
                 cleared.add(identity)
+    serialization = sys.modules.get('apps.api.serialization')
+    if serialization is not None and hasattr(serialization, 'clear_workspace_json_cache'):
+        serialization.clear_workspace_json_cache()
 
 
 def _postgres_table_names(db):

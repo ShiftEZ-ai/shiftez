@@ -1659,12 +1659,13 @@ def _reach_coverage(data, policy, a, b):
     from .conditions import counting_key
     from .participation import presence_intervals
     from .time import overlaps
-    from .validation import authority_intervals, person_rows, qualified_supervisor, staffing_counts, staffing_peers, supervision_commitments, supervision_counts
+    from .validation import DoubleBooked, authority_intervals, person_rows, qualified_supervisor, staffing_counts, staffing_peers, supervision_commitments, supervision_counts
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
     if rule['kind'] == 'supervision_limit':
         data = {**data, '_supervision_commitments': supervision_commitments(data)}
         qualification = {**data, '_supervision_commitments': {}}
+    double_booked = DoubleBooked([shift for shift in data['shifts'] if not inactive(shift)])
     rows = []
     for shift in data['shifts']:
         start, end = max(a, aware(shift['start'])), min(b, aware(shift['end']))
@@ -1704,7 +1705,7 @@ def _reach_coverage(data, policy, a, b):
                                  'bucket': [list(atom) for atom in counting_key(policy)],
                                  **{k: v for k, v in detail.items() if k not in {'scheduled', 'maximum'}}})
                 continue
-            for detail in sorted(staffing_counts(data, policy, shift, lo, hi, peers=peers), key=lambda row: row.get('service_id', '')):
+            for detail in sorted(staffing_counts(data, policy, shift, lo, hi, peers=peers, overlap_pairs=double_booked), key=lambda row: row.get('service_id', '')):
                 result = {'shift_id': shift['id'], 'starts_on': lo.isoformat(), 'ends_on': hi.isoformat(),
                           'actual': detail['available'] if rule['kind'] == 'minimum_cover' else detail['scheduled'],
                           'limit': detail['required'] if rule['kind'] == 'minimum_cover' else detail['maximum'],

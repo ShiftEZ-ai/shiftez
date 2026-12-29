@@ -109,9 +109,14 @@ const GENERIC:[RegExp,string][]=[[/This edit introduces a conflict that a manual
  *  distinct one says them in place of the generic server sentence; a specific server prefix (the blocker it names) stays.
  *  With none, a generic sentence still names what is wrong: what was not done, then the first mandatory finding's words
  *  (the checks under it say who and when). Otherwise the server's message is unchanged. */
+/** A refusal's words, then each duty of another rota that stands in the way (acknowledged_gaps.py): the first three, and how many more. */
 export function refusalText(message:string,details:unknown):string{
-  const said=refusedWords(message,details),step=(details as {exchange_in_one_step?:unknown}|null|undefined)?.exchange_in_one_step===true;
-  return step?`${said.replace(/[.!?]?$/,'.')} To exchange two duties, drag one person onto the other.`:said;
+  const all=(details as {findings?:Row[]}|null|undefined)?.findings;
+  const base=refusedWords(message,details),step=(details as {exchange_in_one_step?:unknown}|null|undefined)?.exchange_in_one_step===true;
+  const said=step?`${base.replace(/[.!?]?$/,'.')} To exchange two duties, drag one person onto the other.`:base;
+  const others=[...new Set((Array.isArray(all)?all:[]).filter(f=>f?.severity==='error'&&(f.detail as Row|undefined)?.other_duty)
+    .map(f=>`${findingMessage(f as Finding).replace(/[.]$/,'')}: ${findingNumbers(f)}.`))];
+  return others.length?[/[.!?]$/.test(said)?said:said+'.',...others.slice(0,3),...(others.length>3?[`And ${others.length-3} more.`]:[])].join(' '):said;
 }
 function refusedWords(message:string,details:unknown):string{
   const found=(details as {findings?:{code?:unknown;message?:unknown;severity?:unknown}[]}|null|undefined)?.findings,list=Array.isArray(found)?found:[];
@@ -360,6 +365,10 @@ export function mergeCauseGroups(groups:FindingCauseGroup[],tasks:RotaRepairTask
 export const issueKey=(f:Row)=>[...['code','rule_id','shift_id','person_id','start'].map(k=>k==='shift_id'&&/^QUOTA_(ABOVE|BELOW)_/.test(String(f.code))?'':f[k]||''),
   ...(f.code==='CATALOGUE_VALIDITY_CHANGED'?['catalogue','record_id'].map(k=>f.detail?.[k]||''):[]),
   ...(f.detail?.transfer_id?[f.detail.transfer_id]:[])].join('|');
+/** Whether an issue is accepted. One accepted before its finding moved to this rota's own duty holds under the key it had
+ *  then (rota_summary.py acceptance). */
+export const acceptedIn=(w:Row|null|undefined)=>{const keys=new Set(((w?.accepted_issues||[]) as Row[]).map(a=>a.key));
+  return (f:Row):boolean=>keys.has(issueKey(f))||!!f.detail?.stood_on&&keys.has(issueKey({...f,shift_id:f.detail.stood_on}));};
 // A shared session can carry independent transfers. Keep other run cards grouped by person and session.
 export const runIssueKey=(f:Row)=>f.detail?.transfer_id?issueKey(f):f.shift_id||f.person_id?
   `${f.shift_id}|${f.person_id}`:`${f.code}|${f.start}|${f.message}`;

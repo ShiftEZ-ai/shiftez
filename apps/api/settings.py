@@ -46,6 +46,11 @@ def new_department_timezone(value: str | None = None) -> str:
     return timezone
 
 
+# Canonical name for new hierarchy consumers. Keep the older provisioning name as a
+# compatibility alias while installations migrate their bootstrap callers.
+installation_default_timezone = new_department_timezone
+
+
 def new_department_session_limits() -> dict[str, int | None]:
     """New-department defaults only; existing NULLs retain Settings' legacy fallback.
 

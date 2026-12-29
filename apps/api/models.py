@@ -176,6 +176,39 @@ class OrganisationPolicyBlueprint(Record, Base):
     )
 
 
+class HierarchicalSetting(Record, Base):
+    """One validated setting at one node of the installation configuration hierarchy.
+
+    ``organisation_id`` is deliberately nullable only for installation-wide rows.  All
+    tenant rows carry their owner on the row so every read and write can be scoped before
+    resolving a value.  ``scope_id='system'`` is the stable identifier for that one
+    installation-wide node.
+    """
+    __tablename__ = "hierarchical_settings"
+    organisation_id: Mapped[str | None] = mapped_column(ForeignKey("organisations.id"), index=True)
+    scope_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    scope_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    setting_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    value: Mapped[object | None] = mapped_column(JSON)
+    state: Mapped[str] = mapped_column(String(12), nullable=False, default="override", server_default="override")
+    locked_by: Mapped[str | None] = mapped_column(String(36))
+    overridden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "scope_type", "scope_id", "setting_key",
+                         name="uq_hierarchical_settings_scope_key"),
+        CheckConstraint("scope_type IN ('system','organisation','site','location','department','team','user')",
+                        name="ck_hierarchical_settings_scope_type"),
+        CheckConstraint("state IN ('inherit','override','locked')", name="ck_hierarchical_settings_state"),
+        CheckConstraint("(scope_type = 'system' AND organisation_id IS NULL AND scope_id = 'system') OR "
+                        "(scope_type <> 'system' AND organisation_id IS NOT NULL)",
+                        name="ck_hierarchical_settings_owner"),
+        CheckConstraint("state = 'inherit' OR value IS NOT NULL", name="ck_hierarchical_settings_value"),
+        Index("ix_hierarchical_settings_lookup", "organisation_id", "setting_key", "scope_type", "scope_id"),
+    )
+
+
 class OrganisationFeatureFlag(Record, Base):
     """One optional feature switched on or off for one organisation; no row means off (services/feature_flags.py)."""
     __tablename__ = "organisation_feature_flags"

@@ -2269,7 +2269,7 @@ def line_relations(policy, would=None, *, only=None):
 
 
 def default_line_strengths(rule, given, previous_ids=(), would=None):
-    """New lines inherit omitted settings and levels; explicit measures and historical lines keep their meaning."""
+    """New lines inherit omitted settings and unambiguous levels; explicit blank strengths keep following broader lines."""
     lines = deepcopy(given)
     new = {line['id'] for line in lines if line['id'] not in previous_ids}
     if not new:
@@ -2288,15 +2288,45 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
             if line['settings'] != normalized[n]['settings']:
                 normalized[n] = RuleLine.model_validate(line).model_dump(mode='json')
                 changed = True
-    if changed:
-        relations = line_relations(policy, would, only=new)
-    for line in lines:
-        relation = relations.get(line['id'])
-        if line['id'] in previous_ids or not relation or relation['reason'] not in (None, 'strength_differs'):
-            continue
-        for key, number in line['numbers'].items():
-            if number.get('level') is None and key in relation['default_severity']:
-                number['level'] = relation['default_severity'][key]
+    # Only omitted `level` keys take a default. An explicit `level: None` ("Same as the broader line") stays `None`
+    # so the new line follows broader lines on every date, just as an existing line does. When an omitted `level` has
+    # overlapping broader lines whose strength changes across dates or does not resolve to one level, keep `None` too.
+    omitted = [(n, key) for n, line in enumerate(lines) if line['id'] in new
+               for key, number in (line.get('numbers') or {}).items() if 'level' not in number]
+    if omitted:
+        probe_lines = deepcopy(normalized)
+        source_rule_lines = rule.get('lines') or []
+        if len(source_rule_lines) == len(probe_lines) and all(a.get('id') == b.get('id') for a, b in zip(source_rule_lines, probe_lines)):
+            for probe, tagged in zip(probe_lines, source_rule_lines):
+                if 'who' in tagged:
+                    probe['who'] = deepcopy(tagged['who'])
+                if 'where' in tagged:
+                    probe['where'] = deepcopy(tagged['where'])
+        for n, key in omitted:
+            probe_lines[n]['numbers'][key]['level'] = None
+        probe_rule = {**rule, 'lines': probe_lines}
+        probe_policy = {'id': 'preview', 'definition': {'rule': probe_rule}, 'starts_on': None, 'ends_on': None}
+        entry = _entry(probe_rule)
+        broader = _broader_levels(probe_lines, _by_number(probe_rule))
+        sources = _source_lines(probe_policy)
+        keys = [source_key(probe_policy, line) for line in probe_lines]
+        groups = {}
+        for n, key in omitted:
+            mine = sources[keys[n]]
+            mine_people = None if would is None else would.get(probe_lines[n]['id'])
+            candidates = tuple(
+                w for w in broader.get((n, key), ())
+                if _overlap((mine['starts_on'], mine['ends_on']),
+                            (sources[keys[w]]['starts_on'], sources[keys[w]]['ends_on']))
+                and (mine_people is None or not mine_people or tier(probe_lines[w]) == 1
+                     or not mine_people.isdisjoint(would.get(probe_lines[w]['id'], ())))
+            )
+            if not candidates:
+                continue
+            slot = _slot(entry, key, probe_rule, probe_lines[n], list(probe_lines[n]['numbers']))
+            filtered_broader = {(n, key): candidates}
+            resolved = _levels(probe_lines, n, key, filtered_broader, entry, slot, sources, keys, {})
+            lines[n]['numbers'][key]['level'] = resolved[0][0] if len(resolved) == 1 else None
     return lines
 
 

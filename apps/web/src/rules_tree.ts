@@ -1091,8 +1091,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const stop=checks.flatMap((c,i)=>[...c.duplicates.map(d=>`${rules[i].name}: ${said(rules[i]).same(d)}.`),...c.issues.map(x=>`${rules[i].name}: ${x.message}`)]);
     if(stop.length){notify(stop.join(' '),'error');return;}
     const total=totalChanges();
-    const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
-      (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',leaving(e,checks[rules.indexOf(e)]?.leavers,d.lines,d.settings,names)||'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
+    const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap((e,i)=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
+      (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',leaving(e,checks[i]?.leavers,d.lines,d.settings,names)||'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e),checks[i]?.applied_strengths,e.applied_strengths,checks[i]?.strength_changes)];}));
     // Kept across a retry in the same dialog: what was sent is not sent again, unless its Undo brought the change back.
     const sent=new Set<string>();
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{

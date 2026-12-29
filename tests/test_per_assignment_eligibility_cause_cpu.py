@@ -438,3 +438,88 @@ def test_evaluate_accepts_resolved_rule_context_without_person_rows():
     ctx = conditions.resolved_rule_context(data)
     assert '_active_policies' in ctx and '_person_rows' not in ctx
     assert validation.evaluate(ctx)['findings'] == validation.evaluate(data)['findings']
+
+
+def test_duty_bounds_not_bypassed_by_snapshot_caches_or_hoisted_segments(monkeypatch):
+    """Post-midnight duty_bounds must never be bypassed by EvaluationSnapshot caches, pure-person caches, or scope_segments."""
+    start = conditions.aware('2026-10-03T20:00:00+02:00')
+    counted_start = conditions.aware('2026-10-04T00:00:00+02:00')
+    end = conditions.aware('2026-10-04T08:00:00+02:00')
+    sat_clock_scope = {'weekdays': [5]}
+    sat_override = {
+        'id': 'sat-override', 'department_id': 'd', 'status': 'active', 'active': True,
+        'definition': {'scope': sat_clock_scope, 'severity': 'mandatory', 'rule': {'kind': 'max_duties', 'maximum': 1}},
+    }
+    base_overridden_scope = {
+        'category_ids': ['new'],
+        'conditions': {'match': 'all', 'conditions': [
+            {'field': conditions.OVERRIDDEN, 'op': 'none', 'values': ['sat-override']},
+        ]},
+    }
+    pure_static_scope = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'tags', 'op': 'any', 'values': ['night-team']},
+    ]}}
+    pure_interval_scope = {'category_ids': ['new']}
+
+    raw = {
+        'organisation': {'timezone': 'Etc/GMT-2', 'week_start': 6},
+        'workspace': {'id': 'w', 'department_id': 'd', 'starts_on': '2026-10-03', 'ends_on': '2026-10-11'},
+        'people': {'p': {'id': 'p', 'active': True, 'tags': ['night-team']}},
+        'types': {'t': {'id': 't', 'department_id': 'd'}},
+        'locations': {}, 'services': {}, 'shifts': [],
+        'memberships': [
+            {'person_id': 'p', 'department_id': 'd', 'category_id': 'old', 'starts_on': '2020-01-01', 'ends_on': '2026-10-04'},
+            {'person_id': 'p', 'department_id': 'd', 'category_id': 'new', 'starts_on': '2026-10-04'},
+        ],
+        'categories': {'old': {'id': 'old', 'active': True}, 'new': {'id': 'new', 'active': True}},
+        'grants': [], 'programme_memberships': [], 'rotations': [], 'capabilities': {}, 'programmes': {},
+        'cohorts': {}, 'rotation_types': {},
+        'policies': [sat_override],
+    }
+    shift = {
+        'id': 's', 'workspace_id': 'w', 'assignment_type_id': 't', 'service_ids': [], 'location_id': None,
+        'start': start.isoformat(), 'end': end.isoformat(), 'type_snapshot': {'definition': {}},
+    }
+    snap = conditions.EvaluationSnapshot(raw)
+    snap['_scope_matches_cache'] = {}
+    snap['_line_index_cache'] = {}
+
+    # 1. P0-1 + P0-3: Warm EvaluationSnapshot with duty_bounds=None, then call with duty_bounds=(start, end)
+    # and rotation_at=None. Saturday clock scope misses Sunday [00:00, 08:00) without bounds, but matches with bounds.
+    assert not conditions.scope_matches_throughout(snap, sat_clock_scope, 'p', shift, counted_start, end)
+    assert conditions.scope_matches_throughout(
+        snap, sat_clock_scope, 'p', shift, counted_start, end, duty_bounds=(start, end))
+    assert list(conditions.scope_segments(snap, sat_clock_scope, 'p', shift, counted_start, end)) == [
+        (counted_start, end, False)]
+    assert list(conditions.scope_segments(
+        snap, sat_clock_scope, 'p', shift, counted_start, end, duty_bounds=(start, end))) == [
+        (counted_start, end, True)]
+
+    # Nested OVERRIDDEN check under rotation_at=None must also propagate duty_bounds into rule_holds -> scope_matches_throughout.
+    assert conditions.scope_matches_throughout(snap, base_overridden_scope, 'p', shift, counted_start, end)
+    assert not conditions.scope_matches_throughout(
+        snap, base_overridden_scope, 'p', shift, counted_start, end, duty_bounds=(start, end))
+    assert list(conditions.scope_segments(
+        snap, base_overridden_scope, 'p', shift, counted_start, end, duty_bounds=(start, end))) == [
+        (counted_start, end, False)]
+
+    # 2. P0-2: Rotation-aware pure_static and pure_interval caches must never serve a duty_bounds=None entry
+    # for a non-None duty_bounds call (and must invoke scope_segments with the supplied duty_bounds).
+    seen_bounds = []
+    orig_segments = conditions.scope_segments
+
+    def spy_segments(*args, **kwargs):
+        seen_bounds.append(kwargs.get('duty_bounds'))
+        return orig_segments(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conditions, 'scope_segments', spy_segments)
+        for pure_scope in (pure_static_scope, pure_interval_scope):
+            seen_bounds.clear()
+            assert conditions.scope_matches_throughout(
+                snap, pure_scope, 'p', shift, counted_start, end, rotation_at=counted_start)
+            assert seen_bounds == [None]
+            assert conditions.scope_matches_throughout(
+                snap, pure_scope, 'p', shift, counted_start, end, rotation_at=counted_start,
+                duty_bounds=(start, end))
+            assert seen_bounds == [None, (start, end)]

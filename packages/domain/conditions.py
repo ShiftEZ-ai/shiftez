@@ -1338,8 +1338,10 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
     holds.date_sets = date_sets
     holds.overridden = overridden
     holds.bucket_cache = data.get('_bucket_keys_cache')
-    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b,
-                           duty_bounds) if rotation_at is not None else (person_id, shift, a, b)
+    holds.bucket_context = (
+        (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b, duty_bounds)
+        if (rotation_at is not None or duty_bounds is not None) else (person_id, shift, a, b)
+    )
     holds.relative_context = (data, shift, a)
     return holds
 
@@ -2095,8 +2097,8 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
     return wanted == resolved
 
 
-def conditions_match(data, tree, person_id, shift, a, b):
-    return tree is None or evaluate(tree, rule_holds(data, person_id, shift, a, b))
+def conditions_match(data, tree, person_id, shift, a, b, *, duty_bounds=None):
+    return tree is None or evaluate(tree, rule_holds(data, person_id, shift, a, b, duty_bounds=duty_bounds))
 
 
 def cover_trigger_ids(data, rule, shift, person_ids):
@@ -2677,13 +2679,15 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
             u = uentry[1]
         if u:
             return a < b
-    if (shift is not None and rotation_at is None and type(data) is EvaluationSnapshot
+    if (shift is not None and rotation_at is None and duty_bounds is None
+            and type(data) is EvaluationSnapshot
             and a is not None and b is not None and a < b):
         answer = _snapshot_scope_answer(data, scope, person_id, shift, a, b)
         if answer is not None:
             return answer
     cache = bound_fact_cache(data.get('_scope_matches_cache'), data)
     if (cache is not None and rotation_at is not None and person_id is not None
+            and duty_bounds is None
             and a is not None and b is not None and a < b and rotation_at == a):
         _, _, _, _, dated_scope, _, pure_person = _scope_meta(scope, True, line_cache)
         if pure_person and safety_scope_inputs(data, scope) is data:
@@ -2756,8 +2760,8 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
 
     if rotation_at is None:
         p_ids = person_scope_ids(scope)
-        if (p_ids and person_id not in p_ids) or (
-                shift is not None and not shift.get('_date_projection') and not session_matches(data, scope, shift)):
+        if duty_bounds is None and ((p_ids and person_id not in p_ids) or (
+                shift is not None and not shift.get('_date_projection') and not session_matches(data, scope, shift))):
             if not extra_points:
                 yield a, b, False
                 return
@@ -2782,12 +2786,24 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
             return not tree['conditions'] or evaluate(tree, rule_holds(
                 data, person_id, shift, lo, hi, rotation_at=rotation_at, at_start=at_start,
                 duty_bounds=sub_bounds))
+        if duty_bounds is not None:
+            if p_ids and person_id not in p_ids:
+                return False
+            if not is_date_proj and not session_matches(data, scope, shift):
+                return False
         if not is_date_proj and not all_day:
-            if not (scope_intervals_exist(data, scope, person_id, lo, hi) if clock_all_day
-                    else scope_intervals(data, scope, person_id, lo, hi)):
+            if sub_bounds is not None and not clock_all_day:
+                clock_scope = {k: scope[k] for k in _CLOCK_KEYS if k in scope}
+                if not scope_intervals(data, clock_scope, person_id, *sub_bounds):
+                    return False
+                if not all(scope_intervals_exist(data, {k: scope[k]}, person_id, lo, hi)
+                           for k in ('programme_id', 'rotation_type_id') if scope.get(k)):
+                    return False
+            elif not (scope_intervals_exist(data, scope, person_id, lo, hi) if clock_all_day
+                      else scope_intervals(data, scope, person_id, lo, hi)):
                 return False
         if (cat_set and not cat_set & categories_for(data, person_id, lo, hi)
-                or not conditions_match(data, tree, person_id, shift, lo, hi)):
+                or not conditions_match(data, tree, person_id, shift, lo, hi, duty_bounds=sub_bounds)):
             return False
         if is_date_proj:
             return all(scope_intervals_exist(data, {k: scope[k]}, person_id, lo, hi)

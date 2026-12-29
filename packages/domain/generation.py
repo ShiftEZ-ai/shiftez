@@ -63,7 +63,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 86: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
-ALGORITHM_VERSION = "bounded-greedy-89"
+# 89-90: reserved by solver work on origin/main.
+# 91: reserved engine tuple for PR #5372 after syncing origin/main.
+ALGORITHM_VERSION = "bounded-greedy-91"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

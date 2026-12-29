@@ -1624,7 +1624,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                              'comparison': comparison, 'limit': limit, 'metric': 'days'})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
-        names = pair_scope(data, policy, pid) if rule['kind'] == 'min_rest' else None
+        names = pair_scope(data, policy, pid)
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
         for observation in workload_gaps(data, rule, selected, focus, names):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),

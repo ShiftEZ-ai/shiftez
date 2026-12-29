@@ -5436,6 +5436,65 @@ def create_app(settings: Settings | None = None, engine=None):
     def restore_organisation_compliance_floor(floor_id: s.ID, request: Request):
         return change_organisation_compliance_floor(floor_id, request, 'restore')
 
+    @app.get("/api/organisation/policy-blueprints")
+    def organisation_policy_blueprints(request: Request,
+                                       status: str | None = Query(None, pattern="^(draft|published|archived)$")):
+        from .services import org_blueprints
+        with transaction(engine) as db:
+            return org_blueprints.list_blueprints(db, actor_for(request, db), status=status)
+
+    @app.post("/api/organisation/policy-blueprints")
+    def create_organisation_policy_blueprint(value: s.OrganisationPolicyBlueprintInput, request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.create_blueprint(db, actor_for(request, db, write=True), value)
+
+    @app.put("/api/organisation/policy-blueprints/{blueprint_id}")
+    def update_organisation_policy_blueprint(blueprint_id: s.ID, value: s.OrganisationPolicyBlueprintUpdateInput,
+                                             request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.update_blueprint(db, actor_for(request, db, write=True), blueprint_id, value)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/publish")
+    def publish_organisation_policy_blueprint(blueprint_id: s.ID, request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.publish_blueprint(db, actor_for(request, db, write=True), blueprint_id)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/archive")
+    def archive_organisation_policy_blueprint(blueprint_id: s.ID, request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.archive_blueprint(db, actor_for(request, db, write=True), blueprint_id)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt")
+    def preview_adopt_organisation_policy_blueprint(blueprint_id: s.ID, request: Request,
+                                                    value: s.OrganisationPolicyBlueprintAdoptInput | None = None):
+        from .services import org_blueprints
+        with transaction(engine) as db:
+            return org_blueprints.preview_adopt(db, actor_for(request, db), blueprint_id, value)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/adopt")
+    def adopt_organisation_policy_blueprint(blueprint_id: s.ID, request: Request,
+                                            value: s.OrganisationPolicyBlueprintAdoptInput | None = None):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.adopt_blueprint(db, actor_for(request, db, write=True), blueprint_id, value)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/resync")
+    def resync_organisation_policy_blueprint(blueprint_id: s.ID, request: Request,
+                                             value: s.OrganisationPolicyBlueprintAdoptInput | None = None):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.resync_blueprint(db, actor_for(request, db, write=True), blueprint_id, value)
+
     @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
     def organisation_feature_flags(request: Request):
         from .services import feature_flags

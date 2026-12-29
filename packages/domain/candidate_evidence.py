@@ -189,11 +189,11 @@ def candidate_eligible(data, person_id, shift):
     evidence_cache = (data.get('_candidate_evidence_cache')
                       if '_candidate_evidence_policy_source' in data else None)
     if evidence_cache is not None:
-        cache_key = (id(data.get('_candidate_evidence_policy_source', data.get('policies'))),
-                     shift['id'], person_id, a, b)
+        policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
+        cache_key = (id(policy_source), shift['id'], person_id, a, b)
         known = evidence_cache.get(cache_key)
-        if known is not None:
-            return bool(known['eligible_and_available'])
+        if known is not None and known[0] is policy_source:
+            return bool(known[1]['eligible_and_available'])
     definition = _effective_type_definition_view(data, shift)
     if not qualified(data, person_id, shift, definition, a, b):
         return False

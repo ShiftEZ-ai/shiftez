@@ -81,6 +81,8 @@ export const draftEnded=(error:unknown)=>error instanceof ApiError&&error.status
 /** A refusal that no change of the values can answer: the rota has left the draft stage, or this account may not edit it. */
 export const rotaClosed=(error:unknown)=>!(error instanceof ApiError)?'':draftEnded(error)?NOT_DRAFT
   :error.status===403&&error.code==='FORBIDDEN'?`Your access to this rota has changed. ${checkSchedule}`:'';
+/** Whether a refusal sentence already states that the rota is closed to edits (stage changed, access lost, or signed out). */
+export const closedWords=(said:string)=>/no longer a draft|access to this rota|not available any more|signed out|sign in again/i.test(said);
 
 /** The one answer to "the rota has moved on": go on with what was typed or pressed, let the person decide, or nothing can
  *  be saved here any more. `said` names what changed ("the start and the people on it"); '' when a session is gone. `explain` puts a failed read in the form's own words. */
@@ -89,7 +91,7 @@ export type DutyAnswer=
   |{answer:'go';workspace:Row;duties:Row[];near:Row[]}
   |{answer:'ask';workspace:Row;changed:DutyChange[];said:string}
   |{answer:'closed';said:string};
-export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to:string},explain:(error:unknown)=>unknown=error=>error,light=false):Promise<DutyAnswer>{
+export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to:string},explain:(error:unknown)=>unknown=error=>error,light=false,same?:(was:Row,now:Row)=>boolean):Promise<DutyAnswer>{
   let read;
   try{read=await readDuties(workspaceId,was,days,light);}
   catch(caught){
@@ -101,7 +103,7 @@ export async function dutyNow(workspaceId:string,was:Row[],days?:{from:string;to
   }
   const {workspace,duties,near}=read;
   if(workspace?.status!=='draft')return {answer:'closed',said:NOT_DRAFT};
-  const changed=was.map((s,i)=>({was:s,now:duties[i],fields:duties[i]?changedFields(s,duties[i]!):[]})).filter(c=>!c.now||c.fields.length);
+  const changed=was.map((s,i)=>({was:s,now:duties[i],fields:duties[i]?(same?.(s,duties[i]!) ? [] : changedFields(s,duties[i]!)):[]})).filter(c=>!c.now||c.fields.length);
   if(!changed.length)return {answer:'go',workspace,duties:duties as Row[],near};
   const fields=[...new Set(changed.flatMap(c=>c.fields))];
   return {answer:'ask',workspace,changed,said:changed.some(c=>!c.now)?'':namesWords(fields.map(f=>DUTY_FIELDS[f].said))};

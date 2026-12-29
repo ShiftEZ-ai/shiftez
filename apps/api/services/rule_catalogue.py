@@ -1447,17 +1447,20 @@ def _winning(row, would, by_number=None, *, today=None):
     return {n: dict(sorted(winners.items())) for n, winners in sorted(out.items())}
 
 
-def _line_overlaps(row, would, *, outranked=None, both=None):
+def _line_overlaps(row, would, *, outranked=None, both=None, shadowed=None):
     """Per line id: the lines it overlaps with — [{line_id: the other line, people: who both would hold for today,
     winner: the line that applies to them, or None when both apply (equal tiers)}]. A line that gives way lists the
     lines that win; a winning line lists the lines it outranks. The one reading of overlaps: counts derive from it."""
     lines, out = row["definition"]["rule"].get("lines") or [], {}
     for n, wins in (_winning(row, would) if outranked is None else outranked).items():
         loser = lines[n]["id"]
+        info = (shadowed or {}).get(n)
+        holds_again = info['holds_again_from'] if info and not info['permanent'] and info['holds_again_from'] else None
+        extra = {'holds_again_from': holds_again} if holds_again else {}
         for w, taken in wins.items():
             winner, people = lines[w]["id"], len(taken)
-            out.setdefault(loser, []).append({"line_id": winner, "people": people, "winner": winner})
-            out.setdefault(winner, []).append({"line_id": loser, "people": people, "winner": winner})
+            out.setdefault(loser, []).append({"line_id": winner, "people": people, "winner": winner, **extra})
+            out.setdefault(winner, []).append({"line_id": loser, "people": people, "winner": winner, **extra})
     for k, n, people in (_both(row, would) if both is None else both):
         out.setdefault(lines[k]["id"], []).append({"line_id": lines[n]["id"], "people": people, "winner": None})
         out.setdefault(lines[n]["id"], []).append({"line_id": lines[k]["id"], "people": people, "winner": None})
@@ -1842,7 +1845,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     the inputs and rules in force it was read from: what the page says of the whole department is not worked out."""
     from packages.contracts.rule_catalogue import (FAMILIES, RULE_CATALOGUE, RULE_CATALOGUE_V2, CATALOGUE_MAPPING,
                                                  catalogue_counts, workload_fields)
-    from packages.domain.rule_lines import attention, inherited, outranking_by_number, tier, line_validity
+    from packages.domain.rule_lines import attention, inherited, outranking_by_number, shadowed_lines, tier, line_validity
     from . import independence
     require_catalogue_read(actor, None if in_force_only else 'policies')
     day = day or independence.today(db, actor.department_id)
@@ -1925,9 +1928,11 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         rule = next((p for p in active if p["definition"]["rule"]["id"] == entry["id"]), None)
         waiting = waiting_by_entry.get(entry['id'])
         by_number = outranking_by_number(tagged[rule['id']]) if rule else {}
-        overlaps = (_line_overlaps(tagged[rule["id"]], would, outranked=_winning(tagged[rule['id']], would, by_number))
+        shadowed = shadowed_lines(tagged[rule['id']], would, day, by_number=by_number) if rule else {}
+        overlaps = (_line_overlaps(tagged[rule["id"]], would, outranked=_winning(tagged[rule['id']], would, by_number), shadowed=shadowed)
                     if rule else {})
         lines = rule["definition"]["rule"]["lines"] if rule else []
+        line_holds_again = {lines[n]['id']: info['holds_again_from'] for n, info in shadowed.items() if not info['permanent']} if rule else {}
         found = waiting_checks.get(entry['id'])
         diff = waiting and _diff(rule and rule["definition"]["rule"], waiting["definition"]["rule"])
         if waiting and rule and rule['definition'].get('balance_between_people', True) != waiting['definition'].get('balance_between_people', True):
@@ -1951,7 +1956,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                                                                          "line_specificity": found.get('line_specificity', {}),
                                                                          'relations': found.get('relations', {}),
                                                                          'inherited': found['inherited'],
-                                                                         'line_replaces': found['line_replaces']},
+                                                                         'line_replaces': found['line_replaces'],
+                                                                         'line_holds_again': found.get('line_holds_again', {})},
                         "line_specificity": {line['id']: tier(line) for line in tagged[rule['id']]['definition']['rule']['lines']} if rule else {},
                         "line_validity": validity,
                         "reach": {line["id"]: len(reach.get(line["id"], ())) for line in lines},
@@ -1959,6 +1965,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         "people": len(set().union(*(reach.get(line["id"], ()) for line in lines))),
                         "line_overlaps": overlaps, "overlaps": _gives_way(overlaps),
                         'line_replaces': _line_replaces(tagged[rule['id']], would, by_number=by_number) if rule else {},
+                        'line_holds_again': line_holds_again,
                         # Blank inherits: the numbers each line takes from a broader line (shown, never hidden).
                         "inherited": inh,
                         "warnings": []})
@@ -2125,8 +2132,8 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577).
-    return ('rules-in-force-v16-4585-4587-4647-4772-4887-5474-2', department.revision, department.catalogue_revision, organisation.revision,
+    # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577, #4628).
+    return ('rules-in-force-v16-4585-4587-4647-4772-4887-5474-4628', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -2638,7 +2645,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
                               'cleared': sorted(set(old_lines) - set(fresh_lines))}
             result['lines'] = patch['lines']['changed']
             for key in ('reach', 'reach_details', 'applied_strengths', 'strength_changes', 'inherited',
-                        'relations', 'line_replaces', 'dated', 'line_specificity'):
+                        'relations', 'line_replaces', 'line_holds_again', 'dated', 'line_specificity'):
                 if key == 'reach_details':
                     if key not in result:
                         continue
@@ -2808,14 +2815,17 @@ def _check_window(rule, today):
     bounds = [bound for span in spans for bound in span if bound]
     firsts = [start for start, _ in spans if start]
     lasts = [end for _, end in spans if end]
-    first = min(bounds) if bounds else today.isoformat()
+    today_str = today.isoformat()
+    first = min(bounds) if bounds else today_str
     last = max(lasts) if lasts else (date.fromisoformat(str(first)) + timedelta(days=1)).isoformat()
     if first >= last and bounds:
         first, last = min(bounds), max(bounds)
+    if any(start is None and (end is None or str(end) > today_str) for start, end in spans) and str(first) > today_str:
+        first = today_str
     if any(end is not None and str(end) == str(first) and (start is None or str(start) < str(first)) for start, end in spans):
         first = (date.fromisoformat(str(first)) - timedelta(days=1)).isoformat()
-    if any(start is not None and str(start) == str(last) and (end is None or str(end) > str(last)) for start, end in spans):
-        last = (date.fromisoformat(str(last)) + timedelta(days=1)).isoformat()
+    if firsts and str(max(firsts)) >= str(last):
+        last = (date.fromisoformat(str(max(firsts))) + timedelta(days=1)).isoformat()
     if str(last) <= str(first):
         if firsts:
             last = (date.fromisoformat(str(first)) + timedelta(days=1)).isoformat()
@@ -2973,7 +2983,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
            stored=False, strength_context=None, reach_line_id=None, relations_only=False):
     """`relations_only`: just how each line relates to the broader ones, for a reader of nothing else (`review`)."""
     from pydantic import ValidationError
-    from packages.domain.rule_lines import counting_attention, inherited, ends_after_block_year, outranking_by_number, tier, winning_today
+    from packages.domain.rule_lines import counting_attention, inherited, ends_after_block_year, outranking_by_number, shadowed_lines, tier, winning_today
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
@@ -2996,7 +3006,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     except ValidationError as error:
         if not stored and any(e['type'] == s.BALANCE_SHARE_OFFERED_METRIC for e in error.errors()):
             raise
-        return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": [], "dated": dated, "block_years": [], "inherited": {},
+        return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "line_holds_again": {}, "warnings": [], "counting_attention": [], "dated": dated, "block_years": [], "inherited": {},
                 "issues": [_check_issue(e) for e in error.errors(include_input=False, include_url=False)]}
     definition = value.model_dump(mode="json")
     lines = definition["rule"]["lines"]
@@ -3021,7 +3031,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}
                   for k, n in duplicate_pairs]
-    overlaps, warnings, line_overlaps, inherited_now, line_replaces = [], [], {}, {}, {}
+    overlaps, warnings, line_overlaps, inherited_now, line_replaces, line_holds_again = [], [], {}, {}, {}, {}
     details = {'lines': []}
     strengths, strength_changes, relations = {}, {}, {}
     held = {}
@@ -3037,7 +3047,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         try:
             check_definition_count_budget(data, definition)
         except ValueError as error:
-            return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "warnings": [], "counting_attention": counting, "dated": dated, "block_years": [], "inherited": {},
+            return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "line_holds_again": {}, "warnings": [], "counting_attention": counting, "dated": dated, "block_years": [], "inherited": {},
                     "issues": [{"field": "rule.lines", "code": "INVALID_RULE_DEFINITION", "message": str(error)}]}
         [row] = _tagged(data, [row])  # a #tag who is a group, as every check reads it
         would, held = _reach(data, [row], a, b, include_held=True)
@@ -3086,7 +3096,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                            'message': f'Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)'}
                           for k, n in duplicate_pairs]
             if issues:
-                return {'duplicates': duplicates, 'overlaps': [], 'line_overlaps': {}, 'line_replaces': {}, 'warnings': [],
+                return {'duplicates': duplicates, 'overlaps': [], 'line_overlaps': {}, 'line_replaces': {}, 'line_holds_again': {}, 'warnings': [],
                         'counting_attention': counting, 'dated': dated, 'block_years': [], 'inherited': {}, 'issues': issues,
                         'lines': lines, 'relations': {}, 'line_specificity': {}}
             row = {**row, 'definition': definition}
@@ -3127,17 +3137,22 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # That a line is there twice is said of both; not how each stands besides.
         twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}
-        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would, _include_subsumption=True).items()
-                     if line not in twice} if not issues else {}
+        by_number = outranking_by_number(once)
+        shadowed = shadowed_lines(once, would, today, by_number=by_number)
+        line_holds_again = {lines[compared[at]]['id']: info['holds_again_from']
+                            for at, info in shadowed.items() if not info['permanent']}
+        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1,
+                            **({'holds_again_from': holds_again}
+                               if said.get('overrides') and (holds_again := line_holds_again.get(said['line_id'])) else {})}
+                     for line, said in line_relations(once, would, _include_subsumption=True).items() if line not in twice} if not issues else {}
         if relations_only:
             return {'relations': relations}
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         near = {'data': people_inputs, 'first': first, 'a': a, 'b': b, 'would': would}
-        by_number = outranking_by_number(once)
         taken = winning_today(once, would, by_number)
         winning = _winning(once, would, today=taken)
         both = _both_in_time(db, actor, once, today, near, same=[] if rule == definition['rule'] else None)
-        line_overlaps = _line_overlaps(once, would, outranked=winning, both=[(k, n, count) for k, n, count, _ in both])
+        line_overlaps = _line_overlaps(once, would, outranked=winning, both=[(k, n, count) for k, n, count, _ in both], shadowed=shadowed)
         line_replaces = _line_replaces(once, would, today=taken)
         replaced = {}
         for at, k in by_number:
@@ -3155,18 +3170,21 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             # Who has at least one of its numbers replaced, and which (a blank number of the winner stays this line's).
             gone = set().union(*wins.values())
             numbers = sorted(replaced[n])
+            holds_again = line_holds_again.get(loser['id'])
             overlaps.append({"line": n, "line_id": loser["id"], "winners": list(wins), "winner_ids": [lines[w]["id"] for w in wins], "people": len(gone),
                              "numbers": numbers, "sessions": None,  # shortcut: sessions per overlap when the overlap popover asks for them
+                             **({'holds_again_from': holds_again} if holds_again else {}),
                              "message": f"Line {n + 1} ({_numbers_text(loser)}) gives way to " + ", ".join(
                                  f"line {w + 1} ({_numbers_text(lines[w])})" for w in wins) + f" on its {', '.join(numbers)}"
-                                 f" for {len(gone)} {'person' if len(gone) == 1 else 'people'} today"})
+                                 f" for {len(gone)} {'person' if len(gone) == 1 else 'people'} today"
+                                 + (f"; holds again from {day_words(holds_again)}" if holds_again else "")})
         warnings = _collect_warnings(
             db, actor, entry, definition['rule'], row, once, data, near, would, a, b, today,
             compared, copies, by_number, both, inherited_now,
             replaced=[current.id] if current else [], stored=stored,
             ends_on=policy_ends_on if stored else current.ends_on if current else None,
             previous_ids=previous_ids, strengths=strengths)
-    return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
+    return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "line_holds_again": line_holds_again, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],
             'relations': relations,

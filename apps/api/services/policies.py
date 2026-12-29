@@ -8,7 +8,7 @@ from itertools import chain
 import re
 from types import SimpleNamespace as Line
 
-from sqlalchemy import and_, func, literal, or_, select, tuple_, union_all
+from sqlalchemy import Integer, String, and_, cast, func, literal, literal_column, null, or_, select, tuple_, union_all
 from sqlalchemy.orm import aliased
 from packages.contracts import schemas as s
 from packages.domain.conditions import (TAG_FIELDS, absolute_values, tag_scope, with_tags, check_definition_count_budget,
@@ -68,27 +68,48 @@ def policy_versions(db, actor, rows):
     identity_ids = {row[key] for row in rows for key in ('approved_by', 'created_by') if row.get(key)}
     markers = {row['id']: match[1] for row in rows if (match := re.search(r'; archive ([0-9a-f]{64})', row.get('source') or ''))}
     v2_ids = {row['id'] for row in rows if row.get('_v2_source')}
-    arms = [select(literal('m').label('k'), m.SourceMapping.target_id.label('v1'),
-                   literal('').label('v2'), literal('').label('v3')).where(
+    # Keep all policy-version provenance in one batched UNION ALL read. The
+    # adoption arm carries immutable blueprint provenance alongside the origin
+    # source-mapping, archive, and identity arms.
+    arms = [select(
+        literal('m').label('k'), m.SourceMapping.target_id.label('v1'),
+        cast(null(), String(36)).label('v2'), cast(null(), String(255)).label('v3'),
+        cast(null(), String(64)).label('v4')).where(
         m.SourceMapping.department_id == actor.department_id,
         m.SourceMapping.target_kind == 'policies', m.SourceMapping.target_id.in_(ids))]
     if markers:
-        arms.append(select(literal('a').label('k'), m.ReferenceImport.archive_sha256.label('v1'),
-                           literal('').label('v2'), literal('').label('v3')).where(
+        arms.append(select(
+            literal('a').label('k'), m.ReferenceImport.archive_sha256.label('v1'),
+            cast(null(), String(36)).label('v2'), cast(null(), String(255)).label('v3'),
+            cast(null(), String(64)).label('v4')).where(
             m.ReferenceImport.department_id == actor.department_id,
             m.ReferenceImport.archive_sha256.in_(set(markers.values()))))
     if not v2_ids and identity_ids:
-        arms.append(select(literal('i').label('k'), m.Identity.id.label('v1'),
-                           m.Identity.display_name.label('v2'), m.Identity.issuer.label('v3'))
-                    .where(m.Identity.id.in_(identity_ids)))
-    mapped, archives, identities = set(), set(), {}
-    for kind, v1, v2, v3 in db.execute(arms[0] if len(arms) == 1 else union_all(*arms)):
+        arms.append(select(
+            literal('i').label('k'), m.Identity.id.label('v1'),
+            m.Identity.display_name.label('v2'), m.Identity.issuer.label('v3'),
+            cast(null(), String(64)).label('v4')).where(m.Identity.id.in_(identity_ids)))
+    arms.append(select(
+        literal('p').label('k'), m.PolicyBlueprintAdoption.policy_id.label('v1'),
+        m.PolicyBlueprintAdoption.blueprint_id.label('v2'),
+        cast(m.PolicyBlueprintAdoption.blueprint_revision, String(255)).label('v3'),
+        m.PolicyBlueprintAdoption.blueprint_content_hash.label('v4')).where(
+        m.PolicyBlueprintAdoption.department_id == actor.department_id,
+        m.PolicyBlueprintAdoption.policy_id.in_(ids)))
+    mapped, archives, identities, adoptions = set(), set(), {}, {}
+    for kind, v1, v2, v3, v4 in db.execute(arms[0] if len(arms) == 1 else union_all(*arms)):
         if kind == 'm':
             mapped.add(v1)
         elif kind == 'a':
             archives.add(v1)
-        else:
+        elif kind == 'i':
             identities[v1] = (v2, v3)
+        else:
+            adoptions[v1] = {
+                'blueprint_id': v2,
+                'blueprint_revision': int(v3),
+                'blueprint_content_hash': v4,
+            }
     evidence, revisions, reasons, previous, stamps = {}, {}, {}, {}, {}
     H = m.DefinitionHistory
     histories = list(db.execute(select(
@@ -175,6 +196,14 @@ def policy_versions(db, actor, rows):
         inputs = {'policies': dept_policies, 'source_bindings': source_bindings}
         authority, _ = overtime_authority(inputs, inputs, actor.department_id, ())
         overtime_in_force = {pin for entry in authority for pin in entry['pins']}
+    blueprint_ids = {adoption['blueprint_id'] for adoption in adoptions.values()}
+    blueprints = {}
+    compute_drift = None
+    if blueprint_ids and getattr(actor, 'organisation_id', None):
+        from .org_blueprints import compute_blueprint_drift as compute_drift
+        blueprints = {bp.id: bp for bp in db.scalars(select(m.OrganisationPolicyBlueprint).where(
+            m.OrganisationPolicyBlueprint.organisation_id == actor.organisation_id,
+            m.OrganisationPolicyBlueprint.id.in_(blueprint_ids)))}
     result = []
     for row in rows:
         at = None
@@ -196,9 +225,14 @@ def policy_versions(db, actor, rows):
                              if overtime_in_force is not None and row.get('status') == 'active'
                              and row.get('active', True) and definition['rule'].get('kind') == 'allocation_overtime'
                              else None)
-        result.append({**row, 'definition': trainee_place_editor_definition(definition),
+        adoption = adoptions.get(row['id'])
+        provenance_row = {**row, **adoption} if adoption else row
+        drift = (compute_drift(provenance_row, blueprints.get(adoption['blueprint_id']))
+                 if compute_drift and adoption else None)
+        result.append({**provenance_row, 'definition': trainee_place_editor_definition(definition),
                        'approved_by_name': identities.get(approval_by, (None, None))[0],
                        'approved_at': at, 'reason': reason,
+                       **({'blueprint_drift': drift} if drift is not None else {}),
                        **({'overtime_missing_limits': [i for i in required_overtime if i not in overtime_in_force]}
                           if required_overtime else {}),
                        **({'effective_severity': severity, 'severity_reason': s.SAFETY_MANDATORY_REASON}
@@ -926,17 +960,30 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
             'Propose v2 catalogue lines or person scheduling facts in a converted department', 409)
 
 
-def create_policy(db, actor, command, catalogue=False):
+def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None):
     require_role(actor, "coordinator", "admin")
     value = s.PolicyInput.model_validate(command.payload)
     from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision(command.payload)
     require_compatible_overtime_lines(command.payload)
+    inherited_provenance = {}
     if value.definition.replaces_id:
-        previous = scoped(db, m.Policy, value.definition.replaces_id, actor).definition
+        previous_row = scoped(db, m.Policy, value.definition.replaces_id, actor)
+        previous = previous_row.definition
         require_compatible_supervision(previous)
         require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(previous['rule']),
                 'QUOTA_READ_ONLY', s.QUOTA_PRORATION_READ_ONLY)
+        if blueprint_provenance is None:
+            previous_adoption = db.scalar(select(m.PolicyBlueprintAdoption).where(
+                m.PolicyBlueprintAdoption.department_id == actor.department_id,
+                m.PolicyBlueprintAdoption.policy_id == previous_row.id,
+            ))
+            if previous_adoption is not None:
+                inherited_provenance = {
+                    'blueprint_id': previous_adoption.blueprint_id,
+                    'blueprint_revision': previous_adoption.blueprint_revision,
+                    'blueprint_content_hash': previous_adoption.blueprint_content_hash,
+                }
     require(not s.duty_relative_dates(value.definition), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
     require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
             'Change handover overlap in Rules', 422)
@@ -957,14 +1004,26 @@ def create_policy(db, actor, command, catalogue=False):
         from .scoring_defaults import seed_line_ids
         sources = value.definition.merged_ids + ([value.definition.replaces_id] if value.definition.replaces_id else [])
         values['definition']['seeded_line_ids'] = sorted(seed_line_ids(db, sources))
+    provenance = blueprint_provenance if blueprint_provenance is not None else inherited_provenance
     row = m.Policy(department_id=actor.department_id, kind=value.definition.rule.kind,
                     status="proposed", created_by=actor.identity_id, **values)
     db.add(row)
     db.flush()
+    if provenance:
+        db.add(m.PolicyBlueprintAdoption(
+            organisation_id=actor.organisation_id,
+            department_id=actor.department_id,
+            policy_id=row.id,
+            blueprint_id=provenance['blueprint_id'],
+            blueprint_revision=provenance['blueprint_revision'],
+            blueprint_content_hash=provenance['blueprint_content_hash'],
+        ))
+        db.flush()
     history(db, actor, "policy", row, value.source)
     from .common import outbox
     outbox(db, actor, f"rule:{row.id}:{row.revision}", "rule", {"policy_id": row.id})
-    return {"record": record(row), "message": "Proposed policy saved; it is not active until independently approved."}
+    return {"record": {**record(row), **provenance} if provenance else record(row),
+            "message": "Proposed policy saved; it is not active until independently approved."}
 
 
 def policy_impact(db, actor, policy, *, details=True, acknowledge_unresolved=False, workspaces=None, retired_ids=(),

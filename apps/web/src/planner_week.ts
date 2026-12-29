@@ -1881,7 +1881,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   let benchNode=buildUnder();
   layout.prepend(benchNode?el('div',{class:'wg-split'},scroller,benchNode):scroller);
   root.append(grid_key.root);
-  registerSchedulePatcher(root,(raw)=>{
+  if(!weekView.forPrint)registerSchedulePatcher(root,(raw)=>{
     const next=raw as {ctx:Context;data:WorkspaceData;visible:Row[];hooks:WeekHooks;dryRun?:boolean}|null|undefined;
     if(!next||!grid.isConnected||!root.isConnected||weekView.forPrint)return false;
     const {ctx:nCtx,data:nData,visible:nVisible,hooks:nHooks,dryRun}=next;
@@ -2092,8 +2092,8 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     const drawn=(n:HTMLElement)=>grid.isConnected&&n.getClientRects().length>0;
     if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),any=every.some(drawn);
       // One at a time, the drawn check last: it lays out a row outside the view (People).
-      const pool={find:(is:(n:HTMLElement)=>unknown)=>every.find(n=>is(n)&&(!any||drawn(n)))},cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
-      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool.find(()=>true)||null;}
+      const pool={find:(is:(n:HTMLElement)=>unknown)=>every.find(n=>is(n)&&(!any||drawn(n)))},cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]'),action=(n:HTMLElement)=>cell(n)&&!n.matches('input.wk-check');
+      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>action(n)&&n.closest('.today'))||pool.find(action)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool.find(()=>true)||null;}
     for(const n of all){const at=(grip(n)?n.parentElement===current:n===current)?'0':'-1';if(n.getAttribute('tabindex')!==at)n.setAttribute('tabindex',at);}
     // Chrome leaves the cells of a row away from the view out of the accessibility tree until it comes near: each row says
     // its place among all.

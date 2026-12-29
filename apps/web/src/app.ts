@@ -3679,7 +3679,7 @@ const tickCheck=()=>{const held=document.querySelectorAll<HTMLElement>('[data-ch
   }};
 const startTick=()=>{if(!checkTicker)checkTicker=window.setInterval(tickCheck,1000);};
 /** Someone is mid-task (a dialog, a popover, a field, a session panel): a redraw would rebuild it under them. */
-const checkBusy=()=>!!document.querySelector('dialog[open],.popover,.dock-panel:not([data-rota-targets]):not(.fix-side),[data-whole-loading]')||(!!document.activeElement?.matches('input,textarea,select')&&!document.activeElement.closest('[data-rota-targets]')&&!document.activeElement.matches('.wk-panel input[type=search]'))
+const checkBusy=()=>!!document.querySelector('dialog[open],.popover,.dock-panel:not([data-rota-targets]):not(.fix-side),[data-whole-loading]')||(!!document.activeElement?.matches('input:not(.wk-check),textarea,select')&&!document.activeElement.closest('[data-rota-targets]')&&!document.activeElement.matches('.wk-panel input[type=search]'))
   // A session panel is mid-task while it saves or a reason or confirm is open; idle (after its save), the check's result
   // draws beside it at once (its redraw keeps the panel and its focus), so the next edit never waits for it.
   ||!!document.querySelector('.wk-panel :is(.save-mark.saving,.wk-save-slot .spinner,form,.armed)');
@@ -5764,7 +5764,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     returnNote:w?.return_note?[w.return_note.at,w.return_note.reason]:null,
     reviewSnap:!w?.archived_at&&!!w?.review_snapshot&&['submitted','approved'].includes(String(w?.status)),
     draft,editing:draft&&!reading,fixedHeld:draftData?sessionsHeld(draftData):false,
-    schedView,newLayout:opts.newLayout||'',newLook:!!opts.board,phone:phoneQuery.matches,weekLayout:weekLayoutNow(),useGrid:useGrid(),
+    schedView,newLayout:opts.newLayout||'',newLook:!!opts.board,forPrint:!!weekView.forPrint,phone:phoneQuery.matches,weekLayout:weekLayoutNow(),useGrid:useGrid(),
     layerMode,plannerViewId,planDay,days:period.days,zone:zoneNow,ws:viewDays.week_start??ws,tw:viewDays.time_window||null,
     viewKey:`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,filters:schedFilters,conditions:schedConditions,search:searchText,
     schedSearch:schedSearch||null,personDisplay,onlyOpen:weekView.onlyOpen,onlyIssues:weekView.onlyIssues,
@@ -15435,7 +15435,7 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
 const runShown=(n:Row)=>n.kind==='generation_finished'&&document.getElementById('auto-panel')?.hidden===false&&n.link?.workspace_id===schedulingSettings.workspace;
 /** Someone is typing, or has changes not yet saved (a rule's draft lines): a live update is not drawn over them. */
 // A field that cannot be edited (readonly, disabled) is not editing: focus merely left on it never holds live updates.
-const EDITABLE_INPUT='input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled]),select:not([disabled]),[contenteditable="true"]';
+const EDITABLE_INPUT='input:not([readonly]):not([disabled]):not(.wk-check),textarea:not([readonly]):not([disabled]),select:not([disabled]),[contenteditable="true"]';
 const editingNow=()=>!!document.activeElement?.matches(EDITABLE_INPUT)||!!leaveCheck?.()||dockDirty();
 const plannerEditingNow=()=>!!document.activeElement?.matches(EDITABLE_INPUT)&&!document.activeElement.closest('[data-rota-targets]')&&!document.activeElement.matches('.wk-panel input[type=search]')||!!leaveCheck?.()||dockDirty();
 /** …nor over an open dialog or popover (rota health, score, a filter). */

@@ -186,7 +186,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     for(const [c,at] of [[near,-1],[card,0]] as const)for(const n of c?.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark')||[])n.tabIndex=at;near=card;});
   for(const n of root.querySelectorAll<HTMLElement>('.wl-day :is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
   host.replaceChildren(root);
-  registerSchedulePatcher(host,(raw)=>{
+  if(!o.whole)registerSchedulePatcher(host,(raw)=>{
     const next=raw as {board:LayoutBoard;options:MonthOptions;dryRun?:boolean}|null|undefined;
     if(!next||!root.isConnected||o.whole||next.options.whole)return false;
     const nb=next.board,no=next.options;

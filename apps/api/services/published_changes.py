@@ -2170,10 +2170,9 @@ def ended_earlier(db, organisation_id):
             # By person and start, as each version of the rota has its own assignments.  The index includes withdrawn,
             # published, and equal-timestamp swaps, matching the original correlated query exactly.
             row_created_at = aware(row.created_at)
-            old_starts = {aware(assignment.start) for assignment in old}
+            old_duties = {(assignment.person_id, aware(assignment.start)) for assignment in old}
             if any(other_id != row.id and department_id == row.department_id and created_at >= row_created_at
-                   and any(person_id == assignment.person_id and start in old_starts
-                           for assignment in old)
+                   and (person_id, start) in old_duties
                    for other_id, department_id, created_at, person_id, start in duplicates):
                 continue
             duties = []

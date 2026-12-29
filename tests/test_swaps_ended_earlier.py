@@ -92,6 +92,57 @@ def test_equal_timestamp_duplicate_in_same_session_is_suppressed(h, ended):  # n
         assert published_changes.ended_earlier(db, h.seed['organisation_id']) == {}
 
 
+def test_unrelated_person_start_pair_does_not_suppress_ended_earlier(h, ended):  # noqa: F811
+    row, _ = ended(h)
+    other_workspace = fast_workspace(h)
+    other_workspace = fast_shift(
+        h, other_workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+        people=[h.seed['people'][0]],
+    )['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        source = db.get(m.SwapRequest, row['id'])
+        source_publication = db.get(m.Publication, source.publication_id)
+        department_id = source.department_id
+        proposer_id = source.proposer_id
+        proposer_person_id = source.proposer_person_id
+        unrelated = db.scalar(select(m.Assignment).join(m.Shift).where(m.Shift.workspace_id == other_workspace['id']))
+        other_publication = m.Publication(
+            department_id=department_id,
+            workspace_id=other_workspace['id'],
+            sequence=999,
+            starts_on=date(2026, 10, 4),
+            ends_on=date(2026, 10, 11),
+            current=False,
+            published_by=source.proposer_id,
+            snapshot=source_publication.snapshot,
+            validation=source_publication.validation,
+            fingerprint=source_publication.fingerprint,
+        )
+        db.add(other_publication)
+        db.flush()
+        db.add(m.SwapRequest(
+            department_id=department_id,
+            kind='give',
+            open_offer=True,
+            publication_id=other_publication.id,
+            proposer_id=proposer_id,
+            proposer_person_id=proposer_person_id,
+            recipient_person_id=None,
+            recipient_id=None,
+            first_assignment_id=unrelated.id,
+            second_assignment_id=None,
+            expires_at=source.expires_at,
+            status='withdrawn',
+            reason='Unrelated withdrawn synthetic swap',
+            created_at=source.created_at,
+        ))
+        db.flush()
+        found = published_changes.ended_earlier(db, h.seed['organisation_id'])
+
+    assert set(found) == {(department_id, h.seed['people'][0]),
+                          (department_id, h.seed['people'][1])}
+
+
 @pytest.mark.parametrize('kind', ['exchange', 'give'])
 def test_both_people_hear_it_once_and_nobody_else(both, ended, kind):  # noqa: F811
     h = both  # noqa: F811

@@ -561,36 +561,56 @@ def events_for(db, actor, row, thread=False):
     return result
 
 
-def list_cache(db, actor, rows, summaries=True):
+def list_cache(db, actor, rows, summaries=True, *, people=None, assignments=None, department=None, organisation=None):
     """The same projections and live-consent checks as commands, with bounded reads for a whole list page."""
-    ids = {m.Person: {pid for r in rows for pid in (r.proposer_person_id, r.recipient_person_id) if pid},
-           m.Identity: {pid for r in rows for pid in (r.proposer_id, r.recipient_id) if pid},
-           m.Publication: {r.publication_id for r in rows},
-           m.Assignment: {aid for r in rows for aid in (r.first_assignment_id, r.second_assignment_id) if aid}}
+    if not rows:
+        return {"audience_states": {}, "supervision": {}, "waiting": set(),
+                "prepare_refusals": {}, "publish_refusals": {}, "assignments": {}, "zone": None}
+    person_ids = {pid for r in rows for pid in (r.proposer_person_id, r.recipient_person_id) if pid}
+    identity_ids = {pid for r in rows for pid in (r.proposer_id, r.recipient_id) if pid}
+    pub_ids = {r.publication_id for r in rows}
+    asgn_ids = {aid for r in rows for aid in (r.first_assignment_id, r.second_assignment_id) if aid}
     unread = [defer(m.Publication.validation), *([] if summaries else [defer(m.Publication.snapshot)])]
-    cache = {model: {row.id: row for row in db.scalars(select(model).where(model.id.in_(keys)).options(
-                *(unread if model is m.Publication else [])))}
-             for model, keys in ids.items()}
-    # Loads the rotas' archive state once for is_current, instead of once per row.
-    cache[m.Workspace] = {row.id: row for row in db.scalars(select(m.Workspace).where(m.Workspace.id.in_(
-        {pub.workspace_id for pub in cache[m.Publication].values()})).options(load_only(m.Workspace.archived_at)))}
-    department = db.get(m.Department, actor.department_id)
-    cache[m.Department] = {department.id: department}
-    cache["zone"] = db.get(m.Organisation, actor.organisation_id).timezone
-    cache["roles"] = department_roles(db, actor.department_id)
-    cache["today"] = _local_today(db, actor.department_id)
-    cache["waiting"] = set(db.scalars(select(m.SwapRequest.id).where(m.SwapRequest.id.in_([r.id for r in rows]), waits_clause())))
-    cache["prepare_refusals"] = {event.swap_id: event for event in db.scalars(select(m.SwapEvent).where(
-        m.SwapEvent.swap_id.in_([r.id for r in rows if r.status == "accepted" and r.workspace_id is None]),
-        m.SwapEvent.action == "prepare_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))}
-    cache["publish_refusals"] = {event.swap_id: event for event in db.scalars(select(m.SwapEvent).where(
-        m.SwapEvent.swap_id.in_([r.id for r in rows if r.workspace_id is not None and r.status != "published"]),
-        m.SwapEvent.action == "publish_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))}
-    cache["supervision"] = supervision(db, rows)
+    pub_ws = db.execute(select(m.Publication, m.Workspace).join(m.Workspace, m.Workspace.id == m.Publication.workspace_id)
+                        .where(m.Publication.id.in_(pub_ids)).options(*unread, load_only(m.Workspace.archived_at))).all() if pub_ids else []
+    now_dt = m.now()
+    department = department if department is not None else db.get(m.Department, actor.department_id)
+    organisation = organisation if organisation is not None else db.get(m.Organisation, actor.organisation_id)
+    today = now_dt.astimezone(ZoneInfo(organisation.timezone)).date()
+    cache = {
+        m.Publication: {pub.id: pub for pub, _ in pub_ws}, m.Workspace: {ws.id: ws for _, ws in pub_ws},
+        m.Person: people if (people is not None and person_ids <= people.keys()) else (
+            {row.id: row for row in db.scalars(select(m.Person).where(m.Person.id.in_(person_ids)))} if person_ids else {}),
+        m.Department: {department.id: department}, "zone": organisation.timezone, "today": today,
+    }
+    if identity_ids:
+        id_rows = db.execute(select(m.Identity, m.RoleBinding).outerjoin(m.RoleBinding, and_(
+            m.RoleBinding.identity_id == m.Identity.id, m.RoleBinding.department_id == actor.department_id))
+            .where(m.Identity.id.in_(identity_ids))).all()
+        cache[m.Identity] = {ident.id: ident for ident, _ in id_rows}
+        cache["roles"] = department_roles(db, actor.department_id, day=today, bindings=[b for _, b in id_rows if b is not None])
+    else:
+        cache[m.Identity], cache["roles"] = {}, {}
+    expired_agreed = [r.id for r in rows if r.status in AGREED_STATES and aware(r.expires_at) <= now_dt]
+    need_asgn = any(pub.effective_until is not None for pub in cache[m.Publication].values()) or bool(expired_agreed)
+    cache[m.Assignment] = (assignments if (assignments is not None and asgn_ids <= assignments.keys()) else
+                           {row.id: row for row in db.scalars(select(m.Assignment).where(m.Assignment.id.in_(asgn_ids)))}
+                           if (need_asgn and asgn_ids) else {})
+    cache["waiting"] = (set(db.scalars(select(m.SwapRequest.id).where(m.SwapRequest.id.in_(expired_agreed), waits_clause())))
+                        if expired_agreed else set())
     if summaries:
+        prep_ids = [r.id for r in rows if r.status == "accepted" and r.workspace_id is None]
+        pub_ref_ids = [r.id for r in rows if r.workspace_id is not None and r.status != "published"]
+        cache["prepare_refusals"] = ({e.swap_id: e for e in db.scalars(select(m.SwapEvent).where(
+            m.SwapEvent.swap_id.in_(prep_ids), m.SwapEvent.action == "prepare_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))} if prep_ids else {})
+        cache["publish_refusals"] = ({e.swap_id: e for e in db.scalars(select(m.SwapEvent).where(
+            m.SwapEvent.swap_id.in_(pub_ref_ids), m.SwapEvent.action == "publish_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))} if pub_ref_ids else {})
+        cache["supervision"] = supervision(db, rows)
         cache["audience_states"] = audience_states(db, rows)
         cache["assignments"] = {pub.id: {p["id"]: (shift, p) for shift in pub.snapshot["shifts"] for p in shift["participants"]}
                                 for pub in cache[m.Publication].values()}
+    else:
+        cache["prepare_refusals"], cache["publish_refusals"], cache["supervision"] = {}, {}, {}
     return cache
 
 

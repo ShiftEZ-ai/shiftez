@@ -23,7 +23,10 @@ from pydantic import ValidationError
 from pydantic_core import PydanticCustomError, to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, catalogue_entry, counting_conflict, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, PRIMITIVE_MODELS, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import (COMBINING_OPERATOR_BY_KIND, DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota,
+                                        NEVER_OVERRIDDEN, PRIMITIVE_MODELS, QUOTA_PRORATION_FIELDS,
+                                        SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine,
+                                        _canonical_tree, safety_rule)
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -1728,6 +1731,13 @@ def _strictly_narrower(narrow_line, broad_line, narrow_tier, broad_tier, narrow_
     return narrow_sel.inside(broad_sel) and not broad_sel.inside(narrow_sel)
 
 
+def _same_tier_subsumption(rule):
+    """Whether this catalogue's combining semantics allow one same-tier line to replace another."""
+    entry = _entry(rule)
+    return entry['safety'] or any(COMBINING_OPERATOR_BY_KIND.get(slot['kind']) == 'partitioned_subject_override'
+                                  for slots in entry['numbers'].values() for slot in slots)
+
+
 def tier(line):
     """How specific a line's who is: a person 3, any other who 2, everyone 1."""
     if '_source_tier' in line:
@@ -2214,10 +2224,12 @@ def _cross_tier_pairs(members, tiers, spans):
         heapq.heappush(by_tier.setdefault(tm, []), (end, m))
 
 
-def _precedence_pairs(lines, members, tiers, selectors, spans):
+def _precedence_pairs(lines, members, tiers, selectors, spans, *, same_tier=True):
     """(broad, narrow) pairs in `members` with overlapping dates where `narrow` strictly outranks `broad`:
     either by higher tier (`_cross_tier_pairs`) or same-tier strict syntactic logical subset."""
     yield from _cross_tier_pairs(members, tiers, spans)
+    if not same_tier:
+        return
     by_tier = {}
     for m in members:
         if tiers[m] > 1 and spans[m][0] < spans[m][1] and selectors[m].choices:
@@ -2273,7 +2285,8 @@ def outranking_by_number(policy, *, by_number=None):
     for (k, _), group in by_number.items():
         if _slot(entry, k, rule, lines[group[0]], list(lines[group[0]].get('numbers') or {}))['kind'] in NEVER_OVERRIDDEN:
             continue
-        for n, w in _precedence_pairs(lines, group, tiers, selectors, spans):
+        for n, w in _precedence_pairs(lines, group, tiers, selectors, spans,
+                                      same_tier=_same_tier_subsumption(rule)):
             if k == 'max' and _limit_stays(rule, lines[n], lines[w]):
                 continue
             if takes_over(k, n, w):
@@ -2339,7 +2352,7 @@ def outranking(policy, *, by_number=None):
     return {n: sorted(w) for n, w in sorted(out.items())}
 
 
-def line_relations(policy, would=None, *, only=None):
+def line_relations(policy, would=None, *, only=None, _include_subsumption=False):
     """Editor provenance from the same groups, date spans and expansion used by active_rules. `only`: the line ids asked
     about, when not every line."""
     rule = policy['definition']['rule']
@@ -2352,7 +2365,13 @@ def line_relations(policy, would=None, *, only=None):
     takes_over = _strength_takes_over(policy, _entry(rule))
     asked = [only is None or line['id'] in only for line in lines]
     broader = [[] for _ in lines]
-    for broad, narrow in _precedence_pairs(lines, range(len(lines)), tiers, selectors, _spans(rule, lines, policy)):
+    pairs = _precedence_pairs(
+        lines, range(len(lines)), tiers, selectors, _spans(rule, lines, policy),
+        same_tier=_include_subsumption and _same_tier_subsumption(rule),
+    ) if _include_subsumption else _cross_tier_pairs(
+        range(len(lines)), tiers, _spans(rule, lines, policy)
+    )
+    for broad, narrow in pairs:
         if asked[narrow]:
             broader[narrow].append(broad)
     entry, out, groups, places = _entry(rule), {}, {}, {}
@@ -2391,7 +2410,8 @@ def line_relations(policy, would=None, *, only=None):
                     strictest.setdefault(key, []).extend(
                         source['numbers'][key].get('value') for source in (line, other)
                         if source['numbers'][key].get('value') is not None)
-            rank = (reason is None, same_where, same_settings, ranks[k], -k)
+            candidate_specificity = ranks[k] if _include_subsumption and tiers[k] == tiers[n] else tiers[k]
+            rank = (reason is None, same_where, same_settings, candidate_specificity, -k)
             if best is None or rank > best[0]:
                 best = rank, k, shared, reason, same_where
         if best is None:
@@ -2502,7 +2522,8 @@ def weaker_lines(policy, would):
         return dates[n]
     for members in same.values():
         spans = _spans(rule, lines, policy)
-        for k, n in _precedence_pairs(lines, members, tiers, selectors, spans):
+        for k, n in _precedence_pairs(lines, members, tiers, selectors, spans,
+                                      same_tier=_same_tier_subsumption(rule)):
             # A more specific minimum cover counts a different pool, so it is a separate requirement.
             numbers = [key for key, kind in kinds[n].items() if kind in NEVER_OVERRIDDEN and kind == kinds[k].get(key)
                        and (lines[n]['numbers'][key]['value'] > lines[k]['numbers'][key]['value'] if key == 'max' else

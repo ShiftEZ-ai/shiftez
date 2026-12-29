@@ -3044,7 +3044,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # That a line is there twice is said of both; not how each stands besides.
         twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}
-        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
+        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would, _include_subsumption=True).items()
                      if line not in twice} if not issues else {}
         if relations_only:
             return {'relations': relations}

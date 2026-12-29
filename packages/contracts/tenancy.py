@@ -401,6 +401,7 @@ CACHES = {
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     "api/services/workspace_reads:_fast_etag_metadata_query": platform("Query structure"),
+    "api/snapshots:_PREVIEW_EDIT_BASE_CACHE": scoped("workspaces"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "

@@ -855,9 +855,9 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
                  'generation_preparation_key'):
         assert finish_prepared_work[name] > 0, (name, finish_prepared_work)
     assert len(saves) == 3
-    # The lease heartbeat can commit the last checkpoint before the explicit flush.
+    # The lease heartbeat commits independently of the explicit flush.
     assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {
-        ('heartbeat', True), ('stage_evidence', False), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
+        ('heartbeat', False), ('stage_evidence', False), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
     # Count writer phases only; durations stay in the wall benchmark below.
     phases = [phase for phase, _, _ in timings]
     assert phases.count('shift.create') >= len(saves)

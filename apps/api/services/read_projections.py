@@ -22,9 +22,8 @@ log = logging.getLogger('rota.read_projections')
 def source_identity(db):
     held = db.info.setdefault('read_projection_inputs', {})
     if 'source' not in held:
-        from .catalogue_proof_identity import identity
-        source = identity()
-        held['source'] = source['source_digest'] if source else None
+        from . import catalogue_proof_identity
+        held['source'] = catalogue_proof_identity._STARTUP_SOURCE
     return held['source']
 
 

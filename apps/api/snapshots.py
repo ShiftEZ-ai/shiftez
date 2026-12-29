@@ -2582,6 +2582,41 @@ def _checked_place_capacity(shifts, captured, live, issued):
     return {'duties': duties, 'limits': limits}
 
 
+def _current_place_capacity(shifts, live, checked_capacity, *, focus_ids):
+    """Live room and parent-area capacities for Submit, Approve and Publish, only when tighter or re-parented."""
+    from packages.domain.validation import ancestor_ids
+
+    if not focus_ids or not live:
+        return None
+    walks = {}
+
+    def resources(location):
+        if location not in walks:
+            walks[location] = [ident for ident in ancestor_ids({'locations': live}, location) if ident in live]
+        return walks[location]
+
+    live_chains = {shift['id']: resources(shift['location_id']) for shift in shifts}
+    own_live_resources = {ident for shift in shifts if shift['id'] in focus_ids for ident in live_chains[shift['id']]}
+    if not own_live_resources:
+        return None
+    checked_duties = (checked_capacity or {}).get('duties', {})
+    checked_limits = (checked_capacity or {}).get('limits', {})
+    changed = (
+        any(live[ident]['capacity'] < checked_limits[ident] for ident in own_live_resources if ident in checked_limits)
+        or any(ident in own_live_resources and ident not in checked_duties.get(shift['id'], {}).get('resources', ())
+               for shift in shifts for ident in live_chains[shift['id']])
+    )
+    if not changed:
+        return None
+    named_ids = own_live_resources | {shift['location_id'] for shift in shifts if shift['location_id'] in live}
+    return {
+        'duties': {shift['id']: {'location_id': shift['location_id'], 'resources': live_chains[shift['id']]}
+                   for shift in shifts if live_chains[shift['id']]},
+        'limits': {ident: live[ident]['capacity'] for ident in sorted(own_live_resources)},
+        'names': {ident: live[ident].get('name') or ident for ident in sorted(named_ids)},
+    }
+
+
 def _own_snapshot_shifts(db, workspace, *, window=None):
     if window is not None:
         return workspace_shifts(db, workspace.id, window=window)
@@ -2593,7 +2628,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
                     current_scheduling: bool = False, current_safety: bool = False,
                     mandatory_rules: bool = True, current_mandatory: bool = False,
-                    current_openings: bool = False,
+                    current_openings: bool = False, current_place_capacity: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None, complete_own_shifts: bool = False,
                     context_shifts: dict[str, dict] | None = None,
@@ -2624,6 +2659,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
         and mandatory_rules
         and not current_mandatory
         and not current_openings
+        and not current_place_capacity
         and not current_goals
         and not current_generation_defaults
         and not live_memberships
@@ -2825,6 +2861,12 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
             issued = _external_place_evidence(db, publications, external)
             result['place_capacity'] = _checked_place_capacity(result['shifts'], captured_locations,
                                                                live_inputs['locations'], issued)
+            if current_place_capacity:
+                if live_capacity := _current_place_capacity(
+                    result['shifts'], live_inputs['locations'], result['place_capacity'],
+                    focus_ids=set(result['focus_ids']),
+                ):
+                    result['_current_place_capacity'] = live_capacity
             if draft_safety := prepare_draft_type_safety(result, own):
                 result["_draft_type_safety"] = draft_safety
         # Use issued type facts for neighbours so later edits cannot reinterpret their duties.
@@ -3352,7 +3394,7 @@ def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_
     state = db.info.get('_planning_preparation')
     writer = db.connection().info.get('rota_write')
     supported = not args and all(key in {'shared_inputs', 'own_shifts', 'complete_own_shifts', 'mandatory_rules',
-                                         'current_mandatory', 'current_openings',
+                                         'current_mandatory', 'current_openings', 'current_place_capacity',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest', 'include_manifest_sources', 'include_external'} or value is None
                                  for key, value in kwargs.items())

@@ -224,13 +224,18 @@ def _choose(db, actor, command, row, day):
     else:
         row.revision += 1
     row.plan_id, row.terms = plan.id, terms
+    lifecycle_state = 'active' if not value.trial else 'trialing'
     if not value.trial:
         row.activated_on, row.ends_on = day, None
         row.agreement, row.invoiced_until = (row.agreement or 0) + 1, None
-        row.lifecycle_state = 'active'
-    else:
-        row.lifecycle_state = 'trialing'
-    row.lifecycle_changed_at = m.now()
+    if row in db.new:
+        row.lifecycle_state = lifecycle_state
+        row.lifecycle_changed_at = m.now()
+    elif row.lifecycle_state != lifecycle_state:
+        from . import subscription_lifecycle
+        subscription_lifecycle.transition(db, actor.organisation_id, lifecycle_state,
+                                          f"plan-choice:{row.id}:{row.revision}", reason="Plan chosen",
+                                          actor_id=actor.identity_id)
     db.flush()
     return row, value.reason
 

@@ -105,7 +105,7 @@ def sign_in_page(client_modules, body):
 const {el,field,check,select,button,iconButton,note,avatar,announce,readFailed,signedOutCard}=dom,root=document.createElement('div');
 const host={deployment:()=>'test'};let signinChoice='',recoveryVisit=null,session=0,covers=0,asked=0,known=null,answer;
 const get=()=>{asked++;return new Promise((ok,fail)=>{answer={ok,fail};});},sessionKey=()=>session,documentTitle=()=>{},setTableAccount=()=>{},forgetSession=()=>shade()?.remove();
-const takeSigninError=()=>'',takePasswordSet=()=>false,rememberedAccount=()=>known,resumeAs=async()=>{},stopSigninRecovery=()=>{},stillLoading=()=>{};
+const SIGNED_OUT={ORGANISATION_PAUSED:'paused'},takeSigninError=()=>'',takePasswordSet=()=>false,rememberedAccount=()=>known,resumeAs=async()=>{},stopSigninRecovery=()=>{},stillLoading=()=>{};
 const resuming=()=>!!document.querySelector('dialog.login-resume'),coverPage=d=>{covers++;d.showModal();};
 document.body.append(root);globalThis.HTMLAnchorElement??=class{};Object.assign(window,{setInterval,clearInterval});
 const shade=()=>document.querySelector('dialog.login-resume');let again;const bootFailure=(_,retry)=>{again=retry;};

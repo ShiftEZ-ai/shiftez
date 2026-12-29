@@ -79,6 +79,10 @@ def test_settings_api_round_trip_legacy_filters_and_new_display_fields(h, views)
 def test_department_views_role_permissions_and_personal_copy(h, views, role):
     if role not in h.seed['identities']:
         identity(h, role, [role])
+    if role == 'billing':
+        response = h.client(role).get('/api/table-views?table=planner' if views == 'table' else '/api/planner/views')
+        assert response.status_code == 403 and response.json()['error']['code'] == 'FORBIDDEN'
+        return
     row = save(h, views, scope='department')['view']
     can_edit = role in {'coordinator', 'admin'}
     assert listing(h, views, role) == [{**row, 'can_edit': can_edit}]

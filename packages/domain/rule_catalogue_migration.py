@@ -11,13 +11,13 @@ from typing import get_args
 import re
 import uuid
 
-from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, NEVER_OVERRIDDEN, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
+from packages.contracts.rule_catalogue import CATALOGUE_BY_ID, CATALOGUE_MAPPING, V2_CATALOGUE_BY_ID, PERSON_CALENDAR_FACT_MAPPING, _MODELS, catalogue_entry, slot_for_number
 from packages.contracts import schemas
 from packages.contracts.schemas import (LEAD_FIELDS, RULE_MIGRATION_REASONS, RULE_MIGRATION_REPORT_PREFIX, SESSION_SCOPE_FIELDS,
                                         PolicyDefinition, RuleMigrationReasonCode, has_quota_policy, line_field, line_rule)
 from .conditions import absolute_values, active_rules, effective_severity
-from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal
-from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _fact_line_people, _settings, both_apply, department_catalogue_version,
+from .rule_groups import PROTECTED_TIME, expanded, expanded_copies, normal, proposed_merges
+from .rule_lines import (SCORING_DEFAULT_SOURCE, _defaults, _earlier, _fact_line_people, _later, _settings, both_apply, department_catalogue_version,
                          duplicates, fair_share_goal_settings, line_validity, named_people, outranking, scope_of, tier)
 
 NAMESPACE = uuid.UUID('6f1c0b8e-6c55-4a39-9a43-6a2f7c1d9e10')  # line ids are derived from the old rule: a plan is repeatable
@@ -37,7 +37,8 @@ class Kept(Exception):
 def _failure_code(error: Exception, rule_id: str | None, code: RuleMigrationReasonCode = 'invalid_rule_settings') -> RuleMigrationReasonCode:
     if isinstance(error, Kept):
         return error.code
-    logger.warning('Rule migration %s for rule %s: %s', code, rule_id, error, extra={'rule_id': rule_id, 'reason_code': code})
+    logger.warning('Rule migration %s for rule %s', code, rule_id, extra={
+        'rule_id': rule_id, 'reason_code': code, 'error_type': type(error).__name__})
     return code
 
 
@@ -132,14 +133,6 @@ def numbers_of(entry, rule, d, field):
 def row_number_key(entry, kind, numbers, field):
     """The one of these numbers that a row of an old rule sets itself; without it, the rule's own number holds."""
     return next((key for key in numbers if any(slot['kind'] == kind and slot['field'] == field for slot in entry['numbers'][key])), None)
-
-
-def _later(a, b):
-    return b if a is None or b is not None and str(b) > str(a) else a
-
-
-def _earlier(a, b):
-    return b if a is None or b is not None and str(b) < str(a) else a
 
 
 def _route(c):
@@ -255,7 +248,7 @@ def held_reasons(policies, exceptions=(), adjusted=(), targets=(), *, rota_only=
     held only for the other reasons (a family consolidation takes it over; the department migration never does)."""
     out = {}
     overridden = {t for p in policies if p['status'] == 'active' for t in p['definition'].get('overrides') or []}
-    waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
+    waiting = proposed_merges(policies)
     for p in policies:
         d = p['definition']
         code = ('rota_only' if rota_only and d.get('workspace_id') else 'replaces_rule' if d.get('overrides')
@@ -676,6 +669,8 @@ def _primitive_line(entry_id, line, shape, fallback=None):
 def source_policy(binding, destinations):
     """Compatibility metadata supplies identity/shape; only approved destinations supply clinical values."""
     source = deepcopy(binding['source'])
+    if '_lead_count_sources' in binding:
+        source['_lead_count_sources'] = deepcopy(binding['_lead_count_sources'])
     source['_v2_source'] = True
     d = source['definition']
     by_line, personal = {}, {}
@@ -714,6 +709,12 @@ def source_policy(binding, destinations):
         rule['settings'] = {}
         rule['lines'] = [line for _, line in lines]
         d['rule'] = rule
+        if lead_sources := source.get('_lead_count_sources'):
+            source['_lead_count_sources'] = {
+                next((destination['source_line_id'] for destination, _ in destinations
+                      if destination.get('line_id') == line_id), line_id): bounds
+                for line_id, bounds in lead_sources.items()
+            }
         return source
     base_lines = [line for n, line in lines if n == -1]
     entry = CATALOGUE_BY_ID[binding['source_catalogue_id']]

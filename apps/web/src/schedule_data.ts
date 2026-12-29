@@ -200,7 +200,8 @@ export function joinWindows(parts:ScheduleWindow[]):ScheduleWindow{
     sources,shifts:once(parts.flatMap(p=>p.shifts),r=>String(r.id)),
     coverage:perSession(p=>p.coverage),findings:perSession(p=>p.findings),events:once(parts.flatMap(p=>p.events),r=>r.id),
     people:Object.assign({},...parts.map(p=>p.people)),colleague_people:Object.assign({},...parts.map(p=>p.colleague_people)),locations:Object.assign({},...parts.map(p=>p.locations)),
-    services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers))};
+    services:Object.assign({},...parts.map(p=>p.services)),date_set_markers:Object.assign({},...parts.map(p=>p.date_set_markers)),
+    tight_turnaround_hours:parts.at(-1)!.tight_turnaround_hours};
 }
 /** The anchor one period earlier (-1) or later (+1). */
 export function stepAnchor(view:SchedRange,anchor:string,dir:number,days=7){
@@ -271,3 +272,6 @@ export function overlapChoice(o:Overlaps,zone:string,onChange:()=>void,legendTex
   const kept=():OverlapValue|null=>{const v=value();return v&&{...v,starts_on:v.choice==='replace_from'&&chosen&&date&&dateValue(date)||''};};
   return {root,value,kept,verb,needed:o.publications.some(p=>p.relation==='conflict')};
 }
+/** The day summaries as this page may show them: `stale` marks the draft on screen whose last check no longer holds
+ *  (checkHolds). What was wrong stays; nothing of it says that all is well. */
+export const withStale=<T extends {sources:readonly {id:string;checked?:boolean}[]}>(data:T,id:string,holds:boolean):T=>holds?data:{...data,sources:data.sources.map(s=>s.id===id&&s.checked?{...s,stale:true}:s)};

@@ -267,7 +267,7 @@ def test_b4_f01_people_name_descending_stays_descending(browser, live_server, h)
         bar.get_by_role('button', name=re.compile('^Sort')).click()
         expect(page.get_by_role('radiogroup', name='Sort direction').get_by_role('radio', name='Descending')).to_have_attribute('aria-checked', 'true')
         page.keyboard.press('Escape')
-        names = page.locator('.people-grid .person-group .pg-name strong').all_inner_texts()
+        names = page.locator('.people-grid .person-group .pg-name strong').all_text_contents()
         assert names == sorted(names, reverse=True), names
     finally:
         context.close()

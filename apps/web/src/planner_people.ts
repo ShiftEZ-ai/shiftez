@@ -12,7 +12,7 @@ import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {AvailabilityList,AvailabilityListItem,TimelineItem,TimelineResponse} from './generated.js';
 import {scheduleLeave} from './schedule_data.js';
-import {TERMS} from './terms.js';
+import {TERMS,dutyRole} from './terms.js';
 import {tag,ruleSummary,addsToSelection,selectSession} from './planner_rules.js';
 import {dayTitle} from './rota_rule_words.js';
 import {leaveTypeName,causeText} from './findings.js';
@@ -26,6 +26,11 @@ export {PEOPLE_SORTS,PEOPLE_GROUPS,peopleView} from './people_state.js';
 /** Whether the People search finds a person (`q` trimmed, lower case): their name, code or one of their tags. Print or
  *  export reads the same when it lists a People view's sessions as data. */
 export const findsPerson=(p:Row,q:string,code:(p:Row)=>string)=>fullNameOf(p).toLowerCase().includes(q)||code(p).toLowerCase().includes(q)||((p.tags||[]) as string[]).some(t=>t.toLowerCase().includes(q));
+/** Whom a view shows of the people on a session, for a file made from it: those its search finds (`find`; '' where it searches
+ *  sessions), less those `hides` tells of; null: everybody. */
+export function whomShown(find:string,people:readonly Row[],code:(p:Row)=>string,hides:((s:Row,p:Row)=>boolean)|null):((s:Row,p:Row)=>boolean)|null{
+  const q=find.trim().toLowerCase(),found=q?new Set(people.filter(p=>findsPerson(p,q,code)).map(p=>String(p.id))):null;
+  return found||hides?(s,p)=>(!found||found.has(String(p.person_id)))&&!hides?.(s,p):null;}
 /** A person's first two tags. A tag chip's words are its whole meaning (its hue only repeats the tag): no key entry of its own. */
 export const tagChips=(p:Row)=>((p.tags||[]) as string[]).slice(0,2).map(t=>{const c=tagChip(t);c.dataset.lgSelf='';return c;});
 /** Each person's must-fix findings on a session, by "person:session". */
@@ -44,7 +49,7 @@ export function dutyProblems(found:ReadonlyMap<string,Row[]>|null,s:Row,person:s
   const mine=found?.get(person+':'+s.id)||[],clash=mine.some(f=>f.code==='TIME_OVERLAP')?undefined:clashesOf(s,person)[0];
   return [...mine.map(f=>findingIssue(f)),...awayProblems(found,s,person),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),shift:String(s.id)}]:[])];}
 /** A trainee's recorded supervisor on the same session (never rank or team lead): their id, or ''. */
-export const supervisorOn=(s:Row,p:Row):string=>p.participation==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
+export const supervisorOn=(s:Row,p:Row):string=>dutyRole(p)==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
 let redrawPeople:(()=>void)|null=null;
 /** Redraw the open People view after its find, group or sort changed (no reload). */
 export function refreshPeople(){redrawPeople?.();}
@@ -134,6 +139,9 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
  *  line, so its duty button (the chip, or the "+n" that folds the day) also says the protected time and carries the PT
  *  corner, and the cell's `data-pt` gives its words to the chip's card and the "+n" list; with no duty, PT beside a
  *  rotation names both (app.css shows which on wide and narrow cells). */
+/** Rotations and protected time of every person the reader may see (the server's pages hold up to 200), by person. */
+export const timelineItems=(start:string,end:string,offset=0,into=new Map<string,TimelineItem[]>()):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}`)
+  .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?timelineItems(start,end,offset+r.people.length,into):into;});
 export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   // The person timeline answers staff (themselves) and team readers; another role draws no rotations.
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
@@ -175,15 +183,12 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
       const both=words+' · '+rot.getAttribute('aria-label');
       pt.dataset.own=words;pt.setAttribute('aria-label',both);pt.dataset.tip=both;rot.setAttribute('aria-hidden','true');
     }};
-  // Every page of people the reader may see (the server's pages hold up to 200).
-  const page=(offset:number,into:Map<string,TimelineItem[]>):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}`)
-    .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?page(offset+r.people.length,into):into;});
   // A failed read says so beside the grid with Retry; it is never cached. A session change or a page left stays silent.
   const status=el('div',{class:'pg-rot-status'});
   let landed:(ids:Set<string>)=>void=()=>{};
   const ptDrawn=new Promise<Set<string>>(r=>{landed=r;});
   const read=()=>{status.replaceChildren();
-    if(rotationCache?.key!==cacheKey)rotationCache={key:cacheKey,read:page(0,new Map())};
+    if(rotationCache?.key!==cacheKey)rotationCache={key:cacheKey,read:timelineItems(start,end)};
     const held=rotationCache;
     void held.read.then(m=>{items=m;
       landed(new Set([...m.values()].flat().filter(x=>x.kind==='protected_time'&&x.source==='availability').map(x=>x.id)));for(const [cell,pid,d,one] of cells)mark(cell,pid,d,one);},
@@ -313,6 +318,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     // Week view's "+ 1 open place"). Only while some day has one.
     const cover=coverOf(data),old=outOfDate(data.workspace),open=new Map<string,number>();
     for(const s of visible)if(!s.context&&!s.cancelled){const n=openPlaces(cover.get(s.id));if(n)open.set(dayOf(s),(open.get(dayOf(s))||0)+n);}
+    // A session with nobody on it has no row: it is shown where its open places are counted, else not at all.
+    weekView.kept=visible.filter(s=>days.includes(dayOf(s))&&(s.participants.length||!s.cancelled&&openPlaces(cover.get(s.id)))).map(s=>String(s.id));
     if(open.size)grid.append(el('div',{class:'pg-row pg-open-row',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('strong',{class:'truncate'},'Open places')),
       ...days.map(d=>{const n=open.get(d)||0;return el('div',{class:'pg-cell'+ctxCls(d),role:'gridcell','data-day':d,...(n?{'aria-label':`${n} open place${n>1?'s':''}`}:{})},
         n?openKey(el('span',{class:'pg-chip pg-open','data-open':n,'aria-hidden':'true'},el('b',{},'+'+n))):'');}),...totals.map(t=>el('div',{class:totalClass(t.key),role:'gridcell'}))));
@@ -345,7 +352,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             const problem=dutyProblems(issues,shift,person.id);
             // A trainee on the same session as their named supervisor is paired: with Supervision teams on, ↳ and the
             // supervisor's code (paper: their name, on a line of its own); its accessible name and card always say who.
-            const trainee=p.participation==='trainee',lead=leadOf(shift,p);
+            const trainee=dutyRole(p)==='trainee',lead=leadOf(shift,p);
             const parts=itemParts(ctx,shift,person.id,zone,props,{only:ITEM_DRAWS.chip}),words=itemWords(parts);
             if(itemSaysWords(parts))grid.classList.add('it-words');  // what is drawn decides, never the property alone
             const chip=el('button',{type:'button','data-session':shift.id,'data-person':person.id,class:`pg-chip${shift.cancelled?' cancelled':''}${shift.context?' sd-greychip':''}${trainee&&!lead?' alone':''}`,

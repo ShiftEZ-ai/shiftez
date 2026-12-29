@@ -6,6 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, navigate, expect_loaded  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -24,6 +25,7 @@ SCROLL = """region => {
 }"""
 
 
+@seeded
 def busy_week(h):
     """Twelve overlapping sessions on Sunday 4 October (stacked lanes in Day, chips in Week) and eight more on other
     days at distinct hours (more Coverage rows), with the seed's people, services and places in turn."""

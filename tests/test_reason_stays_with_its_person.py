@@ -172,7 +172,7 @@ def test_leave_of_the_new_person_after_publication(rota, path):
         workspace = db.get(m.Workspace, shift.workspace_id)
         live = finding_observations(evaluate(domain_snapshot(db, workspace, operational=True)))
         found = {'leave': {f['severity'] for f in live if f['code'] == 'UNAVAILABLE' and f['person_id'] == person},
-                 'cover alert': published_cover_alerts.short_duties(db, workspace, [shift]) == {shift.id}}
+                 'cover alert': published_cover_alerts.short_duties(db, workspace, [shift]) == {shift.id: published_cover_alerts.COVER}}
     draft = h.workspace(base=publication_id)
     slot = next(row['id'] for row in h.detail(draft)['shifts'] if aware(row['start']) == aware(FIRST[0]))
     added = generate(h.snapshot(draft), time_budget_seconds=5)['additions']
@@ -338,6 +338,24 @@ def test_an_approved_change_with_an_absence_reason_goes_out_after_it_is_sent_aga
         candidate = h.lifecycle(candidate, step, 'approver' if step == 'approve' else 'coordinator')['workspace']
     _, duty, _ = issued(h, h.lifecycle(candidate, 'publish')['publication_id'])
     assert [(p['person_id'], p['override_reason']) for p in duty['participants']] == [(new, None)]
+    with transaction(h.app.state.engine) as db:
+        told = [row.payload['person_id'] for row in db.scalars(select(m.Outbox).where(m.Outbox.kind == 'absence_approved'))]
+    assert told == [first]
+
+
+def test_an_approved_change_with_an_absence_comes_back_from_the_archive_and_goes_out(rota):
+    """Its absence was told at the approval; Restore neither tells it again nor is refused for it."""
+    h = rota
+    publication_id, one, _ = published(h)
+    first, _, new = h.seed['people']
+    candidate = send(h, publication_id, change(h, publication_id, one, 'replace', person=2, absence_reason='sick'))['workspace']
+    candidate = h.lifecycle(candidate, 'approve', 'approver')['workspace']
+    for step in ('archive', 'restore'):
+        candidate = h.command('coordinator', 'workspace.' + step, {'reason': 'Put aside for a moment'},
+                              candidate['id'], candidate['revision'])['workspace']
+    assert candidate['status'] == 'approved'
+    _, duty, _ = issued(h, h.lifecycle(candidate, 'publish')['publication_id'])
+    assert [p['person_id'] for p in duty['participants']] == [new]
     with transaction(h.app.state.engine) as db:
         told = [row.payload['person_id'] for row in db.scalars(select(m.Outbox).where(m.Outbox.kind == 'absence_approved'))]
     assert told == [first]

@@ -201,10 +201,12 @@ def test_department_admission_match_cache_parity(h, monkeypatch):
     data['availability'].append({'id': 'edit-test-unavailable', 'person_id': third, 'kind': 'recorded_leave',
         'start': ordinary['start'], 'end': ordinary['end']})
 
-    passes = []
+    passes, unshared = [], []
     evaluate = validation_scope.evaluate_assignments
 
     def capture(snapshot, *args, **kwargs):
+        if unshared:  # The reference check resolves every rule and fact itself.
+            snapshot = {**{key: value for key, value in snapshot.items() if key in data}, 'policies': data['policies']}
         result = evaluate(snapshot, *args, **kwargs)
         passes.append((snapshot, result))
         return result
@@ -226,14 +228,17 @@ def test_department_admission_match_cache_parity(h, monkeypatch):
 
         actual, [(before_input, before_check), (after_input, after_check)] = run()
         for key in ('_policy_applies_cache', '_allocation_match_cache', '_scope_interval_cache',
-                    '_person_dates_cache', '_workload_matches_cache'):
-            if share:
+                    '_person_dates_cache', '_workload_matches_cache', '_line_index_cache', '_active_policies',
+                    '_trial_boundary_inputs'):
+            if share or key not in planning.SESSION_ANSWER_CACHES:
                 assert before_input[key] is after_input[key]
             else:
                 assert key not in before_input and key not in after_input
         with monkeypatch.context() as no_sharing:
             no_sharing.setattr(planning, '_same_admission_sessions', lambda *args: False)
+            unshared.append(True)
             expected, [(_, uncached_before), (_, uncached_after)] = run()
+        unshared.clear()
         assert (actual, before_check, after_check) == (expected, uncached_before, uncached_after)
         return actual
 
@@ -246,7 +251,13 @@ def test_department_admission_match_cache_parity(h, monkeypatch):
     unavailable = participant(ordinary, third)
     assert compare(ordinary, [], [unavailable])[1] == 'PERSON_UNAVAILABLE'
     assert isinstance(compare(ordinary, [], [unavailable], reason='Confirm the recorded conflict'), dict)
-    compare(ordinary, [initial], [], share=False, start=(aware(ordinary['start']) + timedelta(minutes=30)).isoformat())
+    # A moved session, or one with another setup, keeps its id: only what no session decides is shared.
+    later = {key: (aware(ordinary[key]) + timedelta(minutes=30)).isoformat() for key in ('start', 'end')}
+    compare(ordinary, [initial], [], share=False, start=later['start'])
+    compare(ordinary, [initial], [{**initial, **later}], share=False, **later)
+    compare(ordinary, [initial], [initial], share=False, assignment_type_id=supervised['assignment_type_id'],
+            type_snapshot=supervised.get('type_snapshot'), service_ids=supervised['service_ids'])
+    compare(supervised, [*pair, learner], [*pair, learner], share=False, service_ids=[])
 
 
 def test_admission_cache_guard_requires_every_focus_row():

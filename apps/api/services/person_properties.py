@@ -40,7 +40,8 @@ def read(db, actor, value):
                     W.period_start >= first, W.period_start < last,
                     fairness.in_force(db, actor.department_id, W.publication_id)).group_by(W.person_id)).all())
             else:
-                rule = fairness.metric_rule(metric, [], [])
+                rule = fairness.metric_rule(metric, [], [],
+                                            weekend_days=db.get(m.Department, actor.department_id).weekend_days)
                 ledger_keys = fairness.f.keys_for(rule)
                 totals = (fairness.weekends(db, actor.department_id, ledger_keys, first, last, allowed, rule)
                           if metric == 'weekends' else

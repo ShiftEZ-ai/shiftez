@@ -6,7 +6,7 @@ import gc
 import weakref
 from uuid import uuid4
 
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m, snapshots, workspace_baselines
 from apps.api.auth import PASSWORDS
@@ -19,6 +19,7 @@ from tests.conftest import TEST_PASSWORD
 from tests.test_be18_command_latency import worker_up
 from tests.test_generation_apply_scale import completed_proposal
 from tests.test_organisation_isolation import create_sibling_department, second_organisation
+from . import once_a_minute
 
 
 def test_process_verified_baseline_cache_skips_rehash_and_toast_with_isolation(h, monkeypatch):
@@ -43,13 +44,13 @@ def test_process_verified_baseline_cache_skips_rehash_and_toast_with_isolation(h
             baseline_statements.append(stmt)
 
     monkeypatch.setattr(workspace_baselines, 'snapshot_hash', counted_hash)
-    event.listen(engine, 'before_cursor_execute', on_sql)
+    once_a_minute.listen(engine, on_sql)
     try:
         with transaction(engine) as db:
             row = db.get(m.Workspace, workspace['id'])
             actual = snapshots.domain_snapshot(db, row)
     finally:
-        event.remove(engine, 'before_cursor_execute', on_sql)
+        once_a_minute.remove(engine, on_sql)
 
     assert actual == expected
     assert hash_calls == [], 'Warm baseline read must skip re-hashing the verified payload'
@@ -60,13 +61,13 @@ def test_process_verified_baseline_cache_skips_rehash_and_toast_with_isolation(h
     baseline_statements.clear()
     hash_calls.clear()
     refreshed = h.refresh_draft_baseline(workspace)
-    event.listen(engine, 'before_cursor_execute', on_sql)
+    once_a_minute.listen(engine, on_sql)
     try:
         with transaction(engine) as db:
             row = db.get(m.Workspace, refreshed['id'])
             after_refresh = snapshots.domain_snapshot(db, row)
     finally:
-        event.remove(engine, 'before_cursor_execute', on_sql)
+        once_a_minute.remove(engine, on_sql)
     assert len(baseline_statements) == 1
     assert after_refresh['baseline']['id'] != expected['baseline']['id']
 
@@ -278,12 +279,12 @@ def test_shift_update_worker_path_avoids_redundant_writes_reads_and_mask_seriali
 
     monkeypatch.setattr(snapshots, '_domain_snapshot', counted_snapshot)
     monkeypatch.setattr(rule_map_module, 'mask_token', checked_mask_token)
-    event.listen(h.app.state.engine, 'before_cursor_execute', on_sql)
+    once_a_minute.listen(h.app.state.engine, on_sql)
     try:
         resp = client.post('/api/commands', headers={'idempotency-key': str(uuid4())}, json={
             'kind': 'shift.update', 'payload': add_payload, 'expected_revision': w['revision']})
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', on_sql)
+        once_a_minute.remove(h.app.state.engine, on_sql)
     assert resp.status_code == 200, resp.text
     saved = resp.json()
 
@@ -412,13 +413,13 @@ def test_apply_generation_uses_bulk_assignment_deletes_and_shift_updates(h):
         elif lower.startswith('update shifts'):
             shift_updates.append(stmt)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', on_sql)
+    once_a_minute.listen(h.app.state.engine, on_sql)
     try:
         applied = h.command('coordinator', 'generation.apply', {
             'workspace_id': w['id'], 'job_id': job['id'], 'reason': 'Apply 5 synthetic replacements',
         }, revision=w['revision'])
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', on_sql)
+        once_a_minute.remove(h.app.state.engine, on_sql)
 
     assert applied['reconciliation']['status'] == 'applied'
     assert len(deletes) == 1, f'Expected 1 bulk DELETE FROM assignments for 5 removals, got {len(deletes)}'

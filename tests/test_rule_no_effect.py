@@ -14,6 +14,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import independence, rule_catalogue
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain import rule_no_effect
 from packages.domain.rule_no_effect import covered_words, last_change, settled, without_effect
 from packages.domain.time import local_midnight
 from packages.domain.validation import evaluate, finding_observations
@@ -324,6 +325,92 @@ def test_the_check_says_it_once_on_the_line(h):
     assert [w['kind'] for w in found['warnings']] == ['weaker']
 
 
+NINE = [f'00000000-0000-4000-8000-0000000001{n:02}' for n in range(9)]
+
+
+@pytest.mark.parametrize('case,tight,loose,found', [
+    ('a named person behind the limit of everyone', [{}], {'who': NINE[:1]}, [1]),
+    ('a named person behind a list that names them', [{'who': NINE[:3]}], {'who': NINE[1:2]}, [1]),
+    ('a list behind one line for each of them', [{'who': [p]} for p in NINE[:3]], {'who': NINE[:3]}, [1, 2, 3]),
+    ('a list of whom one has no other line', [{'who': [p]} for p in NINE[:2]], {'who': NINE[:3]}, None),
+    ('everyone behind one line for each of them', [{'who': [p]} for p in NINE], {}, [*range(1, 10)]),
+    ('everyone beside a line for each but one', [{'who': [p]} for p in NINE[1:]], {}, None),
+    ('somebody else', [{'who': NINE[1:2]}], {'who': NINE[:1]}, None),
+    ('the very same dates', [{'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, [1]),
+    ('from the same day, a day longer', [{'starts_on': '2026-10-05', 'ends_on': '2026-10-10'}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, [1]),
+    ('to the same day, a day earlier', [{'starts_on': '2026-10-04', 'ends_on': '2026-10-09'}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, [1]),
+    ('a day too short', [{'starts_on': '2026-10-05', 'ends_on': '2026-10-08'}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, None),
+    ('a day too late', [{'starts_on': '2026-10-06', 'ends_on': '2026-10-09'}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, None),
+    ('over on the day the other begins', [{'starts_on': '2026-10-01', 'ends_on': '2026-10-05'}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, None),
+    ('no end beside no end', [{'starts_on': '2026-10-01'}], {'starts_on': '2026-10-05'}, [1]),
+    ('no end beside an end', [{'starts_on': '2026-10-01', 'ends_on': '2027-10-01'}], {'starts_on': '2026-10-05'}, None),
+    ('no beginning beside a beginning', [{'starts_on': '2026-10-01'}], {'ends_on': '2026-10-09'}, None),
+    ('no dates around dates', [{}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, [1]),
+    ('the tightest of several, whatever begins first', [{'ends_on': '2026-10-09'}, {'starts_on': '2026-10-02'}, {}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, [1]),
+    ('the tightest that is long enough', [{'starts_on': '2026-10-06'}, {'ends_on': '2026-10-08'}, {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}], {'starts_on': '2026-10-05', 'ends_on': '2026-10-09'}, [3]),
+])
+@pytest.mark.parametrize('turned', (False, True))
+def test_a_covering_line_is_found_by_whom_it_names_and_by_its_dates(case, tight, loose, found, turned):
+    """`tight` allow 1, 2, 3 ... of rest hours less than each other and `loose` the least; safety lines never give way to each other."""
+    rows = [*({'value': 40 - n, **row} for n, row in enumerate(tight)), {'value': 8, **loose}]
+    lines = [line('min', row['value'], **{k: v for k, v in row.items() if k.endswith('_on')}, **({'who': one('person_ids', *row['who'])} if 'who' in row else {})) for row in rows]
+    order = [*range(len(lines))][::-1 if turned else 1]
+    policy = rule('duty_spacing', [lines[n] for n in order], 'd')
+    frozen = copy.deepcopy(policy)
+    got = without_effect(policy, reach(policy, NINE)).get(order.index(len(lines) - 1))
+    assert (got and sorted(order[k] + 1 for k in got['min'])) == found
+    assert policy == frozen
+
+
+def test_dates_outside_those_of_the_rule_are_compared_as_before():
+    """The rule begins in 2020: a line that was over by then has no day left, and still lies in the dates of the other."""
+    lines = [line('min', 20), line('min', 8, who=one('person_ids', NINE[0]), starts_on='2018-01-01', ends_on='2019-01-01')]
+    for order in (lines, lines[::-1]):
+        policy = rule('duty_spacing', order, 'd')
+        assert without_effect(policy, reach(policy, NINE)) == {order.index(lines[1]): {'min': [order.index(lines[0])]}}
+    assert rule_no_effect._holding([('5', '3'), ('1', '4'), ('1', '9'), ('2', '9'), ('4', '9')]) == {
+        ('5', '3'): [('1', '9'), ('1', '4'), ('2', '9'), ('4', '9'), ('5', '3')], ('1', '9'): [('1', '9')], ('1', '4'): [('1', '9'), ('1', '4')],
+        ('2', '9'): [('1', '9'), ('2', '9')], ('4', '9'): [('1', '9'), ('2', '9'), ('4', '9')]}
+
+
+@pytest.mark.parametrize('shape', ('a person each', 'a day each'))
+def test_a_thousand_lines_are_not_each_compared_with_all(monkeypatch, shape):
+    """No two of these share a person, or a day: none is covered, and that is known without going through a million pairs."""
+    people = [str(uuid.UUID(int=n + 1)) for n in range(1000)]
+    first = datetime(2026, 1, 1).date()
+    more = ({'who': one('person_ids', people[n])} if shape == 'a person each' else {'starts_on': str(first + timedelta(days=n)), 'ends_on': str(first + timedelta(days=n + 1))} for n in range(1000))
+    policy = rule('duty_spacing', [line('min', 8, **row) for row in more], 'd')
+    looked, merge = [], rule_no_effect.merge
+    monkeypatch.setattr(rule_no_effect, 'merge', lambda *rows: (looked.append(1) or row for row in merge(*rows)))
+    assert without_effect(policy, reach(policy, people)) == {}
+    assert len(looked) == 1000  # each finds only itself
+
+
+@pytest.mark.parametrize('rows,maybe', [
+    # (whom it names, first day, last day not included); all is read from day 1 to day 9.
+    ([(None, 1, 9), ('a', 1, 9)], [1]),  # the others have no line but everyone's
+    ([('a', 1, 9), ('b', 1, 9)], []),
+    ([('ab', 1, 9), ('a', 1, 9), ('b', 1, 9)], [0, 1, 2]),
+    ([('abc', 1, 9), ('a', 1, 9), ('b', 1, 9)], [1, 2]),
+    ([('a', 1, 5), ('a', 5, 9)], []),  # one ends as the other begins
+    ([('a', 1, 6), ('a', 5, 9)], [0, 1]),
+    ([(None, 1, 5), (None, 5, 9)], []),
+    ([(None, 1, 5), ('a', 5, 9), ('b', 4, 9)], [2]),
+    ([('a', None, 9), ('a', 8, None), ('b', None, None)], [0, 1]),
+    ([('', 1, 9), ('a', 1, 9)], [0]),  # reaches nobody
+])
+def test_only_lines_that_share_a_day_with_others_for_all_their_people_are_asked_about(rows, maybe):
+    day = lambda n: n and f'2026-10-{n:02}'  # noqa: E731
+    lines = [line('max', 3, **({} if who is None else {'who': one('person_ids', *who or 'z')}), **{key: day(n) for key, n in (('starts_on', a), ('ends_on', b)) if n}) for who, a, b in rows]
+    policy = {'definition': {'rule': {'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2, 'settings': {}, 'lines': lines}}}
+    first = datetime(2026, 10, 1).date()
+    near = {'data': {'organisation': {'timezone': 'UTC'}}, 'first': first, 'a': local_midnight(first, 'UTC'), 'b': local_midnight(first + timedelta(days=1), 'UTC'),
+            'would': {row['id']: set('abc' if who is None else who) for row, (who, _, _) in zip(lines, rows)}}
+    assert rule_catalogue._maybe_covered(policy, near, {}, first) == maybe
+    # A line that takes a number from a broader one is not asked about, but still covers others.
+    assert rule_catalogue._maybe_covered(policy, near, {(0, 'max'): [1]}, first) == [n for n in maybe if n != 1]
+
+
 def checked(h, lines, entry='workload_limit'):
     response = h.client('coordinator').post(f'/api/rules/catalogue/{entry}/check', json={'catalogue_version': 2, 'lines': lines})
     assert response.status_code == 200 and response.json()['issues'] == [], response.text
@@ -340,6 +427,36 @@ def after(h):
     with transaction(h.app.state.engine) as db:
         today = independence.today(db, h.seed['department_id'])
     return lambda days: today + timedelta(days=days)
+
+
+def test_this_hint_reads_the_people_again_only_for_who_joins_later(h, after, monkeypatch):
+    """The check has read them from the same day on. Only dated records can be new after that, and only a new person needs the whole read."""
+    from apps.api.services import policies
+    a, b = h.seed['people'][:2]
+    own = line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', h.seed['services'][0]))
+    lines, read, reached = [line('max', 2, settings=WEEK), own], [], []
+    people, reach_of = policies.people_data, rule_catalogue._reach
+    monkeypatch.setattr(policies, 'people_data', lambda *args, **more: read.append(1) or people(*args, **more))
+    monkeypatch.setattr(rule_catalogue, '_reach', lambda *args, **more: reached.append(1) or reach_of(*args, **more))
+
+    def asked():
+        read.clear(), reached.clear()
+        assert covered_in(checked(h, lines)) == {own['id']}
+        return len(read), len(reached)
+    assert asked() == (1, 1)
+    # A limit for everyone and a person's own number instead of it, as most rules are: no line could be covered, so nothing is asked.
+    hint = rule_catalogue._on_every_day
+    monkeypatch.setattr(rule_catalogue, '_on_every_day', lambda *args: pytest.fail('nothing to ask'))
+    assert covered_in(checked(h, [lines[0], line('max', 1, settings=WEEK, who=one('person_ids', a))])) == set()
+    monkeypatch.setattr(rule_catalogue, '_on_every_day', hint)
+    with transaction(h.app.state.engine) as db:  # somebody else's rank ends: the same people, on more days
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == b)):
+            row.ends_on = after(30)
+    assert asked() == (1, 2)
+    with transaction(h.app.state.engine) as db:  # and now they join only then
+        for row in db.scalars(select(m.Membership).where(m.Membership.person_id == b)):
+            row.starts_on, row.ends_on = after(30), None
+    assert asked() == (2, 2)
 
 
 def test_a_line_is_not_covered_when_its_person_leaves_the_rank_later(h, after):

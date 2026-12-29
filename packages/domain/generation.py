@@ -21,7 +21,7 @@ from .generation_scope import population_allows, protects_existing, scope_receip
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
-from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
@@ -63,7 +63,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 #     last work and its own work for one before it. A rule for a clinic, a duty type or some dates replaces a limit only where all
 #     the work is its own (#4930, #5044).
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
-ALGORITHM_VERSION = "bounded-greedy-84"
+ALGORITHM_VERSION = "bounded-greedy-85"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -1424,6 +1424,7 @@ def _failed_handover(snapshot, findings, repair):
 
 
 def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancelled=None, deterministic=False) -> dict:
+    snapshot = with_older_limits(snapshot)
     if effective_engine(snapshot, 'legacy') == 'cp_sat':
         # Greedy placements cannot certify a global round optimum.
         from .cp_sat import generate as solve

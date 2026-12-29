@@ -75,7 +75,7 @@ from .rule_serialization import stored_definition
 # 105: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 106: counted quota work follows a person's rank changes inside the period (#4930, #5044).
 # 107: CP-SAT counts shared team-lead bounds and open extra-cover triggers exactly as the validator (#5052).
-COMPILER_VERSION = 'cp-sat-106'
+COMPILER_VERSION = 'cp-sat-109'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

@@ -986,18 +986,28 @@ def test_replacement_compares_captured_and_revised_quota_bounds(h, service, revi
         return sorted((f['person_id'], f['severity'], f['detail']['amount'], f['detail']['actual'])
                       for f in findings if f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['rule_id'] == cap['id'])
 
-    limits = (0,) if revised_for_other_person else (0, 1)
-    before = {(candidate, 'error', limit, 2) for limit in limits}
+    # Under #4746, the replaced captured cap (amount 0) is reported as a warning only when today's
+    # revised cap (amount 1) is not also broken in the same place; Auto-schedule still sees both as errors.
+    from packages.domain.conditions import with_older_limits
+    strict_limits = (0,) if revised_for_other_person else (0, 1)
+    strict_before = {(candidate, 'error', limit, 2) for limit in strict_limits}
     if revised_for_other_person and service == 0:
-        before.add((outgoing, 'error', 0, 1))
+        strict_before.add((outgoing, 'error', 0, 1))
+    assert bounds(finding_observations(evaluate(with_older_limits(source)))) == sorted(strict_before)
+
+    severity, limit = ('warning', 0) if revised_for_other_person else ('error', 1)
+    before = {(candidate, severity, limit, 2)}
+    if revised_for_other_person and service == 0:
+        before.add((outgoing, 'warning', 0, 1))
     assert bounds(finding_observations(evaluate(source))) == sorted(before)
     result = options(h, w, shift['id'], replace_assignment_id=seat['id'])
     [row] = [r for r in result['candidates'] if r['person_id'] == candidate]
     seat['person_id'] = candidate
-    after = {(candidate, 'error', limit, 2 + (service == 0)) for limit in limits}
+    after = {(candidate, severity, limit, 2 + (service == 0))}
     assert bounds(finding_observations(evaluate(source))) == sorted(after)
     assert bounds(row['findings']) == sorted(after - before)
-    assert (row['status'], row['fills']) == (('blocked', False) if service == 0 else ('ok', True))
+    expected_status = (('warn', True) if revised_for_other_person else ('blocked', False)) if service == 0 else ('ok', True)
+    assert (row['status'], row['fills']) == expected_status
 
     if revised_for_other_person:
         from apps.worker.main import process_one

@@ -7,6 +7,8 @@ tags; session fields (clinic, place with everything inside it, duty type, frozen
 from bisect import bisect_left, bisect_right
 from calendar import month_abbr, month_name, monthrange
 from copy import copy
+
+shallow_copy = copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
@@ -3661,6 +3663,15 @@ def obligation_slot(policy):
     return f"{line.get('id', line.get('line', ''))}:{rule['kind']}:{line.get('slot', rule.get('comparison', ''))}"
 
 
+def with_older_limits(snapshot):
+    """The rota as Auto-schedule reads it: until the draft is refreshed, limits the department has replaced still bind."""
+    if '_older_rules' not in snapshot:
+        return snapshot
+    snapshot = shallow_copy(snapshot)
+    del snapshot['_older_rules']
+    return snapshot
+
+
 def active_rules(policies, overrides=True, context=None, *, read_quality=None, counting=True, catalogue_ids=None):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
@@ -3723,8 +3734,10 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
         return _lines_count_together(out, changes, ranked)
     changes = _changes_on_a_date(context)
     out = _for_people_who_change(read, changes, made, context) if counting else read(changes)
-    if not split and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
-                             for p in live):
+    # The captured rules the department has replaced since, with the slots in which each still speaks for today's rule.
+    older = {(ident, revision): slots for ident, revision, slots in (context or {}).get('_older_rules') or ()}
+    if not split and not older and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
+                                           for p in live):
         return out
     resolved = []
     for policy in out:
@@ -3745,6 +3758,11 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
             continue
         if safety and current or ordinary and current == 'mandatory':
             policy = _on_todays_lists(policy)
+        replaced = older.get((policy['id'], policy.get('revision', 1))) if ordinary else None
+        if replaced is not None and obligation_slot(policy) not in replaced:
+            # Submit reads today's rule only, so validation notes the older limit as a warning and stops nothing;
+            # its stored mandatory severity stays intact for scoring, overtime authority, and rule-projection readers.
+            policy = {**{key: value for key, value in policy.items() if key != '_current_safety_scope'}, '_older_version': True}
         resolved.append(policy)
     return resolved
 

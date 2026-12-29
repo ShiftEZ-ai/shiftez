@@ -456,6 +456,9 @@ class AgentClient(Base):
 
 class AgentConsent(Base):
     __tablename__ = "agent_consents"
+    __table_args__ = (
+        Index("ix_agent_consents_scope", "organisation_id", "department_id", "identity_id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     client_id: Mapped[str] = mapped_column(ForeignKey("agent_clients.id"))
     redirect_uri: Mapped[str] = mapped_column(String(2048))
@@ -464,6 +467,9 @@ class AgentConsent(Base):
     challenge: Mapped[str] = mapped_column(String(43))
     state: Mapped[str | None] = mapped_column(Text)
     session_id: Mapped[str | None] = mapped_column(String(36))
+    organisation_id: Mapped[str | None] = mapped_column(String(36))
+    department_id: Mapped[str | None] = mapped_column(String(36))
+    identity_id: Mapped[str | None] = mapped_column(String(36))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

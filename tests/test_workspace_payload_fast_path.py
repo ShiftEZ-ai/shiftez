@@ -486,3 +486,42 @@ def test_workspace_get_invalidates_on_sibling_overlapping_workspace_purpose_chan
     assert after.headers["etag"] != before.headers["etag"]
     assert after.json()["workspace"]["purpose"] == "alternative"
     serialization.clear_workspace_json_cache()
+
+
+def test_workspace_get_invalidates_on_raw_core_dml_commit_and_ignores_rollback_or_read_side_write(h):
+    from sqlalchemy import select, update
+    from apps.api.db import read_side_write
+
+    serialization.clear_workspace_json_cache()
+    workspace = _ensure_large_workspace(h)
+    client = h.client("coordinator")
+    path = f"/api/workspaces/{workspace['id']}"
+
+    warm = client.get(path, headers={"accept-encoding": "identity"})
+    assert warm.status_code == 200
+    assert len(serialization._WORKSPACE_JSON_CACHE) == 1
+
+    # Rolled-back raw Core DML leaves the warm cache intact.
+    with h.app.state.engine.connect() as conn:
+        tx = conn.begin()
+        conn.execute(update(m.Shift).where(m.Shift.workspace_id == workspace["id"]).values(cancellation_reason="tmp"))
+        tx.rollback()
+    assert len(serialization._WORKSPACE_JSON_CACHE) == 1
+
+    # Internal read-side bookkeeping writes do not evict the warm cache.
+    with h.app.state.engine.begin() as conn:
+        with read_side_write(conn):
+            conn.execute(update(m.Shift).where(m.Shift.workspace_id == "nonexistent").values(cancellation_reason="noop"))
+    assert len(serialization._WORKSPACE_JSON_CACHE) == 1
+
+    # Committed raw Core DML bypassing transaction(write=True) invalidates cached bytes even if revision is unchanged.
+    with h.app.state.engine.begin() as conn:
+        stored = conn.execute(select(m.Workspace.validation).where(m.Workspace.id == workspace["id"])).scalar_one()
+        conn.execute(update(m.Workspace).where(m.Workspace.id == workspace["id"]).values(
+            validation={**stored, "coverage": []}))
+    assert len(serialization._WORKSPACE_JSON_CACHE) == 0
+
+    after = client.get(path, headers={"accept-encoding": "identity"})
+    assert after.status_code == 200
+    assert after.json()["workspace"]["validation"]["coverage"] == []
+    serialization.clear_workspace_json_cache()

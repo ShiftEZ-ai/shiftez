@@ -233,12 +233,14 @@ def clear_workspace_json_cache():
         _WORKSPACE_JSON_BYTES = 0
 
 
-def invalidate_workspace_json_cache(engine, *, organisation_id=None):
-    """Drop process-local workspace response bytes for one engine (and organisation when bound)."""
+def invalidate_workspace_json_cache(engine, *, organisation_id=None, workspace_id=None):
+    """Drop process-local workspace response bytes for one engine (optionally scoped to one org or workspace)."""
     global _WORKSPACE_JSON_BYTES
     from .db import EngineRef, unwrap_engine
-    root = unwrap_engine(engine)
     with _WORKSPACE_JSON_LOCK:
+        if not _WORKSPACE_JSON_CACHE:
+            return
+        root = unwrap_engine(engine)
         for existing in list(_WORKSPACE_JSON_CACHE):
             if len(existing) < 3 or not isinstance(existing[0], EngineRef):
                 continue
@@ -247,7 +249,9 @@ def invalidate_workspace_json_cache(engine, *, organisation_id=None):
                 if evicted is not None:
                     _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)
                 continue
-            if existing[0]() is root and (organisation_id is None or existing[2] == organisation_id):
+            if (existing[0]() is root
+                    and (organisation_id is None or existing[2] == organisation_id)
+                    and (workspace_id is None or (len(existing) > 4 and existing[4] == workspace_id))):
                 evicted = _WORKSPACE_JSON_CACHE.pop(existing, None)
                 if evicted is not None:
                     _WORKSPACE_JSON_BYTES -= _workspace_entry_bytes(evicted)

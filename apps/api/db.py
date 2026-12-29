@@ -17,6 +17,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 from sqlite3 import SQLITE_BUSY, SQLITE_INTERRUPT, SQLITE_LOCKED
 from threading import BoundedSemaphore, Event, Lock, Thread, get_native_id
 import time
@@ -65,6 +66,42 @@ def engine_cache_refs(db):
     """Return weak refs to (root_engine, current_pool) so OptionEngine hits and dispose() invalidates."""
     root = unwrap_engine(db.get_bind().engine)
     return EngineRef(root), EngineRef(root.pool)
+
+
+_WRITE_SQL_HEADS = frozenset({
+    "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+})
+_WITH_DML_RE = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE)\b", re.IGNORECASE)
+_SQL_COMMENT_RE = re.compile(r"^(?:\s|--[^\n]*\n|/\*.*?\*/)+", re.DOTALL)
+
+
+def _is_write_sql(statement: str) -> bool:
+    """Return True when a SQL statement is DML/DDL (including data-modifying CTEs)."""
+    trimmed = statement.lstrip()
+    if not trimmed:
+        return False
+    if trimmed[0] in ("-", "/"):
+        trimmed = _SQL_COMMENT_RE.sub("", trimmed)
+        if not trimmed:
+            return False
+    head = trimmed.split(None, 1)[0].upper()
+    if head in _WRITE_SQL_HEADS:
+        return True
+    if head == "WITH":
+        return _WITH_DML_RE.search(trimmed) is not None
+    return False
+
+
+@contextmanager
+def read_side_write(connection):
+    """Mark internal read-path bookkeeping writes (session activity, read projections) so they don't drop JSON caches."""
+    previous = connection.info.get("_rota_read_side_write", False)
+    connection.info["_rota_read_side_write"] = True
+    try:
+        yield
+    finally:
+        if not previous:
+            connection.info.pop("_rota_read_side_write", None)
 
 
 # Security/integrity primitive, not a departmental operational setting.
@@ -1785,8 +1822,25 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
     def commit_sent(connection):
         # From here a lost reply leaves the outcome unknown (transaction()). A closed or lost connection has no info
         # to read: reading it would reconnect.
-        if not (connection.closed or connection.invalidated) and (state := connection.info.get("rota_write")):
-            state["commit_sent"] = True
+        if not (connection.closed or connection.invalidated):
+            if state := connection.info.get("rota_write"):
+                state["commit_sent"] = True
+            if connection.info.pop("_rota_core_write", False):
+                from .serialization import invalidate_workspace_json_cache
+                invalidate_workspace_json_cache(engine)
+                connection.info["_rota_core_write_committed"] = True
+
+    @event.listens_for(engine, "rollback")
+    def clear_core_write_on_rollback(connection):
+        if not (connection.closed or connection.invalidated):
+            connection.info.pop("_rota_core_write", None)
+
+    @event.listens_for(engine, "checkin")
+    def clear_cache_after_core_commit(_dbapi_connection, connection_record):
+        # ConnectionEvents.commit fires just before DBAPI commit; re-invalidate on checkin after commit completes.
+        if connection_record is not None and connection_record.info.pop("_rota_core_write_committed", False):
+            from .serialization import invalidate_workspace_json_cache
+            invalidate_workspace_json_cache(engine)
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
         def sqlite_pragmas(connection, _record):
@@ -1911,6 +1965,9 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                 state.pop("limits", None)  # the rollback restores the limits in force at the savepoint
             else:
                 _write_timeouts(connection, cursor, state)
+        if not connection.info.get("rota_write") and not connection.info.get("_rota_read_side_write"):
+            if _is_write_sql(statement):
+                connection.info["_rota_core_write"] = True
 
     @event.listens_for(engine, "after_cursor_execute")
     def slow_statement(connection, cursor, statement, parameters, context, executemany):
@@ -1918,6 +1975,10 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         request_db = request_database.get()
         if request_db is not None:
             request_db.ms += elapsed
+        if connection.info.get("_rota_core_write") and not connection.in_transaction():
+            connection.info.pop("_rota_core_write", None)
+            from .serialization import invalidate_workspace_json_cache
+            invalidate_workspace_json_cache(engine)
         if state := connection.info.get("rota_write"):
             write_elapsed = (time.monotonic() - state["statement_started"]) * 1000
             if write_elapsed >= 250:
@@ -2116,7 +2177,7 @@ def between_read_snapshots(db, operation):
     if snapshot:
         connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
     try:
-        with connection.begin():
+        with read_side_write(connection), connection.begin():
             result = operation(connection)
     finally:
         if snapshot:
@@ -2289,7 +2350,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             try:
                 if snapshot and engine.dialect.name == 'postgresql':
                     connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
-                with connection.begin():
+                with read_side_write(connection), connection.begin():
                     activity(connection)
             except Exception as exc:
                 log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})

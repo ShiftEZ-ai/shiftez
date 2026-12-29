@@ -1,9 +1,12 @@
 from collections.abc import Mapping
+from collections import OrderedDict
 from datetime import date, datetime
 from copy import deepcopy
 import json
+import gzip
 import logging
 import math
+from threading import Lock
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import ValidationError
@@ -104,6 +107,83 @@ def fast_json_bytes(value):
 def fast_json_response(value, *, headers=None):
     """Serialize already-projected dicts/lists directly without a full-tree copy."""
     return Response(content=fast_json_bytes(value), media_type="application/json", headers=headers)
+
+
+# Full workspace responses are immutable for the ETag that authorized them. Keep a
+# small byte cache so polling the same rota does not rebuild or re-encode its
+# multi-megabyte shift projection. The key is supplied by the route and includes
+# the actor-scoped ETag, so a changed workspace or reader cannot reuse old bytes.
+class _WorkspaceJsonStore:
+    def __init__(self):
+        self.values: OrderedDict[tuple, tuple[bytes, bytes | None]] = OrderedDict()
+        self.lock = Lock()
+        self.bytes = 0
+
+
+_WORKSPACE_JSON_STORE = _WorkspaceJsonStore()
+_WORKSPACE_JSON_ENTRY_LIMIT = 8
+_WORKSPACE_JSON_MAX_BYTES = 64 * 1024 * 1024
+
+
+def workspace_json_response(value, *, cache_key, headers=None, gzip_accepted=False):
+    """Return a bounded cached workspace JSON response for an immutable ETag."""
+    with _WORKSPACE_JSON_STORE.lock:
+        cached = _WORKSPACE_JSON_STORE.values.get(cache_key)
+        if cached is not None:
+            _WORKSPACE_JSON_STORE.values.move_to_end(cache_key)
+    if cached is None:
+        body = fast_json_bytes(value)
+        compressed = gzip.compress(body, compresslevel=4, mtime=0) if gzip_accepted and len(body) >= 1024 else None
+        if len(body) <= _WORKSPACE_JSON_MAX_BYTES:
+            with _WORKSPACE_JSON_STORE.lock:
+                previous = _WORKSPACE_JSON_STORE.values.pop(cache_key, None)
+                if previous is not None:
+                    _WORKSPACE_JSON_STORE.bytes -= len(previous[0])
+                _WORKSPACE_JSON_STORE.values[cache_key] = (body, compressed)
+                _WORKSPACE_JSON_STORE.bytes += len(body)
+                while (_WORKSPACE_JSON_STORE.values
+                       and (len(_WORKSPACE_JSON_STORE.values) > _WORKSPACE_JSON_ENTRY_LIMIT
+                            or _WORKSPACE_JSON_STORE.bytes > _WORKSPACE_JSON_MAX_BYTES)):
+                    _, evicted = _WORKSPACE_JSON_STORE.values.popitem(last=False)
+                    _WORKSPACE_JSON_STORE.bytes -= len(evicted[0])
+        cached = (body, compressed)
+    return _workspace_cached_response(cached, cache_key=cache_key, headers=headers, gzip_accepted=gzip_accepted)
+
+
+def cached_workspace_json_response(*, cache_key, headers=None, gzip_accepted=False):
+    """Return cached workspace bytes before rebuilding the read projection, if present."""
+    with _WORKSPACE_JSON_STORE.lock:
+        cached = _WORKSPACE_JSON_STORE.values.get(cache_key)
+        if cached is not None:
+            _WORKSPACE_JSON_STORE.values.move_to_end(cache_key)
+    return (None if cached is None else
+            _workspace_cached_response(cached, cache_key=cache_key, headers=headers, gzip_accepted=gzip_accepted))
+
+
+def _workspace_cached_response(cached, *, cache_key, headers, gzip_accepted):
+    body, compressed = cached
+    response_headers = dict(headers or {})
+    if len(body) >= 1024:
+        response_headers.setdefault("Vary", "Accept-Encoding")
+    if gzip_accepted and len(body) >= 1024:
+        if compressed is None:
+            compressed = gzip.compress(body, compresslevel=4, mtime=0)
+            with _WORKSPACE_JSON_STORE.lock:
+                current = _WORKSPACE_JSON_STORE.values.get(cache_key)
+                if current is not None and current[0] is body:
+                    _WORKSPACE_JSON_STORE.values[cache_key] = (body, compressed)
+        response_headers.setdefault("Content-Encoding", "gzip")
+        response_headers.setdefault("Vary", "Accept-Encoding")
+        response_headers.setdefault("Content-Length", str(len(compressed)))
+        body = compressed
+    return Response(content=body, media_type="application/json", headers=response_headers)
+
+
+def clear_workspace_json_cache():
+    """Clear process-local workspace response bytes after an application lifecycle reset."""
+    with _WORKSPACE_JSON_STORE.lock:
+        _WORKSPACE_JSON_STORE.values.clear()
+        _WORKSPACE_JSON_STORE.bytes = 0
 
 
 def response_model_value(model, value):

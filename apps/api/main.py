@@ -3458,6 +3458,12 @@ def create_app(settings: Settings | None = None, engine=None):
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
+            from .serialization import cached_workspace_json_response
+            warm = cached_workspace_json_response(
+                cache_key=(workspace.id, view, tag), headers=cached,
+                gzip_accepted="gzip" in request.headers.get("accept-encoding", ""))
+            if warm is not None:
+                return warm
             if view == 'compact':
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
@@ -3477,7 +3483,6 @@ def create_app(settings: Settings | None = None, engine=None):
             if review_progress is None:
                 review_progress = reviews.viewer_progress(db, actor, workspace, stale_inputs=workspace.id in outdated)
             # Keep the weak identity-map entry alive across fingerprint, wishes and privacy checks.
-            department = db.get(m.Department, actor.department_id)
             org = db.get(m.Organisation, actor.organisation_id)
             publication_id = (db.scalar(select(m.Publication.id).where(
                 m.Publication.department_id == actor.department_id, m.Publication.workspace_id == workspace.id))
@@ -3591,8 +3596,9 @@ def create_app(settings: Settings | None = None, engine=None):
         if view == "schedule":
             from .serialization import schedule_projection
             data = schedule_projection(data)
-        from .serialization import fast_json_response
-        return fast_json_response(data, headers=cached)
+        from .serialization import workspace_json_response
+        return workspace_json_response(data, cache_key=(workspace.id, view, tag), headers=cached,
+                                       gzip_accepted="gzip" in request.headers.get("accept-encoding", ""))
 
     @app.get("/api/publications")
     def publications(request: Request):

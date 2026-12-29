@@ -562,7 +562,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
     `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
-    from packages.domain.conditions import ScopeContextLimit, active_rules
+    from packages.domain.conditions import EvaluationSnapshot, ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.time import aware, local_midnight, zone_info
@@ -614,7 +614,11 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
+    data['_categories_cache'], data['_capabilities_cache'] = {}, {}
+    data['_scope_matches_cache'], data['_quota_witness_cache'] = {}, {}
+    data['_bucket_keys_cache'], data['_person_day_cache'] = {}, {}
     data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data = EvaluationSnapshot(data)
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person.id,
         m.PolicyException.status == 'approved').order_by(m.PolicyException.starts_on, m.PolicyException.seq))]

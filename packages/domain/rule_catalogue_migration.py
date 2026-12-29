@@ -788,8 +788,11 @@ def source_policy(binding, destinations):
                                  own.get('target_amount') or 0 if rule['comparison'] == 'maximum' else 0)
             row['settings'] = {**(row.get('settings') or {}), 'target_amount': own.get('target_amount')}
             if rule['comparison'] == 'range':
-                row['settings']['maximum_amount'] = (own['maximum_amount'] if own.get('maximum_amount') is not None
-                                                     else max(row.get('amount') or 0, own.get('target_amount') or 0))
+                has_max = (((line.get('numbers') or {}).get('max') or {}).get('value') is not None
+                           or live_default and ((base.get('numbers') or {}).get('max') or {}).get('value') is not None)
+                row_min = row['amount'] if row.get('amount') is not None else (rule['amount'] if live_default else 0)
+                row['settings']['maximum_amount'] = (own['maximum_amount'] if has_max and own.get('maximum_amount') is not None
+                                                     else max(row_min, own.get('target_amount') or 0))
         runtime_lines.append((len(rows), line))
         rows.append(row)
         row_indices.append(n)
@@ -806,11 +809,19 @@ def source_policy(binding, destinations):
             rule['maximum_amount'] = max(row['settings']['maximum_amount'] for row in rows)
     if quota_rows:
         # Independent v2 rows need no common metric/window/block. Keep the schema carrier private.
-        carrier = {**rule, 'metric': 'scheduled_hours', 'window_days': None, 'window_alignment': 'rolling',
-                   'window_anchor_on': None, 'prorate_partial_windows': False, 'repeat': False,
-                   'prorate_department_days': False, 'amount': 0, 'target_amount': None, 'target_strength': None}
+        # A row without a number of its own inherits the live rule's bound (unless that bound was cleared).
+        base_max_cleared = (live_default and rule['comparison'] == 'maximum'
+                            and ((base.get('numbers') or {}).get('max') or {}).get('value') is None)
+        carrier_amount = (
+            max([rule['amount'], *(row['settings']['target_amount'] or 0 for row in rows if row.get('amount') is None)])
+            if base_max_cleared else rule['amount'] if live_default else 0
+        )
+        carrier = {**rule, 'metric': 'scheduled_hours', 'window_days': None,
+                   'window_alignment': 'calendar_week' if rule.get('repeat') else 'rolling',
+                   'window_anchor_on': None, 'prorate_partial_windows': False, 'repeat': bool(rule.get('repeat')),
+                   'prorate_department_days': False, 'amount': carrier_amount, 'target_amount': None, 'target_strength': None}
         if rule['comparison'] == 'range':
-            carrier['maximum_amount'] = max(row['settings']['maximum_amount'] for row in rows)
+            carrier['maximum_amount'] = max(carrier['amount'], *(row['settings']['maximum_amount'] for row in rows))
         starts = [date.fromisoformat(str(row['starts_on'])) for row in rows if row.get('starts_on')]
         ends = [date.fromisoformat(str(row['ends_on'])) for row in rows if row.get('ends_on')]
         if starts or ends:
@@ -819,7 +830,9 @@ def source_policy(binding, destinations):
             carrier['ends_on'] = max(ends + [start + timedelta(days=1) for start in starts]).isoformat()
         else:
             carrier['starts_on'], carrier['ends_on'] = quota_blocks[0]['starts_on'], quota_blocks[0]['ends_on']
-        if rule.get('repeat') or not carrier.get('ends_on'):
+        if rule.get('repeat'):
+            carrier['ends_on'] = None
+        elif not carrier.get('ends_on'):
             carrier['ends_on'] = (date.fromisoformat(str(carrier['starts_on'])) + timedelta(days=1)).isoformat()
         source['_v2_validation_definition'] = {**d, 'rule': carrier}
         PolicyDefinition.model_validate(source['_v2_validation_definition'], context={'historical': True})

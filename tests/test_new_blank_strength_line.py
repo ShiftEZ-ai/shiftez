@@ -158,10 +158,11 @@ def test_new_blank_strength_line_when_single_dated_broader_line_ends_and_falls_b
 
 @pytest.mark.parametrize('level_mode', ['explicit_none', 'omitted'])
 def test_new_blank_strength_line_when_broader_line_changed_before_today(h, level_mode):
-    """When the broader line changed before today, an undated new blank-strength line keeps level=None,
-    reports today's strength with no future change, and a line starting today reflects the current strength."""
+    """When the broader line changed before today, an undated new blank-strength line resolves to today's
+    unchanging strength with no future change, while an explicitly backdated line crossing the change keeps None."""
     today_str = h.get('coordinator', '/api/rules/catalogue')['day']
     past_change = (date.fromisoformat(today_str) - timedelta(days=10)).isoformat()
+    earlier_start = (date.fromisoformat(today_str) - timedelta(days=20)).isoformat()
 
     broad_past = line(ends_on=past_change, numbers={'max': {'value': 6, 'level': 'mandatory'}})
     broad_now = line(starts_on=past_change, numbers={'max': {'value': 6, 'level': 'medium'}})
@@ -172,7 +173,7 @@ def test_new_blank_strength_line_when_broader_line_changed_before_today(h, level
 
     checked = _check(h, 'duties_per_week', [broad_past, broad_now, undated], day=today_str)
     assert not checked['issues']
-    assert next(ln for ln in checked['lines'] if ln['id'] == undated['id'])['numbers']['max']['level'] is None
+    assert next(ln for ln in checked['lines'] if ln['id'] == undated['id'])['numbers']['max']['level'] == 'medium'
     assert checked['applied_strengths'][undated['id']] == {'max': ['medium']}
     assert undated['id'] not in checked['strength_changes']
 
@@ -181,24 +182,24 @@ def test_new_blank_strength_line_when_broader_line_changed_before_today(h, level
         policy_id=active['id'], revision=active['revision'],
     )['record']
     assert next(ln for ln in proposed['definition']['rule']['lines'] if ln['id'] == undated['id'])['numbers']['max'] == {
-        'value': 1, 'level': None,
+        'value': 1, 'level': 'medium',
     }
+    h.command('coordinator', 'policy.decline', {'reason': 'Clean up past-change proposal'}, proposed['id'], proposed['revision'])
 
-    # A new line starting today only overlaps broad_now (medium), never broad_past (mandatory).
-    dated_num = {'value': 2, 'level': None} if level_mode == 'explicit_none' else {'value': 2}
-    from_today = line(who=_person(h.seed['people'][0]), starts_on=today_str, numbers={'max': dated_num})
-    checked_from_today = _check(h, 'duties_per_week', [broad_past, broad_now, from_today], day=today_str)
-    assert not checked_from_today['issues']
-    expected_level = None if level_mode == 'explicit_none' else 'medium'
-    assert next(ln for ln in checked_from_today['lines'] if ln['id'] == from_today['id'])['numbers']['max']['level'] == expected_level
-    assert checked_from_today['applied_strengths'][from_today['id']] == {'max': ['medium']}
-    assert from_today['id'] not in checked_from_today['strength_changes']
+    # An explicitly backdated line spanning past_change crosses both strengths and keeps level=None.
+    backdated_num = {'value': 2, 'level': None} if level_mode == 'explicit_none' else {'value': 2}
+    backdated = line(who=_person(h.seed['people'][0]), starts_on=earlier_start, numbers={'max': backdated_num})
+    checked_backdated = _check(h, 'duties_per_week', [broad_past, broad_now, backdated], day=today_str)
+    assert not checked_backdated['issues']
+    assert next(ln for ln in checked_backdated['lines'] if ln['id'] == backdated['id'])['numbers']['max']['level'] is None
+    assert checked_backdated['applied_strengths'][backdated['id']] == {'max': ['medium']}
+    assert backdated['id'] not in checked_backdated['strength_changes']
 
 
 @pytest.mark.parametrize('broad_level', ['mandatory', 'high'])
 def test_new_blank_strength_line_when_broader_line_does_not_change(h, broad_level):
-    """When the broader line never changes, explicit level=None keeps following it (no future change reported),
-    while an omitted level resolves to that single constant strength."""
+    """When the broader line never changes, a new blank-strength line (explicit None or omitted) resolves to that
+    constant strength with no future change; an existing line later set to blank keeps level=None."""
     today_str = h.get('coordinator', '/api/rules/catalogue')['day']
     broad = line(numbers={'max': {'value': 6, 'level': broad_level}})
     active = approve(h, propose(h, 'duties_per_week', [broad])['record'])
@@ -206,17 +207,28 @@ def test_new_blank_strength_line_when_broader_line_does_not_change(h, broad_leve
     explicit_blank = line(who=_rank(h.seed['category']), numbers={'max': {'value': 1, 'level': None}})
     checked_blank = _check(h, 'duties_per_week', [broad, explicit_blank], day=today_str)
     assert not checked_blank['issues']
-    assert next(ln for ln in checked_blank['lines'] if ln['id'] == explicit_blank['id'])['numbers']['max']['level'] is None
+    assert next(ln for ln in checked_blank['lines'] if ln['id'] == explicit_blank['id'])['numbers']['max']['level'] == broad_level
     assert checked_blank['applied_strengths'][explicit_blank['id']] == {'max': [broad_level]}
     assert explicit_blank['id'] not in checked_blank['strength_changes']
 
-    proposed_blank = propose(
+    saved_blank = approve(h, propose(
         h, 'duties_per_week', [broad, explicit_blank],
         policy_id=active['id'], revision=active['revision'],
+    )['record'])
+    assert next(ln for ln in saved_blank['definition']['rule']['lines'] if ln['id'] == explicit_blank['id'])['numbers']['max'] == {
+        'value': 1, 'level': broad_level,
+    }
+
+    # Existing line edited back to blank keeps level=None (follows broader line).
+    edited = {**explicit_blank, 'numbers': {'max': {'value': 1, 'level': None}}}
+    edited_proposed = propose(
+        h, 'duties_per_week', [broad, edited],
+        policy_id=saved_blank['id'], revision=saved_blank['revision'],
     )['record']
-    assert next(ln for ln in proposed_blank['definition']['rule']['lines'] if ln['id'] == explicit_blank['id'])['numbers']['max'] == {
+    assert next(ln for ln in edited_proposed['definition']['rule']['lines'] if ln['id'] == explicit_blank['id'])['numbers']['max'] == {
         'value': 1, 'level': None,
     }
+    h.command('coordinator', 'policy.decline', {'reason': 'Clean up edit proposal'}, edited_proposed['id'], edited_proposed['revision'])
 
     omitted = line(who=_person(h.seed['people'][0]), numbers={'max': {'value': 2}})
     checked_omitted = _check(h, 'duties_per_week', [broad, omitted], day=today_str)
@@ -320,11 +332,16 @@ def test_default_line_strengths_domain_unit_cases():
     out = default_line_strengths(rule, [broad_before, broad_after, omitted], {broad_before['id'], broad_after['id']})
     assert out[2]['numbers']['max']['level'] is None
 
-    # Explicit level=None beside an unchanging broader line -> still None (never overwritten).
+    # Explicit level=None beside changing broader lines -> None (follows each date).
+    explicit_changing = {'id': str(uuid.uuid4()), 'who': rank_who, 'numbers': {'max': {'value': 1, 'level': None}}}
+    out_changing = default_line_strengths(rule, [broad_before, broad_after, explicit_changing], {broad_before['id'], broad_after['id']})
+    assert out_changing[2]['numbers']['max']['level'] is None
+
+    # Explicit level=None beside an unchanging broader line -> takes that constant strength on first authoring.
     constant_broad = {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 6, 'level': 'mandatory'}}}
     explicit_none = {'id': str(uuid.uuid4()), 'who': rank_who, 'numbers': {'max': {'value': 1, 'level': None}}}
     out_const = default_line_strengths(rule, [constant_broad, explicit_none], {constant_broad['id']})
-    assert out_const[1]['numbers']['max']['level'] is None
+    assert out_const[1]['numbers']['max']['level'] == 'mandatory'
 
     # Omitted level beside a single unchanging broader line -> takes that constant strength.
     omitted_const = {'id': str(uuid.uuid4()), 'who': rank_who, 'numbers': {'max': {'value': 1}}}
@@ -404,11 +421,10 @@ assert.ok(saysReverse.includes('(advisory · medium; mandatory from 11 Oct 2026)
 const diffList=changeList(entry,[b1,b2],[b1,b2,w],names,{},undefined,{},{[w.id]:liveApplied},{},{[w.id]:liveChanges});
 assert.ok(diffList.textContent.includes('Mandatory (advisory · medium from 11 Oct 2026)'),diffList.textContent);
 
-// 5. Quiet when broader line changed before today or does not change (no future changes).
+// 5. Quiet when broader line changed before today or does not change (no future changes): schedule unmounted from DOM.
 liveChanges=undefined;
 fields.refreshStrengths();
-assert.equal(schedule.hidden,true);
-assert.equal(schedule.textContent,'');
+assert.equal(fields.node.querySelector('.rc-strength-schedule'),null);
 const saysSteady=lineSays(entry,w,names,{who:null,where:null},undefined,{},{max:['medium']},undefined).map(n=>typeof n==='string'?n:n.textContent).join('');
 assert.ok(saysSteady.includes('(advisory · medium)')&&!saysSteady.includes('from 11 Oct'),saysSteady);
 const wordsSteady=lineWords(entry,w,names,4,{},{max:['medium']},undefined);

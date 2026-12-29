@@ -519,9 +519,9 @@ def _project_strengths(db, actor, data, by_policy, a, b, *, people_bounds=None, 
                                 slot_cuts[policy_id].setdefault((line_id, num_key), set()).add(cut)
                                 reload_people = reload_people or not people_first <= cut < people_last
                                 fact_first, fact_last = min(fact_first, cut), max(fact_last, cut + timedelta(days=1))
-    if reload_people and db is not None:
+    if reload_people:
         data = people_data(db, actor, fact_first, last=fact_last)[0]
-    elif (fact_first, fact_last) != (people_first, people_last) and db is not None:
+    elif (fact_first, fact_last) != (people_first, people_last):
         data = {**data, **period_records(db, actor.department_id, fact_first, fact_last)}
     wider_people = reload_people or (people_last - people_first).days > 1
     data = {**data, '_person_rows': index_person_rows(data), '_person_dates_cache': {}, '_condition_contexts': {}}
@@ -3046,7 +3046,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             for number in (line.get('numbers') or {}).values() if isinstance(number, dict)
         )
         if settings_available or len(levels) > 1 or omitted_levels:
-            authored = default_line_strengths(row['definition']['rule'], given, previous_ids, would)
+            authored = default_line_strengths(row['definition']['rule'], given, previous_ids, would, today=today)
             for line, original, defaulted in zip(lines, given, authored):
                 if line['id'] not in previous_ids:
                     settings = defaulted.get('settings')
@@ -3055,7 +3055,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                         defaults_changed = True
                     for key, number in line['numbers'].items():
                         orig_num = original['numbers'][key]
-                        if 'level' not in orig_num and 'level' in defaulted['numbers'][key]:
+                        if orig_num.get('level') is None and 'level' in defaulted['numbers'][key]:
                             level = defaulted['numbers'][key]['level']
                             if number['level'] != level:
                                 number['level'] = level

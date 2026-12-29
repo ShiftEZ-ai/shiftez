@@ -2001,7 +2001,18 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     let touched=!!own;
     // A reader who cannot edit gets the strength as a fact (text), never a disabled menu button.
     const chip=editable?el('button',{type:'button',class:'rc-strength',...popup('menu')}):el('span',{class:'rc-strength'});
-    const schedule=el('small',{class:'hint rc-strength-schedule',role:'status'});
+    let schedule:HTMLElement|null=null;
+    let scheduleAnchor:HTMLElement|null=null;
+    const syncSchedule=(text:string)=>{
+      if(text){
+        if(!schedule)schedule=el('small',{class:'hint rc-strength-schedule',role:'status'});
+        schedule.textContent=text;
+        if(scheduleAnchor&&!schedule.parentNode)scheduleAnchor.after(schedule);
+      }else if(schedule){
+        schedule.remove();
+        schedule=null;
+      }
+    };
     const paintChip=()=>{const m=level==='mandatory',i=level===null,resolved=appliedLevel(applied?.()?.[k]);chip.dataset.level=i?'inherit':m?'mandatory':'advisory';
       // An Inherit choice stays Inherit (stored null); its words are what the check applies, else the broader line's, else the fallback.
       const bare=i&&!got&&resolved===undefined,lv=bare?fallbackLevel(e,k):level,what=i&&!bare?'strength from the broader line':lv==='mandatory'?'mandatory':lv==='off'?'off, not applied':`advisory · ${lv}`;
@@ -2011,8 +2022,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
       if(editable){chip.textContent=text;chip.setAttribute("aria-label",name);}
       else chip.replaceChildren(el('span',{'aria-hidden':'true'},text),el('span',{class:'sr-only'},name));
       chip.dataset.tip=future?`Strength from the broader line: ${levelWords(shownLevel).toLowerCase()}; ${future}`:what[0].toUpperCase()+what.slice(1);
-      schedule.hidden=!future;
-      schedule.textContent=future?`${levelWords(shownLevel)}${w.starts_on&&day&&w.starts_on>day?` from ${formatDate(w.starts_on)}`:' now'}; ${future}.`:'';};
+      syncSchedule(future?`${levelWords(shownLevel)}${w.starts_on&&day&&w.starts_on>day?` from ${formatDate(w.starts_on)}`:' now'}; ${future}.`:'');};
     const refreshBroader=()=>{if(safety||touched||!broader)return;const next=defaultFor(broader(k));if(next!==level){level=next;paintChip();}};
     if(editable)chip.addEventListener('click',()=>popover(chip,(panel,close)=>panel.append(...optionMenu(`${label} strength`,optionsFor(level),level??INHERIT,key=>{
       close();touched=true;level=key===INHERIT?null:key;paintChip();chip.dispatchEvent(new Event('change',{bubbles:true}));chip.focus();})),{label:`${label} strength`}));
@@ -2022,11 +2032,15 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     const strength=!hasNumber?null:safety?levelBadge('mandatory',safety):baseOptions.length>1||optionsFor(level).length>1?chip:null;
     if(k==='apply'){
       const c=check(label,!!own);c.input.disabled=!editable||!!w.source_bindings?.[k];
-      return {node:el('div',{class:'rc-lp-num rc-lp-num-apply'},el('div',{class:'rc-lp-num-box'},c.wrap,strength),schedule),read:()=>c.input.checked?{value:null,level}:null,k,paintChip,refreshBroader,sayBare:undefined};
+      const applyBox=el('div',{class:'rc-lp-num-box'},c.wrap,strength);
+      scheduleAnchor=applyBox;
+      return {node:el('div',{class:'rc-lp-num rc-lp-num-apply'},applyBox,...(schedule?[schedule]:[])),read:()=>c.input.checked?{value:null,level}:null,k,paintChip,refreshBroader,sayBare:undefined};
     }
     const f=field(label,'number',own?.value==null?'':String(own.value),{step:'any',placeholder:got?.value!=null?`${shown(got)}↰`:'—'});f.input.readOnly=!editable;
     if(got?.value!=null)f.input.title=`↰ ${shown(got)} from ${from(got.from)}`;
     const unit=columnUnit(e,k),box=el('div',{class:'rc-lp-num-box'});f.input.before(box);box.append(f.input,...(unit?[el('span',{class:'rc-num-unit muted'},unit)]:[]),...(strength?[strength]:[]));
+    scheduleAnchor=box;
+    if(schedule)box.after(schedule);
     let none=!!own&&own.value==null,bare=false;
     const alone=el('small',{class:'warn-text rc-none-alone',role:'status'});
     const inherits=got?.value!=null;
@@ -2036,7 +2050,6 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     f.input.addEventListener('input',sync);
     // A press changes the line like typing does: what it says and its check follow.
     toggle.addEventListener('click',()=>{none=!none;sync();toggle.dispatchEvent(new Event('change',{bubbles:true}));});sync();
-    f.wrap.append(schedule);
     if((own||inherits)&&(editable||none)&&(!rota||none&&k!==rota.number))f.wrap.append(toggle,alone);
     if(rota&&k===rota.number){f.input.required=true;
       if(rota.amount!=null){const now=el('small',{class:'hint',id:f.input.id+'-now'},'Now '+numbersText({numbers:{[k]:{value:rota.amount}}} as RuleLine));f.wrap.append(now);f.input.setAttribute('aria-describedby',now.id);}}

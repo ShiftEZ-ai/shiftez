@@ -15,8 +15,7 @@ from .bulk_settings import limits
 from .common import chunked_ids, expected, outbox
 
 
-EXPIRE_BATCH_SIZE = 500
-EXPIRE_BATCH = 2000
+EXPIRE_BATCH_SIZE = 2000
 
 
 def _readable(actor, row):
@@ -322,7 +321,7 @@ def expire(db, department_id=None, actor_id=None, *, staged_id=None):
         query = query.where(m.BulkStaged.department_id == department_id)
     if staged_id is not None:
         query = query.where(m.BulkStaged.id == staged_id)
-    rows = [row for row in db.scalars(query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(min(EXPIRE_BATCH_SIZE, EXPIRE_BATCH)))
+    rows = [row for row in db.scalars(query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(EXPIRE_BATCH_SIZE))
             if row.payload or row.status in {"active", "waiting"}]
     expired_rows, closed_rows = [], []
     for row in rows:
@@ -420,9 +419,9 @@ def list_mine(db, actor, settings, *, limit=None, offset=0):
     items = [_project(db, actor, row, record(row), details=row.owner_id == actor.identity_id or details)
              for row in rows if _readable(actor, row) and (row.owner_id == actor.identity_id or row.id in reviewable)]
     count = len(items)
-    if limit is not None:
-        require(0 <= offset <= 100_000 and 1 <= limit <= 5_000, "BULK_PAGE", "Choose a valid staged page")
-        items = items[offset:offset + limit]
+    require(0 <= offset <= 100_000 and (limit is None or 1 <= limit <= 5_000),
+            "BULK_PAGE", "Choose a valid staged page")
+    items = items[offset:] if limit is None else items[offset:offset + limit]
     if limit is None:
         return {"items": items, "count": count}
     return {"items": items, "count": count, "offset": offset,

@@ -2673,7 +2673,11 @@ class BulkSettingsInput(BulkSettings):
     def direct_limit(self):
         # Partial updates are checked against the saved settings after the service merges them.
         if {'bulk_direct_max', 'bulk_max_items'} <= self.model_fields_set:
-            return super().direct_limit()
+            if self.bulk_direct_max > self.bulk_max_items:
+                raise ValueError('The direct-change limit cannot exceed the bulk item limit')
+        if {'bulk_max_items', 'bulk_resolve_max'} <= self.model_fields_set:
+            if self.bulk_max_items > self.bulk_resolve_max:
+                raise ValueError('The bulk item limit cannot exceed the resolve limit')
         return self
 
 

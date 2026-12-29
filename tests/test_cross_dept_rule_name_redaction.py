@@ -353,3 +353,198 @@ def test_batched_candidate_redaction_uses_single_policy_query(h):
     assert len(projected) == 25
     assert PRIVATE_RULE not in json.dumps(projected)
     assert policy_id not in json.dumps(projected)
+
+
+def test_seeded_policy_cache_avoids_db_queries_and_supports_stub_db(h):
+    from apps.api.services.finding_privacy import (
+        redact_candidates,
+        redact_findings,
+        redact_validation,
+        seed_policy_cache,
+    )
+
+    workspace, code, foreign_id, _ = _cross_department_case(h, 'rest')
+    own_policy = h.policy({'kind': 'min_rest', 'hours': 10})
+    own_rule = own_policy['name']
+    org_policy_id = 'org-wide-rest-policy'
+    actor = SimpleNamespace(
+        organisation_id=h.seed['organisation_id'],
+        department_id=h.seed['department_id'],
+        identity_id=h.seed['identities']['coordinator'],
+    )
+    in_memory_policies = [
+        {
+            'id': foreign_id,
+            'department_id': 'other-dept',
+            'name': PRIVATE_RULE,
+            'definition': {'rule': {'kind': 'min_rest', 'hours': 11}},
+        },
+        {
+            'id': own_policy['id'],
+            'department_id': h.seed['department_id'],
+            'name': own_rule,
+            'definition': {'rule': {'kind': 'min_rest', 'hours': 10}},
+        },
+        {
+            'id': org_policy_id,
+            'department_id': None,
+            'name': 'Organisation rest rule',
+            'definition': {'rule': {'kind': 'min_rest', 'hours': 9}},
+        },
+    ]
+    candidates = [{
+        'person_id': h.seed['people'][0],
+        'reason_short': PRIVATE_RULE,
+        'findings': [
+            {'code': code, 'severity': 'error', 'message': PRIVATE_RULE, 'rule_id': foreign_id, 'detail': {}},
+            {'code': code, 'severity': 'error', 'message': own_rule, 'rule_id': own_policy['id'], 'detail': {}},
+            {'code': code, 'severity': 'error', 'message': 'Organisation rest rule', 'rule_id': org_policy_id, 'detail': {}},
+        ],
+    }]
+
+    queries = []
+
+    def track(_conn, _cursor, statement, _params, _context, _many):
+        if 'FROM policies' in statement or 'from policies' in statement:
+            queries.append(statement)
+
+    # 1. Real SQLAlchemy session seeded from in-memory policies runs 0 extra Policy SELECTs.
+    with transaction(h.app.state.engine) as db:
+        seed_policy_cache(db, in_memory_policies)
+        event.listen(h.app.state.engine, 'before_cursor_execute', track)
+        try:
+            projected = redact_candidates(db, actor, candidates)
+            validation = redact_validation(db, actor, {'findings': candidates[0]['findings']})
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', track)
+
+    assert queries == [], f"Expected 0 Policy SELECTs when seeded, got {len(queries)}"
+    assert projected[0]['findings'][0]['rule_id'] is None
+    assert PRIVATE_RULE not in json.dumps(projected)
+    assert foreign_id not in json.dumps(projected)
+    assert projected[0]['findings'][1]['rule_id'] == own_policy['id']
+    assert projected[0]['findings'][2]['rule_id'] == org_policy_id
+    assert validation['findings'][0]['rule_id'] is None
+
+    # 2. Unseeded real session on non-rest findings runs 0 Policy SELECTs.
+    with transaction(h.app.state.engine) as db:
+        event.listen(h.app.state.engine, 'before_cursor_execute', track)
+        try:
+            non_rest = redact_validation(db, actor, {
+                'findings': [
+                    {'code': 'MAX_DUTIES', 'severity': 'warning', 'message': 'Too many duties',
+                     'rule_id': own_policy['id'], 'detail': {}},
+                ],
+            })
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', track)
+
+    assert queries == [], f"Expected 0 Policy SELECTs for non-rest findings, got {len(queries)}"
+    assert non_rest['findings'][0]['rule_id'] == own_policy['id']
+
+    # 3. Stub db without .execute (unit-test SimpleNamespace) never raises AttributeError
+    #    and still redacts accurately from in-memory policies.
+    stub_db = SimpleNamespace(scalar=lambda *args: None)
+    stub_projected = redact_candidates(stub_db, actor, candidates, policies=in_memory_policies)
+    assert stub_projected[0]['findings'][0]['rule_id'] is None
+    assert PRIVATE_RULE not in json.dumps(stub_projected)
+    assert stub_projected[0]['findings'][1]['rule_id'] == own_policy['id']
+    # Unknown policy ID with stub db does not crash.
+    unseeded_stub = redact_findings(stub_db, actor, [{
+        'code': 'MIN_REST', 'severity': 'error', 'message': 'Synthetic', 'rule_id': 'missing-id', 'detail': {},
+    }])
+    assert unseeded_stub[0]['rule_id'] == 'missing-id'
+    assert workspace['id']
+
+
+def test_malformed_legacy_finding_shapes_do_not_crash_redaction():
+    from apps.api.services.finding_privacy import (
+        redact_cause_summary,
+        redact_findings,
+        redact_fix_list,
+        redact_result,
+        redact_validation,
+        redact_why,
+    )
+
+    foreign_id = 'foreign-rest-rule'
+    actor = SimpleNamespace(department_id='dept-a')
+    policies = [{
+        'id': foreign_id,
+        'department_id': 'dept-b',
+        'name': PRIVATE_RULE,
+        'definition': {'rule': {'kind': 'min_rest', 'hours': 11}},
+    }]
+    valid_sibling = {
+        'code': 'MIN_REST',
+        'severity': 'error',
+        'message': f'Violated {PRIVATE_RULE}',
+        'rule_id': foreign_id,
+        'detail': {'other_duty': 'Secret Ward'},
+    }
+    malformed_findings = [
+        {'code': 'QUOTA_BELOW_MINIMUM', 'message': 'Own', 'fix_hints': 3, 'detail': 42},
+        {'code': 'MIN_REST', 'message': 'Legacy', 'rule_id': [], 'fix_hints': 3, 'detail': {'rule_lines': 99, 'derived_findings': 7}},
+        {'code': [], 'message': 'Bad code', 'rule_id': foreign_id},
+        valid_sibling,
+    ]
+    projected_findings = redact_findings(None, actor, malformed_findings, policies=policies)
+    assert projected_findings[-1]['rule_id'] is None
+    assert PRIVATE_RULE not in projected_findings[-1]['message']
+    assert 'other_duty' not in projected_findings[-1]['detail']
+
+    malformed_fix_list = {
+        'causes': [
+            {
+                'id': 'c-malformed',
+                'rule_id': foreign_id,
+                'rule_ids': 123,
+                'finding_keys': 456,
+                'session_findings': 789,
+                'rule_lines': 11,
+                'fixes': 3,
+                'action': {'kind': 'open_line', 'scope': 3},
+                'evidence': 99,
+                'sentence': f'Blocked by {PRIVATE_RULE}',
+            },
+            {
+                'id': 'c-valid',
+                'rule_id': foreign_id,
+                'sentence': f'Blocked by {PRIVATE_RULE}',
+                'evidence': [valid_sibling],
+            },
+        ],
+    }
+    projected_fix = redact_fix_list(None, actor, malformed_fix_list, policies=policies)
+    assert PRIVATE_RULE not in json.dumps(projected_fix)
+
+    malformed_summary = {
+        'findings': malformed_findings,
+        'observations': 3,
+        'repair_tasks': 3,
+        'cause_groups': [{'rule_ids': 3, 'finding_keys': 3, 'fix_hints': 3}],
+        'score': {'contributions': 3, 'why': 3, 'rule_weights': 3},
+        'fix_list': malformed_fix_list,
+    }
+    projected_summary = redact_cause_summary(None, actor, malformed_summary, policies=policies)
+    assert PRIVATE_RULE not in json.dumps(projected_summary)
+
+    projected_validation = redact_validation(None, actor, {
+        'findings': malformed_findings,
+        'change_findings': 3,
+        'score': {'contributions': 3, 'why': 3, 'rule_weights': 3},
+        'fix_list_context': {'sources': 3},
+        'fix_list': malformed_fix_list,
+    }, policies=policies)
+    assert projected_validation['findings'][-1]['rule_id'] is None
+
+    projected_why = redact_why(None, actor, {
+        'sessions': [{'shift_id': 's1', 'rows': 3}, {'shift_id': 's2', 'rows': [{'findings': malformed_findings}]}],
+    }, policies=policies)
+    assert projected_why['sessions'][1]['rows'][0]['findings'][-1]['rule_id'] is None
+
+    projected_result = redact_result(None, actor, {
+        'issues': {'added': malformed_findings, 'removed': 3},
+        'validation': {'findings': malformed_findings},
+    }, policies=policies)
+    assert projected_result['validation']['findings'][-1]['rule_id'] is None

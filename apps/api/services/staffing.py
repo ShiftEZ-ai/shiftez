@@ -826,7 +826,7 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
             'person_blockers': sum(f['severity'] == 'error' and f['person_id'] == person_id for f in result['findings']),
             'findings': relevant[:MAX_FINDINGS], 'findings_total': len(relevant), 'findings_partial': len(relevant) > MAX_FINDINGS})
     from .finding_privacy import redact_candidates
-    rows = redact_candidates(db, actor, rows)
+    rows = redact_candidates(db, actor, rows, policies=source.get('policies'))
     return {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
         'replace_assignment_id': value.replace_assignment_id, 'slot': slot.model_dump(mode='json'),
         'source_fingerprint': source['fingerprint'], 'request_fingerprint': snapshot_hash(value.model_dump(mode='json')),
@@ -1003,12 +1003,13 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             return False
         return True
 
+    from .finding_privacy import redact_candidates, seed_policy_cache
     privacy_cache = {}
+    seed_policy_cache(privacy_cache, source.get('policies'))
 
     def ready_rows(rows):
         unfinalized = [row for row in rows if id(row) not in finalized]
         if unfinalized:
-            from .finding_privacy import redact_candidates
             refusal_indices = []
             for row in unfinalized:
                 finalized.add(id(row))

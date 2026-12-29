@@ -1195,6 +1195,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             workspace.validation = result
             db.flush()  # The rota, its check and this change set together; later readers name the change by its id.
     data = captured[0]
+    from .finding_privacy import seed_policy_cache
+    seed_policy_cache(db, data.get('policies'))
     current_fingerprint = data.get('fingerprint') or ''
     current_organisation = data.get('organisation') or {}
     from .planning_groups import record_group_changes
@@ -5001,6 +5003,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         if drop_carried_reasons(db, workspace):
             validation = None
         result, data = review_gate_check(db, workspace, reuse=True) if validation is None else validation
+        from .finding_privacy import seed_policy_cache
+        seed_policy_cache(db, data.get('policies'))
         require_verified_rounds(data, result)
         acknowledged_gaps.submit(db, actor, workspace, result, value.acknowledgements, value.reason,
                                  changed_rules=frozenset(data.get('_changed_department_rules', ())))
@@ -5042,6 +5046,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             data = acquired[0]
         else:
             result, data = validation
+            from .finding_privacy import seed_policy_cache
+            seed_policy_cache(db, data.get('policies'))
         if not reviews.inputs_match(workspace, data):
             swap_id = db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id))
             raise Problem(409, "STALE_INPUTS", swaps.BEING_PREPARED if swap_id else

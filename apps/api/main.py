@@ -2527,7 +2527,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     'PLANNER_CONTEXT_CHANGED', 'The signed-in department changed; open the rota explanation again.', 409)
             require_role(current_actor, *planner_tools.PLANNER_ROLES)
             from .services.finding_privacy import redact_why
-            return disclose_leave(db, current_actor, redact_why(db, current_actor, result))
+            return disclose_leave(db, current_actor, redact_why(db, current_actor, result, policies=source.get('policies')))
 
     @app.post("/api/planner/preview")
     def planner_preview(command: s.Command, request: Request, async_preview: bool = Query(False)):
@@ -3715,7 +3715,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 "current_input_revision": organisation.input_revision,
                 "current_availability_revision": organisation.availability_revision,
             })
-            from .services.finding_privacy import redact_validation
+            from .services.finding_privacy import redact_validation, seed_policy_cache
+            pub_cache = {}
+            if can_read_team:
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'),
+                                  visible_to_department=actor.department_id)
             suffix = fast_json_bytes({
                 "snapshot": data,
                 "publication": {**record(pub, exclude=("snapshot", "validation")),
@@ -3723,7 +3727,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 **({'summary': issued_counts(db, pub)} if can_read_team else {}),
                 "original_validation": (
                     with_leave_wording(db, actor, checked(
-                        db, redact_validation(db, actor, without_round_evidence(pub.validation)),
+                        db, redact_validation(db, actor, without_round_evidence(pub.validation), cache=pub_cache),
                         pub.snapshot.get('people')))
                     if can_read_team else {"valid_at_publication": issued_valid(db, pub)}
                 ),
@@ -3830,9 +3834,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(bool(own), "NOT_FOUND", "Publication not found", 404)
                 return published_staffing(pub, own, org)
             from .services.published_coverage import live_check
-            from .services.finding_privacy import redact_validation
+            from .services.finding_privacy import redact_validation, seed_policy_cache
             cache = {}
             entry = live_check(db, actor, pub, workspace, tag)
+            seed_policy_cache(cache, (pub.snapshot or {}).get('policies'),
+                              visible_to_department=actor.department_id)
             result = redact_validation(db, actor, without_round_evidence(dict(entry["evaluation"])), cache=cache)
             note = result.pop("rules_note", None)
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
@@ -3910,9 +3916,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(not service_id or service_id in projection['services'], 'NOT_FOUND', 'Service not found in this publication', 404)
                 require(all(sid in projection['services'] for sid in service_ids or []), 'NOT_FOUND', 'Service not found in this publication', 404)
                 from .services.former_staff import checked
-                from .services.finding_privacy import redact_validation
+                from .services.finding_privacy import redact_validation, seed_policy_cache
+                pub_cache = {}
+                seed_policy_cache(pub_cache, (pub.snapshot or {}).get('policies'),
+                                  visible_to_department=actor.department_id)
                 check = redact_validation(
-                    db, actor, checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people')))
+                    db, actor, checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people')),
+                    cache=pub_cache)
                 # The department-level score is for planners; personal prints leave it out.
                 score = (check.get('score') or {}).get('score') if not own_only and not person_id else None
                 raw_findings = check.get('findings', [])

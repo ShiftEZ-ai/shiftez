@@ -855,7 +855,7 @@ class FindingCauses:
                              or restricted_intervals(data, r_policy, a, b))
                         and (every_day_all_day(r_sel := policy_session_scope(data, r_policy))
                              or scope_intervals(data, r_sel, None, a, b))
-                    ]
+                    ] if pool else []
                     if not active_restrictions:
                         self.coverage_pools[key] = pool
                     else:

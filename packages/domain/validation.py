@@ -1983,11 +1983,6 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
         if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
             interval_cache[cache_key] = (policy, shift, ())
         return
-    r_intervals = restricted_intervals(data, policy, a, b, pid)
-    if not r_intervals:
-        if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
-            interval_cache[cache_key] = (policy, shift, ())
-        return
     tree = scope_tree(scope)
     dated = has_dated_person_lines(tree)
     scope_data = safety_scope_inputs(data, scope)
@@ -1999,9 +1994,14 @@ def applicable_restriction_intervals(data, policy, pid, shift, a, b):
                   for field in ('starts_on', 'ends_on') if source.get(field))
     if (tree and not dated and not any(a < t < b for t in points)
             and not conditions_match(scope_data, tree, pid, shift, a, b)):
-        if interval_cache is not None:
+        if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
             interval_cache[cache_key] = (policy, shift, ())
         return  # A selector can change at its source's effective-date boundary.
+    r_intervals = restricted_intervals(data, policy, a, b, pid)
+    if not r_intervals:
+        if interval_cache is not None and len(interval_cache) < _EVAL_CACHE_LIMIT:
+            interval_cache[cache_key] = (policy, shift, ())
+        return
     found = []
     for lo, hi in r_intervals:
         intervals = []
@@ -2049,6 +2049,8 @@ def blocking_restrictions(data, pid, shift, a, b, *, policies=None):
         if pid not in entry[4]:
             entry[4][pid] = [policy for _, policy in sorted(entry[2] + entry[3].get(pid, []))]
         policies = entry[4][pid]
+        if not policies:
+            return
         if shift is not None and not shift.get('_date_projection'):
             key = (id(shift), a, b)
             selected = entry[6].get(key)

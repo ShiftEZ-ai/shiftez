@@ -45,13 +45,15 @@ def clock_projected_inputs(db, workspace):
 
 
 def assignment_stamp(db, workspace, shift_id):
-    from apps.api.snapshots import _baseline_hint, remember_verified_baseline
+    from apps.api.snapshots import _baseline_hint, _in_write_transaction, remember_verified_baseline
     from .read_projections import input_stamp
 
     has_blockers = baseline_hint = stamp_token = None
-    stamp_meta = db.info.get('_staffing_stamp_meta') if hasattr(db, 'info') else None
-    if stamp_meta is not None and stamp_meta[0] == workspace.id:
-        _, has_blockers, baseline_hint, stamp_token = stamp_meta
+    if hasattr(db, 'info') and not _in_write_transaction(db):
+        stamp_meta = (db.info.get('_staffing_stamp_meta') or {}).get(
+            (workspace.id, workspace.revision, workspace.content_revision))
+        if stamp_meta is not None:
+            has_blockers, baseline_hint, stamp_token = stamp_meta
     if has_blockers is None:
         prepared = db.info.get('_prepared_edit') if hasattr(db, 'info') else None
         if prepared is not None and prepared.rota == (workspace.id, workspace.revision):

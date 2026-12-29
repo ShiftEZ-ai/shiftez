@@ -122,6 +122,7 @@ def _invalidate_snapshot_input_caches(session, organisation_ids=None):
     session.info.pop('_activation_projection_cache', None)
     session.info.pop('_conversion_receipts', None)
     session.info.pop('_baseline_hints', None)
+    session.info.pop('_staffing_stamp_meta', None)
 
 
 def _snapshot_stamp_state(session):
@@ -656,6 +657,8 @@ def _observed_content_change(session, row):
 @event.listens_for(Session, 'before_flush')
 def stamp_snapshot_inputs(session, _flush_context, _instances):
     """Every registry mutation stamps unless all changed attributes are excluded."""
+    if session.new or session.dirty or session.deleted:
+        session.info.pop('_staffing_stamp_meta', None)
     from . import models as m
     from .snapshots import snapshot_input_specs
     from sqlalchemy.orm.attributes import NO_VALUE
@@ -783,6 +786,7 @@ def stamp_snapshot_input_statement(execution):
     """
     if not (execution.is_insert or execution.is_update or execution.is_delete):
         return
+    execution.session.info.pop('_staffing_stamp_meta', None)
     from .snapshots import snapshot_input_specs
     statement, session = execution.statement, execution.session
     table = getattr(statement, 'table', None)
@@ -1935,6 +1939,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('_conversion_receipts', None)
     session.info.pop('_planning_group_authority_contexts', None)
     session.info.pop('_organisation_settings_cache', None)
+    session.info.pop('_staffing_stamp_meta', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
         state['general'], state['availability'], keys = state['savepoints'].pop(previous_transaction)
@@ -1964,6 +1969,7 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_snapshot_input_revisions', None)
         session.info.pop('_conversion_receipts', None)
         session.info.pop('_organisation_settings_cache', None)
+        session.info.pop('_staffing_stamp_meta', None)
 
 
 # Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only

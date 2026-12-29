@@ -2140,3 +2140,156 @@ def test_candidate_eligible_parity_and_cold_people_index_no_duplicate_active_rul
     for sh in fast['shifts'][:6]:
         for pid in fast['people']:
             assert ce.candidate_eligible(fast, pid, sh) == ce.candidate_evidence(fast, pid, sh)['eligible_and_available']
+
+
+def test_staffing_stamp_meta_session_invalidation_and_write_guards(h):
+    """Real-Session regression: `_staffing_stamp_meta` must never serve stale currency across dirty edits,
+    flushes, DML, savepoints, rollbacks, transaction ends, or active write transactions."""
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from apps.api.services.planner_tools import assignment_stamp
+
+    w, _, plain_shift_id, _, _, _ = _seed_rich_draft(h, n_extra=4, n_days=16)
+    actor = _actor(h)
+    inp = s.FillOptionsInput(workspace_id=w['id'], expected_revision=w['revision'], shift_id=plain_shift_id)
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        baseline_stamp = assignment_stamp(db, ws, plain_shift_id)
+        assert baseline_stamp is not None
+
+        # Warm fill_options in a clean read transaction populates `_staffing_stamp_meta`.
+        res = staffing.fill_options(db, actor, inp)
+        assert res['assignment_stamp'] == baseline_stamp
+        meta = db.info.get('_staffing_stamp_meta')
+        assert meta and (ws.id, ws.revision, ws.content_revision) in meta
+
+        # 1. Unflushed ORM edit (`db.dirty`) must bypass `_staffing_stamp_meta`.
+        org = db.get(m.Organisation, actor.organisation_id)
+        orig_rev = org.input_revision
+        org.input_revision = orig_rev + 1
+        assert org in db.dirty
+        dirty_stamp = assignment_stamp(db, ws, plain_shift_id)
+        assert dirty_stamp != baseline_stamp
+
+        # 2. `before_flush` must evict `_staffing_stamp_meta`.
+        db.flush()
+        assert '_staffing_stamp_meta' not in db.info
+        assert assignment_stamp(db, ws, plain_shift_id) == dirty_stamp
+        db.rollback()
+        assert '_staffing_stamp_meta' not in db.info
+
+    # 3. Savepoint (`in_nested_transaction`) must ignore `_staffing_stamp_meta`, and savepoint rollback
+    # (`after_soft_rollback`) must evict it.
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        staffing.fill_options(db, actor, inp)
+        assert '_staffing_stamp_meta' in db.info
+        key = (ws.id, ws.revision, ws.content_revision)
+        db.info['_staffing_stamp_meta'][key] = (False, 'stale-baseline', 'stale-token')
+        with db.begin_nested() as sp:
+            assert assignment_stamp(db, ws, plain_shift_id) == baseline_stamp
+            sp.rollback()
+        assert '_staffing_stamp_meta' not in db.info
+
+    # 4. Session DML (`do_orm_execute`) must evict `_staffing_stamp_meta` immediately.
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        staffing.fill_options(db, actor, inp)
+        assert '_staffing_stamp_meta' in db.info
+        db.execute(
+            update(m.Organisation)
+            .where(m.Organisation.id == actor.organisation_id)
+            .values(input_revision=m.Organisation.input_revision + 1)
+        )
+        assert '_staffing_stamp_meta' not in db.info
+        assert assignment_stamp(db, ws, plain_shift_id) != baseline_stamp
+        db.rollback()
+        assert '_staffing_stamp_meta' not in db.info
+
+    # 5. Outer transaction commit (`after_transaction_end`) must evict `_staffing_stamp_meta`.
+    with Session(h.app.state.engine, expire_on_commit=False) as session:
+        staffing.fill_options(session, actor, inp)
+        assert '_staffing_stamp_meta' in session.info
+        session.commit()
+        assert '_staffing_stamp_meta' not in session.info
+
+    # 6. Active `rota_write` transaction must neither populate nor read `_staffing_stamp_meta`.
+    with transaction(h.app.state.engine, write=True) as wdb:
+        ws = wdb.get(m.Workspace, w['id'])
+        res_write = staffing.fill_options(wdb, actor, inp)
+        assert res_write['assignment_stamp'] == baseline_stamp
+        assert '_staffing_stamp_meta' not in wdb.info
+        wdb.info.setdefault('_staffing_stamp_meta', {})[
+            ws.id, ws.revision, ws.content_revision
+        ] = (False, 'stale-baseline', 'stale-token')
+        assert assignment_stamp(wdb, ws, plain_shift_id) == baseline_stamp
+
+
+def test_single_shift_quota_report_multi_quota_parity(h, monkeypatch):
+    """Skipped quota evaluation must preserve ALL applicable quota rows and exact `reason_short` parity."""
+    w = h.workspace('Multi-quota report parity', '2027-04-01', '2027-04-30')
+    # Two distinct overlapping maximum quotas matching the same shift (duties + reserved_hours).
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 10,
+              'starts_on': '2027-04-01', 'ends_on': '2027-04-30'}, severity='mandatory')
+    h.policy({'kind': 'block_quota', 'metric': 'reserved_hours', 'comparison': 'maximum', 'amount': 80,
+              'starts_on': '2027-04-01', 'ends_on': '2027-04-30'}, severity='mandatory')
+    created = h.shift(w, '2027-04-15T08:00:00+00:00', '2027-04-15T12:00:00+00:00', people=[])
+    w = h.refresh_draft_baseline(created['workspace'])
+    w = h.lifecycle(w, 'validate')['workspace']
+    shift_id = created['shifts'][0]['id']
+    actor = _actor(h)
+    inp = s.FillOptionsInput(workspace_id=w['id'], expected_revision=w['revision'], shift_id=shift_id)
+
+    seen_fast_reports = {}
+    orig_reason_short = staffing.candidate_reason_short
+
+    def spy_reason_short(candidate, quota_rows=(), **kw):
+        if quota_rows:
+            seen_fast_reports[candidate['person_id']] = [
+                (r['policy_id'], r['metric'], r['actual'], r['amount']) for r in quota_rows
+            ]
+        return orig_reason_short(candidate, quota_rows, **kw)
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, 'candidate_reason_short', spy_reason_short)
+        with transaction(h.app.state.engine) as db:
+            fast_res = staffing.fill_options(db, actor, inp)
+
+    # Full-evaluation reference: disable quota skipping by marking every candidate quota-dirty.
+    seen_ref_reports = {}
+
+    def spy_ref_reason_short(candidate, quota_rows=(), **kw):
+        if quota_rows:
+            seen_ref_reports[candidate['person_id']] = [
+                (r['policy_id'], r['metric'], r['actual'], r['amount']) for r in quota_rows
+            ]
+        return orig_reason_short(candidate, quota_rows, **kw)
+
+    orig_checkout = staffing._checkout_staffing_index
+
+    def force_no_quota_skip(base_index, **kw):
+        idx = orig_checkout(base_index, **kw)
+        idx['quota_dirty_people'] = set(idx['fast']['people'])
+        return idx
+
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, 'candidate_reason_short', spy_ref_reason_short)
+        mp.setattr(staffing, '_checkout_staffing_index', force_no_quota_skip)
+        with transaction(h.app.state.engine) as db:
+            ref_res = staffing.fill_options(db, actor, inp)
+
+    fast_res.pop('evaluated_at', None)
+    ref_res.pop('evaluated_at', None)
+    assert fast_res == ref_res
+    # Every clean candidate evaluated via `_single_shift_quota_report` must retain BOTH quota rows
+    # with exact post-assignment actuals (1.0 duty and 4.0 reserved_hours).
+    ok_pids = [c['person_id'] for c in fast_res['candidates'] if c['status'] == 'ok' and not c['findings']]
+    assert ok_pids
+    for pid in ok_pids:
+        assert len(seen_fast_reports[pid]) == 2, (pid, seen_fast_reports[pid])
+        by_metric = {row[1]: row[2] for row in seen_fast_reports[pid]}
+        assert by_metric == {'duties': 1.0, 'reserved_hours': 4.0}
+        assert seen_fast_reports[pid] == seen_ref_reports[pid]

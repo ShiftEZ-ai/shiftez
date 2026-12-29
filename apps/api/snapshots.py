@@ -3239,9 +3239,10 @@ def clear_preview_edit_base_cache():
 
 
 def _in_write_transaction(db) -> bool:
-    if db.new or db.dirty or db.deleted:
+    if getattr(db, 'new', None) or getattr(db, 'dirty', None) or getattr(db, 'deleted', None):
         return True
-    if db.info.get('_snapshot_input_revisions'):
+    info = getattr(db, 'info', None)
+    if info and info.get('_snapshot_input_revisions'):
         return True
     if getattr(db, 'in_nested_transaction', None) and db.in_nested_transaction():
         return True

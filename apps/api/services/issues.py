@@ -22,7 +22,7 @@ from packages.domain.validation import evaluate
 from packages.domain.feasibility import compare_findings
 from packages.domain.rota_summary import acceptance, accepted_by_key, normalized_check, issue_key
 from .common import scoped, expected
-from .staffing import (_cached_events_current, _ephemeral_snapshot, _get_staffing_bundle,
+from .staffing import (_cached_events_current, _engine_refs, _ephemeral_snapshot, _get_staffing_bundle,
                        _staffing_index_key, check_people, move_seat, people_index, MAX_SCOPE_SHIFTS)
 from . import planning
 from .planning_groups import require_change_authority, unrestricted
@@ -79,9 +79,28 @@ def seats(findings):
 PLANS = {}
 
 
+def _plan_engine_scope(db):
+    """Weak (root_engine, current_pool) identity for process-local PLANS isolation, or None if unavailable."""
+    if not hasattr(db, 'get_bind'):
+        return None
+    try:
+        return _engine_refs(db)
+    except Exception:
+        return None
+
+
+def _plan_key_dead(key):
+    if not isinstance(key, tuple) or len(key) < 2:
+        return False
+    if key[0] == 'fast':
+        return key[1][0]() is None or key[1][-1]() is None
+    if key[0] == 'plan':
+        return key[1][0]() is None or key[1][1]() is None
+    return False
+
+
 def _prune_dead_plan_keys():
-    for key in [k for k in PLANS if isinstance(k, tuple) and k and k[0] == 'fast'
-                and (k[1][0]() is None or k[1][-1]() is None)]:
+    for key in [k for k in list(PLANS) if _plan_key_dead(k)]:
         PLANS.pop(key, None)
 
 
@@ -135,21 +154,30 @@ def plan_replacements(db, actor, workspace, keys, findings=None, *, read_only_pr
     require(len(source['shifts']) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to replace people.', 409)
     people = (set(bundle['department_people']) if bundle is not None
               else {row['person_id'] for row in source['memberships'] if row['department_id'] == actor.department_id})
+    engine_scope = _plan_engine_scope(db)
     inputs = snapshot_hash({'organisation_id': actor.organisation_id, 'department_id': actor.department_id,
                             'workspace_id': workspace.id, 'fingerprint': source['fingerprint'],
                             'people': sorted(people), 'targets': sorted([*k, v] for k, v in targets.items())})
-    rows = PLANS.get(inputs)
-    if rows is None:
-        rows = next((v[0] for k, v in PLANS.items()
-                     if isinstance(k, tuple) and k and k[0] == 'fast' and v[1] == inputs), None)
+    rows = None
+    if engine_scope is not None:
+        rows = PLANS.get(('plan', engine_scope, inputs))
+        if rows is None:
+            rows = next(
+                (v[0] for k, v in list(PLANS.items())
+                 if isinstance(k, tuple) and len(k) >= 2 and k[0] == 'fast'
+                 and (k[1][0], k[1][-1]) == engine_scope
+                 and k[1][0]() is not None and k[1][-1]() is not None
+                 and v[1] == inputs),
+                None,
+            )
     if rows is None:
         rows = best_replacements(source, targets, people)
-        if len(PLANS) >= 16:
-            PLANS.clear()
-        else:
+        if engine_scope is not None:
             _prune_dead_plan_keys()
-        if fast_key is None or bundle is None:
-            PLANS[inputs] = rows
+            if len(PLANS) >= 16:
+                PLANS.clear()
+            if fast_key is None or bundle is None:
+                PLANS[('plan', engine_scope, inputs)] = rows
     if before is not None:
         starts = {row['id']: row['start'] for row in before['shifts']}
     elif bundle is not None:
@@ -157,6 +185,9 @@ def plan_replacements(db, actor, workspace, keys, findings=None, *, read_only_pr
     else:
         starts = {row['id']: row['start'] for row in source['shifts'] if row.get('workspace_id') == workspace.id}
     if fast_key is not None and bundle is not None:
+        _prune_dead_plan_keys()
+        if len(PLANS) >= 16 and fast_key not in PLANS:
+            PLANS.clear()
         used_starts = {r['shift_id']: starts[r['shift_id']] for r in rows if r['shift_id'] in starts}
         PLANS[fast_key] = (rows, inputs, used_starts, bundle['cached_at'], bundle['event_window'],
                            bundle['has_recurring_events'])

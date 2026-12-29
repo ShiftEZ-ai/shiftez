@@ -1326,10 +1326,14 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
                 'The rota or scheduling inputs changed before staffing options were checked', 409)
     if snapshot_read is not None:
         snapshot_read(source['input_manifest']['selection'])
-    if hasattr(db, 'info') and bundle.get('input_stamp') is not None:
-        db.info['_staffing_stamp_meta'] = (
-            workspace.id, bundle.get('has_recurring_blockers'),
-            bundle.get('baseline_hint'), bundle.get('input_stamp'),
+    if (hasattr(db, 'info') and bundle.get('input_stamp') is not None
+            and not _in_write_transaction(db)):
+        db.info.setdefault('_staffing_stamp_meta', {})[
+            workspace.id, workspace.revision, workspace.content_revision
+        ] = (
+            bundle.get('has_recurring_blockers'),
+            bundle.get('baseline_hint'),
+            bundle.get('input_stamp'),
         )
     stamp = assignment_stamp(db, workspace, value.shift_id)
     finding = None
@@ -3576,36 +3580,49 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         if not quota_skip_ctx:
             return None
         rows_by_pid, _, _, covering, _, _, pol_meta = quota_skip_ctx
-        r0 = next((r for r in rows_by_pid.get(pid, ())
-                   if r.get('actual') is not None and r.get('amount') is not None), None)
-        if r0 is None:
+        pid_rows = rows_by_pid.get(pid)
+        if not pid_rows:
             return None
         from packages.domain import quotas as _quotas
         from packages.domain.validation import category_scope_ids
         fast, dept = index['fast'], index['fast']['workspace']['department_id']
-        if not pol_meta:
+        shift_counts = (fast['types'][target_shift['assignment_type_id']]['department_id'] == dept
+                        and _quotas.counts_in_workload_targets(fast, target_shift, policies=()))
+        if shift_counts and not pol_meta:
             tz_name = fast['organisation']['timezone']
             for p in covering:
                 rule = p['definition']['rule']
+                tline = p.get('template_line') or {}
                 p_id = p['id'] if fast.get('_quota_evaluation_ids') else _quotas._quota_source_identity(p)[1]
-                k = (p_id, rule['starts_on'], rule['ends_on'], (p.get('template_line') or {}).get('id'), p.get('count_bucket'))
+                k = (p_id, rule['starts_on'], rule['ends_on'], tline.get('line'), tline.get('id'),
+                     tline.get('slot'), rule['comparison'], rule['metric'], p.get('count_bucket'))
                 cats = category_scope_ids(p['definition']['scope'])
                 members = [mr for mr in fast['memberships'] if mr['department_id'] == dept
                            and _quotas.membership_overlaps(mr, rule['starts_on'], rule['ends_on'])
                            and (not cats or mr['category_id'] in cats)]
                 pol_meta[k] = (p, members, *_quotas.period_bounds(p, tz_name))
-        meta = pol_meta.get((r0['policy_id'], r0['starts_on'], r0['ends_on'], r0.get('line_id'), r0.get('count_bucket')))
-        if (meta is None or fast['types'][target_shift['assignment_type_id']]['department_id'] != dept
-                or not _quotas.counts_in_workload_targets(fast, target_shift, policies=())):
-            return {'rows': [r0]}
-        contrib = _quotas.quota_contribution(fast, meta[0], pid, target_shift, candidate_seat, meta[1], meta[2], meta[3])
-        if contrib is None:
-            return {'rows': [r0]}
-        m_name = r0['metric']
-        delta = (1.0 if contrib['duty'] else 0.0) if m_name == 'duties' else (
-            _quotas.union_hours(contrib['intervals']) if m_name in ('hours', 'reserved_hours')
-            else contrib['session_units'] if m_name == 'session_units' else 0.0)
-        return {'rows': [{**r0, 'actual': round(r0['actual'] + delta, 4)}]}
+        out_rows = []
+        for row in pid_rows:
+            if not shift_counts or row.get('actual') is None or row.get('amount') is None:
+                out_rows.append(row)
+                continue
+            k = (row['policy_id'], row['starts_on'], row['ends_on'], row.get('line'), row.get('line_id'),
+                 row.get('slot'), row.get('comparison'), row.get('metric'), row.get('count_bucket'))
+            meta = pol_meta.get(k)
+            if meta is None:
+                out_rows.append(row)
+                continue
+            contrib = _quotas.quota_contribution(fast, meta[0], pid, target_shift, candidate_seat, meta[1], meta[2], meta[3])
+            if contrib is None:
+                out_rows.append(row)
+                continue
+            m_name = row['metric']
+            delta = (1.0 if contrib['duty'] else 0.0) if m_name == 'duties' else (
+                _quotas.union_hours(contrib['intervals']) if m_name in ('hours', 'reserved_hours')
+                else contrib['session_units'] if m_name == 'session_units' else 0.0)
+            new_actual = round(row['actual'] + delta, 4)
+            out_rows.append({**row, 'actual': new_actual, 'difference': round(new_actual - row['amount'], 4)})
+        return {'rows': out_rows}
 
     outgoing_quota_state = None
 

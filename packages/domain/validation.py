@@ -80,7 +80,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 110: a gap that a rule finds on the draft's lists and on today's is reported once (#4744).
 # 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 113: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+# 115: cross-rota travel limits apply when naming either duty (#4866).
 # 116: in an amendment, a finding about two duties stands on the amendment's own (#4891).
+# 117: team leads on leave do not count toward shared concurrent minima (#4904).
 # 119: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
 ENGINE_VERSION = "manual-core-119"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
@@ -4589,7 +4591,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
                     chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
-            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
+            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled,
+                                     overlap_pairs=double_booked) if has_lead_shift else None
             if lead:
                 for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):

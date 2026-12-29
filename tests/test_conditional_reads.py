@@ -6,9 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from starlette.requests import Request
 
 from apps.api import models as m
+from apps.api import serialization
 from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import conditional_reads
@@ -50,14 +52,23 @@ def test_if_none_match_uses_weak_comparison_and_returns_no_body(known):
 
 
 def test_conditional_json_serializes_once_and_binds_current_reader_scope(monkeypatch):
-    renders = []
-    render = conditional_reads.JSONResponse.render
-    def counted(self, value):
-        renders.append(value)
-        return render(self, value)
-    monkeypatch.setattr(conditional_reads.JSONResponse, "render", counted)
+    fast_calls, json_renders = [], []
+    real_fast_json_bytes = serialization.fast_json_bytes
+    real_render = JSONResponse.render
+
+    def counted_fast(value):
+        fast_calls.append(value)
+        return real_fast_json_bytes(value)
+
+    def counted_render(self, value):
+        json_renders.append(value)
+        return real_render(self, value)
+
+    monkeypatch.setattr(serialization, "fast_json_bytes", counted_fast)
+    monkeypatch.setattr(JSONResponse, "render", counted_render)
     first = conditional_reads.conditional_json(request(), {"rows": ["same"]}, ACTOR)
-    assert renders == [{"rows": ["same"]}]
+    assert fast_calls == [{"rows": ["same"]}]
+    assert json_renders == []
     assert json.loads(first.body) == {"rows": ["same"]}
     for change in ({"identity_id": "other"}, {"department_id": "other"}, {"person_id": "other"}, {"roles": {"auditor"}}):
         actor = SimpleNamespace(**{**vars(ACTOR), **change})
@@ -67,6 +78,44 @@ def test_conditional_json_serializes_once_and_binds_current_reader_scope(monkeyp
     post = conditional_reads.conditional_json(request("POST", [(b"if-none-match", first.headers["etag"].encode())]),
                                                {"rows": ["same"]}, ACTOR)
     assert post.status_code == 412 and post.body == b""
+
+    class _Payload(BaseModel):
+        rows: list[str]
+
+    model_dumps = []
+    real_dump_json = _Payload.model_dump_json
+
+    def counted_dump_json(self, *args, **kwargs):
+        model_dumps.append(self)
+        return real_dump_json(self, *args, **kwargs)
+
+    monkeypatch.setattr(_Payload, "model_dump_json", counted_dump_json)
+    fast_calls.clear()
+    payload = _Payload(rows=["same"])
+    model_first = conditional_reads.conditional_json(request(), payload, ACTOR)
+    assert model_dumps == [payload]
+    assert fast_calls == []
+    assert json_renders == []
+    assert model_first.body == first.body
+    assert model_first.headers["etag"] == first.headers["etag"]
+    model_cached = conditional_reads.conditional_json(
+        request(headers=[(b"if-none-match", model_first.headers["etag"].encode())]),
+        payload, ACTOR,
+    )
+    assert model_cached.status_code == 304 and model_cached.body == b""
+    assert model_cached.headers["etag"] == model_first.headers["etag"]
+    for change in ({"identity_id": "other"}, {"department_id": "other"}, {"person_id": "other"}, {"roles": {"auditor"}}):
+        actor = SimpleNamespace(**{**vars(ACTOR), **change})
+        current = conditional_reads.conditional_json(
+            request(headers=[(b"if-none-match", model_first.headers["etag"].encode())]),
+            payload, actor,
+        )
+        assert current.status_code == 200 and current.headers["etag"] != model_first.headers["etag"]
+    model_post = conditional_reads.conditional_json(
+        request("POST", [(b"if-none-match", model_first.headers["etag"].encode())]),
+        payload, ACTOR,
+    )
+    assert model_post.status_code == 412 and model_post.body == b""
 
 
 def test_calendar_revalidates_current_rows_and_checks_access_first(h):

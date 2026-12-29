@@ -63,6 +63,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
 # 86: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+# 88: cross-rota travel limits apply when naming either duty (#4866).
+# 89: team leads on leave do not count toward shared concurrent minima (#4904).
 # 90: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
 ALGORITHM_VERSION = "bounded-greedy-90"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).

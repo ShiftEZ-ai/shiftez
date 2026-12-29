@@ -481,6 +481,28 @@ def test_required_events_are_recipient_specific():
     assert pwa.classify_event(published, person) == 'duty_changed'
 
 
+def test_push_publication_change_date_uses_organisation_timezone():
+    identity = NS(person_id='affected')
+    source = NS(kind='publication', payload={'person_changes': {
+        'affected': {'added': [{'start': '2026-10-05T00:30:00+00:00'}]}}})
+    push_delivery_row = NS(source_outbox_id='outbox', identity_id='identity', department_id='department')
+    department = NS(organisation_id='organisation')
+    organisation = NS(timezone='America/Los_Angeles')
+
+    class FakeDb:
+        def get(self, model, key):
+            return {
+                (m.Outbox, 'outbox'): source,
+                (m.Identity, 'identity'): identity,
+                (m.Department, 'department'): department,
+                (m.Organisation, 'organisation'): organisation,
+            }[(model, key)]
+
+    assert delivery._date_text(FakeDb(), push_delivery_row) == '2026-10-04'
+    source.payload['person_changes']['affected']['added'][0]['start'] = '2026-10-05T12:30:00+00:00'
+    assert delivery._date_text(FakeDb(), push_delivery_row) == '2026-10-05'
+
+
 @pytest.mark.usefixtures('branding_editor')
 def test_manifest_generated_from_public_config_etag_and_transparent_source(h):
     response = h.client('staff').get('/api/pwa/manifest.webmanifest')

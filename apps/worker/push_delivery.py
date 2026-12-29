@@ -97,10 +97,13 @@ def _date_text(db, delivery):
     duties = changes.get('added') or changes.get('removed') or []
     if duties and isinstance(duties[0], dict):
         from datetime import datetime
+        from zoneinfo import ZoneInfo
         try:
-            value = datetime.fromisoformat(duties[0]['start'])
-            return value.date().isoformat()
-        except (ValueError, KeyError, TypeError):
+            department = db.get(m.Department, delivery.department_id)
+            organisation = db.get(m.Organisation, department.organisation_id)
+            value = aware(datetime.fromisoformat(duties[0]['start']))
+            return value.astimezone(ZoneInfo(organisation.timezone)).date().isoformat()
+        except (AttributeError, ValueError, KeyError, TypeError):
             pass
     return None
 

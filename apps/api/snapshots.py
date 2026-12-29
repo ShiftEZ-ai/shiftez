@@ -670,12 +670,16 @@ def inactive_series_shift_ids(db, selected_ids):
     return inactive_ids
 
 
+def workspace_snapshot_record(workspace) -> dict:
+    # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
+    return {**record(workspace, exclude=("validation", "submitted_fingerprint")),
+            "input_entries": json_value(workspace.input_entries)}
+
+
 def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
-    # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
-    return {"workspace": {**record(workspace, exclude=("validation", "submitted_fingerprint")),
-                          "input_entries": json_value(workspace.input_entries)},
+    return {"workspace": workspace_snapshot_record(workspace),
             "shifts": read_shifts(db, workspace.id) if shifts is None else shifts}
 
 

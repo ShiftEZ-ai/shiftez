@@ -4,7 +4,7 @@ import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {command,request,sessionRefusal,UnavailableChange,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
-import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey,findingDays,takesOver,type Taken} from './findings.js';
+import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,acceptedIn,issueKey,findingDays,takesOver,type Taken} from './findings.js';
 import type {FillIssue} from './planner_week.js';
 import {cancelButtons,type Clash} from './double_booking.js';
 import {RULE_KINDS,catalogueEntryOf,allowsException} from './form_facts.js';
@@ -100,7 +100,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   const rows:Issue[]=[];
   // An issue in the check: a new row, or its row again (open, or Accepted while it is accepted) when a batch or Undo brings it back.
   const add=(f:Row)=>{const key=issueKey(f),row={key,f,shift:f.shift_id?shifts.get(f.shift_id):undefined,
-      resolved:(w.accepted_issues||[]).some((a:Row)=>a.key===key)?'Accepted':undefined},had=rows.find(r=>r.key===key);
+      resolved:acceptedIn(w)(f)?'Accepted':undefined},had=rows.find(r=>r.key===key);
     if(had)Object.assign(had,row);else rows.push(row);};
   for(const f of (w.validation?.findings||[]) as Row[])add(f);
   // Issues that share a cause the server named (no eligible people, no sessions to fill, capacity short…) are grouped
@@ -333,9 +333,9 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   undoInPlace(done=>{
     if(!table.root.isConnected||!done.every(d=>(d.kind==='workspace.undo'||d.kind==='workspace.redo')&&d.result?.workspace?.id===w.id&&d.result.issues))return false;
     for(const {result} of done){patch(result);
-      const gone=new Set<string>(result.issues.removed),accepted=new Set<string>((w.accepted_issues||[]).map((a:Row)=>a.key));
+      const gone=new Set<string>(result.issues.removed),accepted=acceptedIn(w);
       rows.splice(0,rows.length,...rows.filter(r=>!gone.has(r.key)));
-      for(const r of rows)if(r.resolved==='Accepted'&&!accepted.has(r.key))r.resolved=undefined;
+      for(const r of rows)if(r.resolved==='Accepted'&&!accepted(r.f))r.resolved=undefined;
       for(const f of result.issues.added as Row[])add(f);}
     clearPlan();undoSlot.replaceChildren();lastBatch=null;for(const k of [...selected])if(!open().some(r=>r.key===k))selected.delete(k);
     keepFocus();return true;

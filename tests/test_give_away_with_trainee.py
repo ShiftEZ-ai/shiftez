@@ -142,10 +142,12 @@ def test_a_colleague_who_may_not_supervise_the_trainee_is_not_offered(h, cause, 
     else:
         h.policy({"kind": "supervision_limit", "mode": "allowed_ranks", "trainee_category_ids": [h.seed["trainee_category"]]},
                  {"person_id": taker})
-    options = h.get("staff", f"/api/swaps/options?kind=give&assignment_id={seats[giver]}&recipient_id={taker}")
-    choice = next(row for row in options["recipients"] if row["id"] == taker)
-    assert choice["eligible"] is False
-    assert words in {f["code"]: f["message"] for f in choice["findings"]}[code]
+    path = f"/api/swaps/options?kind=give&assignment_id={seats[giver]}&recipient_id={taker}"
+    choice = next(row for row in h.get("staff", path)["recipients"] if row["id"] == taker)
+    assert choice["eligible"] is False and choice["findings"] == [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
+    identity(h, "coordinator_staff", ["staff", "coordinator"], giver)
+    exact = next(row for row in h.get("coordinator_staff", path)["recipients"] if row["id"] == taker)
+    assert words in {f["code"]: f["message"] for f in exact["findings"]}[code]
     assert give(h, pid, seats[giver], taker, status=422)["error"]["code"] == "SWAP_INELIGIBLE"
 
 
@@ -215,10 +217,13 @@ def test_nobody_takes_the_duty_who_cannot_take_over_the_trainee_also_without_nam
     if step == "prepare":
         assert reply["error"]["message"] + "." == swaps.NO_SUPERVISOR
         return
-    assert "SUPERVISION_PAIRING" in {f["code"] for f in reply["error"]["details"]["findings"]}
+    assert reply["error"]["details"]["findings"] == [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
     if step == "offer":
-        options = h.get("staff", f"/api/swaps/options?kind={kind}&assignment_id={seats[giver]}&recipient_id={taker}")
-        assert next(choice for choice in options["recipients"] if choice["id"] == taker)["eligible"] is False
+        path = f"/api/swaps/options?kind={kind}&assignment_id={seats[giver]}&recipient_id={taker}"
+        assert next(choice for choice in h.get("staff", path)["recipients"] if choice["id"] == taker)["eligible"] is False
+        identity(h, "coordinator_staff", ["staff", "coordinator"], giver)
+        exact = next(choice for choice in h.get("coordinator_staff", path)["recipients"] if choice["id"] == taker)
+        assert "SUPERVISION_PAIRING" in {f["code"] for f in exact["findings"]}
 
 
 def test_a_colleague_of_a_rank_that_may_not_supervise_the_trainee_is_refused_beside_a_second_supervisor(h):  # noqa: F811
@@ -227,7 +232,11 @@ def test_a_colleague_of_a_rank_that_may_not_supervise_the_trainee_is_refused_bes
     pid, seats = two_supervisors(h)
     h.policy({"kind": "supervision_limit", "mode": "allowed_ranks", "trainee_category_ids": [h.seed["trainee_category"]]}, {"person_id": taker})
     refused = give(h, pid, seats[giver], taker, status=422)["error"]["details"]["findings"]
-    assert [(f["code"], f["message"]) for f in refused] == [("SUPERVISION_RANK", "The trainee and the supervisor on this duty may not be paired.")]
+    assert refused == [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
+    identity(h, "coordinator_staff", ["staff", "coordinator"], giver)
+    exact = next(choice for choice in h.get("coordinator_staff", f"/api/swaps/options?kind=give&assignment_id={seats[giver]}&recipient_id={taker}")["recipients"]
+                 if choice["id"] == taker)["findings"]
+    assert [(f["code"], f["message"]) for f in exact] == [("SUPERVISION_RANK", "The trainee and the supervisor on this duty may not be paired.")]
     shifts = h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"]
     assert {p["person_id"]: p["supervisor_person_id"] for s in shifts for p in s["participants"]}[trainee] == giver
 
@@ -247,8 +256,9 @@ def test_when_the_automatic_preparation_is_refused_all_read_the_true_reason(h, m
     audience_ready(h)
     for role in ("staff", "staff_two", "approver", "coordinator"):
         read = h.get(role, "/api/swaps/" + row["id"])
-        assert read["swap"]["prepare_refusal"]["message"] + "." == swaps.NO_SUPERVISOR
-        assert [event["reason"] + "." for event in read["events"] if event["action"] == "prepare_refused"] == [swaps.NO_SUPERVISOR]
+        expected = swaps.NO_SUPERVISOR.rstrip(".") if role in ("approver", "coordinator") else swaps.SWAP_REFUSED_MESSAGE
+        assert read["swap"]["prepare_refusal"]["message"] == expected
+        assert [event["reason"] for event in read["events"] if event["action"] == "prepare_refused"] == [expected]
         assert [n["title"] for n in notices(h, role)].count("Give-away needs coordinator attention") == 1
     assert ended_notices(h, "staff") == ended_notices(h, "staff_two") == []
 

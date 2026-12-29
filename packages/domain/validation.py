@@ -29,7 +29,7 @@ from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
-from .overlap import evaluate_overlaps
+from .overlap import evaluate_overlaps, stands_on
 from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
@@ -4738,7 +4738,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
                     chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
-            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
+            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled,
+                                     overlap_pairs=double_booked) if has_lead_shift else None
             if lead:
                 for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):
@@ -4972,12 +4973,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     s, _, a, _ = entries[i]
                     t, _, _, d = entries[j]
                     exc = exception_for(data, policy, pid, a, d)
+                    duty, turned = stands_on(data, focus, t, s, named=targets)
                     add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
                         'Approved exception applies' if exc else policy['name'],
-                        next((row['id'] for row in (t, s) if row['id'] in targets),
-                             t['id'] if t['id'] in focus else s['id']), pid, a, d,
+                        duty['id'], pid, a, d,
                         'warning' if exc else severity, policy,
-                        {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
+                        {**({'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']}), **turned})
                 for external in person_rows(data, 'availability', pid):
                     if external['kind'] != 'external_commitment':
                         continue
@@ -5066,7 +5067,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             elif kind == 'travel_buffer' and detail:
                                 pair_ids = {detail.get('previous_shift_id'), detail.get('next_shift_id')}
                                 overridden = any(s['id'] in pair_ids and excused(s['id'], p) for s, p, _, _ in selected)
-                out_detail = ({"exception_id": exc["id"]} if exc
+                out_detail = ({"exception_id": exc["id"], **{k: detail[k] for k in ('stood_on',) if k in (detail or {})}} if exc
                               else ({**(detail or {}), 'override_applied': True} if overridden else detail))
                 add("RULE_EXCEPTION" if exc else code, "Approved exception applies" if exc else message,
                     (chosen or focal[0][0])["id"], pid, a, b, "warning" if exc or overridden else severity, policy,
@@ -5080,15 +5081,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if kind in {"min_rest", "travel_buffer"}:
                 for gap in workload_gaps(data, rule, selected, focus, names):
                     s, t = gap['previous'], gap['current']
+                    duty, turned = stands_on(data, focus, t, s)
                     detail = {"required_hours": gap['required_hours'], "actual_hours": gap['actual_hours'],
-                              "previous_shift_id": s['id'], "next_shift_id": t['id']}
+                              "previous_shift_id": s['id'], "next_shift_id": t['id'], **turned}
                     if gap['unknown_location']:
                         if gap['actual_hours'] < gap['required_hours']:
-                            violation("EXTERNAL_LOCATION_UNKNOWN", "External duty location is unknown; transition feasibility cannot be confirmed", gap['start'], gap['end'], t if t["id"] in focus else s, detail)
+                            violation("EXTERNAL_LOCATION_UNKNOWN", "External duty location is unknown; transition feasibility cannot be confirmed", gap['start'], gap['end'], duty, detail)
                         continue
                     if not defer_limit and gap['actual_hours'] < gap['required_hours']:
                         violation("MIN_REST" if kind == "min_rest" else "TRAVEL_BUFFER", policy["name"], gap['start'], gap['end'],
-                                  t if t["id"] in focus else s, detail)
+                                  duty, detail)
             elif kind == "max_hours":
                 limit = rule["hours"]
                 for a, b, actual in hour_windows:

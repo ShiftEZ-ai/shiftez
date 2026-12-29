@@ -127,7 +127,7 @@ import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
 import {recordUse} from './record_use.js';
 import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
 import {liveCode,CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,runStage,runTimes,runStops,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
-import {findingDays,publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
+import {acceptedIn,findingDays,publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
 import {type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
@@ -4472,6 +4472,11 @@ const drawnDrafts=new Map<number,WorkspaceData>();
 /** Whether a live update waiting for an open form names newer scheduling inputs than the copy on screen. */
 const inputsMoved=(shown:WorkspaceData|undefined)=>!!shown&&!!deferredPulse&&(Number(deferredPulse.input_revision)>Number(shown.current_input_revision)
   ||Number(deferredPulse.availability_revision)>Number(shown.current_availability_revision));
+/** The end of a check this page follows itself: its result is put in with it, so the update that names it reads nothing again. */
+const followedEnd=(c:LiveChange)=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&(checkSettled.has(c.job_id)||autoChecking&&checkJob?.id===c.job_id);
+/** The update that this rota's check has ended waits behind the draw going on (queuePulse) and will read the rota again:
+ *  not one this page follows itself, nor during the pause after a failed read, which this very draw may end (againRead). */
+const checkEndWaits=(id:string)=>!again.paused()&&!readerBusy()&&!!(burst?.changes as LiveChange[]|null|undefined)?.some(c=>c.scope==='workspace'&&c.id===id&&!!c.job_id&&!followedEnd(c));
 /** `existing`: a check already queued or running (Check the whole rota, another tab, a reload): D76 makes it this same
  *  footer item, with its elapsed time and Cancel, instead of the Auto-schedule panel's. */
 function autoCheck(data:WorkspaceData,existing?:Row){
@@ -4483,6 +4488,8 @@ function autoCheck(data:WorkspaceData,existing?:Row){
   // Opening another provisional rota never replaces an active wait or asks for a coalescing check of it: its server
   // summary owns its Fix gate. A check owed to it here (an edit, a Check again: checkOwed) still runs.
   if(autoChecking&&!autoCheckKey.startsWith(w.id+':')&&checkOwed.get(w.id)?.revision!==w.revision)return;
+  // This copy was read while a check ran that has ended since: nothing to ask for, its result is about to be read.
+  if(!existing&&pending&&!checkOwed.has(String(w.id))&&checkEndWaits(String(w.id)))return;
   // The save response and the first full read can carry different fingerprints for the same pending revision.
   const key=`${w.id}:${w.revision}:${pending?'pending':data.current_fingerprint}`;
   if(existing&&(checksEnded.has(String(existing.id))||checkGone===String(existing.id)||checkTaken.has(String(existing.id))||checkUnstarted===key||checkCancelled===key))return;  // ended, set aside, or already failed take-over: not joined again
@@ -7510,11 +7517,11 @@ function rotaIssues(data:WorkspaceData,done:()=>void=()=>{},sessions?:SessionSum
   // Each finding names its person and session (duty, day and time), so a long list of the same message stays tellable apart.
   const finding=(f:Row)=>{const s=f.shift_id?byId.get(f.shift_id):undefined;return findingCard(f,s,findingActions(data,f,s,done));};
   // An advisory issue accepted on Resolve issues is not a warning any more.
-  const accepted=new Set((data.workspace.accepted_issues||[]).map((a:Row)=>a.key));
+  const accepted=acceptedIn(data.workspace);
   // A session short of people is its open-place card; listed together, its coverage finding is not said again.
   const gapIds=new Set(short.map(x=>x.shift_id)),errorRows=(v.findings as Row[]).filter(f=>f.severity==='error');
   // Open extra cover is optional overtime, not a warning to fix: listed on its own.
-  const advisory=(v.findings as Row[]).filter(f=>f.severity!=='error'&&!accepted.has(issueKey(f)));
+  const advisory=(v.findings as Row[]).filter(f=>f.severity!=='error'&&!accepted(f));
   const warningRows=advisory.filter(f=>!isExtraCover(f)),cards=(list:Row[])=>causeCards(data,list,finding,done);
   return {gaps,errors:cards(errorRows),otherErrors:cards(errorRows.filter(f=>!(f.shift_id&&!f.person_id&&gapIds.has(f.shift_id)))),
     warnings:cards(warningRows),warningRows,extraCover:advisory.filter(isExtraCover).map(finding)};
@@ -11927,8 +11934,8 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   /** The rota as it is now, when `data` is withheld because the run no longer matches it: only for the way there. */now?:WorkspaceData|null}):HTMLElement{
   const r=job.result,s:Row=r.summary||{},byId=new Map((data?.shifts||[]).map(x=>[x.id,x]));
   const findings:Row[]=r.validation?.findings||[];
-  const accepted=new Set((data?.workspace.accepted_issues||[]).map((a:Row)=>a.key));
-  const advisory=findings.filter(f=>f.severity!=='error'&&!accepted.has(issueKey(f)));
+  const accepted=acceptedIn(data?.workspace);
+  const advisory=findings.filter(f=>f.severity!=='error'&&!accepted(f));
   const places:Row[]=s.open_places||[],openCount:number=s.open_place_count??places.length;
   // Places, not sessions (one session may be short by several people): the proposal's rota summary; results stored
   // before it existed carry the same totals flat.
@@ -15223,8 +15230,7 @@ async function onPulse(given?:Row){
     // The waiting check consumes that job's compact delta; do not spend a full
     // workspace refresh before the settle path applies it.
     const awaitingCheck=rawChanges?.some(c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&!checkSettled.has(c.job_id)&&autoChecking&&checkJob?.id===c.job_id);
-    const {changes:others,skip:checkOnly}=withoutOwnCheck(rawChanges,c=>c.scope==='workspace'&&c.id===checkViewDraft()&&!!c.job_id&&
-      (checkSettled.has(c.job_id)||autoChecking&&checkJob?.id===c.job_id),moved);
+    const {changes:others,skip:checkOnly}=withoutOwnCheck(rawChanges,followedEnd,moved);
     // Another person's edit that carries its delta is drawn from memory (no read) when the held draft is at its base; a
     // reader busy with a form or popover keeps the whole pulse for later, as before (readerBusy, below).
     let drawn=false;
@@ -15334,7 +15340,8 @@ async function onPulse(given?:Row){
     else if(seenActivity===null)see();  // boot could not read the baseline: start from here
     if(busy&&!held)forgetting();
     // The remote edits applied above, with nothing else to read: the schedule is drawn again from memory.
-    if(remote.length&&!drawn&&view==='schedule')void redraw();
+    // Awaited so a check-end pulse already waiting in `burst` stays visible to autoCheck until this draw finishes.
+    if(remote.length&&!drawn&&view==='schedule')await redraw();
     // A refresh may have waited across another drop or sign-in.
     if(drop===drops&&session===sessionKey())showConnection(true);
   }catch(e){if(sessionChanged(e)||session!==sessionKey()||drop!==drops)return;if(!answered)pulseDown=true;showConnection(false,e);}

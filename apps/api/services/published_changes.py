@@ -660,11 +660,12 @@ def pending(db, actor, publication_id, *, settings=None):
             if notes.get(c['workspace_id']) and c['status'] in {'submitted', 'approved'} else c for c in row.changes])
     from .common import visible_rota_name
     from .rota_summary import live_amendment, workspace_validation
+    from .series_conflicts import finding_actions
     validation, workspace_record = None, None
     if row:
         validation = (workspace_validation(db, workspace) if live_amendment(workspace)
                       else former_staff.checked(db, workspace.validation))
-        validation = with_older_problems_setting(workspace, validation)
+        validation = finding_actions(db, actor, with_older_problems_setting(workspace, validation))
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
     changes = public_changes(projected, validation, db=db, actor=actor)
@@ -1346,8 +1347,11 @@ def submit(db, actor, row, workspace, command, undone):
         aliases[sh['id']] = target['id']
         edits.append({**sh, 'id': target['id'], 'participants': [{**p, 'id': command_id(db), 'shift_id': target['id']} for p in sh['participants']]})
     restore_rows(db, actor, candidate, edits)
+    from apps.api.change_snapshots import metadata_only_before_snapshot
+    from apps.api.snapshots import workspace_snapshot_record
+    candidate_snapshot = metadata_only_before_snapshot(workspace_snapshot_record(candidate), shift_count=len(rows))
     for author_id in {c['actor_id'] for c in selected}:
-        db.add(m.ChangeSet(workspace_id=candidate.id, before_snapshot=workspace_content(db, candidate),
+        db.add(m.ChangeSet(workspace_id=candidate.id, before_snapshot=dict(candidate_snapshot),
             resulting_content_revision=candidate.content_revision, actor_id=author_id, reason=value.reason, undone=True))
     selected_ids = {c['id'] for c in selected}
     row.changes = [{**c, 'workspace_id': candidate.id,

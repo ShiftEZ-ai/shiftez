@@ -33,7 +33,7 @@ from .planning_preparation import command_id, command_time
 from .leave_disclosure import leave_wording, with_leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 9
+PUBLISHED_CHECK_VERSION = 10
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement', 'handover_overlap'}
 
 
@@ -541,7 +541,7 @@ def retain_issued_checks(db, workspace, data, result):
     # A legacy publication may have recorded a missing supervisor as an excused warning because a reason on another
     # duty was allowed to stand in for it.  Recheck only those retained findings against the current snapshot.  This
     # keeps unrelated amendments unblocked while making the carried problem obey the canonical #4719 rule today.
-    retained = _refresh_retained_supervisor_findings(data, retained)
+    retained = _refresh_retained_supervisor_findings(data, retained, mapping)
     findings = retained + result['findings']
     covered = {r['shift_id'] for r in result['coverage']}
     coverage = [{**r, 'shift_id': mapping[r['shift_id']]} for r in issued.get('coverage', [])
@@ -572,7 +572,7 @@ def retain_issued_checks(db, workspace, data, result):
             'retained_checks': {'publication_id': publication.id, 'session_count': len(mapping)}}
 
 
-def _refresh_retained_supervisor_findings(data, retained):
+def _refresh_retained_supervisor_findings(data, retained, mapping):
     """Recheck legacy carried missing-supervisor findings without expanding the amendment's blocking scope."""
     retained_supervisors = [finding for finding in retained if finding.get('code') == 'SUPERVISOR_REQUIRED'
                             and finding.get('shift_id')]
@@ -580,14 +580,30 @@ def _refresh_retained_supervisor_findings(data, retained):
         return retained
     from packages.domain.validation import evaluate
 
+    affected_pairs = {(finding.get('person_id'), finding.get('rule_id')) for finding in retained_supervisors}
+    affected_people = {person_id for person_id, _ in affected_pairs if person_id}
+    retained_shift_ids = {shift_id for shift_id in mapping.values()}
+    focus_ids = {shift['id'] for shift in data['shifts']
+                 if shift['id'] in retained_shift_ids
+                 and any(participant.get('person_id') in affected_people for participant in shift.get('participants', []))}
     refreshed = {key: value for key, value in data.items()
                  if key not in {'_published_session_checks', 'person_rule_subjects', 'quota_subjects'}}
-    refreshed['focus_ids'] = sorted({finding['shift_id'] for finding in retained_supervisors})
+    refreshed['focus_ids'] = sorted(focus_ids)
+    refreshed['person_rule_subjects'] = affected_people
+    refreshed['quota_subjects'] = affected_people
     current = evaluate(refreshed, explain_findings=False, _skip_rounds=True)
-    by_identity = {(finding.get('code'), finding.get('shift_id'), finding.get('person_id'), finding.get('rule_id')): finding
-                   for finding in current['findings'] if finding.get('code') == 'SUPERVISOR_REQUIRED'}
-    return [by_identity.get((finding.get('code'), finding.get('shift_id'), finding.get('person_id'), finding.get('rule_id')), finding)
-            if finding.get('code') == 'SUPERVISOR_REQUIRED' else finding for finding in retained]
+    refreshed_findings = [finding for finding in current['findings']
+                          if finding.get('code') == 'SUPERVISOR_REQUIRED'
+                          and finding.get('shift_id') in retained_shift_ids
+                          and (finding.get('person_id'), finding.get('rule_id')) in affected_pairs]
+    output = []
+    for finding in retained:
+        if finding.get('code') == 'SUPERVISOR_REQUIRED' \
+                and (finding.get('person_id'), finding.get('rule_id')) in affected_pairs:
+            continue
+        output.append(finding)
+    output.extend(refreshed_findings)
+    return output
 
 
 def urgent_route(db, workspace):

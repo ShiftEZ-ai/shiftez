@@ -233,8 +233,13 @@ def requirements(data, shift, a, b):
     if key not in cache:
         # The snapshot stays alive with its address.
         cache[key] = shift['type_snapshot'], _requirements(data, shift, start, end)
-    return [{**r, 'start': max(a, r['start']), 'end': min(b, r['end'])}
-            for r in cache[key][1] if a < r['end'] and r['start'] < b]
+    rows = cache[key][1]
+    if not rows:
+        return []
+    if a <= start and end <= b:
+        return list(rows)
+    return [r if a <= r['start'] and r['end'] <= b else {**r, 'start': max(a, r['start']), 'end': min(b, r['end'])}
+            for r in rows if a < r['end'] and r['start'] < b]
 
 
 def _requirements(data, shift, a, b):
@@ -391,17 +396,26 @@ def matches(data, pid, shift, requirement, a, b):
 
 
 def qualified(data, pid, shift, a, b):
-    rows = segments(data, shift, a, b, people=[pid])
-    return any(rules for _, _, rules in rows) and all(
-        matches(data, pid, shift, r, lo, hi) for lo, hi, rules in rows for r in rules)
+    rules = requirements(data, shift, a, b)
+    if not rules:
+        return False
+    if any('legacy' in r for r in rules):
+        rows = segments(data, shift, a, b, people=[pid])
+        return any(rs for _, _, rs in rows) and all(
+            matches(data, pid, shift, r, lo, hi) for lo, hi, rs in rows for r in rs)
+    return all(scope_matches_throughout(data, r['policy']['definition']['scope'], pid, shift, r['start'], r['end'])
+               for r in rules)
 
 
 def coverage_qualified(data, pid, shift, a, b):
     """Whole-duty cover requires Who across the duty, even for one observed interval."""
     lead = summary(data, shift, a, b)
-    return bool(lead and qualified(data, pid, shift, a, b)
-                and (lead['continuity'] != 'whole_duty'
-                     or qualified(data, pid, shift, aware(shift['start']), aware(shift['end']))))
+    if not lead or not qualified(data, pid, shift, a, b):
+        return False
+    if lead['continuity'] != 'whole_duty':
+        return True
+    start, end = aware(shift['start']), aware(shift['end'])
+    return (aware(a) == start and aware(b) == end) or qualified(data, pid, shift, start, end)
 
 
 def summary(data, shift, a=None, b=None):

@@ -74,8 +74,10 @@ def test_a_refused_format_still_fails_the_check_with_its_own_code(h, monkeypatch
         return {**revalidate(*args, **options), 'strict_weekly_group': 'synthetic'}
     job = queue_check(h)
     monkeypatch.setattr(planning, 'revalidate', refused)
-    with pytest.raises(Problem) as problem:
-        worker.process_one(h.app.state.engine, settings=h.settings)
-    assert problem.value.code == 'SUPERVISION_READ_ONLY'
-    _, status = stored(h, job)
-    assert status == 'running'  # as before: nothing of the refused result is saved, the lease recovers the job
+    assert worker.process_one(h.app.state.engine, settings=h.settings) is True
+    (validation, result, *_), status = stored(h, job)
+    with transaction(h.app.state.engine) as db:
+        attempts, error_code = db.execute(text(
+            'SELECT attempts, error_code FROM jobs WHERE id = :id'), {'id': job['id']}).one()
+    assert status == 'failed' and error_code == 'SUPERVISION_READ_ONLY' and attempts == 1
+    assert result == 'null' and json.loads(validation).get('strict_weekly_group') != 'synthetic'

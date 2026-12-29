@@ -911,9 +911,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                      '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
-    # A limit's excuse reads the duty that reports an overlap; cover reads both overlapping bookings, as the check does.
+    # Limit excuses and cover both read the same kept overlap pairs as the check.
     data['_kept_double_booked'] = DoubleBooked([s for s in protected['shifts'] if not inactive(s)])
-    data['_kept_overlap_pairs'] = {(f['shift_id'], f['person_id']) for f in kept_findings if f['code'] == 'TIME_OVERLAP'}
+    from .overlap import overlap_pair_keys
+    data['_kept_overlap_pairs'] = set().union(
+        *(overlap_pair_keys(f) for f in kept_findings if f['code'] == 'TIME_OVERLAP'))
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
                              for p in s['participants'] if not (assignment_fixed(s, p) or protects_existing(data, s, p))}
     locked_ids = {s['id'] for s in shifts if s['locked'] and s['id'] in selected}

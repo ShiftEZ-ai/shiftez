@@ -10,7 +10,7 @@ from .assignment_override import has_override_reason, limit_excuse
 from .conditions import EvaluationSnapshot, active_rules, counting_views, reported_rule_id
 from .draft_assignment_rules import LIMIT_CODES
 from .generation_scope import population_allows, selected_session_ids
-from .overlap import evaluate_overlaps
+from .overlap import evaluate_overlaps, overlap_pair_keys
 from .recurrence import inactive
 from .time import aware, duration_hours, merge_intervals
 
@@ -111,8 +111,8 @@ class DutyCapacity:
         if known is not None:
             return known
         typed = {pid: rows for pid, rows in self.fixed.items() if any(has_override_reason(p) for _, p, _, _ in rows)}
-        return {(row['shift_id'], row['person_id'])
-                for row in evaluate_overlaps(self.data, include_unavailability=False, commitments=typed)}
+        return set().union(*(overlap_pair_keys(row)
+                             for row in evaluate_overlaps(self.data, include_unavailability=False, commitments=typed)))
 
     @cached_property
     def excluded(self):

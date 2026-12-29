@@ -252,12 +252,12 @@ def test_a_kept_booking_with_a_typed_reason_does_not_use_up_the_maximum(cause_da
 
 
 @pytest.mark.parametrize('start, end, typed, excused', [
-    (13, 17, 'earlier', True), (13, 17, 'later', True), (11, 15, 'earlier', False), (11, 15, 'later', None)])
+    (13, 17, 'earlier', True), (13, 17, 'later', True), (11, 15, 'earlier', False), (11, 15, 'later', False)])
 @pytest.mark.parametrize('kind', ['day', 'week', 'duties', 'scheduled_hours'])
 def test_a_typed_reason_counts_in_the_proof_as_in_the_check(cause_data, kind, start, end, typed, excused):
     """Two locked duties of 4 hours, one with a reason, and an open one. A reason does not excuse a duty that overlaps other work.
 
-    None: whatever the check says, the explanation, readiness and Auto-schedule say the same."""
+    The check, explanation, readiness and Auto-schedule must agree on whether the reason excuses a kept duty."""
     data, pid = cause_data
     sessions(data, *DAYS[:3])
     first, second, third = data['shifts']

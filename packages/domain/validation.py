@@ -29,7 +29,7 @@ from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
-from .overlap import evaluate_overlaps, stands_on
+from .overlap import evaluate_overlaps, overlap_pair_keys, stands_on
 from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
@@ -4086,12 +4086,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         affected_commitments = {pid: commitments[pid] for pid in inc_people if pid in commitments}
         overlap_conflicts = evaluate_overlaps(data, focus_ids=focus, include_unavailability=False,
                                               commitments=affected_commitments)
-        overlap_pairs = {(conflict['shift_id'], conflict['person_id']) for conflict in overlap_conflicts}
+        overlap_pairs = set().union(*(overlap_pair_keys(conflict) for conflict in overlap_conflicts))
         retained_overlaps_by_pid = defaultdict(list)
         for f in partial['previous']['findings']:
             if f['code'] == 'TIME_OVERLAP' and f.get('person_id') not in inc_people:
                 retained_overlaps_by_pid[f['person_id']].append(f)
-                overlap_pairs.add((f['shift_id'], f['person_id']))
+                overlap_pairs.update(overlap_pair_keys(f))
         new_overlap_groups_by_pid = defaultdict(list)
         for conflict in overlap_conflicts:
             gkey = (conflict['shift_id'], conflict['person_id'], conflict['start'])
@@ -4119,7 +4119,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             extra=detail)
     else:
         overlap_conflicts = evaluate_overlaps(data, focus_ids=focus, include_unavailability=False, commitments=commitments)
-        overlap_pairs = {(conflict['shift_id'], conflict['person_id']) for conflict in overlap_conflicts}
+        overlap_pairs = set().union(*(overlap_pair_keys(conflict) for conflict in overlap_conflicts))
         if (overlap_witness is not None and (partial is None or complete_partial) and not data.get('skip_coverage')
                 and data.get('person_rule_subjects') is None and data.get('quota_subjects') is None
                 and not data.get('availability')

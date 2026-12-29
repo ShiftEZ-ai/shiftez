@@ -33,7 +33,7 @@ def test_failed_import_offers_keyboard_reload_and_recovers(browser, live_server,
         storage_state={"cookies": [], "origins": [{"origin": live_server,
             "localStorage": [{"name": "rota.prefs", "value": json.dumps({"theme": saved_theme})}]}]})
     page = context.new_page()
-    module = bundle_file(module_names(WEB)[0])  # a file start.js imports
+    module = bundle_file("start.js")  # the first module itself is the isolated boot shell
 
     def unavailable(route):
         route.fulfill(status=502, content_type="text/plain", body="Bad Gateway")
@@ -111,7 +111,7 @@ def test_theme_failure_keeps_system_styling_and_keyboard_recovery(browser, live_
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    theme = bundle_file(module_names(WEB)[0])  # the bundled code, the theme module's included
+    theme = bundle_file("start.js")  # startup.js owns the theme fallback; start.js is the isolated boot shell
 
     def unavailable(route):
         route.fulfill(status=502, content_type="text/plain", body="Bad Gateway")

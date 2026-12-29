@@ -1,72 +1,83 @@
-/** The page's first module: what a visitor who is signed out needs, the sign-in form, and little more. The app itself
- *  (app.ts) is a download of its own: asked for at once for anyone else, and behind the form for them. */
-import {el,enhanceTooltips,readFailed,signedOutCard} from './dom.js';
-import {ApiError,endEarlyReads,hasSessionCookie,request} from './api.js';
-import {applyBranding,brand,bundledLogos,documentTitle,parseBranding} from './brand.js';
-import {applyTheme} from './theme.js';
-import {enhanceSelects} from './picker.js';
-import {READ_TIMEOUT,SLOW_AFTER,skeleton,timedOutWords} from './loading.js';
-import {PREAUTH_QUERY,parseConsentHash} from './agent_link.js';
-import {clearOfflineDuties} from './offline_duties.js';
-import {setBadge} from './badge.js';
-import {SIGNED_OUT,runProviderRecoveryTab,showLogin,signInFor} from './sign_in.js';
-import {lazy,warm} from './lazy.js';
+/** The smallest first module. It decides whether the visitor is signed in, then loads either the sign-in code or app.
+ *
+ * Keep this file free of app helpers. A static import from here is on every signed-out critical path and esbuild places
+ * anything shared with app.ts in the page's preload graph. The classic startup.js already paints the boot shell, starts
+ * the public branding read and asks /api/me, so this module only observes that response before handing it to the app.
+ */
+import {lazy} from './boot_lazy.js';
+const READ_TIMEOUT=60_000;
+type EarlyReply={reply:Promise<Response>};
+type Early={replies:Map<string,EarlyReply>};
+
+const earlyMe=():Promise<Response>|null=>{
+  const early=(globalThis as {rotaEarly?:Early}).rotaEarly;
+  return early?.replies.get('/api/me')?.reply||null;
+};
+const probeMe=async():Promise<Response>=>{
+  const early=earlyMe();
+  if(early)return (await early).clone();
+  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),READ_TIMEOUT);
+  try{return await fetch('/api/me',{credentials:'same-origin',cache:'no-store',signal:stop.signal});}
+  finally{clearTimeout(timer);}
+};
 
 const app=lazy(()=>import('./app.js'));
-/** The deployment's branding, read once per page load and never waited for: sign-in and start-up draw at once with what
- *  is shown (the generated names and the logo's empty place until it answers; unread or unreadable, the bundled ones). */
-const readBranding=()=>{
-  // This public read still applies when boot clears the signed-out session.
-  const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),READ_TIMEOUT);
-  const early=(globalThis as {rotaBranding?:Promise<unknown>}).rotaBranding;  // startup.ts asked first: one read, not two
-  void Promise.resolve(early).then(v=>v||fetch('/api/branding',{credentials:'omit',cache:'no-store',signal:stop.signal}).then(r=>r.ok?r.json():null))
-    .then(v=>{if(v)void applyBranding(parseBranding(v));else bundledLogos();},()=>bundledLogos())
-    .finally(()=>clearTimeout(timer));
-  setTimeout(bundledLogos,Math.max(0,SLOW_AFTER-performance.now()));  // startup.ts LOGO_WAIT
+const branding=lazy(()=>import('./brand.js'));
+const signInCode=lazy(()=>import('./sign_in.js'));
+const connecting=()=>{
+  const wait=document.querySelector<HTMLElement>('#main.boot>.sk-boot:not([data-born])');
+  wait?.querySelector('.sr-only')?.replaceChildren('Connecting to the shared rota service…');
 };
-/** The app's code did not come: the start-up screen's own words and Reload (startup.ts, which hears this script fail). */
-const noApp=()=>{document.querySelector('script[type=module]')?.dispatchEvent(new Event('error'));};
-/** The start-up screen's line becomes the shared wait, said as what it waits for. */
-const connecting=()=>{const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);wait.classList.remove('sk-wait');
-  document.querySelector('#main.boot>.sk-boot:not([data-born])')?.replaceWith(wait);};
-/** The start-up screen (index.html) keeps its emblem, its name and its line, whose clock ends in "Didn’t load in 1:00."
- *  with Retry (startup.ts), until the app is here. */
-const open=(failed?:unknown,come=app.load)=>come().then(m=>{connecting();return m.start(failed);},noApp);
-/** The app where the start-up screen's own clock no longer runs (after a read, or behind the sign-in form): no answer
- *  ends as any read's does. */
-const appInTime=()=>{
-  let timer=0;const late=new Promise<never>((_,end)=>{timer=window.setTimeout(()=>end(new ApiError('READ_TIMEOUT',timedOutWords(),0)),READ_TIMEOUT);});
-  return Promise.race([app.load(),late]).finally(()=>clearTimeout(timer));
-};
-const appFailed=(e:unknown)=>{
-  const failed=readFailed('the app',e,()=>location.reload());documentTitle('');
-  document.querySelector('#app')?.replaceChildren(el('main',{id:'main',class:'login-layout'},el('section',{class:'login-form-wrap'},signedOutCard(null,el('h1',{},brand().app_name),failed))));
-  failed.querySelector('button')?.focus();
-};
-/** Signed out, the sign-in form is all there is to draw. Anything else (signed in after all, no connection) is the app's. */
-async function signIn(){
+/** The module script failed before app.ts could install its own failure screen. startup.js hears this event. */
+const noApp=()=>document.querySelector('script[type=module]')?.dispatchEvent(new Event('error'));
+const openApp=(failed?:unknown)=>{
   connecting();
-  try{await request('/api/me');}
-  catch(e){if(e instanceof ApiError&&[401,403].includes(e.status)){
-    clearOfflineDuties();setBadge(0);
-    signInFor({boot:card=>appInTime().then(m=>m.boot(card),appFailed),
-      bootFailure:(e,retry)=>void appInTime().then(m=>m.bootFailure(e,retry),noApp),
-      forgetSession:()=>{},resumeAs:async()=>{},stopResuming:()=>{},
-      signOut:()=>void appInTime().then(m=>m.signOut(),appFailed),deployment:()=>null});  // nobody was signed in on this page
-    await showLogin(SIGNED_OUT[e.code]||'');warm([app]);return;}
-    await open(e,appInTime);return;}
-  await open(undefined,appInTime);
+  void app.load().then(m=>m.start(failed),noApp);
+};
+const appInTime=async()=>{
+  let timer=0;
+  const late=new Promise<never>((_,reject)=>{timer=window.setTimeout(()=>reject(new Error('The app did not load in time.')),READ_TIMEOUT);});
+  try{return await Promise.race([app.load(),late]);}finally{clearTimeout(timer);}
+};
+
+const readBranding=()=>{
+  const early=(globalThis as {rotaBranding?:Promise<unknown>}).rotaBranding;
+  const answer=Promise.resolve(early||fetch('/api/branding',{credentials:'omit',cache:'no-store'}).then(r=>r.ok?r.json():null));
+  void answer.then(async value=>{
+    const {applyBranding,bundledLogos,parseBranding}=await branding.load();
+    if(value)void applyBranding(parseBranding(value));else bundledLogos();
+  },async()=>{(await branding.load()).bundledLogos();});
+};
+
+async function showSignIn(code=''){
+  const {SIGNED_OUT,showLogin,signInFor,runProviderRecoveryTab}=await signInCode.load();
+  // The signed-out screen must not fetch app.js. It is loaded only by these callbacks after authentication succeeds,
+  // while the callback signatures keep the app's existing sign-in recovery behavior.
+  signInFor({
+    boot:async card=>(await appInTime()).boot(card),
+    bootFailure:(e,retry)=>void appInTime().then(m=>m.bootFailure(e,retry)),
+    forgetSession:()=>{},resumeAs:async()=>{},stopResuming:()=>{},
+    signOut:()=>void appInTime().then(m=>m.signOut()),deployment:()=>null,
+  });
+  try{localStorage.removeItem('rota.offline.duties.v1');}catch{/* storage is optional */}
+  const n=navigator as Navigator&{clearAppBadge?:()=>Promise<void>};void n.clearAppBadge?.().catch(()=>{});
+  await showLogin(SIGNED_OUT[code]||'');
+  return runProviderRecoveryTab;
 }
 
-applyTheme();
-// Every dropdown in the app opens the one searchable picker (picker.ts).
-enhanceSelects();
-enhanceTooltips();
+const ownPage=/^\/(?:invite|reset)\//.test(location.pathname)
+  ||location.hash==='#agent-consent'||location.hash.startsWith('#agent-consent/')
+  ||location.hash.startsWith('#agent-consent?')
+  ||new URLSearchParams(location.search).has('agent_authorize');
+
 readBranding();
-// Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
-// answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
-// Links that open their own page (an invitation, a password reset, an agent's request) are the app's, signed in or not.
-const ownPage=/^\/(?:invite|reset)\//.test(location.pathname)||!!parseConsentHash(location.hash)||new URLSearchParams(location.search).has(PREAUTH_QUERY);
-if(ownPage)void open();
-else if(runProviderRecoveryTab())endEarlyReads();
-else void (hasSessionCookie()?open():signIn());
+const startProbe=()=>void probeMe().then(response=>{
+  if(response.ok)return openApp();
+  if(response.status===401||response.status===403){void showSignIn(response.status===403?'FORBIDDEN':'');return;}
+  return openApp(new Error(`Could not start the rota (${response.status}).`));
+},error=>openApp(error));
+if(ownPage)void openApp();
+else if(location.pathname==='/'&&(new URLSearchParams(location.search).has('signin_recovery')
+  ||new URLSearchParams(location.search).has('signin_error')||location.hash.startsWith('#signin-recovery/')))
+  void signInCode.load().then(m=>{if(!m.runProviderRecoveryTab())startProbe();},()=>startProbe());
+else startProbe();

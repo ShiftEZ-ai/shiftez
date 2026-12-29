@@ -507,8 +507,8 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
                    if f.get('shift_id') in other_duties and f.get('person_id') in people}
         affected.extend(other_duties[sid] for sid in sorted(flagged))
     # Pooled cover and supervision also depend on sessions concurrent with an affected duty.
-    from packages.domain.validation_scope import affected_sessions
-    checks = changed | affected_sessions(own, affected)
+    from packages.domain.validation_scope import affected_sessions, reason_peers
+    checks = changed | affected_sessions(own, [*affected, *reason_peers(own, affected)])
     focus = checks | {row['id'] for row in data['shifts'] if any(p['person_id'] in people for p in row['participants'])}
     # The published duties under this amendment's session ids: the check compares the two (published_problems.py).
     data.update(focus_ids=sorted(focus), person_rule_subjects=people, quota_subjects=people,

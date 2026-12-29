@@ -254,7 +254,7 @@ function drawPrefs(host:HTMLElement,p:Prefs,departmentId:string,reread:()=>void,
 // ---------------------------------------------------------------- P5 · Configuration › Notifications
 /** A sample alert at each level, as the lock screen shows it (illustrative: tomorrow 13:00–16:00). */
 function sample(value:Detail){
-  const day=new Intl.DateTimeFormat('en-GB',{weekday:'short',day:'numeric',month:'short'}).format(new Date(Date.now()+864e5));
+  const day=new Intl.DateTimeFormat(undefined,{weekday:'short',day:'numeric',month:'short'}).format(new Date(Date.now()+864e5));
   const [title,line]=value==='generic'?[brand().short_name,'You have a rota update']:value==='event'?['Duty changed',`Open ${brand().short_name} to see it`]:['Duty changed',`${day} · 13:00–16:00`];
   return el('div',{class:'mini-note','aria-hidden':'true'},brandEmblem(),el('b',{},title,el('small',{},'now')),el('span',{},line));
 }

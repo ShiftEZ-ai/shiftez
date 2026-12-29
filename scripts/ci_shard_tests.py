@@ -31,7 +31,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX_LIMIT = 256  # GitHub rejects a matrix with more jobs.
-STARTUP_SECONDS = 25  # Wall time a parallel shard spends collecting tests and starting xdist workers.
+STARTUP_SECONDS = 60  # Baseline pytest collection and xdist startup on ubuntu-24.04.
+WEB_BLAST_STARTUP_SECONDS = 300  # Web-blast shards can spend about 261s collecting thousands of tests.
 SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
@@ -876,6 +877,9 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
     if pg_cache is None:
         pg_cache = _make_postgres_audit_cache(read)
     records, expected = history["files"], durations(history)
+    # A caller may subtract the measured startup budget from a short target. Keep the
+    # capacity positive so collection overhead cannot make the packer create zero shards.
+    target = max(float(target), 1.0)
     limit = target * cores / 2
     units = {"tests": [], "browser": []}
     for path, depth in sorted(selection.items()):

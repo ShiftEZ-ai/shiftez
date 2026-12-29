@@ -1496,7 +1496,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
 .wk-cell{--wk-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
+.wk-cell>.wk-check-hit~.wk-cell-mark,.wk-cell>.wk-cell-mark:has(~.wk-check-hit){right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}

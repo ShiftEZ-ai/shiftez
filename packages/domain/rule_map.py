@@ -1375,7 +1375,12 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                                     if dated or pid in clinic_people else [(lo, hi, None)])
                         for start, end, duty in contexts:
                             duty = one_session(duty)
-                            if scope_matches_throughout(view, of_person, pid, duty, start, end):
+                            # Ordinary catalogue rows can share the person-level answer across lines. A
+                            # counted-scope row must evaluate the rewritten work scope directly because
+                            # its replacement may differ from the source row's person scope.
+                            matches = (scope_matches_throughout(view, of_person, pid, duty, start, end)
+                                       if '_counted_scope' in copy else holds_for(pid, duty, start, end))
+                            if matches:
                                 if display_tree:
                                     context = (None, None) if for_anyone and duty is None else (pid, id(duty))
                                     paths.update(paths_of(display_key, display_bucket, *context, start, end,

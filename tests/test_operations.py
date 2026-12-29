@@ -366,9 +366,15 @@ def test_job_cancel_serializes_swap_audience_but_generation_is_row_first(h, monk
         foreign_department = m.Department(organisation_id=h.seed['organisation_id'], name='Other department')
         db.add(foreign_department)
         db.flush()
-        foreign_job = m.Job(department_id=foreign_department.id, workspace_id=w['id'],
-                            requested_by=h.seed['identities']['coordinator'], kind='validation', status='queued',
-                            input_fingerprint='synthetic', input_snapshot={'workspace_id': w['id']})
+        foreign_workspace = m.Workspace(
+            department_id=foreign_department.id, name='Other department workspace',
+            starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11),
+            created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'])
+        db.add(foreign_workspace)
+        db.flush()
+        foreign_job = m.Job(department_id=foreign_department.id, workspace_id=foreign_workspace.id,
+                            requested_by=h.seed['identities']['coordinator'], kind='generation', status='queued',
+                            input_fingerprint='synthetic', input_snapshot={'workspace_id': foreign_workspace.id})
         db.add(foreign_job)
         db.flush()
         jobs['foreign'] = foreign_job.id

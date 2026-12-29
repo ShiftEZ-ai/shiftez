@@ -171,13 +171,12 @@ def test_a_stored_check_follows_every_name_it_can_show(h):
             m.Policy: {**first, 'kind': 'max_hours', 'owner': 'Synthetic', 'source': 'Synthetic', 'status': 'retired',
                        'definition': {'rule': {'kind': 'max_hours', 'hours': 60, 'window_days': 7}, 'scope': {},
                                       'severity': 'advisory', 'exception_allowed': False}},
-            m.OrganisationComplianceFloor: {
-                'organisation_id': organisation, 'kind': 'min_rest', 'status': 'retired', 'starts_on': date(2020, 1, 1),
-                'definition': {'rule': {'kind': 'min_rest', 'hours': 11}, 'scope': {},
-                               'severity': 'mandatory', 'exception_allowed': False},
-                'proposed_by': h.seed['identities']['admin']},
             m.ProgrammeCalendarEntry: {'department_id': department, 'programme_id': programme.id, 'kind': 'academic_block',
                                        'starts_on': date(2026, 10, 4), 'ends_on': date(2026, 10, 11)},
+            m.OrganisationComplianceFloor: {'organisation_id': organisation, 'kind': 'max_hours',
+                                             'status': 'proposed', 'definition': {},
+                                             'starts_on': date(2020, 1, 1),
+                                             'proposed_by': h.seed['identities']['admin']},
         }
         for model, name in named_inputs():
             if db.scalar(select(model).limit(1)) is None:

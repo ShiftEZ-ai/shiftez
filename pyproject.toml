@@ -84,7 +84,7 @@ extend-exclude = ["tests/fixtures/guards"]
 
 [tool.ruff.lint]
 # Keep the repository-wide gate limited to rules with a clean baseline. Broader
-# families are enforced on every changed Python file by the PR CI job below.
+# families are enforced on added lines in changed Python files by PR CI.
 select = [
   "F821", "F822", "F823",
   "E9",

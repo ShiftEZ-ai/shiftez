@@ -21,7 +21,9 @@ class RuffConfigTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary_directory:
             violation = Path(temporary_directory) / "violation.py"
-            violation.write_text("def broken() -> object:\n    return missing_name\n")
+            violation.write_text(
+                "def broken(value=[]):\n    return missing_name\n"
+            )
             rejected = subprocess.run(
                 [
                     sys.executable,
@@ -40,6 +42,7 @@ class RuffConfigTests(unittest.TestCase):
 
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("F821", rejected.stdout + rejected.stderr)
+        self.assertIn("B006", rejected.stdout + rejected.stderr)
 
 
 if __name__ == "__main__":

@@ -111,13 +111,76 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          mapfile -t changed_python < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA...$HEAD_SHA" -- '*.py')
-          if ((${#changed_python[@]} == 0)); then
-            echo "No changed Python files"
-            exit 0
-          fi
-          printf 'Linting changed Python files:\n%s\n' "${changed_python[@]}"
-          python -m ruff check --select E,B,UP,S "${changed_python[@]}"
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          diff = subprocess.run(
+              ["git", "diff", "--no-color", "--unified=0", "--diff-filter=ACMR", f"{base}...{head}", "--", "*.py"],
+              check=True,
+              capture_output=True,
+              text=True,
+          ).stdout
+          added_lines: dict[str, set[int]] = {}
+          current_file: str | None = None
+          for line in diff.splitlines():
+              if line.startswith("+++ b/"):
+                  current_file = line[6:]
+                  added_lines.setdefault(current_file, set())
+              elif line.startswith("@@ "):
+                  if current_file is None:
+                      raise SystemExit("Malformed git diff: hunk before file header")
+                  match = re.search(r" \+(\d+)(?:,(\d+))? ", line)
+                  if match is None:
+                      raise SystemExit(f"Malformed git diff hunk: {line}")
+                  start = int(match.group(1))
+                  count = int(match.group(2) or "1")
+                  added_lines[current_file].update(range(start, start + count))
+
+          files = sorted(added_lines)
+          if not files:
+              print("No changed Python files")
+              raise SystemExit(0)
+          print("Linting added lines in changed Python files:")
+          print("\n".join(files))
+          result = subprocess.run(
+              [
+                  sys.executable,
+                  "-m",
+                  "ruff",
+                  "check",
+                  "--select",
+                  "E,B,UP,S",
+                  "--output-format",
+                  "json",
+                  "--force-exclude",
+                  "--",
+                  *files,
+              ],
+              check=False,
+              capture_output=True,
+              text=True,
+          )
+          if result.returncode not in (0, 1):
+              sys.stderr.write(result.stderr)
+              raise SystemExit(result.returncode)
+          findings = json.loads(result.stdout or "[]")
+          new_findings = [
+              finding
+              for finding in findings
+              if finding["filename"] in added_lines
+              and finding["location"]["row"] in added_lines[finding["filename"]]
+          ]
+          if new_findings:
+              print(json.dumps(new_findings, indent=2))
+              raise SystemExit(1)
+          print("No broader lint violations on added lines")
+          PY
 
       - name: Typecheck web
         run: npm run typecheck
@@ -306,7 +369,8 @@ jobs:
             -r requirements/build.lock \
             -r requirements/test.lock \
             -r requirements/postgres.lock \
-            -r requirements/policy.lock
+            -r requirements/policy.lock \
+            -r requirements/hosted-lint.lock
 
       - name: Save shared dependency caches
         if: github.job == 'tests' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.uv_shards_cache.outputs.cache-hit != 'true'

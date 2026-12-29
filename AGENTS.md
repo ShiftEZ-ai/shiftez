@@ -31,7 +31,7 @@ Define every shared concept once across backend and frontend—never duplicate d
 - **Seed a synthetic department (local):** `python -m scripts.golden_department --local http://127.0.0.1:8000 --size s --shape clinic --seed 0` (sizes, shapes and the test helper: README, Synthetic Departments)
 - **Regenerate contracts:** `npm run contracts`
 - **Typecheck & contract check:** `npm run typecheck` · `npm run check`
-- **Lint:** `python -m ruff check .` (repo-wide clean bug/security rules; pull requests also run `python -m ruff check --select E,B,UP,S` on changed Python files)
+- **Lint:** `python -m ruff check .` (repo-wide clean bug/security rules; pull requests also enforce `E,B,UP,S` on added lines in changed Python files)
 - **Tenancy & web static checks:** `python -m scripts.check_tenancy` · `python scripts/check_web_import_cycles.py` · `python scripts/check_web_permission_literals.py` · `python scripts/check_web_save_base.py`
 - **Every screen, compared with a base commit:** `python scripts/route_screens.py against origin/main --out .run/screens` (build the web client first; `--only people,rules` for a few screens). The report is `.run/screens/report.html`; it also counts each screen's words, sentences and repeats at rest ([DESIGN.md](DESIGN.md), Quiet screens). Keep the pictures out of public CI artifacts; `--no-images` writes words and numbers only.
 - **Fast pytest:** `python -m pytest tests -m "not (browser or postgres or cpu_budget or wall_benchmark)"`

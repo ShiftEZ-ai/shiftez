@@ -228,9 +228,13 @@ def _sessions(db, workspace, shifts, lo, hi):
 
 def _labelled(db, actor, workspace, rows, query, timezone):
     """Sessions as this reader sees them, and the wishes of the days asked for."""
+    from packages.contracts.schemas import PERMISSIONS
     from .people import duty_ranks
     from .series_conflicts import session_actions
     from .wishes import planner_effects, snapshot_wishes
+    if workspace.status in ('published', 'superseded') and not actor.permits(*PERMISSIONS['publications.read_team']):
+        from .leadership import qualified_lead_marks
+        rows = qualified_lead_marks(db, actor.department_id, rows, workspace_id=workspace.id)
     items = duty_ranks(db, actor.department_id, rows, timezone, issued=workspace.status in ('published', 'superseded'))
     items = session_actions(db, actor, project_draft_type_labels(db, workspace, items))
     rota_wishes = snapshot_wishes(db, [workspace.department_id], workspace)

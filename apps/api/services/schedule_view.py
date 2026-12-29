@@ -41,7 +41,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
-_SESSIONS_ETAG_VERSION = "v10"  # v10: every place says its role on the duty, to staff only "trainee" (v9 is that of #5453)
+_SESSIONS_ETAG_VERSION = "v11"  # v11: team lead mark follows the rota check rule for readers not shown the check
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -1353,6 +1353,9 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     hydrated = {}
     shifts = viewer_published_shifts(db, actor, [row for _, row, _ in rows], zone, start, end,
                                      team=planner, hydrated=hydrated, include_colleagues=include_colleagues)
+    if not actor.permits(*PERMISSIONS['publications.read_team']):
+        from .leadership import qualified_lead_marks
+        shifts = qualified_lead_marks(db, actor.department_id, shifts, publications=[row for _, row, _ in rows])
     coverage, findings = [], []
     visible_ids = {shift['id'] for shift in shifts}
     scheduled_participants = {shift['id']: shift['participants'] for shift in shifts} if not planner else {}

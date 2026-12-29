@@ -208,11 +208,6 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     proves still current."""
     if not workspaces:
         return {}
-    # A command can ask for the same projection while building its receipt and
-    # again while decorating the response. Keep the exact stamp-bound result in
-    # the transaction-local memo so those calls do not re-read the projection
-    # table. Revision-keying makes writes and retries fail closed naturally.
-    projection_memo = db.info.setdefault('read_projection_inputs', {})
     stale = {}
     def acquire(ids):
         if build_many:
@@ -230,9 +225,6 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
             actor = db.info.get('workspace_actor')
             activation_audience = digest([actor.identity_id, sorted(actor.roles),
                                           db.info.get('workspace_shared_only', False)] if actor else None)
-        memo_key = (activation_audience, kind, tuple(sorted((wid, stamps[wid]) for wid in workspaces)), bool(reuse))
-        if memo_key in projection_memo:
-            return projection_memo[memo_key]
         C = m.WorkspaceReadProjection
         rows = {wid: (stamp, value) for wid, stamp, value in db.execute(
             select(C.workspace_id, C.stamp, C.value).where(
@@ -241,32 +233,41 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
                    if (kind, wid, stamps[wid]) not in memo
                    and (wid not in rows or rows[wid][0] != stamps[wid] or rows[wid][1] is None)]
         memo.update({(kind, wid, stamps[wid]): value for wid, value in acquire(missing).items()})
-        result = {wid: memo[(kind, wid, stamps[wid])] if (kind, wid, stamps[wid]) in memo else rows[wid][1]
-                  for wid in workspaces}
-        projection_memo[memo_key] = result
-        return result
+        return {wid: memo[(kind, wid, stamps[wid])] if (kind, wid, stamps[wid]) in memo else rows[wid][1]
+                for wid in workspaces}
+    if db.connection().info.get('rota_write') or db.new or db.dirty or db.deleted:
+        return acquire(workspaces)
     if audience is None:
         actor = db.info.get('workspace_actor')
         audience = digest([actor.identity_id, sorted(actor.roles), db.info.get('workspace_shared_only', False)]
                           if actor else None)
         if kind in {'fingerprint', 'feasibility_fingerprint', 'summary_check_v2'}:
             audience = CANONICAL_AUDIENCE
-    memo_key = (audience, kind, tuple(sorted((wid, stamps[wid]) for wid in workspaces)), bool(reuse))
-    if memo_key in projection_memo:
-        return projection_memo[memo_key]
-    if db.connection().info.get('rota_write') or db.new or db.dirty:
-        result = acquire(workspaces)
-        projection_memo[memo_key] = result
-        return result
+    # Clean reads can ask for the same projection repeatedly within one transaction
+    # (for instance a batch read followed by a single-workspace lookup). Key by
+    # individual (audience, kind, wid, stamp) with defensive copies so callers
+    # decorating returned payloads cannot poison later hits or shared caches.
+    memoize = not db.info.get('_planner_preview') and not db.info.get('_planning_preparation')
+    projection_memo = db.info.setdefault('_read_projection_memo', {}) if memoize else None
+    if projection_memo is not None:
+        unmemoized = list(dict.fromkeys(
+            wid for wid in workspaces if (audience, kind, wid, stamps[wid]) not in projection_memo))
+    else:
+        unmemoized = list(dict.fromkeys(workspaces))
+    if not unmemoized:
+        return {wid: deepcopy(projection_memo[audience, kind, wid, stamps[wid]]) for wid in workspaces}
     C = m.WorkspaceReadProjection
     rows = {wid: (stamp, value) for wid, stamp, value in db.execute(select(C.workspace_id, C.stamp, C.value).where(
-        C.workspace_id.in_(workspaces), C.audience == audience, C.kind == kind))}
-    missing = sorted(wid for wid in workspaces if wid not in rows or rows[wid][0] != stamps[wid])
+        C.workspace_id.in_(unmemoized), C.audience == audience, C.kind == kind))}
+    missing = sorted(wid for wid in unmemoized if wid not in rows or rows[wid][0] != stamps[wid])
     if reuse:
         stale.update((wid, rows[wid][1]) for wid in missing if wid in rows)
     values = acquire(missing) if missing else {}
-    if values and not db.info.get('_planner_preview') and not db.info.get('_planning_preparation'):
+    if values and memoize:
         _store(db, audience, kind, values, stamps, {wid: rows[wid][0] for wid in values if wid in rows})
-    result = {wid: (values[wid] if wid in values else rows[wid][1]) for wid in workspaces}
-    projection_memo[memo_key] = result
-    return result
+    if projection_memo is not None:
+        for wid in unmemoized:
+            value = values[wid] if wid in values else rows[wid][1]
+            projection_memo[audience, kind, wid, stamps[wid]] = deepcopy(value)
+        return {wid: deepcopy(projection_memo[audience, kind, wid, stamps[wid]]) for wid in workspaces}
+    return {wid: (values[wid] if wid in values else rows[wid][1]) for wid in workspaces}

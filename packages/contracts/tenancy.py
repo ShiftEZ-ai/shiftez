@@ -356,6 +356,7 @@ CACHES = {
     "session:swap_steps": scoped("outbox"),
     "session:plan_growth": scoped("people"),
     "session:_finding_privacy_policies": scoped("policies"),
+    "session:_read_projection_memo": scoped("workspaces"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check

@@ -7,7 +7,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 
 from apps.api import db as database, models as m
@@ -337,6 +337,8 @@ def test_stage_candidate_does_not_convoy_a_save_when_renewal_is_due(budget_h, mo
     """A renewal waits on the run row without first holding the advisory lock used by planner saves."""
     h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
     job_id, _, _ = _finishing_run(h, monkeypatch)
+    with transaction(engine) as db:
+        workspace_id = db.scalar(select(m.Job.workspace_id).where(m.Job.id == job_id))
     staged, renewal_started, save_finished = Event(), Event(), Event()
     store = worker.store_generation_candidate
     renew = worker.heartbeat_job
@@ -346,9 +348,9 @@ def test_stage_candidate_does_not_convoy_a_save_when_renewal_is_due(budget_h, mo
         staged.set()
         assert renewal_started.wait(30)
         with ThreadPoolExecutor(1) as pool:
-            saved = pool.submit(retry_write, engine, lambda db: db.scalar(
-                select(m.Job.status).where(m.Job.id == job_id))).result(timeout=2)
-        assert saved == 'running'
+            saved = pool.submit(retry_write, engine, lambda db: db.execute(update(m.Workspace).where(
+                m.Workspace.id == workspace_id).values(revision=m.Workspace.revision)).rowcount).result(timeout=2)
+        assert saved == 1
         save_finished.set()
 
     def renewal(*args, **kwargs):

@@ -58,9 +58,9 @@ class EvaluationSnapshot(dict):
     the session answers below are worked out once and end with it. A copy ({**data}) is a plain dict without them."""
     __slots__ = ('fact_token', 'session_selectors', 'scope_answers', 'session_kinds', 'safety_view')
 
-    def __init__(self, facts):
+    def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
-        self.fact_token = _fact_token(self)
+        self.fact_token = _fact_token(self) if fact_token is None else fact_token
         self.forget_answers()
 
     def forget_answers(self):
@@ -75,10 +75,22 @@ class EvaluationSnapshot(dict):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
-        view = EvaluationSnapshot({**self, **private})
+        view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
         view.session_selectors, view.scope_answers, view.session_kinds = (
             self.session_selectors, self.scope_answers, self.session_kinds)
         return view
+
+
+_EVALUATION_SNAPSHOT = EvaluationSnapshot
+_EVALUATION_SNAPSHOT_INIT = EvaluationSnapshot.__init__
+
+
+def snapshot_with_token(snapshot_cls, facts, fact_token):
+    """Build *snapshot_cls* reusing *fact_token* only on the unpatched base class, keeping 1-arg subclasses/hooks safe."""
+    if (fact_token is not None and snapshot_cls is _EVALUATION_SNAPSHOT
+            and snapshot_cls.__init__ is _EVALUATION_SNAPSHOT_INIT):
+        return snapshot_cls(facts, fact_token=fact_token)
+    return snapshot_cls(facts)
 
 
 def bound_fact_cache(cache, data):
@@ -1264,10 +1276,14 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, line_a, line_b, zone)}
         if field == OUTRANKED:
             by_person, others = _winners(data, values)
-            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, line_a, line_b, zone)
-                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, a, b,
-                                                 rotation_at=rotation_at, at_start=PERSON if at_start else NOTHING,
-                                                 duty_bounds=duty_bounds)
+            outrank_window = shift.get('_outrank_window') if shift is not None else None
+            date_a, date_b = outrank_window or (line_a, line_b)
+            scope_a, scope_b = outrank_window or (a, b)
+            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, date_a, date_b, zone)
+                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, scope_a, scope_b,
+                                                 rotation_at=None if outrank_window else rotation_at,
+                                                 at_start=NOTHING if outrank_window else PERSON if at_start else NOTHING,
+                                                 duty_bounds=None if outrank_window else duty_bounds)
                     and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if at_start else None)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:

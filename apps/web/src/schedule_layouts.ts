@@ -11,6 +11,7 @@ import {wbIcon} from './wb_icons.js';
 import {wbDim,type Dims} from './wb_dims.js';
 import {dayNumbers,factsOf,planned,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
 import {monthLayout} from './schedule_month.js';
+import {getSchedulePatcher} from './schedule_patch.js';
 import {hoursLayout} from './schedule_hours.js';
 import {yearLayout,type YearDays} from './schedule_year.js';
 import {coverageLayout,dayColumns,type CoverColumn} from './schedule_coverage.js';
@@ -87,6 +88,17 @@ export function awayByDay(leave:readonly {person_id:string;start:string;end:stri
 }
 /** What the page's footer says of the layout drawn. */
 export interface Drawn{/** The layout's own switch, beside the key. */tools?:HTMLElement;/** Year: days that need attention. */attention?:number;/** Day: sessions that differ from what is published. */changes?:number}
+export function patchLayout(host:HTMLElement,given:LayoutsInput,dryRun=false):boolean{
+  const patch=getSchedulePatcher(host);
+  if(!patch||given.view.layout!=='month'||given.paper)return false;
+  const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0));
+  const i={...given,sessions:inDays(planned(given,kept),given.days,given.zone,false)},{view:v}=i;
+  if(!i.sessions.length)return false;
+  const b=boardOf(i),around=f.byDay(planned(given,kept));
+  const ok=patch({board:b,options:{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,props:v.props,usual:usualTimes(i.ctx),around:(day:string)=>around.get(day)||[]},dryRun});
+  if(ok&&!dryRun)weekView.kept=i.sessions.map(s=>String(s.id));
+  return ok;
+}
 export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
   const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0)),flat=given.view.layout==='month'||given.view.layout==='board';
   const i={...given,sessions:inDays(flat?planned(given,kept):kept,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);if(v.layout!=='year')weekView.kept=i.sessions.map(s=>String(s.id));host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);

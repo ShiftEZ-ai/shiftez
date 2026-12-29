@@ -376,6 +376,7 @@ CACHES = {
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
+    "web/src/dom:dateFormatterCache": platform("Locale and calendar date formatters"),
     "web/src/dom:ruleCache": scoped("departments"),
     **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
     "web/src/kept_answers:answersCache": scoped("workspaces"),

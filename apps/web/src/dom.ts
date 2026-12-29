@@ -4172,8 +4172,13 @@ export function confirmAction(title: Child | Child[], description: string, run:(
 export const routineReason=(text:string,routine=true)=>routine&&text.trim().length<3?'Routine update':text.trim();
 // Date formatting is hot on big rotas (tens of thousands of calls): formatters are built once per zone and
 // results are remembered, bounded so memory stays small.
-const formatters=new Map<string,Intl.DateTimeFormat>();
-const formatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale:string)=>{const key=kind+'|'+zone;let f=formatters.get(key);if(!f){f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});formatters.set(key,f);}return f;};
+const dateFormatterCache=new Map<string,Intl.DateTimeFormat>();
+export const dateFormatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale?:string)=>{
+  const key=`${kind}|${locale||''}|${zone}`;
+  let f=dateFormatterCache.get(key);
+  if(!f){if(dateFormatterCache.size>500)dateFormatterCache.clear();f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});dateFormatterCache.set(key,f);}
+  return f;
+};
 const results=new Map<string,string>();
 const remember=(key:string,make:()=>string)=>{let v=results.get(key);if(v===undefined){if(results.size>50000)results.clear();v=make();results.set(key,v);}return v;};
 /** "Sun 4 Oct" (or "Sun 4 Oct 2026" with `year`), built from parts so it reads the same in every browser: some ICU
@@ -4182,14 +4187,14 @@ const remember=(key:string,make:()=>string)=>{let v=results.get(key);if(v===unde
 export function formatDay(value: string, zone=departmentTimeZone(), year=false): string {
   if(value.length===10)zone='UTC';  // a plain day is a calendar day: zones apply to instants only (UTC+14 would show the next day)
   return remember('w|'+zone+'|'+year+'|'+value,()=>{
-    const parts=formatter(year?'dayYear':'day',zone,{weekday:'short',day:'numeric',month:'short',...(year?{year:'numeric'}:{})},'en-GB')
+    const parts=dateFormatter(year?'dayYear':'day',zone,{weekday:'short',day:'numeric',month:'short',...(year?{year:'numeric'}:{})},'en-GB')
       .formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
     return [part('weekday'),part('day'),part('month').slice(0,3),year?part('year'):''].filter(Boolean).join(' ');});
 }
 export function formatDate(value: string, zone=departmentTimeZone()): string {
   if(value.length===10)zone='UTC';  // a plain day keeps its calendar day in every zone
   return remember('d|'+zone+'|'+value,()=>{  // "4 Sep 2026": three-letter months, as formatDay (some ICU versions say "Sept")
-    const parts=formatter('date',zone,{day:'numeric',month:'short',year:'numeric'},'en-GB').formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
+    const parts=dateFormatter('date',zone,{day:'numeric',month:'short',year:'numeric'},'en-GB').formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
     return `${part('day')} ${part('month').slice(0,3)} ${part('year')}`;});
 }
 /** Calendar days, both included: "4 Oct 2026", "4–10 Oct 2026", "28 Dec 2026 – 3 Jan 2027". */
@@ -4251,10 +4256,10 @@ export const dateUnits=(parts:string[],className=''):HTMLElement=>el('span',{cla
   ...parts.flatMap((part,i)=>[i?' ':'',el('span',{},part)]));
 /** A stored instant as the department reads it: "1 Nov 2026 00:30" in its own timezone (never UTC). */
 export const departmentDateTime=(value:string)=>{const zone=departmentTimeZone();return formatDate(value,zone)+' '+formatTime(value,zone);};
-export function formatTime(value: string, zone:string): string {return remember('t|'+zone+'|'+value,()=>formatter('time',zone,{hour:'2-digit',minute:'2-digit',hour12:false},'en-GB').format(new Date(value)));}
+export function formatTime(value: string, zone:string): string {return remember('t|'+zone+'|'+value,()=>dateFormatter('time',zone,{hour:'2-digit',minute:'2-digit',hour12:false},'en-GB').format(new Date(value)));}
 export function toLocal(value:string,zone:string):string {
   return remember('l|'+zone+'|'+value,()=>{
-    const parts=formatter('local',zone,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'},'en-CA').formatToParts(new Date(value));
+    const parts=dateFormatter('local',zone,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'},'en-CA').formatToParts(new Date(value));
     const get=(key:string)=>parts.find(p=>p.type===key)!.value;return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;});
 }
 

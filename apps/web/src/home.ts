@@ -2,7 +2,7 @@ import {workspaceForm} from './openers.js';
 import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
-import {needRow,factLine,nameWords,bidi,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,bidi,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,dateFormatter,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -277,10 +277,8 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     for(const [key,error] of failed)if(!hooks.shown.querySelector(`.home-${key} [data-offline]`))throw error;}
 }
 
-const HOUR_FMTS=new Map<string,Intl.DateTimeFormat>();
-const GREET_DATE_FMTS=new Map<string,Intl.DateTimeFormat>();
-const hourFmt=(zone:string)=>{let f=HOUR_FMTS.get(zone);if(!f){f=new Intl.DateTimeFormat('en-GB',{hour:'numeric',hour12:false,timeZone:zone});HOUR_FMTS.set(zone,f);}return f;};
-const greetDateFmt=(zone:string)=>{let f=GREET_DATE_FMTS.get(zone);if(!f){f=new Intl.DateTimeFormat(undefined,{weekday:'long',day:'numeric',month:'long',timeZone:zone});GREET_DATE_FMTS.set(zone,f);}return f;};
+const hourFmt=(zone:string)=>dateFormatter('home:hour',zone,{hour:'numeric',hour12:false},'en-GB');
+const greetDateFmt=(zone:string)=>dateFormatter('home:greetDate',zone,{weekday:'long',day:'numeric',month:'long'});
 
 /** The greeting is the page title (top bar); the date and department sit beside it. */
 function greet(ctx:Context){

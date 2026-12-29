@@ -662,9 +662,11 @@ def worker_limit(full_pr=False, most=None):
     full = full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS
     # A limit above MATRIX_LIMIT is only lowered to it.
     fixed = min(most if most is not None else setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
-    if full_pr and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not os.environ.get("GH_TOKEN"):
-        if most is None:
+    if full_pr and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not os.environ.get("GH_TOKEN") and most is None:
+        if (os.environ.get("CI_PR_FULL_MAX_WORKERS") or "").strip():
             fixed = min(setting("CI_PR_FULL_MAX_WORKERS", PR_FULL_WORKERS, int, 1, MATRIX_LIMIT), MATRIX_LIMIT)
+        else:
+            fixed = min(fixed, PR_FULL_WORKERS)
     total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
     if not total or not full:
         return fixed

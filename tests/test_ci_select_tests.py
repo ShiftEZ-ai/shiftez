@@ -1192,9 +1192,9 @@ def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_pa
 def test_full_ci_pull_request_without_token_is_capped_for_runner_headroom(monkeypatch):
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.setenv("CI_MAX_WORKERS", "120")
+    monkeypatch.setenv("CI_MAX_WORKERS", "60")
     monkeypatch.delenv("CI_PR_FULL_MAX_WORKERS", raising=False)
-    assert worker_limit(True) == ci_select_tests.PR_FULL_WORKERS == 90
+    assert worker_limit(True) == 60
 
 
 @pytest.mark.parametrize("ceiling,expected", [("120", 120), ("60", 60)])
@@ -1762,7 +1762,7 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         for variables in ({}, {f"CI_MAIN_{name}": "77"}, {"CI_TARGET_SHARD_SECONDS": "50"}):
                 assert evaluate(step["env"][f"CI_MAIN_{name}"], "pull_request", **variables) == evaluate(
                 workflow["env"][f"CI_{name}"], "pull_request", labels=("full-ci",), **variables)
-    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
+    for name in ("CI_PR_BUFFER", "CI_PR_FULL_MAX_WORKERS", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
                  "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [

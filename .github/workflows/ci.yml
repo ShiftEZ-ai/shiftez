@@ -161,6 +161,7 @@ jobs:
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           # These size a pull request that runs every test because of what it changes (FULL_CI_PATHS in the script).
           CI_MAIN_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '90') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
+          CI_PR_FULL_MAX_WORKERS: ${{ vars.CI_PR_FULL_MAX_WORKERS }}
           CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90' }}
           # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
           CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}

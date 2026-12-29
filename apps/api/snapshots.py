@@ -1711,6 +1711,9 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     # draft baselines; keep them in the shared payload as keyed records.
     result['departments'] = {row['id']: row for row in acquired['departments']}
     result.update({name: acquired[name] for name in listed})
+    # Floors have organisation ownership and are projected once into this shared, multi-department policy stream.
+    from .services.org_floors import active_rows as active_org_floors
+    result['policies'] = [*acquired['policies'], *active_org_floors(db, org.id)]
     from .services.finding_privacy import seed_policy_cache
     seed_policy_cache(db, result.get('policies'))
     seed_policy_cache(db, result.get('scheduling_facts'))

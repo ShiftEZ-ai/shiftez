@@ -61,12 +61,22 @@ def context(db, actor, workspace_id, value):
     return workspace, source, shifts, result
 
 
-def candidate(source, shift, person_id):
-    row = candidate_evidence(source, person_id, shift)
+def candidate(source, shift, person_id, *, definition=None, population_allowed=None):
+    """Return one candidate's recorded evidence using request-local shared facts.
+
+    Readiness inspects the same duty for many people.  The effective duty
+    definition and population predicate are invariant across those people, so
+    callers can provide their already-computed values and avoid repeating the
+    resolver and scope walk for every participant.
+    """
+    row = candidate_evidence(source, person_id, shift, definition=definition)
     retained = any(p['person_id'] == person_id for p in shift['participants'])
     reasons = placement_exclusions(row, retained=retained)
-    if not retained and not population_allows(source, shift, person_id):
-        reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION'})
+    if not retained:
+        if population_allowed is None:
+            population_allowed = population_allows(source, shift, person_id)
+        if not population_allowed:
+            reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION'})
     return {'person_id': person_id, 'start': shift['start'], 'end': shift['end'],
             'retained': retained, 'exclusions': reasons}
 
@@ -92,10 +102,40 @@ def _remediation_meta(code):
 
 def readiness(db, actor, workspace_id, value):
     _, source, shifts, result = context(db, actor, workspace_id, value)
+    # Candidate evidence is immutable for this request.  Installing the
+    # canonical cache lets the readiness pass and the completeness pass share
+    # qualification, absence, and restriction answers without changing the
+    # caller's snapshot or the domain semantics.
+    source = {**source,
+              '_candidate_evidence_policy_source': source.get('policies'),
+              '_candidate_evidence_cache': {},
+              '_qualification_evidence_cache': source.get('_qualification_evidence_cache') or {},
+              '_qualification_failures_cache': source.get('_qualification_failures_cache') or {},
+              '_candidate_absence_cache': source.get('_candidate_absence_cache') or {}}
+    population_cache = {}
+    definition_cache = {}
+
+    def duty_definition(shift):
+        key = shift['id']
+        if key not in definition_cache:
+            from packages.domain.validation import effective_type_definition
+            definition_cache[key] = effective_type_definition(source, shift)
+        return definition_cache[key]
+
+    def population_allowed(shift, person_id):
+        key = (shift['id'], person_id)
+        if key not in population_cache:
+            population_cache[key] = population_allows(source, shift, person_id)
+        return population_cache[key]
+
     groups, states = {}, {}
     for shift in shifts:
-        for pid in {p['person_id'] for p in shift['participants']}:
-            for reason in candidate(source, shift, pid)['exclusions']:
+        participants = {p['person_id'] for p in shift['participants']}
+        if not participants:
+            continue
+        definition = duty_definition(shift)
+        for pid in participants:
+            for reason in candidate(source, shift, pid, definition=definition)['exclusions']:
                 key = (reason['code'], reason.get('service_id'), reason.get('rule_id'),
                        shift['assignment_type_id'], shift['start'], shift['end'])
                 groups.setdefault(key, set()).add(pid)
@@ -117,7 +157,7 @@ def readiness(db, actor, workspace_id, value):
         })
     result['candidate_pool_issues'] = record_completeness_issues(
         source, shifts,
-        population_filter=lambda shift, pid: population_allows(source, shift, pid))
+        population_filter=lambda shift, pid: population_allowed(shift, pid))
     result['candidate_pool_scanned'] = True
     result['shortfalls'] = quota_shortfalls(source)
     counts = {'data': 0, 'configuration': 0, 'code': 0}

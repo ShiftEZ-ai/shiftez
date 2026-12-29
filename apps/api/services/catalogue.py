@@ -125,14 +125,19 @@ def rank_code(value):
 
 def duplicate_rank_codes(db, actor):
     grouped = {}
-    for row in db.scalars(select(m.Category).where(m.Category.department_id == actor.department_id).order_by(m.Category.name, m.Category.id)):
-        value = record(row)
+    C = m.Category
+    for row_id, name, short_code, active, starts_on, ends_on in db.execute(
+        select(C.id, C.name, C.short_code, C.active, C.starts_on, C.ends_on)
+        .where(C.department_id == actor.department_id)
+        .order_by(C.name, C.id)
+    ):
+        value = {'name': name, 'short_code': short_code or ''}
         code = rank_code(value)
         if code:
-            grouped.setdefault(code, []).append({'id': row.id, 'name': row.name,
-                'short_code': value.get('short_code', ''), 'active': row.active,
-                'starts_on': value['starts_on'], 'ends_on': value['ends_on'],
-                'code_source': 'short_code' if value.get('short_code') else 'legacy_name'})
+            grouped.setdefault(code, []).append({'id': row_id, 'name': name,
+                'short_code': short_code or '', 'active': active,
+                'starts_on': json_value(starts_on), 'ends_on': json_value(ends_on),
+                'code_source': 'short_code' if short_code else 'legacy_name'})
     return {'department_id': actor.department_id,
             'duplicates': [{'short_code': code, 'ranks': grouped[code]} for code in sorted(grouped) if len(grouped[code]) > 1]}
 
@@ -1753,13 +1758,25 @@ def eligibility_gaps(db, department_id):
     there after it: the permissions that end on that last date (department data, e.g. a trial month's permissions).
     Each: {id, revision, person_id, service_id, starts_on, ends_on}. Opening them (until changed) is a credentialer's
     call. (A clinic a target or a preference merely counts is not a gap: rotators' dated permissions end with them.)"""
-    rows = list(db.scalars(select(m.Eligibility).where(m.Eligibility.department_id == department_id)))
     from datetime import date
     from types import SimpleNamespace
+    from apps.api.serialization import records_many
     from packages.domain.conditions import active_rules, with_tags
-    from apps.api.snapshots import scheduling_inputs, tag_data
-    data = {**scheduling_inputs(db, [department_id]), "tags": tag_data(db, [department_id]),
-            "policies": [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == department_id))]}
+    from apps.api.snapshots import SCHEDULING_ORDER, scheduling_inputs, scheduling_sources, tag_data
+    sources = {
+        'eligibilities': (m.Eligibility, m.Eligibility.department_id == department_id),
+        'policies': (m.Policy, m.Policy.department_id == department_id),
+        'tags': (m.Tag, m.Tag.department_id == department_id),
+        'tag_members': (m.TagMember, m.TagMember.department_id == department_id),
+        **scheduling_sources([department_id]),
+    }
+    acquired = records_many(db, sources, order_by=SCHEDULING_ORDER)
+    rows = acquired['eligibilities']
+    if not rows:
+        return []
+    data = {**scheduling_inputs(db, [department_id], acquired=acquired),
+            "tags": tag_data(db, [department_id], acquired=acquired),
+            "policies": acquired['policies']}
     # Approved retired destination rows retain lineage; only active resolved minimum-cover copies bind.
     with_tags(data)
     rules = [SimpleNamespace(definition=c["definition"], ends_on=date.fromisoformat(str(c["ends_on"])) if c.get("ends_on") else None)
@@ -1771,14 +1788,18 @@ def eligibility_gaps(db, department_id):
         found = set(scope.get("service_ids") or []) | ({scope["service_id"]} if scope.get("service_id") else set())
         return found | {c for r in d.get("per_person") or [] for c in r.get("service_ids") or []}
     out = []
-    for service_id in {r.service_id for r in rows}:
-        here = [r for r in rows if r.service_id == service_id]
-        if any(r.ends_on is None for r in here):
+    by_service = defaultdict(list)
+    for row in rows:
+        by_service[row['service_id']].append(row)
+    for service_id, here in by_service.items():
+        if any(r['ends_on'] is None for r in here):
             continue
-        last = max(r.ends_on for r in here)
+        last = max(date.fromisoformat(r['ends_on']) for r in here)
+        last_iso = last.isoformat()
         if any(service_id in clinics(p) and (p.ends_on is None or p.ends_on > last) for p in rules):
-            out += [{"id": r.id, "revision": r.revision, "person_id": r.person_id, "service_id": r.service_id,
-                     "starts_on": r.starts_on, "ends_on": r.ends_on} for r in here if r.ends_on == last]
+            out += [{"id": r["id"], "revision": r["revision"], "person_id": r["person_id"], "service_id": r["service_id"],
+                     "starts_on": date.fromisoformat(r["starts_on"]), "ends_on": last}
+                    for r in here if r["ends_on"] == last_iso]
     return sorted(out, key=lambda r: (r["service_id"], r["person_id"]))
 
 

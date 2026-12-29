@@ -390,8 +390,13 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             settled = [(row[2], row[3]) for row in selected if row[4].domain.min() > 0] if movable else []
             for (a, b), origins in sorted(windows.items()):
                 nearby = [row for row in selected[bisect_left(starts, a - longest):bisect_left(starts, b)] if a < row[3]]
-                # Hours count every duty touching the window; duties are counted where they start.
-                window_rows = nearby if rule['kind'] == 'max_hours' else selected[bisect_left(starts, a):bisect_left(starts, b)]
+                # Hours count every duty touching the window. Calendar duty limits normally anchor at duty start,
+                # while a fixed neighbouring duty must still protect an overlapping window from new rota work.
+                # Keep the overlap rows only when that window has fixed context, preserving start anchoring for
+                # ordinary rota work and changing-strength boundaries.
+                has_fixed_context = any(fixed_context(row) for row in nearby)
+                window_rows = (nearby if rule['kind'] == 'max_hours' or has_fixed_context
+                               else selected[bisect_left(starts, a):bisect_left(starts, b)])
                 focal_here = [row[4] for row in window_rows if id(row) in focal_ids]
                 if not focal_here or exception_for(data, policy, pid, a, b):
                     continue

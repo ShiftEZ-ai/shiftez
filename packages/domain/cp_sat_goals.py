@@ -478,13 +478,25 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                 # the clinical model; treating candidate rows as commitments would exclude alternatives.
                 context = {**data, '_supervision_commitments': {}}
                 opportunities = {pid: [] for pid in who}
+                trainee_presence = {}
                 for sid, pids in on_shift.items():
                     candidates = [participants[sid, pid] for pid in pids]
-                    for pid in eligible.intersection(pids):
+                    for pid in sorted(eligible.intersection(pids)):
                         trainee_choices = [choices[sid, trainee] for trainee in supervisable_partners(
                             context, comparison, shifts[sid], participants[sid, pid], candidates)]
                         if trainee_choices:
-                            opportunities[pid].append(score.minimum([choices[sid, pid], score.any(trainee_choices)], 1))
+                            # Supervisors with the same trainee candidate set
+                            # share one presence flag.  Keep the supervisor's
+                            # own minimum term separate because it remains a
+                            # distinct opportunity for each supervisor.
+                            key = frozenset(
+                                term.index if hasattr(term, 'index') else ('constant', term)
+                                for term in trainee_choices)
+                            any_trainee = trainee_presence.get(key)
+                            if any_trainee is None:
+                                any_trainee = score.any(trainee_choices)
+                                trainee_presence[key] = any_trainee
+                            opportunities[pid].append(score.minimum([choices[sid, pid], any_trainee], 1))
                 basis = {pid: score.var(sum(opportunities[pid]) + int(history.get(pid, {}).get('supervisable_sessions', 0)))
                          for pid in who}
                 aims = _dynamic_share_aims(score, total, scale, basis, dials)

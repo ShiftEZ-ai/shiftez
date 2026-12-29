@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
-from apps.api import models as m
+from apps.api import models as m, serialization
 from apps.api.auth import Actor
 from apps.api.db import transaction
 from apps.api.serialization import record
@@ -210,7 +210,9 @@ def assert_rule_reach_bound(h, actor, ids, role):
 
     tables = {cls.__tablename__ for cls in
               (m.Policy, m.Membership, m.Eligibility, m.CapabilityGrant, m.ProgrammeMembership, m.Rotation)}
-    statements, loaded = Counter(), Counter()
+    fact_tables = tables - {'policies'}
+    statements, loaded, projected = Counter(), Counter(), Counter()
+    original_values_many = serialization._values_many
 
     def sql(_conn, _cursor, statement, _parameters, _context, _many):
         statement = ' '.join(statement.lower().split())
@@ -220,10 +222,20 @@ def assert_rule_reach_bound(h, actor, ids, role):
         if instance.__tablename__ in tables:
             loaded[instance.__tablename__] += 1
 
+    def count_projected(db, sources, **kwargs):
+        source_tables = {name: cls.__tablename__ for name, (cls, _) in sources.items()
+                         if cls.__tablename__ in fact_tables}
+        for name, value in original_values_many(db, sources, **kwargs):
+            if table := source_tables.get(name):
+                projected[table] += 1
+            yield name, value
+
     event.listen(h.app.state.engine, 'before_cursor_execute', sql)
     event.listen(Session, 'loaded_as_persistent', row)
     try:
-        response, _ = measure(h, 'rule reach' if role == 'coordinator' else f'rule reach {role}', lambda: client.get(f'/api/policies/reach?day={FIRST.isoformat()}'))
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(serialization, '_values_many', count_projected)
+            response, _ = measure(h, 'rule reach' if role == 'coordinator' else f'rule reach {role}', lambda: client.get(f'/api/policies/reach?day={FIRST.isoformat()}'))
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
         event.remove(Session, 'loaded_as_persistent', row)
@@ -231,8 +243,8 @@ def assert_rule_reach_bound(h, actor, ids, role):
     assert set(response.json()['reach']) == live_ids
     assert response.json()['reach'][active_id] == len(ids)
     assert statements == dict.fromkeys(tables, 1)
-    assert loaded['policies'] == len(live_ids)
-    assert all(len(ids) <= loaded[table] <= len(ids) + 3 for table in tables - {'policies'}), loaded
+    assert loaded == {'policies': len(live_ids)}
+    assert all(len(ids) <= projected[table] <= len(ids) + 3 for table in fact_tables), projected
 
 
 @pytest.mark.cpu_budget

@@ -565,7 +565,8 @@ def _get_staffing_bundle(db, actor, workspace, *, precomputed_key=None, index_bu
                 _STAFFING_INDEX_CACHE.pop(key, None)
 
     cached_at = m.now() if can_cache else None
-    source = domain_snapshot(db, workspace, include_manifest_sources=False, cache_preview_base=can_cache)
+    snapshot_kwargs = {'cache_preview_base': True} if can_cache else {}
+    source = domain_snapshot(db, workspace, include_manifest_sources=False, **snapshot_kwargs)
     focus_ids = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
     from .published_changes import validation_scope
     source = _shallow_snapshot_copy(source)

@@ -5050,7 +5050,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 # A rejection stamps no check currency, so it needs no input lock.
                 return acknowledged_gaps.reject_items(db, actor, workspace, value)
             require_verified_rounds(data, result)
-            acknowledged_gaps.require_gap_decisions(workspace, result, value)
+            acknowledged_gaps.require_gap_decisions(db, actor, workspace, result, value)
             swaps.validate_publication(db, workspace, data)
             from .published_changes import on_reviewed, require_own_reasons, require_own_roles
             require_own_reasons(db, workspace)
@@ -5093,7 +5093,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 raise
             approval_error = error
         try:
-            acknowledged_gaps.require_accepted(workspace, result, reviewed=True)
+            acknowledged_gaps.require_accepted(db, actor, workspace, result, reviewed=True)
         except Problem as error:
             if error.code == 'VALIDATION_FAILED' and approval_error is not None:
                 # Keep the stale-approval evidence alongside the specific unsafe findings.

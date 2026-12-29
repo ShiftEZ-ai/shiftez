@@ -3804,6 +3804,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 renewed_at, alive, controls = attempt_write(
                     retry_write, engine.execution_options(rota_defer_busy_writer=True),
                     lambda db: renew(db, snapshot, current_progress), deadline=lease_deadline,
+                    serialize=False,
                     context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
                 if alive and snapshot is not None:
                     clear_checkpoint(*snapshot)

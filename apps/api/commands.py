@@ -30,6 +30,9 @@ log = logging.getLogger(__name__)
 ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
+# Cancellation coordinates through the job row itself. It must not hold the shared writer lock while waiting for a
+# worker's stage write to release that row, otherwise unrelated planner saves convoy behind the cancellation.
+ROW_FIRST_COMMANDS = frozenset({"job.cancel"})
 COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
@@ -1555,7 +1558,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             try:
                 result = retry_write(engine, operation, attempts=1 if external_export or command.kind.startswith("integration.github.") else 3,
                                      context={"correlation_id": correlation_id, "command_kind": logged_command_kind(command.kind)},
-                                     deadline=deadline, serialize=command.kind not in NON_SERIALIZED_COMMANDS)
+                                     deadline=deadline,
+                                     serialize=command.kind not in NON_SERIALIZED_COMMANDS | ROW_FIRST_COMMANDS)
                 break
             except planning_groups.GenerationAdmissionChanged:
                 require(attempt < 2, 'STALE_INPUTS',

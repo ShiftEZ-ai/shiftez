@@ -2161,7 +2161,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
                       coverage_window=None, keep_override_adjustments=False, explain_rules=False,
-                      copy_inputs=True):
+                      copy_inputs=True, published_qualifications=False, published_lists=None):
     if current_goals:
         from .workspace_baselines import workspace_generation_context
         department, org, goal_defaults = workspace_generation_context(db, workspace, current_goals=True)
@@ -2592,7 +2592,22 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             bind_issued_places(result, issued, live_inputs if baseline is not None else dict(result))
         elif baseline is not None:
             bind_present_places(result, live_inputs['locations'])
-        bind_checked_lists(result, checked, operational=operational, clinics=booked_clinics, live=live_inputs)
+        if published_qualifications and own_publication:
+            fq = own_publication.snapshot.get('fairness_qualification') or {}
+            for key in FAIRNESS_QUALIFICATION_KEYS:
+                if key in fq:
+                    result[key] = json_value(fq[key])
+        if published_lists is not None:
+            from .workspace_baselines import bind_todays_lists
+            bind_todays_lists(result, published_lists)
+            list_inputs = published_lists[0]
+            if list_inputs and any(row.get('_current_safety_scope') for row in result['policies']):
+                result.setdefault('_current_safety_scope_inputs', list_inputs)
+            result.update({duty: list_inputs[kind] for duty, kind in (
+                ('_duty_categories', 'categories'), ('_duty_capabilities', 'capabilities'), ('_duty_programmes', 'programmes'))
+                if kind in list_inputs})
+        else:
+            bind_checked_lists(result, checked, operational=operational, clinics=booked_clinics, live=live_inputs)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.
@@ -2854,7 +2869,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     _event_currency=None, _edit_sources=None,
                     _event_now=None, live_memberships: bool = False, coverage_window=None,
                     keep_override_adjustments: bool = False, explain_rules: bool = False,
-                    include_external: bool = True, cache_preview_base: bool = False) -> dict:
+                    include_external: bool = True, cache_preview_base: bool = False,
+                    published_qualifications: bool = False, published_lists=None) -> dict:
     current_scheduling = current_scheduling or current_goals
     # Opt-in preview base caching only applies to unedited, unmodified default draft snapshots.
     can_cache_preview = (
@@ -2895,7 +2911,8 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
                    live_memberships=live_memberships, coverage_window=coverage_window,
-                   keep_override_adjustments=keep_override_adjustments, explain_rules=explain_rules)
+                   keep_override_adjustments=keep_override_adjustments, explain_rules=explain_rules,
+                   published_qualifications=published_qualifications, published_lists=published_lists)
     # A coverage read has its own catalogue references, rotations and availability bounds.
     # The edit memo describes the complete rota and cannot supply those windowed inputs.
     if coverage_window is not None:

@@ -7,8 +7,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from packages.domain import (conditions, fairness, fairness_distribution, finding_causes, leadership, opposing_maximum, quota_capacity,
-                             rule_lines, solver_provenance)
+from packages.domain import (candidate_evidence, conditions, fairness, fairness_distribution, finding_causes, leadership,
+                             opposing_maximum, quota_capacity, quotas, rule_lines, solver_provenance, validation)
 
 
 class Record(dict):
@@ -156,3 +156,75 @@ def test_each_rule_is_named_by_its_own_definition(reused):
     first, second = name(shared, 3), name(shared, 1)
     assert first != second
     assert second == name({'_policy_name_static': {}}, 1)
+
+
+def test_bound_fact_cache_keeps_fact_containers_alive(reused):
+    reused(conditions)
+    shared = {}
+    first_grants = Rows([{'person_id': 'a', 'capability_id': 'c1'}])
+    first = {'grants': first_grants}
+    assert conditions.bound_fact_cache(shared, first) is shared
+    shared['answer'] = 'first'
+    del first, first_grants
+    second_grants = Rows([{'person_id': 'a', 'capability_id': 'c2'}])
+    second = {'grants': second_grants}
+    assert conditions.bound_fact_cache(shared, second) is None
+
+
+def test_candidate_evidence_keeps_policy_source_alive(monkeypatch, reused):
+    reused(candidate_evidence)
+    monkeypatch.setattr(candidate_evidence, '_effective_type_definition_view', lambda data, shift: {'requirements': []})
+    monkeypatch.setattr(candidate_evidence, 'qualification_failures', lambda *args, **kwargs: [])
+    monkeypatch.setattr(candidate_evidence, 'admission_exclusions', lambda *args, **kwargs: [])
+    monkeypatch.setattr(candidate_evidence, '_absence_exclusions', lambda *args, **kwargs: [])
+    monkeypatch.setattr(candidate_evidence, 'blocking_restrictions',
+                        lambda data, *args, **kwargs: iter(data['_candidate_evidence_policy_source']))
+    shift = {'id': 's1', 'start': '2026-10-04T08:00:00+00:00', 'end': '2026-10-04T12:00:00+00:00',
+             'service_ids': [], 'assignment_type_id': 't1'}
+    cache = {}
+
+    def exclusions(rule_id):
+        source = Rows([{'id': rule_id, 'revision': 1}])
+        data = {'_candidate_evidence_cache': cache, '_candidate_evidence_policy_source': source, 'policies': source}
+        return [row['rule_id'] for row in candidate_evidence.candidate_evidence(data, 'p1', shift)['exclusions']]
+
+    assert [exclusions('r1'), exclusions('r2')] == [['r1'], ['r2']]
+
+
+def test_quota_date_reader_keeps_date_sets_alive(monkeypatch, reused):
+    reused(quotas)
+    monkeypatch.setattr(conditions, 'scope_applies', lambda data, *args, **kwargs: bool(data['date_sets']['flag']))
+    cache = {}
+    day = datetime(2026, 10, 4, tzinfo=timezone.utc).date()
+
+    def matches(flag):
+        data = {'organisation': {'timezone': 'UTC'}, 'date_sets': Record(flag=flag)}
+        return quotas._date_reader(data, [{'field': 'date_set_ids', 'op': 'any', 'values': ['ds1']}], cache)(day)
+
+    assert [matches(True), matches(False)] == [True, False]
+
+
+def test_qualification_interval_caches_keep_duty_maps_alive(monkeypatch, reused):
+    reused(validation)
+    a, b = datetime(2026, 10, 4, 8, tzinfo=timezone.utc), datetime(2026, 10, 4, 12, tzinfo=timezone.utc)
+    shift = {'id': 's1', 'assignment_type_id': 't1', 'service_ids': ['svc1']}
+    definition = {'allowed_category_ids': ['cat1']}
+    monkeypatch.setattr(validation, 'type_department', lambda data, s: 'd1')
+    monkeypatch.setattr(validation, '_qualification_points', lambda data, pid, cache: ())
+    monkeypatch.setattr(validation, 'qualification_failures',
+                        lambda data, *args, **kwargs: [] if data['_duty_categories']['ok'] else [{'code': 'FAIL'}])
+
+    q_cache, f_cache, dates_cache = {}, {}, {}
+
+    def check_qualified(ok):
+        data = {'people': {'p1': {'active': True}}, '_person_dates_cache': dates_cache,
+                '_qualification_cache': q_cache, '_duty_categories': Record(ok=ok)}
+        return validation.qualified(data, 'p1', shift, definition, a, b)
+
+    def check_failures(ok):
+        data = {'people': {'p1': {'active': True}}, '_person_dates_cache': dates_cache,
+                '_qualification_failures_cache': f_cache, '_duty_categories': Record(ok=ok)}
+        return bool(validation._cached_qualification_failures(data, 'p1', shift, definition, a, b))
+
+    assert [check_qualified(True), check_qualified(False)] == [True, False]
+    assert [check_failures(True), check_failures(False)] == [False, True]

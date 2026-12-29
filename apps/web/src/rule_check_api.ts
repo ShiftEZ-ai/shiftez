@@ -275,15 +275,31 @@ export function relationText(r:Relation,o:{subject:string;broader:string;strengt
   return {warn:true,lead:'Does not override ',link,tail:`: ${why}. Both apply${o.still?`, so ${o.still}`:''}.`,fix};
 }
 
-/** D8: the strength a new line's number starts with — the most specific broader line with the same where, days and hours
- *  that sets that number (the server applies the same default to an omitted level: rule_lines.default_line_strengths). */
-export function broaderStrength(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
+const datesOverlap=(a:Pick<RuleLine,'starts_on'|'ends_on'>,b:Pick<RuleLine,'starts_on'|'ends_on'>)=>
+  !(a.ends_on&&b.starts_on&&a.ends_on<=b.starts_on)&&!(b.ends_on&&a.starts_on&&b.ends_on<=a.starts_on);
+const coversDates=(a:Pick<RuleLine,'starts_on'|'ends_on'>,b:Pick<RuleLine,'starts_on'|'ends_on'>)=>
+  (!a.starts_on||!!b.starts_on&&a.starts_on<=b.starts_on)&&(!a.ends_on||!!b.ends_on&&b.ends_on<=a.ends_on);
+
+/** D8: the strength a new line's number starts with — the single constant strength of overlapping broader lines with
+ *  the same where, days and hours that cover all of this line's dates; 'inherit' when overlapping broader lines vary
+ *  across dates or do not cover every date; null when no overlapping broader line sets that number. */
+export function broaderStrengthChoice(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
   const same=(a:RuleLine,b:RuleLine)=>JSON.stringify(a.where||null)===JSON.stringify(b.where||null)
     &&JSON.stringify([...(a.weekdays?.length?a.weekdays:[0,1,2,3,4,5,6])].sort())===JSON.stringify([...(b.weekdays?.length?b.weekdays:[0,1,2,3,4,5,6])].sort())
     &&(a.start_time||'00:00')===(b.start_time||'00:00')&&(a.end_time||'24:00')===(b.end_time||'24:00');
   const t=tier(line);
-  const broader=lines.filter(l=>l.id!==line.id&&tier(l)<t&&l.numbers?.[key]&&same(l,line)).sort((a,b)=>tier(b)-tier(a));
-  return broader[0]?(broader[0].numbers[key].level??'mandatory'):null;
+  const broader=lines.filter(l=>l.id!==line.id&&tier(l)<t&&l.numbers?.[key]&&(key==='apply'||l.numbers[key].value!=null)&&same(l,line)&&datesOverlap(l,line));
+  if(!broader.length)return null;
+  const levels=new Set(broader.map(l=>l.numbers[key].level===undefined?'mandatory':l.numbers[key].level));
+  if(levels.has(null)||levels.size>1)return 'inherit';
+  const only=[...levels][0]!;
+  if(!broader.some(l=>coversDates(l,line)))return 'inherit';
+  return only;
+}
+
+export function broaderStrength(line:RuleLine,lines:readonly RuleLine[],key:string,tier:(l:RuleLine)=>number):string|null{
+  const chosen=broaderStrengthChoice(line,lines,key,tier);
+  return chosen==='inherit'?null:chosen;
 }
 
 // ---- Reach over the line's own dates (B3) ----

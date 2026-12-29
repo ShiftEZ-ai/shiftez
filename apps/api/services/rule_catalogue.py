@@ -461,9 +461,9 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
     return would, held
 
 
-def _strength_projection(db, actor, data, by_policy, a, b, *, people_bounds=None):
-    """Resolve each copy on the read day or its effective start, with one shared context budget."""
-    from packages.domain.conditions import INHERITED_LEVEL, has_session_lines
+def _project_strengths(db, actor, data, by_policy, a, b, *, people_bounds=None, include_changes=False):
+    """Resolve each copy on the read day or its effective start (and future change dates when requested)."""
+    from packages.domain.conditions import INHERITED_LEVEL, has_session_lines, selector_dependencies
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later
     from packages.domain.time import local_midnight
@@ -477,6 +477,7 @@ def _strength_projection(db, actor, data, by_policy, a, b, *, people_bounds=None
     fact_first, fact_last = people_first, people_last
     reload_people = False
     dated = {}
+    slot_cuts = {policy_id: {} for policy_id in by_policy} if include_changes else None
     for policy_id, copies in by_policy.items():
         dated[policy_id] = on_days = []
         for copy in copies:
@@ -496,9 +497,28 @@ def _strength_projection(db, actor, data, by_policy, a, b, *, people_bounds=None
             reload_people = reload_people or not people_first <= day < people_last
             fact_first, fact_last = min(fact_first, day), max(fact_last, day + timedelta(days=1))
             if quota and rule.get('ends_on'):
-                start, end = date.fromisoformat(rule['starts_on']), date.fromisoformat(rule['ends_on'])
-                if (end - start).days <= s.BLOCK_QUOTA_MAX_DAYS:
-                    fact_first, fact_last = min(fact_first, start), max(fact_last, end)
+                q_start, q_end = date.fromisoformat(rule['starts_on']), date.fromisoformat(rule['ends_on'])
+                if (q_end - q_start).days <= s.BLOCK_QUOTA_MAX_DAYS:
+                    fact_first, fact_last = min(fact_first, q_start), max(fact_last, q_end)
+            if include_changes and (end is None or str(end) > str(first)):
+                _, inherited_pairs = selector_dependencies(copies, definition['scope'].get('conditions'))
+                sources_map = copy.get('_catalogue_sources') or {}
+                line_id = copy['template_line']['id']
+                for source_ref, num_key in inherited_pairs:
+                    inherit_info = (sources_map.get(source_ref) or {}).get('inherit', {}).get(num_key)
+                    if not inherit_info:
+                        continue
+                    for ref_key in inherit_info.get('sources') or ():
+                        broader_src = sources_map.get(ref_key) or {}
+                        for bound_field in ('starts_on', 'ends_on'):
+                            raw_bound = broader_src.get(bound_field)
+                            if not raw_bound:
+                                continue
+                            cut = date.fromisoformat(str(raw_bound))
+                            if cut > day and (end is None or str(cut) < str(end)):
+                                slot_cuts[policy_id].setdefault((line_id, num_key), set()).add(cut)
+                                reload_people = reload_people or not people_first <= cut < people_last
+                                fact_first, fact_last = min(fact_first, cut), max(fact_last, cut + timedelta(days=1))
     if reload_people:
         data = people_data(db, actor, fact_first, last=fact_last)[0]
     elif (fact_first, fact_last) != (people_first, people_last):
@@ -507,11 +527,28 @@ def _strength_projection(db, actor, data, by_policy, a, b, *, people_bounds=None
     data = {**data, '_person_rows': index_person_rows(data), '_person_dates_cache': {}, '_condition_contexts': {}}
     fact_bounds = local_midnight(fact_first, zone), local_midnight(fact_last, zone)
     budget = [MAX_SUBJECT_CONTEXTS]
-    return {policy_id: _applied_strengths(data, copies, budget, fact_bounds=fact_bounds, wider_people=wider_people)
-            for policy_id, copies in dated.items()}
+    if not include_changes:
+        return {policy_id: _applied_strengths(data, copies, budget, fact_bounds=fact_bounds, wider_people=wider_people)
+                for policy_id, copies in dated.items()}
+    applied, changes = {}, {}
+    for policy_id, copies in dated.items():
+        cuts = {slot: sorted(days) for slot, days in slot_cuts[policy_id].items()}
+        applied[policy_id], changes[policy_id] = _applied_strengths(
+            data, copies, budget, fact_bounds=fact_bounds, wider_people=wider_people, future_cuts=cuts)
+    return applied, changes
 
 
-def _applied_strengths(data, dated, budget, *, fact_bounds, wider_people):
+def _strength_projection(db, actor, data, by_policy, a, b, *, people_bounds=None):
+    """Resolve each copy on the read day or its effective start, with one shared context budget."""
+    return _project_strengths(db, actor, data, by_policy, a, b, people_bounds=people_bounds, include_changes=False)
+
+
+def _strength_projection_with_changes(db, actor, data, by_policy, a, b, *, people_bounds=None):
+    """Resolve each copy on the read day (or its effective start) and any future dates where inherited strength changes."""
+    return _project_strengths(db, actor, data, by_policy, a, b, people_bounds=people_bounds, include_changes=True)
+
+
+def _applied_strengths(data, dated, budget, *, fact_bounds, wider_people, future_cuts=None):
     """Levels of each source slot where its line matches, before any other line replaces its number."""
     from packages.domain.conditions import (ScopeContextLimit, SubjectContextBudgetExhausted, choice_scopes, has_session_lines,
                                             selector_sources)
@@ -568,6 +605,7 @@ def _applied_strengths(data, dated, budget, *, fact_bounds, wider_people):
         return False
 
     result = {}
+    changes = {}
     for (line_id, key), choices in slots.items():
         candidates = [level for level in LEVELS if level in choices]
         try:
@@ -576,8 +614,27 @@ def _applied_strengths(data, dated, budget, *, fact_bounds, wider_people):
             levels = candidates
         except ScopeContextLimit:
             levels = None
-        result.setdefault(line_id, {})[key] = candidates if levels == [] else levels
-    return result
+        initial = candidates if levels == [] else levels
+        result.setdefault(line_id, {})[key] = initial
+        cuts = future_cuts.get((line_id, key)) if future_cuts else None
+        if not cuts:
+            continue
+        previous = initial
+        transitions = []
+        for cut in cuts:
+            try:
+                at_cut = [level for level in candidates if any(witnessed(row, cut) for row, _ in choices[level])]
+            except SubjectContextBudgetExhausted:
+                at_cut = candidates
+            except ScopeContextLimit:
+                at_cut = None
+            resolved = candidates if at_cut == [] else at_cut
+            if resolved != previous:
+                transitions.append({'from': cut.isoformat(), 'levels': resolved})
+                previous = resolved
+        if transitions:
+            changes.setdefault(line_id, {})[key] = transitions
+    return (result, changes) if future_cuts is not None else result
 
 
 def _tagged(data, rows):
@@ -994,14 +1051,16 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
                 'reach': {'sessions_count': sessions},
             })
         for found in cannot_be_met(row, data, first):
-            at = [found['line'], *(other['line'] for other in found['others'])]
+            mins = [m['line'] for m in found['needs']] if 'needs' in found else [found['line']]
+            maxs = [other['line'] for other in found['others']]
+            at = [*mins, *maxs]
             line_ids = [lines[n]['id'] for n in at]
             conflicts.append({
                 'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
                 'kind': 'cannot_be_met',
                 'sentence': f"{row.get('name') or 'This rule'}: {found['message'][0].lower()}{found['message'][1:]}.",
                 'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [n + 1 for n in at],
-                'reach': {'sessions_count': sum(any(session_meets(row, (at[0], n), data, shift) for n in at[1:]) for shift in shifts)},
+                'reach': {'sessions_count': sum(any(session_meets(row, (*mins, n), data, shift) for n in maxs) for shift in shifts)},
             })
     return conflicts
 
@@ -1857,8 +1916,10 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         strength_copies.update(_display_copies(data, [
             waiting_by_entry[key] for key, found in waiting_checks.items()
             if not found['issues'] and not found['duplicates']]))
-    strengths = (_strength_projection(db, actor, data, strength_copies, a, b)
-                 if strength_copies is not None else None)
+    if strength_copies is not None:
+        strengths, strength_changes_by_policy = _strength_projection_with_changes(db, actor, data, strength_copies, a, b)
+    else:
+        strengths, strength_changes_by_policy = None, {}
     entries = []
     saved_meta = {}
     for entry in registry:
@@ -1889,7 +1950,9 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                                                                          "check": {
                                                                              **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention", "block_years")},
                                                                              **({'applied_strengths': strengths.get(waiting['id'], {})}
-                                                                                if strengths is not None else {})},
+                                                                                if strengths is not None else {}),
+                                                                             **({'strength_changes': strength_changes_by_policy[waiting['id']]}
+                                                                                if strength_changes_by_policy.get(waiting['id']) else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
                                                                          'relations': found.get('relations', {}),
                                                                          'inherited': found['inherited'],
@@ -1957,7 +2020,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             if entry[key]:
                 entry[key] = _display_safety_levels(entry[key], captured=capture is not None)
     if catalogue_id is not None:
-        return {'entries': entries, 'inputs': data, 'in_force': in_force}
+        return {'entries': entries, 'inputs': data, 'in_force': in_force, 'strength_changes': strength_changes_by_policy}
     live_definitions = _catalogue_definitions(rows) if capture is None else {}
     source_options = None if shared_body or capture is not None else _source_options(db, actor, live_definitions)
     findings, planned = draft_findings(db, actor) if capture is None else ([], None)
@@ -2212,7 +2275,7 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
     day = day or independence.today(db, actor.department_id)
     people = people_data(db, actor, day)
     found = _catalogue_uncached(db, actor, version, True, day, catalogue_id=catalogue_id, people=people)
-    [entry], data, policies = found['entries'], found['inputs'], found['in_force']
+    [entry], data, policies, strength_changes_by_policy = found['entries'], found['inputs'], found['in_force'], found['strength_changes']
     _, a, b = people
     in_force_ids = {policy['id'] for policy in policies}
     choices = [policy for policy in (entry['rule'], entry['proposed']) if policy is not None]
@@ -2231,11 +2294,15 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
             policy_ends_on=selected.get('ends_on'), stored=True)
         if selected is entry['rule']:
             found['applied_strengths'] = entry['applied_strengths']
+            found['strength_changes'] = strength_changes_by_policy.get(selected['id'], {})
         elif selected is entry['proposed']:
             found['applied_strengths'] = selected['check']['applied_strengths']
+            found['strength_changes'] = selected['check'].get('strength_changes', {})
         else:
             copies = _display_copies(data, [selected])
-            found['applied_strengths'] = _strength_projection(db, actor, data, copies, a, b)[selected['id']]
+            detail_strengths, detail_changes = _strength_projection_with_changes(db, actor, data, copies, a, b)
+            found['applied_strengths'] = detail_strengths[selected['id']]
+            found['strength_changes'] = detail_changes.get(selected['id'], {})
         _say_leavers(db, actor, found, catalogue_version(db, actor, catalogue_id, 'active'),
                      selected['definition'], selected.get('ends_on'))
     reached = policy_reach(db, actor, day, workspace_id, starts_on, ends_on, True, selected['id'], line_id,
@@ -2577,7 +2644,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
                                          if old_lines.get(ident) != line],
                               'cleared': sorted(set(old_lines) - set(fresh_lines))}
             result['lines'] = patch['lines']['changed']
-            for key in ('reach', 'reach_details', 'applied_strengths', 'inherited',
+            for key in ('reach', 'reach_details', 'applied_strengths', 'strength_changes', 'inherited',
                         'relations', 'line_replaces', 'line_holds_again', 'dated', 'line_specificity'):
                 if key == 'reach_details':
                     if key not in result:
@@ -2755,6 +2822,8 @@ def _check_window(rule, today):
         first, last = min(bounds), max(bounds)
     if any(start is None and (end is None or str(end) > today_str) for start, end in spans) and str(first) > today_str:
         first = today_str
+    if any(end is not None and str(end) == str(first) and (start is None or str(start) < str(first)) for start, end in spans):
+        first = (date.fromisoformat(str(first)) - timedelta(days=1)).isoformat()
     if firsts and str(max(firsts)) >= str(last):
         last = (date.fromisoformat(str(max(firsts))) + timedelta(days=1)).isoformat()
     if str(last) <= str(first):
@@ -2785,6 +2854,8 @@ def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, wo
     for x in cannot_be_met(once, data, today, numbers=[n + 1 for n in compared]):
         ids = [lines[n]['id'] for n in compared]
         warnings.append({'kind': 'impossible', 'line': compared[x['line']], 'line_id': ids[x['line']], 'other_id': ids[x['others'][0]['line']],
+                         **({'needs': [{'line': compared[m['line']], 'line_id': ids[m['line']], 'number': m['number'], 'need': m['need']}
+                                       for m in x['needs']]} if 'needs' in x else {}),
                          'others': [{'line_id': ids[o['line']], 'limit': o['limit']} for o in x['others']],
                          'message': x['message'], **{k: x[k] for k in ('number', 'need', 'first_day')},
                          'choices': [{'kind': c['kind'], 'lines': [{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}}
@@ -2962,7 +3033,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                   for k, n in duplicate_pairs]
     overlaps, warnings, line_overlaps, inherited_now, line_replaces, line_holds_again = [], [], {}, {}, {}, {}
     details = {'lines': []}
-    strengths, relations = {}, {}
+    strengths, strength_changes, relations = {}, {}, {}
     held = {}
     if not issues:
         row = {"id": "00000000-0000-4000-9000-000000000000", "name": entry["name"], "kind": "catalogue", "status": "active", "active": True,
@@ -2983,8 +3054,13 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         defaults_changed = False
         settings_available = definition['rule']['settings'] or any(line['settings'] for line in lines)
         levels = {number['level'] for line in lines for number in line['numbers'].values()}
-        if settings_available or len(levels) > 1:
-            authored = default_line_strengths(definition['rule'], given, previous_ids, would)
+        omitted_levels = any(
+            'level' not in number
+            for line in given if isinstance(line, dict) and line.get('id') not in previous_ids
+            for number in (line.get('numbers') or {}).values() if isinstance(number, dict)
+        )
+        if settings_available or len(levels) > 1 or omitted_levels:
+            authored = default_line_strengths(row['definition']['rule'], given, previous_ids, would, today=today)
             for line, original, defaulted in zip(lines, given, authored):
                 if line['id'] not in previous_ids:
                     settings = defaulted.get('settings')
@@ -2992,10 +3068,12 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                         line['settings'] = settings
                         defaults_changed = True
                     for key, number in line['numbers'].items():
-                        level = defaulted['numbers'][key].get('level', number['level'])
-                        if original['numbers'][key].get('level') is None and number['level'] != level:
-                            number['level'] = level
-                            defaults_changed = True
+                        orig_num = original['numbers'][key]
+                        if orig_num.get('level') is None and 'level' in defaulted['numbers'][key]:
+                            level = defaulted['numbers'][key]['level']
+                            if number['level'] != level:
+                                number['level'] = level
+                                defaults_changed = True
         if defaults_changed:
             # Inherited settings can change the counting body and expose duplicates or invalid combinations.
             try:
@@ -3037,7 +3115,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             draft = {**row, 'definition': definition, 'starts_on': current.starts_on if current else today,
                      'ends_on': current.ends_on if current else None}
             copies = _display_copies(people_inputs, [draft])
-            strengths = _strength_projection(db, actor, people_inputs, copies, start, end, people_bounds=(a, b))[draft['id']]
+            projected_strengths, projected_changes = _strength_projection_with_changes(
+                db, actor, people_inputs, copies, start, end, people_bounds=(a, b))
+            strengths = projected_strengths[draft['id']]
+            strength_changes = projected_changes.get(draft['id'], {})
         if catalogue_id == 'handover_overlap':
             from packages.domain.handover import pool_issues
             issues.extend(pool_issues(lines, data.get('tags', {})))
@@ -3110,7 +3191,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             'lines': lines,
             "reach": {line['id']: len(held.get(line['id'], ())) for line in lines} if not issues else {},
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
-            **({'applied_strengths': strengths} if strength_day is not None else {}),
+            **({'applied_strengths': strengths, 'strength_changes': strength_changes} if strength_day is not None else {}),
             "line_specificity": {line['id']: tier(line) for line in tagged} if not issues else {}}
 
 

@@ -4113,7 +4113,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            form = s.RuleReply.model_validate({'reply': body.get('reply', 'full')})
+            form = s.PolicyReply.model_validate({'reply': body.get('reply', 'full')})
             return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full')
 
     @app.get("/api/policies/groups")

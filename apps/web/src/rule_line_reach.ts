@@ -25,9 +25,9 @@ export type Reach={people:Map<string,Load>;clinics:Map<string,{kind:'service'|'l
   /** What the counts are of: "Rota name · 4 – 10 Oct", or "today" without counts. */period:string};
 type Side='who'|'where';
 /** The compact reach of a rule check as the rows every reader here takes: one for each line. */
-export function reachRows({ids,lines}:RuleCompactReach):{lines:Row[]}{
+export function reachRows({ids,lines}:RuleCompactReach):{ids:string[];lines:Row[]}{
   const each=(groups:RuleReachGroup[],key:string)=>groups.flatMap(({matched_paths,count,at})=>at.map(n=>({[key]:ids[n],matched_paths,count})));
-  return {lines:lines.map(l=>({line_id:l.line_id,people:each(l.people,'person_id'),clinics:each(l.clinics,'service_id'),places:each(l.places,'location_id')})) as unknown as Row[]};
+  return {ids:[...ids],lines:lines.map(l=>({line_id:l.line_id,people:each(l.people,'person_id'),clinics:each(l.clinics,'service_id'),places:each(l.places,'location_id')})) as unknown as Row[]};
 }
 type Group={label:string;ids:string[]};
 

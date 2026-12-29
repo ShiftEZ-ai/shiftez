@@ -278,6 +278,17 @@ out.sent = commands[0].payload.swap_offer_window_days;
     assert out['sent'] == 7
 
 
+def test_a_switch_put_back_to_default_updates_the_save_bar(client_modules):
+    out = run_section(client_modules, 'swaps', """
+put('swap_open_offers', false);
+out.changed = [bar().hidden, saveButton().dataset.changes, target.querySelectorAll('.set-row.edited').map(r => r.getAttribute('data-setting'))];
+named('swap_open_offers', 'Use default').click();
+out.restored = [control('swap_open_offers').checked, bar().hidden, saveButton().dataset.changes, target.querySelectorAll('.set-row.edited').map(r => r.getAttribute('data-setting'))];
+""", department={'swap_open_offers': True})
+    assert out['changed'] == [False, 'Open swap offers', ['swap_open_offers']]
+    assert out['restored'] == [True, True, '', []]
+
+
 def test_lead_times_are_added_and_removed_never_formatted_by_hand(client_modules):
     out = run_section(client_modules, 'reminders', """
 const removes = () => row.querySelectorAll('button').filter(b => (b.getAttribute('aria-label') || '').startsWith('Remove '));

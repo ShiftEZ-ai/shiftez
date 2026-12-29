@@ -10,6 +10,7 @@ _TRACESTATE_KEY = re.compile(
     r"^[a-z][a-z0-9_*\-/]{0,255}(?:@[a-z][a-z0-9_*\-/]{0,255})?$"
 )
 _TRACESTATE_VALUE = re.compile(r"^[\x21-\x2b\x2d-\x3c\x3e-\x7e]{0,256}$")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _context: ContextVar[dict | None] = ContextVar("shiftez_trace_context", default=None)
 
 
@@ -32,7 +33,10 @@ def parse_tracestate(value: str | None) -> str | None:
     if not isinstance(value, str) or not value or len(value) > 512:
         return None
     members, seen = [], set()
-    for member in value.split(","):
+    members_input = value.split(",")
+    if len(members_input) > 32:
+        return None
+    for member in members_input:
         key, separator, item = member.strip().partition("=")
         if (not separator or len(key) > 256 or key in seen
                 or not _TRACESTATE_KEY.fullmatch(key)
@@ -120,8 +124,23 @@ def extract_trace_refs(value: Mapping | None) -> dict:
     candidate = value.get("_trace", value)
     if not isinstance(candidate, Mapping):
         return {}
-    return {key: candidate[key] for key in (
+    refs = {key: candidate[key] for key in (
         "request_id", "correlation_id", "trace_id", "span_id", "traceparent",
         "tracestate",
         "organisation_id", "actor_id"
     ) if isinstance(candidate.get(key), str) and candidate[key]}
+    if any(key in refs and not _SAFE_ID.fullmatch(refs[key])
+           for key in ("request_id", "correlation_id", "organisation_id", "actor_id")):
+        return {}
+    if "traceparent" in refs:
+        parsed = parse_traceparent(refs["traceparent"])
+        if parsed is None or (
+                "trace_id" in refs and refs["trace_id"] != parsed["trace_id"]):
+            return {}
+        if "span_id" in refs and refs["span_id"] != parsed["parent_span_id"]:
+            return {}
+        if "tracestate" in refs and parse_tracestate(refs["tracestate"]) is None:
+            return {}
+    elif any(key in refs for key in ("trace_id", "span_id", "tracestate")):
+        return {}
+    return refs

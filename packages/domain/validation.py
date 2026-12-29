@@ -90,7 +90,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 124: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 126: submit, approve and publish check live room and area capacity (#5012).
 # 127: both duties of an overlap count against limit excuses (#5283).
-ENGINE_VERSION = "manual-core-127"
+# 129: weekly duty strength is anchored at the duty start (#5097).
+ENGINE_VERSION = "manual-core-129"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

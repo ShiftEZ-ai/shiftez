@@ -14789,6 +14789,7 @@ function followAccess(now:Row|Me):boolean{
   if(!Array.isArray(now.roles))return false;
   const had=me.roles,has=now.roles as string[],lost=(groups:readonly (readonly string[])[])=>
     groups.some(g=>g.some(k=>hasAccess(had,k))&&!g.some(k=>hasAccess(has,k)));
+  if(JSON.stringify([...had].sort())!==JSON.stringify([...has].sort()))streamCursor='';
   const page=paths[view]||paths.home,tab=PAGE_TABS[view]?.find(t=>t.key===routeParts[0]),fewer=!had.every(r=>has.includes(r));
   // An account left with plans and billing alone has one page: any other one goes, whatever that page itself needs.
   const left={...me,roles:has},planOnly=fewer&&billingAccount(left);

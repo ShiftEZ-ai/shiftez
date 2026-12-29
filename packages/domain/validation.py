@@ -79,7 +79,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 109: a limit the department has replaced since the draft was made is a hint, as Submit reads only today's (#4746).
 # 110: a gap that a rule finds on the draft's lists and on today's is reported once (#4744).
 # 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
-ENGINE_VERSION = "manual-core-114"
+# 113: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+ENGINE_VERSION = "manual-core-115"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -3063,7 +3064,7 @@ def workload_gap_blockers(selected, index, *, limit=None):
 
 
 def pair_scope(data, policy, pid):
-    """The one answer to which duties a rest or next-day limit names, for the check, the solver, trials and reach.
+    """The one answer to which duties a rest, travel or next-day limit names, for the check, the solver, trials and reach.
 
     A limit holds for a pair when its scope names either duty and either duty is in the rota being checked. The two
     need not be the same duty: the named one may stand in the rota before or after. External work has no scope."""
@@ -3122,7 +3123,9 @@ def workload_gaps(data, rule, selected, focus, names=None):
     data = safety_scope_inputs(data, rule)
     required = rest_required_hours(rule)
     pairs = workload_predecessors(selected)
-    if names is not None:
+    # Rest looks behind work the limit does not name; travel does not. After an unnamed short duty C between the named
+    # places A and B the person sets out from C, not from A, so A-C-B holds no journey A-B and gives no finding for it.
+    if names is not None and kind == 'min_rest':
         pairs = chain(pairs, hidden_rest_gaps(rule, selected, names))
     for previous, current in pairs:
         s, _, _, b = previous
@@ -3179,6 +3182,9 @@ def workload_selected(data, policy, pid, entries):
     entries = week_parts(data, policy, entries)
     if kind == 'min_rest':
         selected = list(entries)
+    elif kind == 'travel_buffer':
+        # The limit names one duty of a pair (`pair_scope`); the other can be of any type, place or time.
+        selected = [row for row in entries if rule.get('include_overtime', True) or not row[1].get('overtime', False)]
     else:
         include_ot = rule.get('include_overtime', True)
         wm_cache = data.get('_workload_matches_cache')
@@ -4581,8 +4587,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
                     chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
-            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled,
-                                    overlap_pairs=overlap_pairs) if has_lead_shift else None
+            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
             if lead:
                 for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):
@@ -4784,7 +4789,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     and policy_applies(data, policy, pid, s, a, b)
                     and (p_include_ot or not p["overtime"])]
             names = None
-            if kind in {'min_rest', 'forbidden_transition'}:
+            if kind in {'min_rest', 'travel_buffer', 'forbidden_transition'}:
                 # These limits bind a pair of duties, and the one they name can stand in the rota before or after.
                 if not any(s['id'] in focus for s, _, _, _ in entries):
                     return

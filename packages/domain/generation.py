@@ -62,7 +62,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
-ALGORITHM_VERSION = "bounded-greedy-87"
+# 86: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+ALGORITHM_VERSION = "bounded-greedy-88"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -2370,7 +2371,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             candidates = {p['person_id']: p for p in shift['participants'] if not p.get('team_lead')
                           and p['person_id'] not in outside
                           and (id(p) in mine or may_promote(shift, p))
-                          and leadership.fills_lead_place(data, shift, p)}
+                          and (leadership.fills_lead_place(data, shift, p) if historical_lead_goals else
+                               lead_qualified(data, p['person_id'], shift, lead, a, b))}
             priorities, costs = lead_order(shift, candidates)
             options = sorted(candidates.values(), key=lambda p: lead_rank(shift, p['person_id'], priorities, costs))
             for p in options:
@@ -2576,8 +2578,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             lead = leadership.summary(data, shift)
             lead_candidates = set()
             if lead and needs_leads(shift):
-                lead_candidates = {pid for pid in ordered if leadership.fills_lead_place(
-                    data, shift, {'person_id': pid, 'start': shift['start'], 'end': shift['end']})}
+                lead_candidates = {pid for pid in ordered if lead_qualified(data, pid, shift, lead, a, b)}
                 comparison = {pid: {'person_id': pid, 'start': shift['start'], 'end': shift['end']}
                               for pid in lead_candidates if pid not in current_ids}
                 if historical_lead_goals:

@@ -72,7 +72,8 @@ from .rule_serialization import stored_definition
 # 105: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
 # 107: CP-SAT counts shared team-lead bounds and open extra-cover triggers exactly as the validator (#5052).
 # 108: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
-COMPILER_VERSION = 'cp-sat-111'
+# 110: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+COMPILER_VERSION = 'cp-sat-113'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

@@ -219,6 +219,15 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
         ("POST", "/api/organisation/compliance-floors/{floor_id}/retire"),
         ("POST", "/api/organisation/compliance-floors/{floor_id}/restore"),
     ), WriteRouteSpec(frozenset({"installation_admin"}), csrf=True, mutates=True)),
+    **dict.fromkeys((
+        ("POST", "/api/organisation/policy-blueprints"),
+        ("PUT", "/api/organisation/policy-blueprints/{blueprint_id}"),
+        ("POST", "/api/organisation/policy-blueprints/{blueprint_id}/publish"),
+        ("POST", "/api/organisation/policy-blueprints/{blueprint_id}/archive"),
+    ), WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True)),
+    ("POST", "/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt"): WriteRouteSpec(COORD, csrf=False, mutates=False),
+    ("POST", "/api/organisation/policy-blueprints/{blueprint_id}/adopt"): WriteRouteSpec(COORD, csrf=True, mutates=True),
+    ("POST", "/api/organisation/policy-blueprints/{blueprint_id}/resync"): WriteRouteSpec(COORD, csrf=True, mutates=True),
     **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
                       for step in ("pause", "reactivate", "invitation", "payments", "support", "support/{grant_id}/end",
                                    "support/{grant_id}/open"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),

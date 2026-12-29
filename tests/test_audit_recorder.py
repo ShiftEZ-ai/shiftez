@@ -148,4 +148,5 @@ def test_what_the_organisation_wide_filter_covers():
         'branding.update', 'branding.undo', 'branding.image_upload', 'department.create', 'feature_flag.update', 'organisation.settings',
         'organisation.create', 'organisation.payment.record', 'organisation.pause', 'organisation.reactivate',
         *('organisation.compliance_floor.' + verb for verb in ('propose', 'activate', 'retire', 'restore')),
+        *('organisation.policy_blueprint.' + verb for verb in ('create', 'update', 'publish', 'archive', 'adopt', 'resync')),
         *('support.' + verb for verb in ('request', 'approve', 'decline', 'end', 'open', 'leave'))}

@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_harden_support_grants": {
+    "class": "destructive",
+    "sha256": "fcc5fd6432baec00817109fd959da6c195c1257f78434e9465864cc73b274557",
+    "review": "Adds nullable/defaulted support grant scope fields and a new department-owned immutable support_audit_events relation with forced PostgreSQL row-level security. Existing rows remain readable but incomplete legacy grants fail closed before opening."
   }
 }

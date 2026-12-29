@@ -1,5 +1,6 @@
 """Keep timing budgets isolated and operation counts in the core gate."""
 import ast
+from contextlib import nullcontext
 from functools import cache
 import gc
 from pathlib import Path
@@ -535,3 +536,20 @@ def test_requests_page_limits_each_read_their_own_clock():
     requests.test_department_scale_page_is_fast_and_small_cpu_budget(waiting)
     with pytest.raises(AssertionError):
         requests.test_department_scale_request_page_wall_benchmark(waiting)
+
+
+@pytest.mark.parametrize('times,runs,late', [
+    ([1600], 1, False),  # at most 80 % of the limit: once is enough
+    ([2400, 1700, 1900, 1950, 1800], 5, False),  # one slow run does not decide
+    ([1700, 2100, 2200, 1900, 2050], 5, True)])
+def test_a_browser_time_near_its_limit_is_judged_by_the_middle_one_of_five(times, runs, late):
+    from .test_browser_frontend_budget import within_limit
+    left, recorded = list(times), {}
+
+    def measure():
+        return {'open_ms': left.pop(0)}
+    with pytest.raises(AssertionError, match='over 2000 ms') if late else nullcontext():
+        within_limit(measure, 2000, recorded.__setitem__)
+    assert len(times) - len(left) == runs
+    assert recorded['open_ms'] == sorted(times)[len(times) // 2]
+    assert ('open_ms_each' in recorded) == (runs == 5)

@@ -81,9 +81,7 @@ def drawn(shift):
 def open_editor(page, target):
     """The session editor of a drawn chip, once its supervisor list is ready."""
     shift, person, _ = target
-    chip = page.locator(drawn(shift)).first
-    # On a narrow name all but its first pixels is its ⋯; on a Day bar the start is.
-    chip.click(position={'x': 1, 'y': 8} if chip.evaluate("n => n.classList.contains('pchip')") else None)
+    page.locator(drawn(shift)).first.click()  # in the middle, as a person does, however short the name
     panel = page.locator('.wk-panel')
     whole, edit = panel.get_by_text('Whole session', exact=True), panel.get_by_role('button', name='Edit session', exact=True)
     expect(whole.or_(edit).first).to_be_visible(timeout=20000)

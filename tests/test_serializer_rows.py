@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.snapshots import shift_record, workspace_shifts
 from tests.test_backend_scale import scale_department
+from . import once_a_minute
 
 
 def test_projection_json_preserves_fastapi_wire_values():
@@ -46,12 +47,12 @@ def test_workspace_shifts_batch_reads_without_constructing_assignments(request, 
 
     engine = h.app.state.engine
     event.listen(m.Assignment, 'init', constructed)
-    event.listen(engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(engine, queried)
     try:
         with transaction(engine) as db:
             shifts = workspace_shifts(db, workspace['id'])
     finally:
-        event.remove(engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(engine, queried)
         event.remove(m.Assignment, 'init', constructed)
 
     assert sum(len(shift['participants']) for shift in shifts) == 2
@@ -74,20 +75,23 @@ def test_department_scale_shift_links_use_the_workspace_in_both_arms(scale_harne
 
     def collect(_conn, _cursor, statement, _args, _context, _many):
         if 'FROM shift_services' in statement and 'UNION ALL' in statement:
-            counts.append((statement.count('SELECT shifts.id'), statement.count('shifts.workspace_id = ')))
+            text = ' '.join(statement.split())
+            counts.append(tuple(text.count(
+                f'EXISTS (SELECT 1 FROM shifts WHERE shifts.id = {links}.shift_id AND shifts.workspace_id = ')
+                for links in ('assignments', 'shift_services')))
 
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', collect)
+    once_a_minute.listen(engine, collect)
     try:
         response = client.get('/api/workspaces/' + workspace['id'], headers={'accept-encoding': 'identity'})
     finally:
-        event.remove(engine, 'before_cursor_execute', collect)
+        once_a_minute.remove(engine, collect)
 
     assert response.status_code == 200
     shifts = response.json()['shifts']
     assert len(shifts) >= 500
     assert all(shift['service_ids'] and shift['participants'] for shift in shifts)
-    assert counts == [(2, 2)]
+    assert counts == [(1, 1)]
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -112,12 +116,12 @@ def test_department_shift_links_do_not_decode_whole_rows(scale_harness, backend,
             link_binds.append(len(args))
 
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', count_binds)
+    once_a_minute.listen(engine, count_binds)
     try:
         with transaction(engine) as db:
             shifts = workspace_shifts(db, workspace['id'])
     finally:
-        event.remove(engine, 'before_cursor_execute', count_binds)
+        once_a_minute.remove(engine, count_binds)
 
     assert len(shifts) == 768
     assert sum(len(row['service_ids']) for row in shifts) == 768

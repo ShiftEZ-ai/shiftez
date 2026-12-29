@@ -1,5 +1,6 @@
 """Rolled-back planning preparation; only exact current evidence may replay under the writer lock."""
 import pickle
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, uuid5
@@ -12,7 +13,7 @@ from packages.domain.input_manifest import manifest
 
 # These handlers have no external side effects; their database preparation always rolls back.
 KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'workspace.target_override', 'workspace.undo', 'workspace.redo',
-         'workspace.publish', 'shift.create', 'shift.update', 'shift.action', 'shift.copy',
+         'workspace.publish', 'workspace.restore', 'shift.create', 'shift.update', 'shift.action', 'shift.copy',
          'draft.move', 'draft.swap', 'series.expand', 'series.reconcile',
          'workspace.merge.preview', 'workspace.merge.apply',
          'publication.change', 'publication.change.undo', 'publication.changes.submit'}
@@ -114,6 +115,18 @@ def write_deadline(engine):
     return database.time.monotonic() + settings.command_write_budget_ms / 1000
 
 
+@contextmanager
+def lock_limit_ends_trial():
+    """Raise ``TrialLockBusy`` for PostgreSQL's lock limit. Only around a pass that always rolls back, never a write."""
+    from sqlalchemy.exc import OperationalError
+    try:
+        yield
+    except OperationalError as error:
+        if getattr(error.orig, 'sqlstate', None) == '55P03':
+            raise TrialLockBusy() from error
+        raise
+
+
 def preview_pass(engine, operation, *, deadline, context=None):
     """Run one rolled-back pass of a synchronous preview under the request's ``deadline``.
 
@@ -126,16 +139,11 @@ def preview_pass(engine, operation, *, deadline, context=None):
     from apps.api.db import retry_write
     if engine.dialect.name != 'postgresql':
         return retry_write(engine, operation, attempts=1, deadline=deadline, context=context)
-    from sqlalchemy.exc import OperationalError
     trial = engine.execution_options(isolation_level='REPEATABLE READ')
 
     def bounded(db):
-        try:
+        with lock_limit_ends_trial():
             return operation(db)
-        except OperationalError as error:
-            if getattr(error.orig, 'sqlstate', None) == '55P03':
-                raise TrialLockBusy() from error
-            raise
 
     return retry_write(trial, bounded, attempts=1, deadline=deadline, serialize=False, context=context)
 
@@ -255,4 +263,4 @@ class RollbackPreparation(Exception):
 
 
 class TrialLockBusy(Exception):
-    """A rolled-back preview pass reached its lock limit; it wrote nothing, so a fresh pass may follow."""
+    """A rolled-back pass reached its lock limit; it wrote nothing, so a fresh pass may follow."""

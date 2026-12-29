@@ -88,6 +88,27 @@ def test_panel_resizes_from_its_edge_and_keeps_the_width(browser, live_server, h
         context.close()
 
 
+def test_panel_rtl_grip_starts_at_content_edge_and_drag_widens_right(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        page.evaluate("document.documentElement.dir='rtl'")
+        people_row(page, 0).locator('strong').first.click()
+        panel = page.locator('.dock-panel')
+        grip = panel.get_by_role('separator', name='Resize panel')
+        panel_box, grip_box = panel.bounding_box(), grip.bounding_box()
+        assert grip_box['x'] + grip_box['width'] >= panel_box['x'] + panel_box['width'] - 1
+        before = int(grip.get_attribute('aria-valuenow'))
+        box = grip.bounding_box()
+        page.mouse.move(box['x'] + box['width'] / 2, box['y'] + 100)
+        page.mouse.down()
+        page.mouse.move(box['x'] + box['width'] / 2 + 37, box['y'] + 100, steps=4)
+        page.mouse.up()
+        expect(grip).to_have_attribute('aria-valuenow', str(before + 37))
+    finally:
+        context.close()
+
+
 def test_unsaved_tag_is_guarded_on_arrows_close_and_leaving(browser, live_server, h):
     for name in ('Alpha_team', 'Beta_team'):
         h.configure('tags', {'name': name, 'labels': ['people'], 'description': name + ' description'})

@@ -51,7 +51,7 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
   'bulk.stage':p=>bulkSession((p.payload??{}) as Record<string,unknown>)?checkSchedule:null,
   // The rota itself: its review, dates, settings and sharing.
   ...keepsRefusal('workspace.submit','workspace.approve','workspace.publish','workspace.validate','workspace.reopen','workspace.archive',
-    'workspace.restore','workspace.delete_draft','workspace.archive_due','workspace.designate','workspace.share','workspace.baseline.capture',
+    'workspace.restore','workspace.worked','workspace.delete_draft','workspace.archive_due','workspace.designate','workspace.share','workspace.baseline.capture',
     'workspace.baseline.refresh.preview','workspace.baseline.refresh.apply','workspace.rule_adjust','workspace.target_override',
     'workspace.resolve_overlap','workspace.context','workspace.input.preview','workspace.input.use_default','workspace.input.keep',
     'workspace.input.use_all_defaults'),
@@ -452,6 +452,22 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       if(renewed){
         if(reading)return sent<T>(path,options,answered,catalogueAttempt,true);
         throw new ApiError(error.code,'Your sign-in was renewed. Try saving again.',response.status,error.details);
+      }
+    }
+    // A pulse can be refused when an operational role was withdrawn while the account still has another role. Check
+    // the account against the current cookies before treating that refusal as an ended session.  The marker is consumed
+    // by app.ts, which applies the returned roles and redraws the remaining pages.  A network or server failure while
+    // checking leaves the current session alone and lets the normal retry path report the connection problem.
+    if(path==='/api/pulse'&&response.status===403&&!replayed&&!onSession&&!signingOut){
+      try {
+        const checked=await probeSession<Me>(options.signal ?? undefined);
+        if(checked.id){sessionBinding={id:checked.id,csrf:csrf()};}
+        signedInAs=accountOf(checked.account);
+        return {__account_refresh:checked.account,...checked.account} as T;
+      } catch (probeError) {
+        // A refused account read has already emitted session-expired. Network and server failures must reach the
+        // caller's ordinary offline/retry path, and must never fall through as a pulse-driven sign-out.
+        throw probeError;
       }
     }
     recordError(`${options.method||'GET'} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');
@@ -1141,7 +1157,9 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     // the newer version gets its own check, so no conflict message and no "Not saved" (walk AUTOSCHED-UX: Undo right after Apply).
     if(!own&&e instanceof ApiError&&e.code==='STALE_REVISION')throw e;
     if(!sameSession)throw e;  // session transition already converted pending saves to unconfirmed; do not overwrite with "Not saved"
-    if(e instanceof ApiError&&e.code.startsWith('STALE_'))window.dispatchEvent(new CustomEvent('rota-conflict',{detail:{code:e.code,kind,current:(e.details as {current?:unknown}|undefined)?.current,owned:owning>0}}));
+    if(e instanceof ApiError&&e.code.startsWith('STALE_'))window.dispatchEvent(new CustomEvent('rota-conflict',{detail:{code:e.code,kind,current:(e.details as {current?:unknown}|undefined)?.current,owned:owning>0,
+      // A swap's change is made anew by itself: the server's own words, not the advice to reopen it.
+      ...((e.details as {swap_id?:unknown}|undefined)?.swap_id?{said:e.message}:{})}}));
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     const message=current&&staleSessionInputs(e,expected_fingerprint)||(e as Error).message;
     if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:(e as ApiError).code,message}}));throw e;}
@@ -1205,9 +1223,15 @@ export const APPLY_CONFIRMED={reconciliation:{status:'applied'},confirmed:true} 
  *  removed it for good (a legacy draft with no baseline); its one signal for both the message and its Undo. No reply
  *  claims neither (rota_lifecycle.ts reads the rota again). */
 export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {deleted?:unknown}).deleted!==true;
+/** Undo of a record there is only one of, named by its revision alone: its previous values, saved again. */
+const savedAgain=(kind:string,said:string,x:any):Undo=>{const {id:_id,revision:_revision,...before}=x?.previous||{};
+  return {said,undo:x?.previous?[{kind,payload:{...before,reason:'Undo'},expected_revision:x.record.revision}]:[]};};
 const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'billing.subscription.end':(_,x)=>({said:'The plan is set to end',undo:back('billing.subscription.resume',{reason:'Undo'},x?.subscription)}),
   'billing.subscription.resume':(_,x)=>({said:'The plan continues',undo:back('billing.subscription.end',{reason:'Undo'},x?.subscription)}),
+  // The first save has nothing to go back to. An issued invoice keeps what it said either way.
+  'billing.details.save':(_,x)=>savedAgain('billing.details.save','Billing details saved',x),
+  'billing.settings.save':(_,x)=>savedAgain('billing.settings.save','Invoice settings saved',x),
   // An added plan has nothing to go back to: it stays, and is taken off offer by editing it.
   'billing.plan.save':(_,x)=>{const {id:_id,revision:_revision,...terms}=x?.previous||{};return {said:'Plan saved',undo:x?.previous?back('billing.plan.save',{...terms,reason:'Undo'},x.record):[]};},
   'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?plural(p.shift_ids.length,'session')+' closed':p?.action==='reopen'?plural(p.shift_ids.length,'session')+' reopened':'Sessions updated')(p,x),
@@ -1226,6 +1250,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'series.expand':draftEdit('Sessions added'),'series.reconcile':draftEdit('Recurring sessions updated'),'import.apply':draftEdit('Import applied'),
   // A recurring session's date not on any rota yet: the server returns the series edit that brings it back.
   'series.occurrence.cancel':(_,x)=>({said:'Occurrence cancelled',undo:x?.undo_command?.kind?[x.undo_command as Command]:[]}),
+  'workspace.worked':(p,x)=>({said:p.worked?'Its duties count':'Its duties count nowhere',undo:back('workspace.worked',{worked:!p.worked,reason:'Undo'},x?.workspace)}),
   'workspace.archive':(_,x)=>({said:'Rota archived',undo:back('workspace.restore',{reason:'Undo archive'},x?.workspace)}),
   // A baseline-backed draft uses the delete command as a recoverable archive; legacy untouched drafts still have no reverse.
   'workspace.delete_draft':(_,x)=>deleteWasRecoverable(x)
@@ -1374,7 +1399,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'request.decide_many':(_,x)=>({said:'Decisions saved',undo:x?.batch_id?[{kind:'request.undo',payload:{batch_id:x.batch_id,reason:'Undo'}}]:[]}),
   'availability_pattern.decide':(_,x)=>({said:'Decision saved',undo:back('availability_pattern.undo',{reason:'Undo'},x?.pattern)}),
   // Once a confirmed swap is prepared into a rota change (automatically), it is withdrawn or declined instead.
-  ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
+  ...Object.fromEntries(['swap.reject','swap.withdraw','swap.accept','swap.counteroffer','swap.confirm'].map(k=>[k,(_:unknown,x:any)=>({said:'Swap updated',
+    ...(x?.ended_offers?{done:'Undone. Other offers for this duty stay ended; you can offer it again now.'}:{}),undo:x?.swap?.workspace_id?[]:back('swap.undo',{reason:'Undo'},x?.swap)})])),
 };
 const staffingProposalUndo=(reply:unknown):Undo=>({said:'Staffing change sent for approval',done:'Staffing proposal withdrawn.',undo:served(reply)});
 export function staffingApprovalWaiting(reply:any):boolean{
@@ -1963,6 +1989,17 @@ export const sessionInDoubt=()=>doubt?.generation===sessionGeneration;
 export async function sessionHolds(id=sessionBinding?.id):Promise<boolean|null>{
   if(!id)return false;
   try{return await sessionDeadline('/auth/session',signal=>sessionLock(()=>proves(id,csrf(),signal),signal));}catch{return null;}
+}
+let returnCheck=false;
+/** The connection is back: asks once, beside whatever the page still reads, whether its session holds. Only the answer that
+ *  it ended does anything; without one the page stays as it is, and so does a doubt with its clock. */
+export async function checkSessionOnReturn(){
+  if(returnCheck||!sessionBinding||signingOut)return;
+  const generation=sessionGeneration;returnCheck=true;
+  const holds=await sessionHolds();returnCheck=false;
+  if(holds!==false||generation!==sessionGeneration||signingOut)return;
+  if(sessionInDoubt())doubt?.end();
+  window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:'SESSION_EXPIRED'}}));
 }
 /** A different cookie may be a different login. Only the server can confirm it still authorizes this session. null: it
  *  could not be asked. */

@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -19,6 +19,7 @@ from packages.domain.validation import evaluate
 from tests.governance_support import identity
 from tests.test_schedule_score import data, policy, shift, warning
 from tests.test_performance_budget import python_budget
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('maximum', [None, 1])
@@ -680,12 +681,12 @@ def person_score_opportunities_scale(scale_harness):
         count = []
         def read(*args):
             count.append(1)
-        event.listen(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.listen(h.app.state.engine, read)
         start = time.process_time()
         try:
             response = client.get('/api/people/' + pid + '/score?open_limit=2')
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', read)
+            once_a_minute.remove(h.app.state.engine, read)
         body = response.json()['draft']
         elapsed = time.process_time() - start
         return response, body, shifts, type_name, clinic_name, checked, full_checked, count, elapsed

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import auto_setup, browser, live_server, sign_in, navigate, open_rota, open_scheduling  # noqa: F401
+from .test_browser import auto_setup, bar_step, browser, live_server, sign_in, navigate, open_rota, open_scheduling  # noqa: F401
 from .test_browser_p2_groups import two_groups, fork, put, adjusted_rota, switcher, rota_tools, cp_server, run_jobs  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -72,7 +72,7 @@ def test_sweep_planning(browser, cp_server, h, size, scheme):
         expect(page.get_by_role('dialog', name=re.compile('^Share '))).to_have_count(0)
         expect(page.locator('#auto-panel')).to_be_hidden()
         run_jobs(h)
-        page.locator('.planner-bar').get_by_role('button', name='Merge into rota…').click()
+        bar_step(page, 'Merge into rota…')
         panel = page.locator('.dock-panel.merge-panel')
         expect(panel).to_contain_text('Waiting to start')
         save(page, 'g3-merge-waiting', size, scheme)

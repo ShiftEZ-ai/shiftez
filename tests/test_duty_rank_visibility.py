@@ -3,13 +3,14 @@ from datetime import date
 import json
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import effective_roles
 from apps.api.db import transaction
 from apps.api.services.people import duty_ranks
 from packages.contracts.schemas import ROLE_NAMES, PERMISSIONS
+from . import once_a_minute
 from .governance_support import identity
 from .test_home_team_payload import supervision_type
 
@@ -80,11 +81,11 @@ def test_rank_projection_batches_reads_and_skips_already_frozen_labels(pg):
     def executed(conn, cursor, statement, parameters, context, many):
         statements.append(statement)
     with transaction(pg.app.state.engine) as db:
-        event.listen(pg.app.state.engine, 'before_cursor_execute', executed)
+        once_a_minute.listen(pg.app.state.engine, executed)
         try:
             result = duty_ranks(db, pg.seed['department_id'], rows, 'Etc/GMT-2')
             assert all(p['rank'] for sh in result for p in sh['participants'])
             assert duty_ranks(db, pg.seed['department_id'], result, 'Etc/GMT-2') == result
         finally:
-            event.remove(pg.app.state.engine, 'before_cursor_execute', executed)
+            once_a_minute.remove(pg.app.state.engine, executed)
     assert len(statements) <= 2, 'Membership and category reads must be batched, never per duty/person'

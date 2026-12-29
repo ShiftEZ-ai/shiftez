@@ -7,10 +7,11 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from . import once_a_minute
 from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_staff_swaps import ordered_clock
 from .test_backend_scale import measure
@@ -230,11 +231,11 @@ def test_department_scale_pending_scope_avoids_repeated_request_scans(department
         statements.append(statement)
 
     engine = h.app.state.engine
-    event.listen(engine, "before_cursor_execute", capture)
+    once_a_minute.listen(engine, capture)
     try:
         response = client.get("/api/requests/all?for_me=1")
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        once_a_minute.remove(engine, capture)
 
     assert response.status_code == 200, response.text
     page = response.json()

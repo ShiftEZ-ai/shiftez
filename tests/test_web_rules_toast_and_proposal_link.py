@@ -48,15 +48,15 @@ def test_toast_tray_and_rules_scroll_clearance_css_rules():
         'scroll-padding-bottom:var(--toast-clearance,var(--space-0))}'
     ) in CSS
     assert (
-        '#main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))'
+        '#main.page-contained.has-lines-scroll:not(.has-contained-extra)'
         '>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{'
         'min-height:0;max-height:none;'
         'padding-bottom:var(--toast-clearance,var(--space-0));'
         'scroll-padding-bottom:var(--toast-clearance,var(--space-0))}'
     ) in CSS
     assert (
-        '.page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))'
-        ':where(:has(.rt,[data-table=rule-line-db])){'
+        '.page.page-contained:where(.has-contained-extra)'
+        ':where(.has-rt,.has-lines){'
         'padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}'
     ) in CSS
     assert 'var(--toast-clearance,0px)' in CSS

@@ -40,12 +40,31 @@ def _scope(db, actor):
 NOTICE_KINDS: ContextVar[frozenset] = ContextVar('notice_kinds', default=frozenset())
 
 
-def shown(notice_kinds=None):
+def asks_answer(payload, identity_id):
+    """Whether this notice is the one that asks this sign-in to confirm the answer to its open swap offer."""
+    return payload.get("answer_identity_id") is not None and payload["answer_identity_id"] == identity_id
+
+
+def answer_due(db, event, identity_id):
+    """False for that notice while its swap does not wait for this sign-in (swaps.open_answers). The Inbox (shown), a push
+    and an email ask the same."""
+    from .swaps import open_answers
+    return not asks_answer(event.payload, identity_id) or event.payload.get("swap_id") in open_answers(
+        db, event.department_id, identity_id)
+
+
+def shown(db, actor, notice_kinds=None):
     """A predecessor tab would put an Inbox row's text on a lock screen unchecked, so it never receives a kind it
     cannot project safely. Current tabs name such kinds in NOTICE_KINDS_HEADER. Every list, count, badge and
-    mark-all-read a tab sees uses this one filter, so they agree; ownership checks by ID ignore it."""
+    mark-all-read a tab sees uses this one filter, so they agree; ownership checks by ID ignore it.
+
+    A notice that asks for a step which is done, or no longer possible, is not listed either (answer_due)."""
+    from .swaps import open_answers
     kinds = NOTICE_KINDS.get() if notice_kinds is None else notice_kinds
-    return () if duty_reminders.KIND in kinds else (m.Outbox.kind != duty_reminders.KIND,)
+    asked, swap = (m.Outbox.payload[key].as_string() for key in ("answer_identity_id", "swap_id"))
+    due = or_(asked.is_(None), asked != m.Notification.identity_id,
+              swap.in_(open_answers(db, actor.department_id, actor.identity_id)))
+    return (due, *(() if duty_reminders.KIND in kinds else (m.Outbox.kind != duty_reminders.KIND,)))
 
 
 def notice_kinds(header):
@@ -54,6 +73,52 @@ def notice_kinds(header):
 
 def _kind():
     return case((m.Outbox.payload["request_id"].as_string().is_not(None), "request"), else_=m.Outbox.kind)
+
+
+def with_pairs(db, items):
+    """Name the reader's own supervisor and trainees on each of their changed duties, as they are called today."""
+    def ids(duty):
+        return [pid for pid in (duty.get('supervisor_person_id'), *duty.get('trainee_person_ids', ())) if pid]
+    wanted = {pid for item in items for side in (item['duty_changes'] or {}).values() for duty in side for pid in ids(duty)}
+    if not wanted:
+        return
+    names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(wanted))).all())
+
+    def named(duty):
+        supervisor, trainees = duty.get('supervisor_person_id'), duty.get('trainee_person_ids')
+        return {**duty, **({'supervisor': names.get(supervisor)} if supervisor else {}),
+                **({'trainees': [names[pid] for pid in trainees if pid in names]} if trainees else {})}
+    for item in items:
+        if item['duty_changes']:
+            item['duty_changes'] = {side: [named(duty) if ids(duty) else duty for duty in rows]
+                                    for side, rows in item['duty_changes'].items()}
+
+
+def _requests(db, actor, payloads):
+    """{notification id: the days and state of its request}, under the visibility Requests has for this reader now. Whoever
+    can no longer open it, or whose request belongs to a person whose details were removed, keeps the stored words alone."""
+    from .audit_log import erased_people
+    from .availability import REQUEST_STAGE, decision_scope, request_read_scope
+    R = m.RequestRecord
+    wanted = {note: payload['request_id'] for note, payload in payloads.items() if payload.get('request_id')}
+    if not wanted or not actor.permits('staff', 'coordinator', 'approver', 'programme_lead'):
+        return {}
+    found = {row.id: (row, bool(decide)) for row, decide in db.execute(
+        select(R, and_(R.status == 'submitted', decision_scope(db, actor, R))).where(
+            R.id.in_(set(wanted.values())), R.department_id == actor.department_id, request_read_scope(db, actor)))}
+    people = {row.person_id for row, _ in found.values()}
+    erased = set(db.scalars(erased_people(actor.organisation_id, people))) if people else set()
+    result = {}
+    for note, request_id in wanted.items():
+        row, decide = found.get(request_id, (None, False))
+        if row is None or row.person_id in erased:
+            continue
+        # An absence report's own words hold its duty; an overtime offer is a choice of dates.
+        spans = row.kind not in ('absence_report', 'overtime_availability')
+        result[note] = {'start': json_value(row.start) if spans else None, 'end': json_value(row.end) if spans else None,
+                        'stage': REQUEST_STAGE.get(row.status, row.status), 'decide': decide,
+                        'sent': payloads[note].get('request_status', 'submitted') == 'submitted'}
+    return result
 
 
 def _rows(db, actor, *filters, limit=100, offset=0):
@@ -73,8 +138,8 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             | (m.AnnouncementReceipt.event_occurrence_id == m.EventOccurrence.id))
             & (m.AnnouncementReceipt.identity_id == N.identity_id))
         .where(*_scope(db, actor), *filters).order_by(N.created_at.desc(), N.seq.desc()).limit(limit).offset(offset)).all()
-    cover_refs = {published_cover_alerts.duty_reference(payload) for _, kind, payload, *_ in rows
-                  if kind == published_cover_alerts.KIND}
+    about_duty = lambda kind, payload: kind == published_cover_alerts.KIND or (payload or {}).get("notice") == "ended_earlier"
+    cover_refs = {published_cover_alerts.duty_reference(payload) for _, kind, payload, *_ in rows if about_duty(kind, payload)}
     cover_links = {}
     if cover_refs:
         from .notification_audience import source_visibility
@@ -92,10 +157,12 @@ def _rows(db, actor, *filters, limit=100, offset=0):
     from .notification_names import current_labels
     from .swaps import stored_audience_reason
     labels = current_labels(db, rows, actor.person_id)
+    requests = _requests(db, actor, {row.id: payload or {} for row, kind, payload, *_ in rows if kind == 'request'})
     result = [{**record(row), "kind": kind,
         **({"message": stored_audience_reason(row.message)}
            if kind == "swap" and payload.get("notice") == "no_recipients" else {}),
         **labels.get(row.id, {}),
+        "request": requests.get(row.id),
         "acknowledged_at": json_value(acknowledged_at if row.source_kind in {"department_content", "event"}
                                       else row.acknowledged_at),
         "acknowledgement_required": importance == "must_acknowledge" or bool(
@@ -106,7 +173,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
         "link": (reminder_duties[row.id].link() if row.id in reminder_duties else {}) if kind == duty_reminders.KIND
             else cover_links.get(published_cover_alerts.duty_reference(payload), {})
-            if kind == published_cover_alerts.KIND else {
+            if about_duty(kind, payload) else {
                 **{key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
                    and not (key == "swap_id" and (payload or {}).get("open_offer_step")
                        and not ((payload or {}).get("open_offer_step") == "taken" and actor.person_id is not None
@@ -116,6 +183,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
                        if rule_policies[(payload or {}).get("policy_id")] else {})}
                    if kind == "rule" and (payload or {}).get("policy_id") in rule_policies else {})}}
         for row, kind, payload, importance, data, cancelled, acknowledged_at, proposer, recipient, *_ in rows]
+    with_pairs(db, result)
     # The historical link stays as issued. Only the Replace button follows a still-approved duty.
     actionable = [item for item in result if item['replace_action']]
     if actionable:
@@ -142,7 +210,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
 def unread_snapshot(db, actor, *, kinds=None):
     count, revision = db.execute(select(func.count().filter(m.Notification.read_at.is_(None)),
         func.coalesce(func.sum(m.Notification.revision), 0) + func.count()).select_from(m.Notification).join(m.Outbox)
-        .where(*_scope(db, actor), *shown(kinds))).one()
+        .where(*_scope(db, actor), *shown(db, actor, kinds))).one()
     return {'count': count, 'revision': revision, 'scope': 'department', 'department_id': actor.department_id}
 
 
@@ -163,10 +231,11 @@ def list_all(db, actor, *, limit=100, offset=0, unread=False, kind=None, search=
     elif search:
         filters.append(m.Notification.title.icontains(search, autoescape=True)
                        | m.Notification.message.icontains(search, autoescape=True))
+    listed = shown(db, actor, kinds)
     total, unread_count = db.execute(select(func.count().filter(*filters),
         func.count().filter(m.Notification.read_at.is_(None))).select_from(m.Notification)
-        .join(m.Outbox).where(*_scope(db, actor), *shown(kinds))).one()
-    return {"notifications": _rows(db, actor, *filters, *shown(kinds), limit=limit, offset=offset),
+        .join(m.Outbox).where(*_scope(db, actor), *listed)).one()
+    return {"notifications": _rows(db, actor, *filters, *listed, limit=limit, offset=offset),
             "total": total, "unread_total": unread_count, "limit": limit, "offset": offset,
             "has_more": offset + limit < total}
 
@@ -182,7 +251,7 @@ def command(db, actor, value):
     at = m.now()
     if value.kind == "notification.ack_all":
         # Mark all as read covers what this tab lists: a predecessor tab never reads a reminder it was not shown.
-        owned = owned.where(*shown())
+        owned = owned.where(*shown(db, actor))
         routine = N.source_kind.is_(None) | N.source_kind.not_in(receipt_sources)
         previous = [dict(row) for row in db.execute(select(N.id, N.read_at, N.acknowledged_at, N.revision)
             .where(N.id.in_(owned), N.read_at.is_(None) | (routine & N.acknowledged_at.is_(None)))

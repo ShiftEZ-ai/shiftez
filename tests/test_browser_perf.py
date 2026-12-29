@@ -337,7 +337,7 @@ def test_resolve_queue_reads_each_sessions_findings_once(browser, live_server, h
 
 
 @pytest.mark.wall_benchmark
-def test_resolve_queue_with_30000_findings_takes_about_as_long_as_with_none(browser, live_server, h):
+def test_resolve_queue_with_30000_findings_takes_about_as_long_as_with_none(browser, live_server, h, record_property):
     """The resolve queue's draw time beside the counted check above; advisory wall benchmark, never a merge gate."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -345,6 +345,8 @@ def test_resolve_queue_with_30000_findings_takes_about_as_long_as_with_none(brow
         none = page.evaluate(RESOLVE, [0, False])
         many = page.evaluate(RESOLVE, [30000, False])
         print('resolve queue', {'no findings': none, '30,000 findings': many})
+        record_property('none_ms', round(none['ms'], 1))
+        record_property('many_ms', round(many['ms'], 1))
         slack = 3 if os.environ.get('CI') else 2
         assert many['ms'] <= none['ms'] * slack + 10, (none, many)
     finally:
@@ -411,7 +413,7 @@ def test_day_view_reads_each_sessions_findings_once(browser, live_server, h):
 
 
 @pytest.mark.wall_benchmark
-def test_day_view_with_30000_findings_draws_about_as_fast_as_with_none(browser, live_server, h):
+def test_day_view_with_30000_findings_draws_about_as_fast_as_with_none(browser, live_server, h, record_property):
     """The Day view's draw time beside the counted check above; advisory wall benchmark, never a merge gate."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -419,6 +421,8 @@ def test_day_view_with_30000_findings_draws_about_as_fast_as_with_none(browser, 
         none = page.evaluate(DAY, [0, 'time'])
         many = page.evaluate(DAY, [30000, 'time'])
         print('day draw', {'no findings': none, '30,000 findings': many})
+        record_property('none_ms', round(none['ms'], 1))
+        record_property('many_ms', round(many['ms'], 1))
         slack = 3 if os.environ.get('CI') else 2
         assert many['ms'] <= none['ms'] * slack + 10, (none, many)
     finally:

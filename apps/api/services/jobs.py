@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 import secrets
 from packages.contracts import schemas as s
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import and_, delete, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
@@ -342,9 +342,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     operational = workspace.status == 'published'
     baseline = domain_snapshot(db, workspace, operational=operational, _event_currency=baseline_events)
     from .policies import check_policy
+    from apps.api.workspace_baselines import safety_selector_currencies
     from packages.domain.solver_rules import COMPILER_VERSION
     overrides, fact_overrides, bindings = [], [], []
-    safety_ids = set()
+    definitions = {}
     for change in value.rule_changes:
         policy = scoped(db, m.Policy, change.policy_id, actor)
         expected(policy, change.expected_revision)
@@ -356,8 +357,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields},
                                      context={"stored_quota": change.definition is None})
         overrides.append(candidate)
-        if s.safety_rule(definition):
-            safety_ids.add(policy.id)
+        definitions[policy.id] = definition
         bindings.append({'policy_id': policy.id, 'revision': policy.revision,
             'source_hash': snapshot_hash(record(policy)), 'checked_hash': snapshot_hash(candidate),
             'temporary_change': change.definition is not None and definition != policy.definition})
@@ -372,8 +372,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         checked = check_policy(db, actor, definition, preview=False, stored_quota=True)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
-        if s.safety_rule(definition):
-            safety_ids.add(fact.id)
+        definitions[fact.id] = definition
         bindings.append({'policy_id': fact.id, 'fact_id': fact.id, 'revision': fact.revision,
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
@@ -383,12 +382,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
-    if safety_ids:
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        for binding in bindings:
-            if binding['policy_id'] in safety_ids:
-                binding['safety_selector_currency'] = selector_currency
+    tokens = safety_selector_currencies(db, actor, definitions)
+    for binding in bindings:
+        if binding['policy_id'] in tokens:
+            binding['safety_selector_currency'] = tokens[binding['policy_id']]
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token
@@ -1206,8 +1203,18 @@ def superseded_runs(db, jobs):
     candidates = [job for job in jobs if job.kind == 'generation' and job.status == 'succeeded']
     if not candidates:
         return set()
-    runs = run_facts(db, m.Job.workspace_id.in_({job.workspace_id for job in candidates}),
-                     m.Job.created_at >= min(job.created_at for job in candidates))
+    oldest = {}
+    for job in candidates:
+        oldest[job.workspace_id] = min(job.created_at, oldest.get(job.workspace_id, job.created_at))
+    # Frozen inputs are large: read them only for a rota where a newer live run could replace one of these.
+    J = m.Job
+    replaceable = set(db.scalars(select(J.workspace_id).where(
+        J.kind == 'generation', J.status.in_(LIVE_RUN_STATUSES), generation_admitted(db, J),
+        or_(*(and_(J.workspace_id == wid, J.created_at > created) for wid, created in oldest.items()))).distinct()))
+    if not replaceable:
+        return set()
+    runs = run_facts(db, J.workspace_id.in_(replaceable),
+                     J.created_at >= min(oldest[wid] for wid in replaceable))
     return {job.id for job in candidates if job.id in runs
             and any(other != job.id and supersedes(run, runs[job.id]) for other, run in runs.items())}
 
@@ -1224,7 +1231,6 @@ def record_supersessions(db, job):
 def prepare_supersession_backfill(db, *, workspaces=50, rows=200):
     """Read a bounded supersession batch of one organisation, which the transaction then names, without opening the
     global writer."""
-    from sqlalchemy import and_, or_
     from apps.api.db import bind_organisation
 
     if not 1 <= workspaces or not 1 <= rows:
@@ -1303,7 +1309,7 @@ def backfill_supersessions(db, workspaces=50, rows=200):
 
 def superseded_flag(db, outer):
     """Build the one-statement predicate used by list, detail and Home reads."""
-    from sqlalchemy import and_, cast, exists, func, literal, true
+    from sqlalchemy import cast, exists, func, literal, true
     from sqlalchemy.dialects.postgresql import JSONB
     from sqlalchemy.orm import aliased
     newer = aliased(m.Job, name='newer_runs')

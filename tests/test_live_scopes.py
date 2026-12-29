@@ -91,7 +91,7 @@ def _workspace_edit_result(*, base=4, revision=5, stale=False, partial=False):
              'assignments': [], 'removed_assignment_ids': [],
              'findings': {'shift_ids': [shift_id], 'person_ids': [], 'items': []},
              'coverage': {'shift_ids': [shift_id], 'person_ids': [], 'items': []},
-             'summary_counts': {}, 'current_fingerprint': 'f' * 64}
+             'summary_counts': {}, 'current_fingerprint': 'f' * 64, 'base_check': 'old', 'check': 'new'}
     if partial:
         delta.pop('coverage')
     return workspace_id, {'workspace': {'id': workspace_id, 'revision': revision, 'content_revision': revision + 1},
@@ -144,7 +144,7 @@ def test_workspace_edit_delta_reaches_the_pulse_history(history):
     asyncio.run(scenario())
 
 
-def test_oversized_workspace_edit_delta_keeps_a_bare_wakeup():
+def test_oversized_workspace_edit_delta_keeps_a_wakeup_without_it():
     workspace_id, result = _workspace_edit_result()
     result['delta']['shifts'] = [{'id': result['delta']['shifts'][0]['id'], 'payload': 'x' * 200} for _ in range(100)]
     calls = []
@@ -171,7 +171,7 @@ def test_eviction_reconnect_and_scope_wide_changes(history):
     history.invalidate()
     assert history.changes_since('department', seen) is None
     for index in range(6):
-        history._bump(str(index), {'scope': 'inbox', 'id': None})
+        history._bump(f'job:department:{index}', {'scope': 'inbox', 'id': None})
     assert len(history._changes) == len(history._versions) == history._history_topics
     history._bump('department', {'scope': 'inbox', 'id': None})
     assert history.changes_since('department', seen) is None
@@ -181,9 +181,88 @@ def test_first_event_evicted_before_stream_read_is_not_silently_lost(history):
     seen = history.version('department')
     history._bump('department', {'scope': 'jobs', 'id': None})
     for index in range(history._history_topics):
-        history._bump(str(index), {'scope': 'inbox', 'id': None})
+        history._bump(f'job:department:{index}', {'scope': 'inbox', 'id': None})
     assert history.version('department') != seen
     assert history.changes_since('department', seen) is None
+
+
+def test_one_organisation_drops_nothing_of_another(history):
+    """Each has its own limit. An open page of a quiet department does not even see its counter move."""
+    rota, job = {'scope': 'workspace', 'id': 'rota'}, {'scope': 'jobs', 'id': 'job'}
+    history._bump('quiet', rota, None, 'one')
+    topics = ('quiet', 'job:quiet:1')
+    seen = history.version(topics)
+    history._bump('busy', rota)  # a server of an earlier version names no organisation
+    for index in range(3 * history._history_topics):
+        history._bump(f'job:busy:{index}', job, None, 'other')
+        assert history.version(topics) == seen
+    assert history.changes_since('quiet', 0) == [rota]
+    assert len(history._changes) == len(history._versions) == 1 + history._history_topics
+    # What was dropped is still noticed, by the busy department only.
+    assert history.version('job:busy:0') > 0 and history.changes_since('job:busy:0', 0) is None
+    assert history.changes_since('busy', 0) is None
+
+
+def test_where_all_together_are_too_much_the_largest_organisation_starts_again(history):
+    change = {'scope': 'workspace', 'id': 'rota'}
+    history._bump('quiet', change, None, 'quiet')
+    for number in range(history.FULL_ORGANISATIONS):
+        for index in range(history._history_topics):
+            history._bump(f'department-{number}-{index}', change, None, f'organisation-{number}')
+    assert history.changes_since('quiet', 0) == [change]
+    kept = [[history.changes_since(f'department-{number}-{index}', 0) == [change] for index in range(history._history_topics)]
+            for number in range(history.FULL_ORGANISATIONS)]
+    assert sorted(map(set, kept), key=list) == [{False}] + [{True}] * (history.FULL_ORGANISATIONS - 1)
+    assert len(history._changes) <= history.FULL_ORGANISATIONS * history._history_topics
+
+
+def test_a_topic_has_one_owner_whatever_a_notification_names(history):
+    """A department named for another organisation moves there with all its topics. Whichever then overflows, each topic is
+    let go once, and who waits for one is woken."""
+    change, topics = {'scope': 'workspace', 'id': 'rota'}, ('b', 'job:b:1', 'generation:b:rota')
+
+    def owners():
+        held = [topic for topics in history._held.values() for topic in topics]
+        assert sorted(held) == sorted(history._changes) == sorted(history._versions) and all(history._held.values())
+        return {topic: owner for owner, topics in history._held.items() for topic in topics}
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        for topic in topics:
+            history._bump(topic, change, None, 'B')
+        history._bump('job:other:1', change, None, 'B')
+        history._bump('b', change, None, 'A')
+        assert owners() == {**dict.fromkeys(topics, 'A'), 'job:other:1': 'B'}
+        for organisation, department in (('A', 'a'), ('B', 'c'), ('B', 'b'), ('A', 'a')):
+            for index in range(2 * history._history_topics):
+                topic = f'job:{department}:{index}'
+                waiting = asyncio.create_task(history.wait(topic, history.version(topic), 30))
+                await drain_callbacks()
+                history._bump(topic, change, None, organisation)
+                await asyncio.wait_for(waiting, 5)
+                owners()
+        assert history.changes_since('b', 0) is None and history.version('b') > 0
+
+    asyncio.run(scenario())
+
+
+def test_a_connection_that_is_back_starts_every_history_again(history):
+    change = {'scope': 'workspace', 'id': 'rota'}
+    topics = [f'department-{number}-{index}' for number in range(history.FULL_ORGANISATIONS) for index in range(history._history_topics)]
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        for topic in topics:
+            history._bump(topic, change, None, topic.rpartition('-')[0])
+        seen = {topic: history.version(topic) for topic in topics}
+        waiting = [asyncio.create_task(history.wait(topic, seen.get(topic, history.version(topic)), 30)) for topic in (topics[0], 'nothing heard yet')]
+        await drain_callbacks()
+        history.invalidate()
+        await asyncio.wait_for(asyncio.gather(*waiting), 5)
+        assert not history._changes and not history._versions and not history._held and not history._events
+        assert all(history.changes_since(topic, seen[topic]) is None for topic in topics)
+
+    asyncio.run(scenario())
 
 
 async def drain_callbacks():
@@ -225,7 +304,7 @@ def test_signal_carries_contract_scope_in_compact_notify(scope):
     db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope=scope, id=None)
-    assert calls[0][0] == 'SELECT pg_notify(:channel, :payload)'
+    assert calls[0][0] == str(live.NOTIFY)  # the payload below, with its organisation and commit added by PostgreSQL
     assert calls[0][1]['channel'] == live.CHANNEL
     value = json.loads(calls[0][1]['payload'])
     assert value == {'department_id': 'department', 'scope': scope, 'id': None}
@@ -326,9 +405,10 @@ def test_history_limits_are_configurable(monkeypatch):
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, request):
-    """A real seated save emits only the bare scoped invalidation at its command: its rows carry labels projected for
-    each reader, so no row, projection, check, job or person fact is queued, notified, woken into history or pulsed,
-    and only its own writer gets the key back. A real unseated save keeps its bounded, sanitised patch."""
+    """A real seated save names the rota and the sessions it changed: its rows carry labels projected for each reader,
+    so no row, projection, check, job or person fact is queued, notified, woken into history or pulsed. Only its own
+    writer gets the key back, and only a reader of the rota its sessions. A real unseated save keeps its bounded,
+    sanitised patch."""
     from starlette.requests import Request
     department, writer, seated_person = (h.seed['department_id'], h.seed['identities']['coordinator'],
                                          h.seed['people'][0])
@@ -360,6 +440,8 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
                 payload = json.loads(note.payload)
                 if payload.get('department_id') == department:
                     live.receive(note.payload)
+                    assert payload.pop('commit').isdecimal()  # beside the change itself only its commit's number
+                    assert payload.pop('organisation_id') == h.seed['organisation_id']  # and whose department it is
                     return payload
         finally:
             notes.close()
@@ -382,7 +464,7 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
         try:
             for role, client in clients.items():
                 cookie = client.cookies['rota_session']
-                stream_request = Request({'type': 'http', 'path': '/api/events',
+                stream_request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                                           'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
                 streams[role] = stream = (await endpoint(stream_request)).body_iterator
                 assert await anext(stream) == ': connected\n\n'
@@ -403,9 +485,13 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
     workspace, seated = state['created'], state['seated']
     [key] = [change['command'] for _, change in emitted if change['scope'] == 'workspace']
     assert isinstance(key, str) and len(key) >= 16
-    bare = {'scope': 'workspace', 'id': workspace['id'], 'command': key, 'writer_id': writer}
-    # At the command: the bare scoped invalidation, and no change of this save carries any payload.
-    assert [change for _, change in emitted if change['scope'] == 'workspace'] == [bare]
+    [session] = h.detail(workspace)['shifts']
+    checks = {key: seated['delta'][key] for key in ('base_check', 'check')}
+    edit = {'edit': {'base_revision': workspace['revision'], 'revision': seated['workspace']['revision'], **checks, 'shift_ids': [session['id']]}}
+    named = {'scope': 'workspace', 'id': workspace['id'], **edit, 'command': key, 'writer_id': writer}
+    bare = {**named, 'shared': True}
+    # At the command: the rota and its changed sessions by ID, and no change of this save carries anything else.
+    assert [change for _, change in emitted if change['scope'] == 'workspace'] == [named]
     assert all(topic == department and set(change) <= set(bare) for topic, change in emitted)
     # The first queued (SQLite) or notified (PostgreSQL) department change is that same bare one; a job wake stays on
     # its private job topic.
@@ -422,7 +508,7 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
     for pulse in state['pulses'].values():
         s.LivePulse.model_validate(pulse)
     assert {role: pulse['changes'] for role, pulse in state['pulses'].items()} == {
-        'coordinator': [{**shown, 'command': key}], 'admin': [shown], 'staff': [shown]}
+        'coordinator': [{**shown, **edit, 'command': key}], 'admin': [{**shown, **edit}], 'staff': [shown]}
     reached = json.dumps([[change for _, change in emitted if change['scope'] == 'workspace'], queued,
                           state['notice'], state['history'], state['pulses']])
     for private in (seated_person, 'participants', 'wish_effects', 'rank', 'job_id', 'validation', 'health',
@@ -552,7 +638,7 @@ def test_sse_delivers_repeated_scopes_and_safe_fallbacks_without_counter_changes
     monkeypatch.setattr(history, 'wait', ready)
 
     async def scenario():
-        request = Request({'type': 'http', 'path': '/api/events',
+        request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                            'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
         response = await endpoint(request)
         iterator = response.body_iterator
@@ -588,7 +674,7 @@ def test_sse_exposes_a_command_key_only_to_its_writer(h, history):
         try:
             for role, client in clients.items():
                 cookie = client.cookies['rota_session']
-                request = Request({'type': 'http', 'path': '/api/events',
+                request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                                    'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
                 response = await endpoint(request)
                 streams[role] = stream = response.body_iterator
@@ -648,7 +734,7 @@ def test_sse_classifies_pulse_failures_without_false_expiry(h, monkeypatch, stat
     monkeypatch.setattr(main.live_updates, 'wait', ready)
 
     async def scenario():
-        request = Request({'type': 'http', 'path': '/api/events',
+        request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                            'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
         response = await endpoint(request)
         iterator = response.body_iterator

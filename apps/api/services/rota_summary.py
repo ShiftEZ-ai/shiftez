@@ -427,11 +427,12 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     from apps.api.settings import quota_policy_limit
     from packages.domain.input_manifest import digest, toolchain
     from packages.domain.rota_summary import normalized_check
+    from .published_changes import with_older_problems_setting
     from .read_projections import cached, CANONICAL_AUDIENCE
     if live_amendment(workspace):
         _, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current_fingerprint)
-        return normalized_check(validation)
-    check = workspace.validation or {}
+        return with_older_problems_setting(workspace, normalized_check(validation))
+    check = with_older_problems_setting(workspace, workspace.validation) or {}
     validation = normalized_check(check) or {}
     if validation.get('display_pending'):
         from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, replace_session_coverage
@@ -459,12 +460,11 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     return {**validation, 'score': deepcopy(score)}
 
 
-def workspace_summary(db, actor, workspace, *, group_version_id=None):
-    from .people import current_people_counts
-    from .operations import worker_heartbeat_max_age_seconds, worker_state
+def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compact=False):
     current_fingerprint, validation, shifts, checked_at = summary_check(db, workspace)
-    people = current_people_counts(db, actor)
-    summary = rota_summary(validation, shifts, workspace.accepted_issues or [])
+    from .published_changes import with_older_problems_setting
+    summary = rota_summary(with_older_problems_setting(workspace, validation), shifts,
+                           workspace.accepted_issues or [], compact=compact)
     summary['fix_list'].update(workspace_id=workspace.id, revision=workspace.revision, fingerprint=current_fingerprint)
     summary['fix_list']['summary'].update({key: validation[key] for key in NO_CHECK_JOB})
     from .acknowledged_gaps import review_items
@@ -475,8 +475,23 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     # Beside the check, never a finding: what a rota may be submitted with, its score and its fingerprint stay as they were.
     from .duty_relative import rota_notices
     summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
-    liveness = worker_state(db, m.now())
+    return current_fingerprint, checked_at, summary
+
+
+def workspace_fix_list(db, actor, workspace, *, group_version_id=None):
+    """The Fix list of `workspace_summary`, without the session, finding and people projections beside it."""
     from .leave_disclosure import with_leave_wording
+    _, _, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True)
+    return with_leave_wording(db, actor, summary['fix_list'])
+
+
+def workspace_summary(db, actor, workspace, *, group_version_id=None):
+    from .leave_disclosure import with_leave_wording
+    from .operations import worker_heartbeat_max_age_seconds, worker_state
+    from .people import current_people_counts
+    current_fingerprint, checked_at, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id)
+    people = current_people_counts(db, actor)
+    liveness = worker_state(db, m.now())
     summary = with_leave_wording(db, actor, summary)
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
@@ -577,6 +592,7 @@ def lean_fix_list(value):
             'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
             'attribution': attribution(cause),
             'acknowledgement': cause.get('acknowledgement'),
+            **{key: True for key in ('already_published', 'from_absence') if cause.get(key)},
         }
 
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},

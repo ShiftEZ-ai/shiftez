@@ -8,6 +8,7 @@ import {MEASURES} from './fairness.js';
 import {AUTH_ACTIVITY_RANGE_MAX_DAYS} from './generated.js';
 import type {AgentGrantList,CalendarResponse,PersonRotations,PersonAccounts,PersonAuthActivity,PersonAvailability,PersonFairness,PersonFairnessBucket,PersonScore,PersonScoreRota,PersonSession,PersonSessions,PersonWorkload} from './generated.js';
 import {personConnectedAgentsSection} from './agent_access.js';
+import {swapCard,watchPersonRead} from './person_card.js';
 import {skeleton} from './loading.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
@@ -22,6 +23,7 @@ import {prorated} from './findings.js';
 import {personTimelineTab} from './person_timeline.js';
 import {sessionPlace} from './session_place.js';
 import type {Row,Catalogues} from './types.js';
+import {profileCurrent,profileRead,type OwnProfile} from './person_summary.js';
 
 export type PersonPanel=[string,string,()=>Node];
 export type ProfileParts={
@@ -84,17 +86,47 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
   const linked=!!ctx.me.person_id&&ctx.me.person_id===p.id,access=permits(ctx,CAPABILITY.ADMIN)||linked;
   const timeline=permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)||mine;
   // A staff member's own records come from their own endpoint (they cannot read the department catalogues).
-  let profile:Promise<Catalogues>|null=null;
-  const ownRecords=()=>profile??=get<{person_id:string;catalogues:Catalogues}>('/api/me/profile').then(r=>{
-    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');return r.catalogues;},e=>{profile=null;throw e;});
+  const readOwnRecords=()=>profileRead(p.id).then(r=>{
+    if(r.person_id!==p.id)throw new Error('The profile returned is not this person’s.');return r.catalogues;
+  });
+  const ownRecords=()=>{
+    const box=el('div',{class:'ph-load'});let shown:OwnProfile|null=null,reading=false,again=false;
+    const load=async()=>{
+      if(reading)return;reading=true;again=false;const generation=sessionKey(),over=()=>generation!==sessionKey();
+      if(!shown)box.replaceChildren(skeleton('lines','Loading your records…'));
+      try{
+        const next=await profileRead(p.id,!!shown);
+        if(over()||!alive(box))return;
+        if(next.person_id!==p.id)throw new Error('The profile returned is not this person’s.');
+        shown=next;
+        swapCard(box,[el('div',{class:'ph'},...parts.records(next.catalogues,true))]);
+      }catch(e){
+        if(over()||!alive(box)||sessionChanged(e))return;
+        const failed=readFailed('your records',e,()=>void load(),'your records');
+        if(!shown||e instanceof ApiError&&(e.status===403||e.status===404)){shown=null;box.replaceChildren(failed);}
+        else if(!box.querySelector(':scope>.pc-failed'))box.prepend(el('div',{class:'pc-failed'},failed));
+      }finally{
+        reading=false;
+        if(again||over())queueMicrotask(()=>watch.check());
+        else if(shown&&!profileCurrent(p.id,shown)&&!box.querySelector(':scope>.pc-failed'))queueMicrotask(()=>watch.check());
+      }
+    };
+    const watch={check:()=>{
+      if(!box.isConnected){stop();return;}
+      if(document.querySelector('dialog.login-resume'))return;
+      if(reading){again=true;return;}
+      if(!shown||!profileCurrent(p.id,shown))void load();
+    },clear:()=>{shown=null;again=false;box.replaceChildren();}};
+    const stop=watchPersonRead(watch);void load();return box;
+  };
   const overview=()=>el('div',{class:'ph'},parts.contact(),...(full?parts.records(ctx.catalogues,false):[]),
-    own?loadingSection('Your records',async t=>{t.append(...parts.records(await ownRecords(),true));}):'');
+    own?ownRecords():'');
   return [
     ['overview','Overview',overview],
     ...(full||mine?[['schedule','Schedule',()=>el('div',{},
       // Rotations, leave, academic time and conflicts over a year, above the duties: the person timeline's readers (staff: their own).
       timeline?profileSection('Timeline','',personTimelineTab(p)):'',
-      own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await ownRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
+      own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await readOwnRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
     ...(calendar&&parts.team?[['team','Team',parts.team] as PersonPanel]:[]),
     ...(workload?[['workload','Workload',()=>personWorkload(ctx,p)] as PersonPanel]:[]),
     ...(requests||wishes?[['leave','Requests',()=>el('div',{class:'ph'},

@@ -4,10 +4,11 @@ from copy import deepcopy
 from datetime import date, datetime, timezone
 
 import pytest
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, select
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
+from tests import once_a_minute
 from tests.test_approval_completeness import checked_approval
 
 
@@ -149,11 +150,11 @@ def _measure_review(h, policy_id, monkeypatch):
     statements = []
     monkeypatch.setattr(snapshots, "domain_snapshot", counted)
     listener = lambda _connection, _cursor, statement, _parameters, _context, _executemany: statements.append(statement)
-    event.listen(h.app.state.engine, "before_cursor_execute", listener)
+    once_a_minute.listen(h.app.state.engine, listener)
     try:
         response = h.client("approver").get(f"/api/policies/{policy_id}/review")
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", listener)
+        once_a_minute.remove(h.app.state.engine, listener)
     assert response.status_code == 200, response.text
     return len(builds), len(statements), [statement for statement in statements
                                          if "workspace_baselines" in statement.lower()]

@@ -12,5 +12,5 @@ export const stale=new Set<string>();
 export const holdsChanges=()=>[...sets.values()].some(s=>!!outcomeData(s)?.changes.length);
 /** SW3-B-05: a decision on the amendment itself (resubmit, approve, return) changes its changes' state: read again. */
 export const forgetChanges=(pub:string|null|undefined)=>{if(!pub)return;sets.delete(pub);if(reading.has(pub))stale.add(pub);};
-/** Whether a coordinator may change this published session now (not ended, not cancelled). */
-export const changeable=(s:Row)=>!s.cancelled&&Date.parse(s.end)>Date.now();
+/** Whether a coordinator may change this published session now (not ended, not cancelled, its rota not archived). */
+export const changeable=(s:Row)=>!s.cancelled&&!s.rota_archived&&Date.parse(s.end)>Date.now();

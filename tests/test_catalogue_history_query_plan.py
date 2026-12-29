@@ -4,7 +4,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.schema import CreateIndex
 from sqlalchemy.sql.elements import BindParameter
@@ -13,6 +13,7 @@ from sqlalchemy.sql.visitors import iterate
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.rule_catalogue import _history_keys
+from . import once_a_minute
 from .test_requests_search import both  # noqa: F401
 from .test_rule_catalogue_api import approve, line, propose
 
@@ -76,12 +77,12 @@ def test_entry_history_exact_statement_plan_and_bounded_projection(both, tmp_pat
         if 'FROM policies' in statement and 'ORDER BY' in statement and 'LIMIT' in statement:
             captured.append((statement, parameters, str(context.compiled.statement)))
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         first = h.get('coordinator', '/api/rules/catalogue/duties_per_week/history?limit=7')
         second = h.get('coordinator', '/api/rules/catalogue/duties_per_week/history?limit=7&page=2')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert len(captured) == 2
     assert first['has_more'] and second['has_more']
     assert len(first['policies']) == len(second['policies']) == 7

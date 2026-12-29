@@ -2,6 +2,7 @@
  *  (app.ts drawPage), or before it while the browser is idle (lazy.ts warm). The names below are for that page's own
  *  code, which runs only once it is here; an action elsewhere uses `opens` or waits for load(). */
 import {lazy} from './lazy.js';
+import {scheduleStyles} from './wb_switch.js';
 import type {Context} from './forms.js';
 import type {Undone} from './api.js';
 
@@ -27,6 +28,8 @@ export const highlightFocus=plannerCode.here('highlightFocus');
 export const placeLimit=plannerCode.on('placeLimit');
 export const scheduleEmpty=plannerCode.on('scheduleEmpty');
 export const findsPerson=plannerCode.on('findsPerson');
+export const whomShown=plannerCode.on('whomShown');
+export const drawnPeople=plannerCode.on('drawnPeople');
 export const teamLayout=plannerCode.here('teamLayout');
 export const scheduleNav=plannerCode.on('scheduleNav');
 export const layered=plannerCode.on('layered');
@@ -49,6 +52,7 @@ export const unpin=plannerCode.here('unpin');
 export const pin=plannerCode.here('pin');
 export const highlightRule=plannerCode.here('highlightRule');
 export const publishedSession=plannerCode.here('publishedSession');
+export const supervisorFields=plannerCode.on('supervisorFields');
 export const changesChip=plannerCode.on('changesChip');
 export const markChanges=plannerCode.here('markChanges');
 export const loadChanges=plannerCode.here('loadChanges');
@@ -69,6 +73,7 @@ export const reviewItemsOf=plannerCode.on('reviewItemsOf');
 export const reviewedWithRota=plannerCode.on('reviewedWithRota');
 export const outcome=plannerCode.on('outcome');
 export const breaksNote=plannerCode.on('breaksNote');
+export const noLimitNote=plannerCode.on('noLimitNote');
 export const runFacts=plannerCode.on('runFacts');
 export const resultHead=plannerCode.on('resultHead');
 export const strictlyCurrent=plannerCode.on('strictlyCurrent');
@@ -126,11 +131,19 @@ export const lifecycleOf=plannerCode.on('lifecycleOf');
 export const archivedLine=plannerCode.on('archivedLine');
 export const archivedRotas=plannerCode.here('archivedRotas');
 export const restoreRota=plannerCode.here('restoreRota');
+export const archivedHolds=plannerCode.on('archivedHolds');
+export const archivedTaken=plannerCode.on('archivedTaken');
+export const restoreRefused=plannerCode.on('restoreRefused');
+export const saidWithRestore=plannerCode.on('saidWithRestore');
+export const askWorked=plannerCode.opens('askWorked');
 export const exportDialog=plannerCode.here('exportDialog');
 export const layoutOfView=plannerCode.on('layoutOfView');
 export const samePrint=plannerCode.on('samePrint');
 export const publishedPaper=plannerCode.on('publishedPaper');
 export const buildPrintData=plannerCode.on('buildPrintData');
+export const nameOnce=plannerCode.on('nameOnce');
+export const ofTeam=plannerCode.on('ofTeam');
+export const timelineItems=plannerCode.on('timelineItems');
 export const scoreCheckPage=plannerCode.here('scoreCheckPage');
 export const issuesPage=plannerCode.here('issuesPage');
 export const reviewPanel=plannerCode.on('reviewPanel');
@@ -250,8 +263,20 @@ export const personalCalendarExportRow=insightsCode.on('personalCalendarExportRo
 export const wishesPanel=insightsCode.here('wishesPanel');
 
 /** The new Schedule and Rules (wb_switch.ts): what their pages load beside the page's own code. */
-export const scheduleLook=lazy(async()=>{const [look]=await Promise.all([import('./wb_schedule.js'),import('./wb_dims.js')]);await look.scheduleStyles();return look;});
+export const scheduleLook=lazy(async()=>{const [look]=await Promise.all([import('./wb_schedule.js'),import('./wb_dims.js'),scheduleStyles()]);return look;});
 export const rulesLook=lazy(()=>import('./wb_rules.js'));
+export const dimsCode=lazy(()=>import('./wb_dims.js'));
+export const layoutsCode=lazy(()=>import('./schedule_layouts.js'));
+export const yearCode=lazy(()=>import('./schedule_year.js'));
+export const twoCode=lazy(()=>import('./schedule_two.js'));
+
+/** One settings page each. */
+export const billingCode=lazy(()=>import('./billing.js'));
+export const aiProviderCode=lazy(()=>import('./ai_provider.js'));
+export const integrationsCode=lazy(()=>import('./integrations.js'));
+export const signInConfigCode=lazy(()=>import('./sign_in_config.js'));
+export const organisationsCode=lazy(()=>import('./platform_organisations.js'));
+export const membersCode=lazy(()=>import('./organisation_members.js'));
 
 /** One page, or what one press opens. */
 export const requestsCode=lazy(()=>import('./requests.js'));
@@ -262,7 +287,11 @@ export const changePasswordDialog=accountPages.opens('changePasswordDialog');
 export const eventsCode=lazy(()=>import('./events.js'));
 export const closuresCode=lazy(()=>import('./closures.js'));
 export const emailCode=lazy(()=>import('./email_settings.js'));
+export const releasesCode=lazy(()=>import('./releases.js'));
 export const monitorCode=lazy(()=>import('./monitor_connection.js'));
+/** The bar over a support session's pages: only such a session waits for it (app.ts boot). */
+export const supportCode=lazy(()=>import('./support_access.js'));
+export const supportBar=supportCode.on('supportBar');
 const alerts=lazy(()=>import('./notifications.js'));
 export const notificationsPanel=alerts.opens('notificationsPanel');
 

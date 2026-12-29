@@ -191,7 +191,7 @@ def history_needs(data, before):
         named = named_people(policy['definition']['scope'])
         members = {row['person_id'] for row in data['memberships'] if row['department_id'] == policy['department_id']}
         # Someone without a rotation is judged over this rota alone.
-        for pid in rotations.keys() & (members if named is None else members & named):
+        for pid in sorted(rotations.keys() & (members if named is None else members & named)):
             for _, _, windows in checked_continuity_spans(view, policy, pid, rota_start, rota_end):
                 if windows[0][0] < before:
                     needs[pid] = min(needs.get(pid, before), windows[0][0])

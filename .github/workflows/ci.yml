@@ -34,7 +34,7 @@ env:
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   # A pull request labelled full-ci runs every test, so it is sized like a full run. The plan job does the same for one
   # that changes a critical path, which only it can see. A draft is always sized like an ordinary pull request.
-  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_MAX_WORKERS || '16') || (github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '60') || (vars.CI_MAIN_MAX_WORKERS || '120')) }}
+  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_MAX_WORKERS || '16') || (github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '90') || (vars.CI_MAIN_MAX_WORKERS || '120')) }}
   CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'full-ci')) && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
 jobs:
@@ -68,6 +68,7 @@ jobs:
 
       # Only GitHub's own actions are allowed here, so uv comes from its hash-pinned lock.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: uv_static_cache
         with:
           path: ~/.cache/uv
           key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
@@ -91,6 +92,14 @@ jobs:
             -r requirements/build.lock \
             -r requirements/test.lock \
             -r requirements/hosted-lint.lock
+
+      - name: Save shared static dependency cache
+        if: github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/uv
+          key: uv-static-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
 
       - name: Lint Python
         run: python -m ruff check --select F821,F822,F823 .
@@ -151,7 +160,7 @@ jobs:
           FULL_CI: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           # These size a pull request that runs every test because of what it changes (FULL_CI_PATHS in the script).
-          CI_MAIN_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '60') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
+          CI_MAIN_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_FULL_MAX_WORKERS || '90') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
           CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90' }}
           # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
           CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
@@ -268,6 +277,7 @@ jobs:
 
       # Only GitHub's own actions are allowed here, so uv comes from its hash-pinned lock.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: uv_shards_cache
         with: &uv_cache_options
           path: ~/.cache/uv
           key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
@@ -283,7 +293,7 @@ jobs:
             -r requirements/policy.lock
 
       - name: Save shared dependency caches
-        if: github.ref == 'refs/heads/main' && matrix.shard == 1
+        if: github.job == 'tests' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.uv_shards_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -297,6 +307,7 @@ jobs:
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: matrix.needs_web
+        id: npm_cache
         with:
           path: ~/.npm
           key: npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -316,7 +327,7 @@ jobs:
           python scripts/compiled_client.py
 
       - name: Save shared npm cache
-        if: github.ref == 'refs/heads/main' && matrix.shard == 1 && matrix.needs_web
+        if: (github.job == 'web-build' || github.job == 'browser') && github.ref == 'refs/heads/main' && matrix.shard == 1 && matrix.needs_web && steps.npm_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -383,7 +394,17 @@ jobs:
               [[ -x "$program" && -f "$browsers/${folder%%/*}/INSTALLATION_COMPLETE" ]] || return 1
             done
           }
-          if ! compgen -G "$debs/*.deb" > /dev/null && browser_cached; then
+          browsers="$HOME/.cache/ms-playwright"
+          browser_binary=$(compgen -G "$browsers/chromium-*/chrome-linux*/chrome" | head -n 1 || true)
+          headless_binary=$(compgen -G "$browsers/chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell" | head -n 1 || true)
+          libraries_present() {
+            local binary="$1" output
+            [[ -x "$binary" ]] || return 1
+            output=$(ldd "$binary" 2>&1) || return 1
+            [[ "$output" != *"not found"* && "$output" != *"not a dynamic executable"* ]]
+          }
+          if ! compgen -G "$debs/*.deb" > /dev/null && browser_cached && \
+             libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
             echo "Chromium is already in the cache, so nothing is downloaded"
             echo "save_cache=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -392,7 +413,7 @@ jobs:
             # Two packages that must be upgraded together break each other's old version, which dpkg only allows when it
             # may deconfigure one of them for a moment.
             if sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version "$debs"/*.deb; then
-              if browser_cached; then
+              if browser_cached && libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
                 echo "Chromium is already in the cache, so nothing is downloaded"
                 echo "save_cache=false" >> "$GITHUB_OUTPUT"
               else
@@ -415,16 +436,8 @@ jobs:
           fi
           # Ubuntu 24.04 images normally already contain Chromium's shared libraries. Avoid Playwright's
           # slow apt install-deps path when ldd proves the cached browser is runnable.
-          browsers="$HOME/.cache/ms-playwright"
-          browser_binary=$(compgen -G "$browsers/chromium-*/chrome-linux*/chrome" | head -n 1 || true)
-          libraries_present() {
-            local binary="$1" output
-            [[ -x "$binary" ]] || return 1
-            output=$(ldd "$binary" 2>&1) || return 1
-            [[ "$output" != *"not found"* && "$output" != *"not a dynamic executable"* ]]
-          }
           install_with_deps=false
-          if libraries_present "$browser_binary" || { command -v chromium >/dev/null 2>&1 && libraries_present "$(command -v chromium)"; }; then
+          if (( ! ${#packages[@]} )) && libraries_present "$browser_binary" && libraries_present "$headless_binary"; then
             download python -m playwright install chromium
           else
             install_with_deps=true
@@ -438,8 +451,7 @@ jobs:
               download sudo apt-get install --reinstall --download-only -y "${packages[@]}" || save_cache=false
           fi
           mkdir -p "$debs"
-          if [[ "$install_with_deps" == true ]]; then
-            compgen -G "/var/cache/apt/archives/*.deb" > /dev/null || save_cache=false
+          if [[ "$install_with_deps" == true || ${#packages[@]} -gt 0 ]]; then
             cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
           fi
           for package in "${packages[@]}"; do
@@ -449,7 +461,7 @@ jobs:
 
       # Shards that rebuild the cache at the same time share one key. The first one saves it.
       - name: Save the rebuilt Chromium cache
-        if: github.job == 'browser' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.install_chromium.outputs.save_cache == 'true'
+        if: github.job == 'browser' && github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.install_chromium.outputs.save_cache == 'true' && steps.chromium_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: &chromium_cache_save_options
@@ -1036,7 +1048,7 @@ jobs:
 
       - &quality_chromium_save
         name: Save the rebuilt Chromium cache
-        if: github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.install_chromium.outputs.save_cache == 'true'
+        if: github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.install_chromium.outputs.save_cache == 'true' && steps.chromium_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: *chromium_cache_save_options
@@ -1144,6 +1156,7 @@ jobs:
       - *quality_playwright_version
 
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: playwright_cache
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ matrix.engine }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
@@ -1154,6 +1167,14 @@ jobs:
         env:
           ENGINE: ${{ matrix.engine }}
         run: python -m playwright install --with-deps "$ENGINE"
+
+      - name: Save shared ${{ matrix.engine }} browser cache
+        if: github.ref == 'refs/heads/main' && steps.playwright_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ matrix.engine }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
 
       - name: Run the core journeys
         timeout-minutes: 25

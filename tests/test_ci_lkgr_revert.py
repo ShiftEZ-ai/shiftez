@@ -1797,8 +1797,9 @@ def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missi
     debs.mkdir()
     (debs / "synthetic.deb").touch()
     tools.mkdir()
-    for name in ("sudo", "python"):
-        (tools / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n', encoding="utf-8")
+    for name in ("sudo", "python", "ldd"):
+        body = 'echo "linux-vdso.so.1 =>  (0x00007fff00000000)"\n' if name == "ldd" else f'echo "{name} $*" >> "{log}"\n'
+        (tools / name).write_text(f'#!/bin/bash\n{body}', encoding="utf-8")
         (tools / name).chmod(0o755)
     result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_MATCHED_KEY=matched,
                        GITHUB_OUTPUT=str(output), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")

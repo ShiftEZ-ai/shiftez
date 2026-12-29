@@ -1193,7 +1193,22 @@ def test_full_ci_pull_request_without_token_is_capped_for_runner_headroom(monkey
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.setenv("CI_MAX_WORKERS", "120")
-    assert worker_limit(True) == ci_select_tests.PR_FULL_WORKERS == 60
+    monkeypatch.delenv("CI_PR_FULL_MAX_WORKERS", raising=False)
+    assert worker_limit(True) == ci_select_tests.PR_FULL_WORKERS == 90
+
+
+@pytest.mark.parametrize("ceiling,expected", [("120", 120), ("60", 60)])
+def test_full_ci_pull_request_respects_explicit_worker_ceiling(monkeypatch, ceiling, expected):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("CI_PR_FULL_MAX_WORKERS", ceiling)
+    assert worker_limit(True) == expected
+
+
+def test_full_ci_pull_request_respects_explicit_most_above_default(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    assert worker_limit(True, most=120) == 120
 
 
 @pytest.mark.parametrize("total,buffer,most,expected", [
@@ -1726,7 +1741,10 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
                 if step.get("if") == "matrix.needs_web"] == [
             "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
     # The issue line is only for a pull request. Everything else in this job always runs.
-    assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == ["github.event_name == 'pull_request'"]
+    assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
+        "github.event_name == 'pull_request'",
+        "github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'",
+    ]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
         "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"
         " || !contains(github.event.pull_request.labels.*.name, 'full-ci'))"
@@ -1742,7 +1760,7 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
     # A pull request that escalates is sized as the label would size it.
     for name in ("MAX_WORKERS", "TARGET_SHARD_SECONDS"):
         for variables in ({}, {f"CI_MAIN_{name}": "77"}, {"CI_TARGET_SHARD_SECONDS": "50"}):
-            assert evaluate(step["env"][f"CI_MAIN_{name}"], "pull_request", **variables) == evaluate(
+                assert evaluate(step["env"][f"CI_MAIN_{name}"], "pull_request", **variables) == evaluate(
                 workflow["env"][f"CI_{name}"], "pull_request", labels=("full-ci",), **variables)
     for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
                  "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
@@ -1891,7 +1909,10 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
         assert install["id"] == "install_chromium"
         only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
         branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
-        assert save["if"] == f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
+        expected_save = f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
+        if name in ("tests", "browser", "quality", "quality-screens", "quality-walk"):
+            expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
+        assert save["if"] == expected_save
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
     # The retry on a red main uses the same bounded downloads, and stops early enough for its alert.
@@ -2097,7 +2118,7 @@ def test_the_unedited_template_does_not_pass_as_an_issue_line():
 @pytest.mark.parametrize("event,labels,full,workers,seconds", [
     ("pull_request", (), False, "16", "60"),
     ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
-    ("pull_request", ("needs-review", "full-ci"), True, "60", "90"),
+    ("pull_request", ("needs-review", "full-ci"), True, "90", "90"),
     *((event, (), False, "120", "90") for event in ("push", "schedule", "workflow_dispatch")),
 ])
 def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(event, labels, full, workers, seconds):
@@ -2111,7 +2132,7 @@ def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(
              "CI_MAIN_TARGET_SHARD_SECONDS": "70"}
     assert [evaluate(limit, event, labels=labels, **tuned) for limit in limits] == (
         ["8", "50"] if workers == "16" else
-        (["60", "70"] if event == "pull_request" and full else ["99", "70"]))
+            (["90", "70"] if event == "pull_request" and full else ["99", "70"]))
 
 
 @pytest.mark.parametrize("event,full_ci,name", [

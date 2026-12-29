@@ -280,6 +280,10 @@ jobs:
 
           attested_digest="${ATTESTED_DIGEST:-}"
           requested_release_tag="${RELEASE_TAG:-}"
+          if [[ -n "${requested_release_tag}" && -z "${attested_digest}" ]]; then
+            echo "release_tag requires attested_digest." >&2
+            exit 1
+          fi
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${attested_digest}" ]]; then
             [[ "${attested_digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid attested_digest." >&2; exit 1; }
             [[ "${requested_release_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || { echo "release_tag must be SemVer vX.Y.Z (optionally prerelease/build metadata)." >&2; exit 1; }
@@ -673,13 +677,6 @@ jobs:
             --entrypoint python "${LOCAL_TAG}" \
             -c "import apps.api.main; print(apps.api.main.app.title)"
 
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
       - name: Tag and push exact built image
         id: push
         env:
@@ -765,7 +762,9 @@ jobs:
           set -euo pipefail
           docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
           [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Attested image has no valid commit revision" >&2; exit 1; }
-          gh release create "${RELEASE_TAG}" --repo "${GH_REPO}" --title "${RELEASE_TAG}" --target "${COMMIT_SHA}" --generate-notes
+          release_args=("${RELEASE_TAG}" --repo "${GH_REPO}" --title "${RELEASE_TAG}" --target "${COMMIT_SHA}" --generate-notes)
+          [[ "${RELEASE_TAG}" == *-* ]] && release_args+=(--prerelease)
+          gh release create "${release_args[@]}"
 
   dispatch-deploy:
     name: Request private deploy (exact digest)

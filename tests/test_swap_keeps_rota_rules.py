@@ -97,9 +97,9 @@ def test_a_swap_that_leaves_less_rest_than_this_rota_needs_is_refused_at_the_off
     options = h.get("staff", f"/api/swaps/options?kind={kind}&assignment_id={seat(h, publication, MONDAY)['id']}")
     choices = {row["id"]: row for row in options["recipients"]}
     second, third = h.seed["people"][1:]
-    assert choices[second]["eligible"] is False and "MIN_REST" in {f["code"] for f in choices[second]["findings"]}
+    assert choices[second]["eligible"] is False and [f["code"] for f in choices[second]["findings"]] == ["COLLEAGUE_NOT_FREE"]
     refused = offer(h, publication, MONDAY, "staff_two", kind, status=422)["error"]
-    assert refused["code"] == "SWAP_INELIGIBLE" and refused["details"]["findings"][0]["code"] == "MIN_REST"
+    assert refused["code"] == "SWAP_INELIGIBLE" and refused["details"]["findings"] == choices[second]["findings"]
     assert choices[third]["eligible"] is True
 
 
@@ -126,7 +126,7 @@ def test_the_preparation_refuses_it_by_itself(both, monkeypatch, kind):  # noqa:
     """The consent is taken without its check, so that only the rota change that carries the swap can refuse it."""
     h = both  # noqa: F811
     publication, _ = published(h)
-    monkeypatch.setattr(swaps, "require_eligible", lambda actor, result: None)
+    monkeypatch.setattr(swaps, "require_eligible", lambda result: None)
     row = agreed(h, publication, MONDAY, "staff_two", WEDNESDAY, kind)
     refused = transition(h, row, "prepare", "coordinator", status=422)["error"]
     assert refused["code"] == "SWAP_INVALID"
@@ -165,7 +165,7 @@ def test_a_valid_swap_keeps_what_was_approved_and_the_next_change_is_held_to_it(
         assert [row["inherited_from_publication_id"] for row in after[field]] == [publication]
     # The third person has Monday now. The second person still may not take it: as a swap, and as a coordinator's change.
     refused = offer(h, latest, MONDAY, "staff_two", "give", by="staff_three", status=422)["error"]
-    assert refused["details"]["findings"][0]["code"] == "MIN_REST"
+    assert refused["details"]["findings"][0]["code"] == "COLLEAGUE_NOT_FREE"
     monday = next(s for s in snapshot(h, latest)["shifts"] if swaps.aware(s["start"]) == swaps.aware(MONDAY[0]))
     changed = change(h, latest, monday, person_id=h.seed["people"][1])
     assert "MIN_REST" in {f["code"] for f in changed["change"]["must_fix"]}

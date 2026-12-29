@@ -4,6 +4,7 @@ import {fullNameOf} from './person_label.js';
 import {CAPABILITY,departmentToday,el,field,area,select,check,multi,formDialog,note,notify,toLocal,spanLabel,alive,unavailableNote,plural,announce,reportError,startsDay,readFailed} from './dom.js';
 import {readOutcome,command,get,instant,sessionChanged} from './api.js';
 import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes} from './findings.js';
+import {allRows} from './issue_marker.js';
 import {mayDecide} from './independence.js';
 import {dateRange,dateValue,setDateValue,lastIncludedDate} from './date_picker.js';
 import {addDays} from './planner_logic.js';
@@ -239,11 +240,12 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     const when=(r:Row)=>spanLabel(r.start,r.end,zone);
     // Filing for someone else (a coordinator): the notes name them, never "you".
     const own=x.person===ctx.me.person_id,name=own?'':fullNameOf(lookup(ctx,'people',x.person))||'This person';
-    const list=duties.slice(0,3).map(d=>`${when(d)} · ${d.label} · ${d.location_name}`).join('; ')+(duties.length>3?` and ${duties.length-3} more`:'');
+    const dutyRows=allRows(duties.map(d=>()=>el('li',{},`${when(d)} · ${d.label} · ${d.location_name}`)),3,'request-duty-list');
     wrap.replaceChildren(...(copy?[note(own?'You already asked for exactly this, so it cannot be sent again.':`${name} already has exactly this request, so it cannot be sent again.`,'warning')]:[]),
       ...(requests.status==='unavailable'?[unavailable('duplicate or overlapping requests',requests.error)]:[]),
-      calendar.status==='unavailable'?unavailable('duties on these dates',calendar.error):duties.length?note(own?`On these dates you have ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, your coordinator arranges cover.`
-          :`On these dates ${name} has ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, arrange cover.`,'warning')
+      calendar.status==='unavailable'?unavailable('duties on these dates',calendar.error):duties.length?el('div',{},
+        note(own?`On these dates you have ${plural(duties.length,'duty','duties')}. If it is approved, your coordinator arranges cover.`
+          :`On these dates ${name} has ${plural(duties.length,'duty','duties')}. If it is approved, arrange cover.`,'warning'),dutyRows)
         :note(events?past?`${own?'Your':name+'’s'} ${past===1?'duty on these dates is':'duties on these dates are'} already over: no cover is needed.`
             :(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
       ...(others.length&&!copy?[note(`${own?'You already have':name+' already has'} ${plural(others.length,'request')} on these dates: ${others.slice(0,3).map(r=>`${leaveTypeName(r)||'Request'} ${when(r)}`).join('; ')}.`,'info')]:[]));

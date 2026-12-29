@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import jobs, planning, reviews, supervisor_options, swaps
-from apps.worker.main import CHECK_KINDS, process_one
+from apps.worker.main import CHECK_KINDS, deliver_notifications, process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
 from .governance_support import identity, route, transition
@@ -150,8 +150,14 @@ def test_default_automation_submits_as_system_and_publishes_after_review(request
         assert not db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == actor.id))
         submitted = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "workspace.submit", m.AuditEvent.actor_id == actor.id))
         assert submitted.detail["automatic"] and submitted.reason == "Both colleagues agreed. Sent for approval automatically."
-        # Nobody wrote it, so it is sent to nobody: no notice carries it.
         assert not [row.id for row in db.scalars(select(m.Outbox)) if submitted.reason in str(row.payload)]
+        review_rows = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.kind == "review", m.Outbox.payload["workspace_id"].as_string() == workspace["id"])))
+        assert len(review_rows) == 1
+        assert review_rows[0].payload["step_key"] == "independent_review"
+        deliver_notifications(db, review_rows[0])
+        notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == review_rows[0].id)))
+        assert [note.identity_id for note in notes].count(h.seed["identities"]["approver"]) == 1
     # The approver reads it as what happened, in plain words.
     assert h.get("approver", "/api/workspaces/" + workspace["id"])["review_progress"]["submission"]["note"] == submitted.reason
     approved = h.lifecycle(workspace, "approve", "approver")
@@ -228,7 +234,8 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
     if absence == "submit":
         assert checks[-1][2] != edited and "UNAVAILABLE" in checks[-1][3]
         assert row["status"] == "accepted" and row["workspace_id"] is None
-        assert row["prepare_refusal"]["code"] == "VALIDATION_FAILED"
+        assert row["prepare_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE
+        assert h.get("coordinator", "/api/swaps/" + row["id"])["swap"]["prepare_refusal"]["code"] == "VALIDATION_FAILED"
         assert len(h.get("coordinator", "/api/workspaces")["workspaces"]) == 1
         assert h.get("coordinator", "/api/publications/" + row["publication_id"])["snapshot"] == source
         return
@@ -266,6 +273,7 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
             refusal = final["swap"]["publish_refusal"]
             if absence == "publish":
                 assert "UNAVAILABLE" in codes and refusal["code"] == "VALIDATION_FAILED" and refusal["stale_approval"]
+                assert refusal["message"] == "This rota does not pass its checks with the swap. Your coordinator can see why and decide."
             else:
                 assert "UNAVAILABLE" not in codes and refusal["code"] == "STALE_INPUTS"
         else:
@@ -411,6 +419,9 @@ def test_selected_route_is_swap_only_and_waits_for_all_distinct_reviewers(h):
     result, _ = agree(h)
     w = h.detail(result["swap"]["workspace_id"])["workspace"]
     assert w["review_snapshot"]["route_id"] == dedicated["id"]
+    with transaction(h.app.state.engine) as db:
+        assert list(db.scalars(select(m.Outbox.payload["step_key"].as_string()).where(
+            m.Outbox.kind == "review", m.Outbox.payload["workspace_id"].as_string() == w["id"]))) == ["clinical"]
     w = h.lifecycle(w, "approve", "approver")["workspace"]
     assert w["status"] == "submitted"
     w = h.lifecycle(w, "approve", "lead_one")["workspace"]
@@ -448,7 +459,9 @@ def test_preparation_refusals_preserve_consent_and_leave_no_half_amendment(reque
     row = transition(h, row, "confirm")["swap"]
     assert row["status"] == "accepted" and row["workspace_id"] is None
     assert row["counteroffered_at"] is not None and row["confirmed_at"] is not None
-    assert row["prepare_refusal"]["code"] == ("SWAP_INVALID" if refusal == "validation" else "REVIEW_ROUTE_BOUNDARY")
+    assert row["prepare_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE
+    assert h.get("coordinator", "/api/swaps/" + row["id"])["swap"]["prepare_refusal"]["code"] == (
+        "SWAP_INVALID" if refusal == "validation" else "REVIEW_ROUTE_BOUNDARY")
     assert "Private clinical" not in str(h.get("staff", "/api/swaps/" + row["id"]))
     with transaction(h.app.state.engine) as db:
         assert [db.scalar(select(func.count()).select_from(model)) for model in models] == before
@@ -958,7 +971,9 @@ def test_a_rule_of_a_newer_version_stops_automatic_publication_and_staff_do_not_
     w = h.detail(result["swap"]["workspace_id"])["workspace"]
     assert h.lifecycle(w, "approve", "approver")["workspace"]["status"] == "approved"
     seen = h.get("staff", "/api/swaps/" + result["swap"]["id"])
-    assert seen["swap"]["publish_refusal"]["code"] == "VALIDATION_FAILED" and seen["swap"]["result_publication_id"] is None
+    assert seen["swap"]["publish_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE and seen["swap"]["result_publication_id"] is None
+    exact = h.get("coordinator", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"]
+    assert exact["code"] == "VALIDATION_FAILED"
     assert "Newer synthetic rest" not in str(seen)
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
 
@@ -977,7 +992,8 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
     assert approved["status"] == "approved"
     final = h.get("staff", "/api/swaps/" + result["swap"]["id"])
     assert final["swap"]["status"] == "reviewing" and final["swap"]["result_publication_id"] is None
-    assert final["swap"]["publish_refusal"]["code"] == "PUBLICATION_REFUSED"
+    assert final["swap"]["publish_refusal"]["message"] == swaps.SWAP_REFUSED_MESSAGE
+    assert h.get("coordinator", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"]["code"] == "PUBLICATION_REFUSED"
     assert {e["action"] for e in final["events"]} == {"offered", "counteroffer", "confirm", "prepare", "publish_refused"}
     assert len(h.get("coordinator", "/api/publications")["publications"]) == 1
     original = h.get("coordinator", "/api/publications/" + result["swap"]["publication_id"])

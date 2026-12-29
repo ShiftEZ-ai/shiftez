@@ -190,9 +190,9 @@ def _light_data(db, actor, start, end, person_ids, group_by, layers):
             lo, hi = local_midnight(start, organisation.timezone), local_midnight(end, organisation.timezone)
             data["scheduling_facts"] += protected_facts(db, [dep], list(person_ids), lo, hi, organisation.timezone)
     if "duty_density" in layers:
-        from .schedule import current_publications
+        from .schedule import running_publications
         from .schedule_view import published_shifts
-        publications = current_publications(db, [dep], start, end, light=True)
+        publications = running_publications(db, dep, start, end, zone=organisation.timezone, light=True)
         data["shifts"] = published_shifts(db, publications, organisation.timezone, start, end,
             shift_ids=select(m.Assignment.shift_id).where(m.Assignment.person_id.in_(person_ids)))
         data["types"] = {row.id: record(row) for row in db.scalars(select(m.AssignmentType).where(m.AssignmentType.department_id == dep))}
@@ -231,25 +231,35 @@ def _stored_findings(db, actor, start, end, ids, zone):
     organisation = db.get(m.Organisation, actor.organisation_id)
     current_toolchain = digest(toolchain(quota_policy_limit()))
     publications = current_publications(db, [actor.department_id], start, end, light=True)
-    revisions = dict(db.execute(select(m.Workspace.id, m.Workspace.content_revision).where(
-        m.Workspace.id.in_([p.workspace_id for p in publications]))).all()) if publications else {}
-    checks = former_staff.publication_checks(db, [p.id for p in publications])
-    findings = []
+    if not publications:
+        return []
+    revisions, stamps = former_staff.publication_manifest_stamps(
+        db, [p.id for p in publications], department_id=actor.department_id)
+    fresh = []
     for publication in publications:
-        check = checks[publication.id] or {}
-        manifest = check.get("input_manifest") or {}
-        dirty = manifest.get("dirty_hint") or {}
+        dirty, recorded_toolchain = stamps.get(publication.id, (None, None))
+        dirty = dirty if isinstance(dirty, dict) else {}
         current = {"input_revision": organisation.input_revision,
                    "availability_revision": organisation.availability_revision,
                    "content_revision": revisions.get(publication.workspace_id)}
         # Compare the publication counters; the manifest also carries draft-specific evidence.
         recorded = {key: value for key, value in dirty.items() if key in current}
-        if (not currency_match(recorded, current)
-                or manifest.get("components", {}).get("toolchain") != current_toolchain):
-            continue
+        if currency_match(recorded, current) and recorded_toolchain == current_toolchain:
+            fresh.append(publication)
+    if not fresh:
+        return []
+    checks = former_staff.publication_checks(
+        db, [p.id for p in fresh],
+        fields=(("change_findings", "findings"),),
+        person_ids=ids,
+        department_id=actor.department_id,
+    )
+    findings = []
+    for publication in fresh:
+        check = checks.get(publication.id) or {}
         # An amendment retains earlier findings as issued evidence. Its current
         # stamp covers the findings that the amendment actually checked.
-        for finding in check.get("change_findings", check.get("findings", [])):
+        for finding in check.get("change_findings", check.get("findings", [])) or ():
             if finding.get("person_id") not in ids:
                 continue
             if finding.get("start") and finding.get("end"):

@@ -2,7 +2,7 @@
 from bisect import bisect_left
 from datetime import timedelta
 from itertools import accumulate
-from .time import aware, parse_date, zone_info
+from .time import aware, overlaps, parse_date, zone_info
 
 # The session fields an assignment-only edit may change; any other difference is a session edit.
 ASSIGNMENT_FIELDS = frozenset({'participants', 'revision', 'series_modified'})
@@ -33,9 +33,38 @@ def affected_sessions(shifts, changed, *, spans=None):
     return result
 
 
+def reason_peers(shifts, changed):
+    """Duties on which a typed reason may start or stop counting when `changed` duties gain or lose somebody.
+
+    A reason does not count for cover while its person is booked elsewhere at the same time (validation.DoubleBooked).
+    So an edit also changes who covers that person's other duty, and with it any minimum that duty shares."""
+    from .assignment_override import has_override_reason
+    moved = {}
+    for row in changed:
+        for p in row.get('participants') or ():
+            start, end = p.get('start') or row.get('start'), p.get('end') or row.get('end')
+            if start is not None and end is not None:
+                moved.setdefault(p['person_id'], []).append((row['id'], aware(start), aware(end)))
+    if not moved:
+        return []
+    peers = []
+    for shift in shifts:
+        for p in shift.get('participants') or ():
+            if p['person_id'] not in moved or not has_override_reason(p):
+                continue
+            start, end = p.get('start') or shift.get('start'), p.get('end') or shift.get('end')
+            if start is not None and end is not None and any(
+                sid != shift['id'] and overlaps(a, b, aware(start), aware(end)) for sid, a, b in moved[p['person_id']]
+            ):
+                peers.append(shift)
+                break
+    return peers
+
+
 def assignment_scope(data, before, after):
     people = {p['person_id'] for row in [*before, *after] for p in row['participants']}
-    shifts = affected_sessions(data['shifts'], [*before, *after]) | {row['id'] for row in after}
+    peers = reason_peers(data['shifts'], [*before, *after])
+    shifts = affected_sessions(data['shifts'], [*before, *after, *peers]) | {row['id'] for row in after}
     zone = zone_info(data['organisation']['timezone'])
     dates = set()
     for row in [*before, *after]:

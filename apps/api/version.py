@@ -2,7 +2,7 @@
 import os
 import re
 
-__version__ = "0.1.6"
+__version__ = "0.1.9"
 
 
 def build(*, full_commit=False):

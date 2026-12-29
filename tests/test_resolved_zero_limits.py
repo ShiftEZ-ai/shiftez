@@ -220,19 +220,25 @@ def test_broader_strength_change_preserves_a_captured_person_zero(h):
     live = activate(h, propose_cap(h, [advisory, personal], current=original))
     assert live['definition']['rule']['lines'][1]['numbers']['max']['level'] is None
 
-    def assert_mandatory_zero(findings):
-        finding, = [row for row in findings if row['code'] == 'MAX_DUTIES' and row['person_id'] == person
-                    and row['severity'] == 'error']
-        assert finding['rule_id'] == original['id'] and finding['detail']['maximum'] == 0
+    from packages.domain.conditions import with_older_limits
+    from packages.domain.validation import evaluate
 
+    def assert_preserved_zero(findings, *, severity, older=False):
+        finding, = [row for row in findings if row['code'] == 'MAX_DUTIES' and row['person_id'] == person
+                    and row['severity'] == severity]
+        assert finding['rule_id'] == original['id'] and finding['detail']['maximum'] == 0
+        assert bool(finding['detail'].get('older_version')) is older
+
+    # Under #4746, Submit accepts once the broader line turns the inherited personal zero advisory, so draft
+    # validation notes the preserved captured zero as an older-version warning while Auto-schedule still enforces it.
     check = h.lifecycle(draft, 'validate')['validation']
-    assert_mandatory_zero(check['findings'])
+    assert_preserved_zero(check['findings'], severity='warning', older=True)
     before = h.snapshot(draft)
+    assert_preserved_zero(evaluate(with_older_limits(before))['findings'], severity='error')
     data = empty_for_person(before, person)
     for generate in (greedy_generate, cp_sat_generate):
         finished_run(generate, data, 0, LEFT_OPEN)
 
     receipt = apply(h, draft, job)['reconciliation']
-    assert receipt['status'] == 'unresolved' and receipt['addition_indexes'] == []
-    assert_mandatory_zero([row for placement in receipt['conflicting_placements'] for row in placement['findings']])
+    assert receipt['status'] == 'revalidation_required' and receipt['addition_indexes'] == []
     assert h.snapshot(draft) == before

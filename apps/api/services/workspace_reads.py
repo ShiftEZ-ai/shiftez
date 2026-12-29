@@ -1,5 +1,6 @@
 """Compact stored-check metadata; one owner for write-time and legacy streaming projection."""
 from collections import OrderedDict
+from functools import cache
 import hashlib
 import pickle
 from threading import Lock
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 from weakref import ref
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Integer, String, case, cast, func, inspect, literal, select, true, union_all
+from sqlalchemy import Integer, String, bindparam, case, cast, exists, func, inspect, literal, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, UNPUBLISHED_ROTA_STATES,
@@ -37,18 +38,124 @@ def stored_check_stamp(workspace_id):
         m.WorkspaceReadProjection.kind == 'stored_check').correlate_except(m.WorkspaceReadProjection).scalar_subquery()
 
 
+_FAST_ETAG_KIND_NAMES = (
+    'approvals',
+    'review_decisions',
+    'change_sets',
+    'fork_base',
+    'access_versions',
+    'swaps',
+    'change_lists',
+    'audit_events',
+    'review_routes',
+    'review_delegations',
+    'publications',
+)
+
+
+@cache
+def _fast_etag_metadata_query():
+    """Static 11-table metadata revision union; built once so hot reads only bind parameters."""
+    workspace_id, department_id = bindparam('workspace_id'), bindparam('department_id')
+    workspace_tables = (
+        (m.Approval, m.Approval.workspace_id),
+        (m.ReviewDecision, m.ReviewDecision.workspace_id),
+        (m.ChangeSet, m.ChangeSet.workspace_id),
+        (m.WorkspaceForkBase, m.WorkspaceForkBase.workspace_id),
+        (m.WorkspaceAccessVersion, m.WorkspaceAccessVersion.workspace_id),
+        (m.SwapRequest, m.SwapRequest.workspace_id),
+        (m.PublicationChangeList, m.PublicationChangeList.workspace_id),
+    )
+    metadata_queries = [
+        select(literal(index).label('kind'), func.max(cls.revision).label('revision'),
+               func.max(cls.created_at).label('created_at')).where(column == workspace_id)
+        for index, (cls, column) in enumerate(workspace_tables)
+    ]
+    for offset, cls in enumerate((m.AuditEvent, m.ReviewRoute, m.ReviewDelegation, m.Publication)):
+        query = select(literal(len(workspace_tables) + offset).label('kind'), func.max(cls.revision).label('revision'),
+                       func.max(cls.created_at).label('created_at')).where(cls.department_id == department_id)
+        if cls is m.AuditEvent:
+            query = query.where(cls.target_id == workspace_id)
+        metadata_queries.append(query)
+    return union_all(*metadata_queries)
+
+
+def _remember_no_recurring_blockers(db, organisation_id, has_blockers):
+    if not has_blockers:
+        db.info.setdefault('read_projection_inputs', {})['event_expiry', db.get_transaction(), organisation_id] = None
+
+
+def _job_totals_subquery(db, *, department_id=None, workspace_id=None, now=None):
+    from .job_slots import expired_validation
+    scope = (m.Job.department_id == department_id if department_id is not None
+             else m.Job.workspace_id == workspace_id)
+    return select(
+        func.count(m.Job.id).label('job_count'),
+        func.coalesce(func.sum(m.Job.revision), 0).label('job_rev_sum'),
+        func.max(m.Job.revision).label('job_rev_max'),
+        func.max(m.Job.created_at).label('job_created_max'),
+        func.count().filter(expired_validation(db, now)).label('job_expired'),
+    ).where(scope).subquery()
+
+
 def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_state=False, metadata_out=None):
     """Validate detail and Fix list reads before acquiring a full scheduling snapshot."""
-    department, organisation = m.Department, m.Organisation
-    parent_inputs = db.execute(select(
-        stored_check_stamp(workspace.id), department.revision, department.catalogue_revision, department.leave_reason_display,
+    from apps.api.snapshots import remember_baseline_hint
+    from apps.api.workspace_baselines import _latest_ordering
+    from .events import recurring_blockers
+
+    department, organisation, B = m.Department, m.Organisation, m.WorkspaceBaseline
+    latest_baseline = (
+        select(B.id.label('baseline_id'), B.payload_hash.label('baseline_hash'))
+        .where(B.workspace_id == workspace.id)
+        .order_by(*_latest_ordering())
+        .limit(1)
+        .subquery()
+    )
+    has_blockers_col = exists(recurring_blockers(actor.organisation_id).with_only_columns(literal(1))).label('has_blockers')
+    columns = [
+        stored_check_stamp(workspace.id),
+        department.revision, department.catalogue_revision, department.leave_reason_display,
         organisation.revision, organisation.input_revision, organisation.availability_revision, organisation.timezone,
-    ).select_from(department).join(organisation, organisation.id == department.organisation_id)
-        .where(department.id == workspace.department_id)).one()
+        latest_baseline.c.baseline_id, latest_baseline.c.baseline_hash, has_blockers_col,
+    ]
+    if workspace.base_publication_id:
+        columns.append(
+            select(m.Publication.effective_until).where(
+                m.Publication.id == workspace.base_publication_id).scalar_subquery()
+        )
+    query = (
+        select(*columns)
+        .select_from(department)
+        .join(organisation, organisation.id == department.organisation_id)
+        .outerjoin(latest_baseline, true())
+        .where(department.id == workspace.department_id)
+    )
+    if include_job_state:
+        jobs = _job_totals_subquery(db, workspace_id=workspace.id)
+        query = query.add_columns(
+            jobs.c.job_count, jobs.c.job_rev_sum, jobs.c.job_rev_max, jobs.c.job_created_max, jobs.c.job_expired
+        ).join(jobs, true())
+    row = db.execute(query).one()
+    validation_stamp = row[0]
+    dept_rev, dept_cat_rev, leave_display = row[1], row[2], row[3]
+    org_rev, org_in_rev, org_avail_rev, timezone = row[4], row[5], row[6], row[7]
+    baseline_id, baseline_hash, has_blockers = row[8], row[9], bool(row[10])
+    cursor = 11
+    base_until = None
+    if workspace.base_publication_id:
+        base_until = row[cursor]
+        cursor += 1
+    job_state = tuple(row[cursor:cursor + 5]) if include_job_state else None
+    remember_baseline_hint(db, workspace, baseline_id, baseline_hash)
+    _remember_no_recurring_blockers(db, actor.organisation_id, has_blockers)
     # What is said of a rule can change with the department's day (duty_relative.rota_notices).
-    validation_stamp, *parent_revisions, timezone = parent_inputs
-    parent_revisions.append(actor.support_grant_id is not None)  # it reads leave in other words
-    parent_revisions.append(str(m.now().astimezone(ZoneInfo(timezone)).date()))
+    parent_revisions = [
+        dept_rev, dept_cat_rev, leave_display,
+        org_rev, org_in_rev, org_avail_rev,
+        actor.support_grant_id is not None,  # it reads leave in other words
+        str(m.now().astimezone(ZoneInfo(timezone)).date()),
+    ]
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.
         validation_stamp = check_stamp(db, workspace)
@@ -58,42 +165,21 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
              *context_draft_hint(db, workspace).values()]
     if workspace.base_publication_id:
         from .rota_summary import display_contract
-        base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
         stamp.extend((display_contract(), workspace.base_publication_id, base_until))
     if include_check_state:
         from .rota_summary import validation_job_stamp
         stamp.append(validation_job_stamp(db, workspace_id=workspace.id))
     if include_job_state:
-        from .job_reads import job_stamp
-        stamp.append(job_stamp(db, workspace_id=workspace.id))
-    metadata_queries = []
-    workspace_tables = ((m.Approval, m.Approval.workspace_id, 'approvals'),
-                        (m.ReviewDecision, m.ReviewDecision.workspace_id, 'review_decisions'),
-                        (m.ChangeSet, m.ChangeSet.workspace_id, 'change_sets'),
-                        (m.WorkspaceForkBase, m.WorkspaceForkBase.workspace_id, 'fork_base'),
-                        (m.WorkspaceAccessVersion, m.WorkspaceAccessVersion.workspace_id, 'access_versions'),
-                        (m.SwapRequest, m.SwapRequest.workspace_id, 'swaps'),
-                        (m.PublicationChangeList, m.PublicationChangeList.workspace_id, 'change_lists'))
-    kind_names = {}
-    for index, (cls, column, label) in enumerate(workspace_tables):
-        kind_names[index] = label
-        metadata_queries.append(select(literal(index).label('kind'), func.max(cls.revision).label('revision'),
-                                       func.max(cls.created_at).label('created_at')).where(column == workspace.id))
-    for cls, label in ((m.AuditEvent, 'audit_events'), (m.ReviewRoute, 'review_routes'),
-                       (m.ReviewDelegation, 'review_delegations'), (m.Publication, 'publications')):
-        kind_idx = len(metadata_queries)
-        kind_names[kind_idx] = label
-        query = select(literal(kind_idx).label('kind'), func.max(cls.revision).label('revision'),
-                       func.max(cls.created_at).label('created_at')).where(cls.department_id == actor.department_id)
-        if cls is m.AuditEvent:
-            query = query.where(cls.target_id == workspace.id)
-        metadata_queries.append(query)
-    rows = sorted(db.execute(union_all(*metadata_queries)))
+        stamp.append(job_state)
+    rows = sorted(db.execute(_fast_etag_metadata_query(), {
+        'workspace_id': workspace.id,
+        'department_id': actor.department_id,
+    }))
     if metadata_out is not None:
         for kind_idx, revision, created_at in rows:
-            metadata_out[kind_names[kind_idx]] = (revision is not None or created_at is not None)
+            metadata_out[_FAST_ETAG_KIND_NAMES[kind_idx]] = (revision is not None or created_at is not None)
     stamp.extend((revision, created_at) for _, revision, created_at in rows)
-    has_fork = any(kind_names[kind_idx] == 'fork_base' and (rev is not None or at is not None)
+    has_fork = any(_FAST_ETAG_KIND_NAMES[kind_idx] == 'fork_base' and (rev is not None or at is not None)
                    for kind_idx, rev, at in rows)
     parent = (db.execute(select(m.Workspace.revision, m.Workspace.content_revision).join(
         m.WorkspaceForkBase, m.Workspace.id == m.WorkspaceForkBase.source_workspace_id).where(
@@ -103,10 +189,107 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
                         actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test, stamp)
 
 
-def collection_fingerprint_stamp(db, actor):
-    """Neither background checks nor the first baseline require a workspace revision."""
+def part_etag(db, actor, workspace, query, settings):
+    """Single-query revision validator for windowed `part=shifts` and `part=validation` reads."""
+    from apps.api.snapshots import remember_baseline_hint
+    from apps.api.workspace_baselines import _latest_ordering
+    from .events import recurring_blockers
+    from .rota_summary import display_contract, live_amendment
+
+    is_validation = query.part == 'validation'
+    amendment_live = is_validation and live_amendment(workspace)
+    department, organisation, W = m.Department, m.Organisation, m.Workspace
+    dept_workspaces = (
+        select(
+            func.count(W.id).label('ws_count'),
+            func.coalesce(func.sum(W.revision), 0).label('ws_rev_sum'),
+            func.max(W.revision).label('ws_rev_max'),
+        )
+        .where(W.department_id == workspace.department_id)
+        .subquery()
+    )
+    columns = [
+        department.revision, department.catalogue_revision, department.leave_reason_display,
+        organisation.revision, organisation.input_revision, organisation.availability_revision,
+        organisation.timezone, organisation.week_start,
+        dept_workspaces.c.ws_count, dept_workspaces.c.ws_rev_sum, dept_workspaces.c.ws_rev_max,
+    ]
+    if is_validation:
+        columns.append(stored_check_stamp(workspace.id))
+    pub_scope = workspace.base_publication_id is not None or workspace.status == 'published'
+    if pub_scope:
+        if workspace.base_publication_id:
+            pub_until = select(m.Publication.effective_until).where(
+                m.Publication.id == workspace.base_publication_id).scalar_subquery()
+        else:
+            pub_until = select(m.Publication.effective_until).where(
+                m.Publication.workspace_id == workspace.id).order_by(
+                m.Publication.sequence.desc()).limit(1).scalar_subquery()
+        columns.append(pub_until)
+    stmt = (
+        select(*columns)
+        .select_from(department)
+        .join(organisation, organisation.id == department.organisation_id)
+        .join(dept_workspaces, true())
+        .where(department.id == workspace.department_id)
+    )
+    if amendment_live:
+        B = m.WorkspaceBaseline
+        latest_baseline = (
+            select(B.id.label('baseline_id'), B.payload_hash.label('baseline_hash'))
+            .where(B.workspace_id == workspace.id)
+            .order_by(*_latest_ordering())
+            .limit(1)
+            .subquery()
+        )
+        has_blockers_col = exists(recurring_blockers(actor.organisation_id).with_only_columns(literal(1)))
+        stmt = stmt.add_columns(
+            latest_baseline.c.baseline_id, latest_baseline.c.baseline_hash, has_blockers_col
+        ).outerjoin(latest_baseline, true())
+
+    row = db.execute(stmt).one()
+    dept_rev, dept_cat_rev, leave_display = row[0], row[1], row[2]
+    org_rev, org_in_rev, org_avail_rev, timezone, week_start = row[3], row[4], row[5], row[6], row[7]
+    ws_agg = (row[8], row[9], row[10])
+    cursor = 11
+    validation_stamp = None
+    if is_validation:
+        validation_stamp = row[cursor]
+        cursor += 1
+        if validation_stamp is None:
+            validation_stamp = check_stamp(db, workspace)
+    base_until = None
+    if pub_scope:
+        base_until = row[cursor]
+        cursor += 1
+    amendment_extra = None
+    if amendment_live:
+        baseline_id, baseline_hash, has_blockers = row[cursor], row[cursor + 1], bool(row[cursor + 2])
+        remember_baseline_hint(db, workspace, baseline_id, baseline_hash)
+        _remember_no_recurring_blockers(db, actor.organisation_id, has_blockers)
+        amendment_extra = (
+            fingerprint_environment(db, actor, workspace),
+            display_contract(),
+            *draft_policy_hint(workspace).values(),
+            *context_draft_hint(db, workspace).values(),
+        )
+    today = str(m.now().astimezone(ZoneInfo(timezone)).date())
+    return revision_etag(
+        "workspace-part-v3",
+        workspace.id, workspace.revision, workspace.content_revision, workspace.status,
+        workspace.starts_on, workspace.ends_on, workspace.archived_at,
+        workspace.base_publication_id, workspace.replaces_publication_id,
+        actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+        sorted(actor.roles), actor.is_test, actor.support_grant_id is not None,
+        query.model_dump(mode="json"), settings.workspace_read_max_days, settings.workspace_read_page_size,
+        dept_rev, dept_cat_rev, leave_display,
+        org_rev, org_in_rev, org_avail_rev, timezone, week_start, today,
+        ws_agg, validation_stamp, base_until, amendment_extra,
+    )
+
+
+def _collection_row_revision_stamp(db, actor):
     from apps.api.workspace_baselines import latest_baseline_id
-    from .rota_summary import display_contract
 
     W, B, P = m.Workspace, m.WorkspaceBaseline, m.Publication
     C = m.WorkspaceReadProjection
@@ -122,44 +305,81 @@ def collection_fingerprint_stamp(db, actor):
             .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
             .where(W.department_id == actor.department_id, W.status.in_(UNPUBLISHED_ROTA_STATES),
                    W.archived_at.is_(None)))
-    return row_revision_stamp(db, rows).concat(digest([fingerprint_environment(db, actor), display_contract()]))
+    return row_revision_stamp(db, rows)
+
+
+def collection_fingerprint_stamp(db, actor):
+    """Neither background checks nor the first baseline require a workspace revision."""
+    from .rota_summary import display_contract
+
+    return _collection_row_revision_stamp(db, actor).concat(digest([fingerprint_environment(db, actor), display_contract()]))
 
 
 def workspace_list_etag(db, actor, representation):
     """Return the validator and its local day so the page cannot roll over mid-request."""
-    department, organisation = db.execute(select(m.Department, m.Organisation).join(
-        m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
-        m.Department.id == actor.department_id)).one()
-    from .job_reads import job_stamp
-    workspace_stamp = db.execute(select(
-        func.count(m.Workspace.id), func.coalesce(func.sum(m.Workspace.revision), 0),
-        func.coalesce(func.sum(m.Workspace.content_revision), 0),
-        func.max(m.Workspace.revision), func.max(m.Workspace.content_revision),
-        func.max(m.Workspace.created_at),
-        func.max(m.Workspace.starts_on), func.max(m.Workspace.ends_on),
-        collection_fingerprint_stamp(db, actor)
-    ).where(m.Workspace.department_id == actor.department_id)).one()
-    def stamp_rows(model):
-        return select(func.count(model.id), func.coalesce(func.sum(model.revision), 0),
-                      func.max(model.revision), func.max(model.created_at)).where(
-                          model.department_id == actor.department_id).subquery()
+    from .events import recurring_blockers
+    from .rota_summary import display_contract
 
-    publications = stamp_rows(m.Publication)
-    change_lists = stamp_rows(m.PublicationChangeList)
-    fork_bases = stamp_rows(m.WorkspaceForkBase)
-    related = db.execute(select(publications, change_lists, fork_bases).select_from(publications)
-                         .join(change_lists, true()).join(fork_bases, true())).one()
+    def stamp_rows(model, prefix):
+        return select(
+            func.count(model.id).label(f'{prefix}_count'),
+            func.coalesce(func.sum(model.revision), 0).label(f'{prefix}_rev_sum'),
+            func.max(model.revision).label(f'{prefix}_rev_max'),
+            func.max(model.created_at).label(f'{prefix}_created_max'),
+        ).where(model.department_id == actor.department_id).subquery()
+
+    W = m.Workspace
+    workspaces_agg = select(
+        func.count(W.id).label('w_count'),
+        func.coalesce(func.sum(W.revision), 0).label('w_rev_sum'),
+        func.coalesce(func.sum(W.content_revision), 0).label('w_crev_sum'),
+        func.max(W.revision).label('w_rev_max'),
+        func.max(W.content_revision).label('w_crev_max'),
+        func.max(W.created_at).label('w_created_max'),
+        func.max(W.starts_on).label('w_starts_max'),
+        func.max(W.ends_on).label('w_ends_max'),
+        _collection_row_revision_stamp(db, actor).label('w_fp_stamp'),
+    ).where(W.department_id == actor.department_id).subquery()
+    publications = stamp_rows(m.Publication, 'p')
+    change_lists = stamp_rows(m.PublicationChangeList, 'cl')
+    fork_bases = stamp_rows(m.WorkspaceForkBase, 'fb')
+    jobs = _job_totals_subquery(db, department_id=actor.department_id)
+    has_blockers_col = exists(recurring_blockers(actor.organisation_id).with_only_columns(literal(1))).label('has_blockers')
+
     # Access versions are immutable history. Every access transition also
     # increments the owning workspace revision, so workspace_stamp already
     # invalidates this ETag; scanning the full access history here was a
     # repeated 3M-row read on large departments.
-    today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+    row = db.execute(
+        select(
+            m.Department.revision, m.Department.catalogue_revision,
+            m.Organisation.revision, m.Organisation.input_revision,
+            m.Organisation.availability_revision, m.Organisation.timezone,
+            has_blockers_col,
+            workspaces_agg, publications, change_lists, fork_bases, jobs,
+        )
+        .select_from(m.Department)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .join(workspaces_agg, true())
+        .join(publications, true())
+        .join(change_lists, true())
+        .join(fork_bases, true())
+        .join(jobs, true())
+        .where(m.Department.id == actor.department_id)
+    ).one()
+    dept_rev, dept_cat_rev, org_rev, org_in_rev, org_avail_rev, timezone, has_blockers = row[:7]
+    _remember_no_recurring_blockers(db, actor.organisation_id, bool(has_blockers))
+    workspace_stamp = (*row[7:15], f"{row[15] or ''}{digest([fingerprint_environment(db, actor), display_contract()])}")
+    pub_stamp = row[16:20]
+    cl_stamp = row[20:24]
+    fb_stamp = row[24:28]
+    job_state = row[28:33]
+    today = m.now().astimezone(ZoneInfo(timezone)).date()
     tag = revision_etag("workspace-list-6", actor.department_id, actor.identity_id, actor.person_id,
                         sorted(actor.roles), representation,
-                        (department.revision, department.catalogue_revision, organisation.revision,
-                         organisation.input_revision, organisation.availability_revision,
-                         today, tuple(workspace_stamp), job_stamp(db, department_id=actor.department_id),
-                         related[:4], related[4:8], related[8:], DRAFT_POLICY_BASIS,
+                        (dept_rev, dept_cat_rev, org_rev, org_in_rev, org_avail_rev,
+                         today, workspace_stamp, job_state,
+                         pub_stamp, cl_stamp, fb_stamp, DRAFT_POLICY_BASIS,
                          REVIEW_CURRENCY_PROJECTION))
     return tag, today
 
@@ -285,13 +505,18 @@ def publication_coverage_etag(db, actor, publication, workspace, organisation, d
                          organisation.input_revision, organisation.availability_revision)
 
 
-def check_projection(workspace, check, *, retained=None, summary_cache=None):
+def check_projection(workspace, check, *, stops=None, retained=None, summary_cache=None):
+    """What lists read of a stored check. `stops`: the department's setting for this change (`older_problems_stop`), kept with the
+    projection so that a list read after it changed knows to build it again (`stored_checks`)."""
     from .acknowledged_gaps import review_items
+    from .published_changes import with_older_problems_setting
     from apps.api.serialization import CHECK_SUMMARY
     from packages.domain.coverage import COUNTED_SESSIONS
-    from .rota_summary import amendment_evidence, whole_amendment_evidence
+    from .rota_summary import amendment_evidence, reusable_proof, whole_amendment_evidence
+    amended = (check or {}).get('scope') == 'published_changes'
+    check = with_older_problems_setting(None, check, stops) if amended else check
     manifest = (check or {}).get('input_manifest') or {}
-    context = SimpleNamespace(id=workspace.id, validation=check, accepted_issues=workspace.accepted_issues,
+    context = SimpleNamespace(id=workspace.id, older_problems_stop=stops, validation=check, accepted_issues=workspace.accepted_issues,
                               rule_adjustments=workspace.rule_adjustments, target_overrides=workspace.target_overrides)
     if retained is None:
         current = None if any(row.get('cause_id') for row in workspace.accepted_issues or []) else {'causes': []}
@@ -303,18 +528,26 @@ def check_projection(workspace, check, *, retained=None, summary_cache=None):
             items = review_items(context, current={'causes': []})
         check_health = {**retained.get('health', {}), 'checked': bool(check), 'score': None,
                         'uncapped_score': None, 'capped': False}
+    proof = reusable_proof(check) if retained is None and not workspace.base_publication_id else None
     return {'checked': bool(check),
         'validation': {key: check[key] for key in CHECK_SUMMARY if key in (check or {})},
         **({COUNTED_SESSIONS: check[COUNTED_SESSIONS]} if COUNTED_SESSIONS in (check or {}) else {}),
         'review_items': items,
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
-        **({'amendment': amendment_evidence(check)} if (check or {}).get('scope') == 'published_changes' else {}),
+        **({'amendment': amendment_evidence(check), 'older_problems_stop': stops} if amended else {}),
         **({'whole_amendment': whole_amendment_evidence(check)}
            if check and not check.get('scope') and workspace.base_publication_id else {}),
+        **({'reusable_proof': proof} if retained is None and not workspace.base_publication_id else {}),
         **({'published_check_version': check['published_check_version']}
            if check and 'published_check_version' in check else {}),
         'input_manifest': {key: manifest[key] for key in ('token', 'dirty_hint', 'components', 'review_token') if key in manifest},
         'health': check_health}
+
+
+def _setting(db, workspace, check):
+    """The department's setting for this change, where the check is one of a published change."""
+    from .published_changes import older_problems_stop
+    return older_problems_stop(workspace, db) if (check or {}).get('scope') == 'published_changes' else None
 
 
 def _validation_stamp_summary(val):
@@ -402,10 +635,22 @@ def stored_checks(db, workspaces):
             projection.workspace_id.in_(workspaces), projection.audience == CANONICAL_AUDIENCE,
             projection.kind == 'stored_check'))}
     # Stream old amendment projections once to recover the scope proof from the saved check.
-    legacy = {}
+    legacy, settings = {}, {}
+    from .published_changes import department_older_problems_stop
+
+    def setting_moved(workspace, value):
+        """The setting is no part of the check, so its change leaves the stored projection behind; a sent change keeps its own."""
+        if 'older_problems_stop' not in value:
+            return True
+        if workspace.status != 'draft':
+            return False
+        dept = workspace.department_id
+        if dept not in settings:
+            settings[dept] = department_older_problems_stop(db, dept)
+        return value['older_problems_stop'] != settings[dept]
     for wid, (stamp, value) in stored.items():
         scope = (value.get('validation') or {}).get('scope')
-        if ((scope == 'published_changes' and 'amendment' not in value)
+        if ((scope == 'published_changes' and ('amendment' not in value or setting_moved(workspaces[wid], value)))
                 or (not scope and value.get('checked') and 'whole_amendment' not in value
                     and workspaces[wid].base_publication_id)):
             legacy[wid] = stamp
@@ -415,7 +660,7 @@ def stored_checks(db, workspaces):
         if 'validation' in workspace.__dict__:
             stamp = check_stamp(db, workspace)
             if wid not in checks or stored[wid][0] != stamp:
-                checks[wid] = check_projection(workspace, workspace.validation)
+                checks[wid] = check_projection(workspace, workspace.validation, stops=_setting(db, workspace, workspace.validation))
                 if wid not in stored or wid in legacy:
                     backfill[wid] = stamp
     if missing := workspaces.keys() - checks.keys():
@@ -423,9 +668,9 @@ def stored_checks(db, workspaces):
         # so rebuilding a compact row never triggers a lazy read per workspace.
         W = m.Workspace
         rows = db.execute(select(W.id, W.validation, W.base_publication_id, W.rule_adjustments, W.target_overrides, W.accepted_issues,
-                                 W.revision, W.content_revision).where(W.id.in_(missing)).execution_options(yield_per=1))
+                                 W.revision, W.content_revision, W.status, W.department_id, W.review_snapshot).where(W.id.in_(missing)).execution_options(yield_per=1))
         for row in rows:
-            checks[row.id] = check_projection(row, row.validation)
+            checks[row.id] = check_projection(row, row.validation, stops=_setting(db, row, row.validation))
             backfill[row.id] = check_stamp(db, row)
     # ORM writers own existing rows. A writer that fills a missing row while a reader streams its legacy
     # validation keeps its projection.
@@ -465,7 +710,7 @@ def store_check(_mapper, connection, workspace):
     value = dict(workspace_id=workspace.id, audience=CANONICAL_AUDIENCE, kind='stored_check',
                  stamp=check_stamp(db, workspace, validation=check),
                  # The command that stored this check has usually summarised it already.
-                 value=check_projection(workspace, check, retained=retained, summary_cache=(
+                 value=check_projection(workspace, check, stops=_setting(db, workspace, check), retained=retained, summary_cache=(
                      preparation or db.info.get('_generation_plan') or {}).get('summary_cache') if db is not None else None))
     connection.execute(insert(C).values(**value).on_conflict_do_update(
         index_elements=['workspace_id', 'audience', 'kind'], set_={key: value[key] for key in ('stamp', 'value')}))

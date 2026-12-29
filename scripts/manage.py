@@ -104,7 +104,7 @@ def check_duplicate_prechecks(db, pending, fresh):
             if required and unproved and not fresh:
                 raise ValueError('unproved pending migration may change unique expression index inputs before creation')
         except ValueError as exc:
-            raise SystemExit(f'Refusing migration {step.revision}: {exc}') from None
+            raise SystemExit(f'MIGRATION_DUPLICATE_PRECHECK_FAILED: Refusing migration {step.revision}: {exc}') from None
         if fresh:
             continue  # There are no retained rows to check on a fresh database.
         for tokens, query in queries:
@@ -114,9 +114,9 @@ def check_duplicate_prechecks(db, pending, fresh):
                 with db.exec_driver_sql(query) as result:
                     duplicate = result.fetchone() is not None
             except SQLAlchemyError:
-                raise SystemExit(f'Refusing migration {step.revision}: could not run duplicate pre-check') from None
+                raise SystemExit(f'MIGRATION_DUPLICATE_PRECHECK_FAILED: Refusing migration {step.revision}: could not run duplicate pre-check') from None
             if duplicate:
-                raise SystemExit(f'Refusing migration {step.revision}: duplicate rows found by pre-check')
+                raise SystemExit(f'MIGRATION_DUPLICATE_PRECHECK_FAILED: Refusing migration {step.revision}: duplicate rows found by pre-check')
 
 
 def _sqlite_migration_inspection_url(url):
@@ -241,7 +241,7 @@ def _check_pending_migrations(db, script, confirmed):
     current = MigrationContext.configure(db).get_current_heads()
     fresh = not current and not (set(inspect(db).get_table_names()) - {"alembic_version"})
     if len(current) > 1:
-        raise SystemExit(f"Refusing: the database records several migration heads {list(current)}; repair it first")
+        raise SystemExit(f"MIGRATION_MULTI_HEAD: Refusing: the database records several migration heads {list(current)}; repair it first")
     base = current[0] if current else None
     try:
         pending = list(reversed(list(script.iterate_revisions("heads", base or "base"))))
@@ -252,25 +252,25 @@ def _check_pending_migrations(db, script, confirmed):
         if compatible:
             print(f"Database head: {base}, newer than this release and recorded as compatible with it; nothing to migrate")
             return []
-        raise SystemExit(f"Refusing: the database is at migration {base}, which this image does not contain. The database "
+        raise SystemExit(f"MIGRATION_DATABASE_HEAD_UNSUPPORTED: Refusing: the database is at migration {base}, which this image does not contain. The database "
                          "is newer than this release; deploying it would be a downgrade. Deploy the matching or a newer release.") from None
     with scan_cache():
         invalid = {r.revision: errors for r in pending if (errors := safety.declaration_errors(r.path))}
         if invalid:
-            raise SystemExit(f"Refusing migration SAFETY_CLASS declarations: {invalid}. "
+            raise SystemExit(f"MIGRATION_DECLARATION_INVALID: Refusing migration SAFETY_CLASS declarations: {invalid}. "
                              "Correct the declaration or review the changed source; see docs/release/data-safety.md")
         false = {r.revision: errors for r in pending if (errors := safety.compatibility_errors(script, r.revision))}
         if false:
-            raise SystemExit(f"Refusing migration compatibility statements: {false}")
+            raise SystemExit(f"MIGRATION_COMPATIBILITY_FAILED: Refusing migration compatibility statements: {false}")
         unsafe = {r.revision: issues for r in pending if (issues := safety.unreviewed(r.path))}
         if unsafe:
-            raise SystemExit(f"Refusing destructive migration(s) without DESTRUCTIVE_REVIEWED: {unsafe}. See docs/release/data-safety.md")
+            raise SystemExit(f"MIGRATION_UNREVIEWED_DESTRUCTIVE: Refusing destructive migration(s) without DESTRUCTIVE_REVIEWED: {unsafe}. See docs/release/data-safety.md")
         need = [r.revision for r in pending if safety.needs_confirmation(r.path)]
         missing = [r for r in need if r not in confirmed]
         if fresh:
             print("fresh database: destructive confirmations not required")
         if missing and not fresh and os.getenv("ROTA_ENV") == "production":
-            raise SystemExit(f"Refusing: {missing} are reviewed DESTRUCTIVE migrations. Confirm a fresh verified backup, read "
+            raise SystemExit(f"MIGRATION_CONFIRMATION_MISSING: Refusing: {missing} are reviewed DESTRUCTIVE migrations. Confirm a fresh verified backup, read "
                              f"their DESTRUCTIVE_REVIEWED notes, then rerun with --confirm-destructive {','.join(missing)} "
                              f"(deploy: FMUC_CONFIRM_DESTRUCTIVE={','.join(missing)})")
         check_duplicate_prechecks(db, pending, fresh)
@@ -600,6 +600,8 @@ def init_institution(settings, args, invite, confirmed):
                 from apps.api.services.organisations import provision
                 _, dept = provision(db, name=args.organisation, timezone=args.timezone, week_start=args.week_start,
                                     department_name=args.department)
+                if args.weekend is not None:
+                    dept.weekend_days = sorted(set(args.weekend))
                 actor = maintenance_identity(db, m, select)
                 correlation_id = m.uid()
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],
@@ -635,6 +637,8 @@ def main():
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
+    parser.add_argument("--weekend", type=int, nargs="+", choices=range(7), metavar="DAY",
+                        help="The department's weekend days, Monday=0 through Sunday=6 (without it: 4 5, Friday and Saturday)")
     args = parser.parse_args()
     try:
         refuse_test_flags(os.getenv("ROTA_ENV", "development"))

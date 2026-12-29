@@ -720,7 +720,8 @@ STORED = {
     'apps/api/workspace_baselines.py': {'_series_attribute_changes': {"duty.get('definition')"}},
     'apps/api/services/catalogue.py': {'validate_references': {'typ.definition'}},
     'apps/api/services/imports.py': {'parse_custom_fields': {'typ.definition'}},
-    'apps/api/services/planning.py': dict.fromkeys(('write_shift', 'series_left_out', 'shift_action'), {'typ.definition'})}
+    'apps/api/services/planning.py': dict.fromkeys(('write_shift', 'series_left_out', 'shift_action'), {'typ.definition'}),
+    'apps/api/services/supervisor_options.py': {'_build_editor_proposal': {'typ.definition'}}}
 
 
 def test_only_stored_settings_are_validated():

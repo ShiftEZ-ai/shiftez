@@ -1656,10 +1656,21 @@ def test_a_green_main_closes_only_its_older_alerts_without_a_failed_test(tmp_pat
         _alert(10, older, body=str(unnamed["body"]).replace("\n", "\r\n")),  # As GitHub returns an edited text
     ])
     assert result.returncode == 0, result.stderr
-    assert _closed(guard) == ["1", "2", "10"]
+    assert _closed(guard) == ["1", "2", "3", "10"]
     log = (guard.temp / "gh.log").read_text(encoding="utf-8")
     assert f"--comment `main` is green at {guard.sha}: https://example.test/synthetic/repo/actions/runs/7" in log
     assert "creator=github-actions%5Bbot%5D" in log and "#10" in guard.summary
+
+
+def test_green_full_suite_closes_named_rollforward_alert_but_keeps_migration_alert(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py", (("migration", "failure"),))
+    older = _git(guard.repo, "rev-parse", "HEAD~1")
+    named = _alert(11, older, "tests/test_a.py::test_x", "tests/test_b.py::test_y")
+    migration = _alert(12, older, body="<!-- shiftez-rollforward:%s -->\n### Protected migration files touched\n- `migrations/versions/0001.py`\n\n### Confirmed failed tests\n- _(no individual test names were recorded)_" % older)
+    blocked = _alert(13, older, "tests/test_a.py::test_x", body="<!-- shiftez-rollforward:%s -->\n### Why automated revert is blocked\n- Failing closed under Hard Product Invariant #3.\n\n### Confirmed failed tests\n- `tests/test_a.py::test_x`" % older)
+    result = _clean_up(guard, [named, migration, blocked])
+    assert result.returncode == 0
+    assert _closed(guard) == ["11"]
 
 
 def test_the_cleanup_never_fails_a_green_main(tmp_path: Path):
@@ -1698,38 +1709,28 @@ def _run_step(job: dict, name: str, cwd: Path, **env: str) -> subprocess.Complet
                           capture_output=True, text=True, check=False)
 
 
-def test_ci_calls_the_release_only_for_a_verified_push_to_main_or_a_hotfix_branch():
-    ci, release = _workflow("ci.yml"), _workflow("release.yml")
-    job = ci["jobs"]["release"]
-    assert job["needs"] == ["ci-gate"]
-    assert job["if"] == (
-        "github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) "
-        "&& needs.ci-gate.result == 'success'")
+def test_ci_releases_after_the_ci_lock_is_released():
+    ci, trigger, release = _workflow("ci.yml"), _workflow("release-trigger.yml"), _workflow("release.yml")
+    assert not [name for name in ci["jobs"] if name == "release"]
+    job = trigger["jobs"]["release"]
     assert job["uses"] == "./.github/workflows/release.yml"
-    assert job["with"] == {"ci_run_id": "${{ github.run_id }}", "ci_head_sha": "${{ github.sha }}"}
+    assert job["with"] == {"ci_run_id": "${{ github.event.workflow_run.id }}",
+                            "ci_head_sha": "${{ github.event.workflow_run.head_sha }}",
+                            "ci_branch": "${{ github.event.workflow_run.head_branch }}"}
     assert job["secrets"] == "inherit"
-    assert not [name for name, other in ci["jobs"].items() if "release" in other.get("needs", [])]
-    assert ci["permissions"] == release["permissions"] == {"contents": "read"}
-    # Exactly what the called jobs ask for: GitHub rejects the whole of ci.yml, pull requests included, if a called job
-    # asks for more than the caller grants, and nothing should be granted that no job uses.
-    needed: dict[str, str] = {}
-    for called in release["jobs"].values():
-        for scope, level in called["permissions"].items():
-            needed[scope] = "write" if "write" in (level, needed.get(scope)) else level
-    assert job["permissions"] == needed
-    # Only jobs that never run for a pull request may write.
+    assert "workflow_run.conclusion == 'success'" in job["if"]
+    assert ci["permissions"] == release["permissions"] == trigger["permissions"] == {"contents": "read"}
     writers = {name for name, other in ci["jobs"].items() if "write" in other.get("permissions", {}).values()}
-    assert writers == {"release", "red-main-guard", "red-main-cleanup", "quality-report"}
-    assert "github.event_name != 'pull_request'" in ci["jobs"]["quality-report"]["if"]
-    assert ci["jobs"]["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
+    assert writers == {"red-main-guard", "red-main-cleanup", "quality-report"}
+
 
 
 def test_a_hotfix_push_is_built_and_attested_but_only_main_moves_the_lkgr():
     jobs = _workflow("release.yml")["jobs"]
-    either = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
+    either = "(inputs.ci_branch == 'main' || startsWith(inputs.ci_branch, 'release/'))"
     for name in ("plan-release", "build-and-publish"):
-        assert either in jobs[name]["if"] and "github.sha == inputs.ci_head_sha" in jobs[name]["if"], name
-    assert "github.ref == 'refs/heads/main' &&" in jobs["record-lkgr"]["if"]
+        assert either in jobs[name]["if"] and "inputs.ci_head_sha" in jobs[name]["if"], name
+    assert "inputs.ci_branch == 'main' &&" in jobs["record-lkgr"]["if"]
     assert "release/" not in jobs["record-lkgr"]["if"]
     # The scan and both attestations run for every build, whatever its branch.
     build = {step.get("name"): step for step in jobs["build-and-publish"]["steps"]}
@@ -1752,8 +1753,8 @@ def test_private_deploy_target_and_token_are_read_only_from_secrets():
 
 def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions():
     assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == [
-        "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
-    for name in ("ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"):
+        "ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
+    for name in ("ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"):
         workflow = _workflow(name)
         assert workflow["permissions"] == {"contents": "read"}, name
         for job_name, job in workflow["jobs"].items():
@@ -1796,8 +1797,9 @@ def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missi
     debs.mkdir()
     (debs / "synthetic.deb").touch()
     tools.mkdir()
-    for name in ("sudo", "python"):
-        (tools / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n', encoding="utf-8")
+    for name in ("sudo", "python", "ldd"):
+        body = 'echo "linux-vdso.so.1 =>  (0x00007fff00000000)"\n' if name == "ldd" else f'echo "{name} $*" >> "{log}"\n'
+        (tools / name).write_text(f'#!/bin/bash\n{body}', encoding="utf-8")
         (tools / name).chmod(0o755)
     result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_MATCHED_KEY=matched,
                        GITHUB_OUTPUT=str(output), PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")

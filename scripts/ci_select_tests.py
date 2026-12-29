@@ -35,7 +35,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts import ci_test_history
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
-from scripts.ci_shard_tests import MATRIX_LIMIT, STARTUP_SECONDS, durations, is_browser, matrix, plan_shards
+from scripts.ci_shard_tests import (
+    MATRIX_LIMIT, STARTUP_SECONDS, WEB_BLAST_STARTUP_SECONDS, _make_postgres_audit_cache, durations, is_browser, matrix, plan_shards,
+    source_needs_postgres,
+)
 
 CODE = ("apps", "packages", "scripts", "tests")
 CONFTEST = "tests/conftest.py"
@@ -77,16 +80,11 @@ FULL_CI_EXTRA_PATHS = (
     "tests/unit_seed.py",
     "tests/test_browser.py",
     "tests/browser_seed.py",
-    "apps/api/models.py",
-    "apps/api/publication_rules.py",
-    "apps/api/schema.py",
     "apps/api/snapshots.py",
-    "apps/api/services/approved_rules.py",
     "apps/api/services/bulk_rule_lines.py",
     "apps/api/services/job_recovery.py",
     "apps/api/services/job_slots.py",
     "apps/api/services/jobs.py",
-    "apps/api/services/policies.py",
     "apps/api/services/rule_catalogue.py",
     "apps/api/services/rule_catalogue_v2.py",
     "apps/api/services/rule_effects.py",
@@ -110,10 +108,11 @@ ALWAYS_BROWSER_INVARIANTS = frozenset({"tests/test_browser_verify_journeys.py"})
 FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
 # The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
 PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
+PR_FULL_WORKERS = 90  # Leave half of the organisation's runners for review-gate, release, and deploy.
 DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
 MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
-MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
+MIN_FULL_WORKERS = 90  # With fewer, a full run's shards can breach the 24-minute limit on a slow runner.
 MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
 API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
 # Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.
@@ -337,14 +336,27 @@ class Repository:
         return hashlib.blake2b(b"".join(map(self.digest, parts)), digest_size=8).hexdigest()
 
     def needs(self, history):
+        pg_cache = _make_postgres_audit_cache(self.text.__getitem__)
+
         def answer(path):
             record = history["files"].get(path, {})
             current = record.get("signature") == self.signature(path)
             uses = lambda pattern: any(self.matches(pattern, helper) for helper in self.helpers(path))
             need = lambda key, pattern: (record[key] if current and key in record
                                          else record.get(key, False) or uses(pattern))
+            postgres = need("postgres", POSTGRES)
+            if not postgres and path in self.text:
+                if uses(POSTGRES) or any("getfixturevalue" in self.text[helper] for helper in self.helpers(path)):
+                    postgres = source_needs_postgres(
+                        self.text[path], path=path, read=self.text.__getitem__, _cache=pg_cache, _fast=True,
+                    )
+                else:
+                    pg_cache["results"][(path, None)] = False
             required = Path(path).name.startswith("test_web_") or uses(WEB_REQUIRED)
-            return need("postgres", POSTGRES), required or need("web", WEB_POSSIBLE)
+            return postgres, required or need("web", WEB_POSSIBLE)
+
+        answer._pg_cache = pg_cache
+        answer._pg_read = self.text.__getitem__
         return answer
 
 
@@ -649,7 +661,12 @@ def worker_limit(full_pr=False, most=None):
     organisation's limit less CI_PR_BUFFER, and never more than most."""
     full = full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS
     # A limit above MATRIX_LIMIT is only lowered to it.
-    fixed = min(most or setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
+    fixed = min(most if most is not None else setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
+    if full_pr and os.environ.get("GITHUB_EVENT_NAME") == "pull_request" and not os.environ.get("GH_TOKEN") and most is None:
+        if (os.environ.get("CI_PR_FULL_MAX_WORKERS") or "").strip():
+            fixed = min(setting("CI_PR_FULL_MAX_WORKERS", PR_FULL_WORKERS, int, 1, MATRIX_LIMIT), MATRIX_LIMIT)
+        else:
+            fixed = min(fixed, PR_FULL_WORKERS)
     total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
     if not total or not full:
         return fixed
@@ -808,7 +825,10 @@ def main():
     if blast:  # The Python tests stay as selected above.
         selection.update((path, "full") for path in repository.tests if is_browser(path))
         workers = full_web_worker_limit(full_web_workers)
-    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
+        # Thousands of browser tests spend roughly 261s in collection before xdist starts.
+        packed = max(target - WEB_BLAST_STARTUP_SECONDS, target / 4)
+    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores,
+                       read=repository.text.__getitem__)
     if selected is not None:  # Shards narrow their marker audit to these paths, which a full run must not.
         plan["changed"] = changed
     if draft:

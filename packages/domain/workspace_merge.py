@@ -6,7 +6,7 @@ from uuid import NAMESPACE_URL, uuid5
 from .proposal_reconciliation import participant
 from .participation import presence_intervals
 from .time import aware
-from .validation import staffing_rows
+from .validation import said_role, staffing_rows
 
 
 def definition(row):
@@ -56,12 +56,14 @@ def bundle_id(source_id, kind, key):
 
 
 def assignment(row):
-    # The stored reason and its provenance are part of the decision: without them the merged rota loses the draft's
-    # explanation and attribution.
+    """A place as a merge compares, checks and saves it: with its role only where a planner chose one, else "staff".
+
+    The stored reason and its provenance are part of the decision: without them the merged rota loses the draft's
+    explanation and attribution."""
     if row is None:
         return None
     reason = row.get('override_reason')
-    return {**participant(row), 'override_reason': reason,
+    return {**participant(row), 'participation': said_role(row), 'override_reason': reason,
             **({key: row.get(key) for key in ('source_actor_id', 'source_at')} if reason else {})}
 
 
@@ -272,6 +274,7 @@ def overlay(target, bundles, choices):
             previous = next((p for p in row['participants'] if p['person_id'] == change['person_id']), None)
             row['participants'] = [p for p in row['participants'] if p['person_id'] != change['person_id']]
             if change['yours'] is not None:
-                row['participants'].append({**deepcopy(change['yours']), 'source': (change.get('source') or {}).get('source'), 'id': (previous or {}).get('id') or
+                # The checked place is the saved one: `apply` writes this role and this source.
+                row['participants'].append({**deepcopy(change['yours']), 'source': 'manual', 'id': (previous or {}).get('id') or
                     bundle_id(bundle['id'], 'assignment', (row['id'], change['person_id'])), 'revision': (previous or {}).get('revision', 0) + 1})
     return result

@@ -308,6 +308,8 @@ def test_concurrent_replacements_need_choice_and_apply_one_checked_candidate(h, 
     assert refused['error']['code']=='MERGE_STALE'
     assert h.detail(w)['shifts'][0]['participants']==before_refused['shifts'][0]['participants']
     assert len(h.detail(w)['shifts'][0]['participants'])==1
+    chosen=preview(h,source,w,choices={bundle['id']:'yours'})
+    assert not scores  # preview still checks every constraint, without an unused department score
     calls=[];original=validation.evaluate
     def counted(data,**options):
         if data.get('_partial'):
@@ -315,7 +317,6 @@ def test_concurrent_replacements_need_choice_and_apply_one_checked_candidate(h, 
         calls.append(data['fingerprint'])
         return original(data,**options)
     monkeypatch.setattr(validation,'evaluate',counted)
-    chosen=preview(h,source,w,choices={bundle['id']:'yours'})
     merged=apply(h,w,chosen,bundle_ids=[bundle['id']],choices={bundle['id']:'yours'})['workspace']
     assert len(calls)==1  # one canonical accepted-candidate check, replayed after exact manifest verification
     assert partials[-1]['complete'] and partials[-1]['shifts'] == {sh['id']}

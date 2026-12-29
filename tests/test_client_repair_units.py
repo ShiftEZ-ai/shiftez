@@ -42,6 +42,29 @@ def test_a_cause_card_counts_sessions_and_people_never_breaches(client_modules):
     assert got == ['2 sessions', '2 people', '1 session · 1 person', '2 problems']
 
 
+def test_the_panel_and_the_picker_say_the_same_reasons(client_modules):
+    """The check's one eligibility finding says each cause; an absence and a double booking have one sentence."""
+    panel = [{'code': 'NOT_ELIGIBLE', 'message': 'technical', 'detail': {'qualification_failures': ['RANK_NOT_ALLOWED', 'PROGRAMME_MISSING']}},
+             {'code': 'UNAVAILABLE', 'message': 'technical'}, {'code': 'TIME_OVERLAP', 'message': 'technical'},
+             {'code': 'MIN_REST', 'message': 'Rest 11 h'}]
+    panel = [{**finding, 'severity': 'error'} for finding in panel]
+    picker = [{'code': code, 'message': 'Rest 11 h' if code == 'MIN_REST' else 'technical'}
+              for code in ('RANK_NOT_ALLOWED', 'PROGRAMME_MISSING', 'UNAVAILABLE', 'TIME_OVERLAP', 'MIN_REST')]
+    said, offered = run(client_modules, "console.log(JSON.stringify([m.plainFindings({findings:i[0]}).findings.map(m.findingMessage),i[1].map(m.sayFinding)]));", [panel, picker])
+    assert ' · '.join(said).split(' · ') == offered == [
+        "This person's rank is not allowed for this duty", 'Not in a programme this duty is for',
+        'Recorded leave or unavailability at this time.', 'Already working another duty at this time', 'Rest 11 h']
+
+
+def test_a_check_keeps_the_fact_its_own_words_name(client_modules):
+    """The list of people says it shortly; the panel and a refused change say which supervisor or limit is missing."""
+    limit = {'code': 'SUPERVISION_PAIRING', 'message': 'Name a supervisor to verify supervisor-specific limits'}
+    assert run(client_modules, "console.log(JSON.stringify([m.findingMessage(i),m.sayFinding(i)]));", limit) == [
+        limit['message'], 'This session has no named, qualified supervisor.']
+    away = {'code': 'UNAVAILABLE', 'message': 'Staff One away'}  # leave recorded after the last check, in the app's own words
+    assert run(client_modules, "console.log(JSON.stringify(m.findingMessage(i)));", away) == 'Staff One away'
+
+
 def test_overlapping_causes_keep_all_references_and_count_unique_findings(client_modules):
     groups = [{**GROUP, 'key': 'first', 'count': 2, 'finding_keys': ['a', 'b'], 'rule_ids': ['r1']},
               {**GROUP, 'key': 'second', 'count': 2, 'finding_keys': ['a', 'c'], 'rule_ids': ['r2']},
@@ -232,6 +255,25 @@ def test_show_more_and_show_all_move_keyboard_focus_without_mouse_scroll_jump(cl
     assert got['mMore'] == {'activeCause': None, 'scrollTop': 420, 'scrollY': 180, 'focusScrolls': 0, 'count': 100}
     assert got['mAll'] == {'activeTag': 'BODY', 'activeHidden': False, 'activeCause': None,
                            'scrollTop': 420, 'scrollY': 180, 'focusScrolls': 0, 'count': 500}
+
+
+def test_older_problems_stand_under_their_own_heading_after_what_the_change_does(client_modules):
+    """An older safety problem never stands above, or lends its heading to, a problem of the change itself (#4952)."""
+    older = {**causes(1)[0], 'id': 'older', 'safety': True, 'already_published': True}
+    left = {**causes(1)[0], 'id': 'left', 'from_absence': True}
+    ordinary, planned = causes(2)
+    planned = {**planned, 'group': {'key': 'plan_duties', 'label': 'Plan'}}
+    got = fix_page(client_modules, """
+      const heads=n=>n.querySelectorAll('.fix-group').filter(x=>!x.hidden).map(x=>x.textContent);
+      const mixed=f.fixLevel('must',i.mixed,{}),alone=f.fixLevel('could',i.alone,{}),left=f.fixLevel('could',i.left,{}),none=f.fixLevel('must',i.none,{}),named=f.fixLevel('could',i.passing,{},{heading:'Does not stop this change'});
+      console.log(JSON.stringify({said:[named.querySelector('.fix-mark').getAttribute('aria-label'),named.querySelector('.fix-level .badge').textContent],mixed:[ids(mixed),heads(mixed)],alone:[ids(alone),heads(alone)],left:[ids(left),heads(left)],none:[ids(none),heads(none)]}));""",
+                   {'mixed': [older, ordinary, planned], 'alone': [older], 'left': [older, left], 'none': [ordinary], 'passing': [{**older, 'level': 'could'}]})
+    heading = 'Already in the published rota'
+    assert got['left'] == [['older', 'left'], [heading, 'From the absence, in the same person’s other duties']]
+    assert got['mixed'] == [[ordinary['id'], 'older', planned['id']], [heading, 'Plan']]
+    # Its mark does not call a broken mandatory rule something that could improve, and the count stands alone.
+    assert got['said'] == ['Must fix, but does not stop this change', '1']
+    assert got['alone'] == [['older'], [heading]] and got['none'] == [[ordinary['id']], []]
 
 
 def test_safety_causes_stay_first_and_hidden_safety_count_is_shown_flat_and_grouped(client_modules):

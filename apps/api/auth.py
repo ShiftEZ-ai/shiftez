@@ -19,7 +19,7 @@ from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Dep
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
-from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES, SUPPORT_ROLES
+from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_ROLES
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
@@ -123,7 +123,7 @@ def _local_today(db, department_id):
 def _effective(roles):
     # Admin inherits department powers; installation and audit roles require explicit bindings.
     roles = frozenset(roles)
-    return roles | (set(ROLE_NAMES) - EXPLICIT_ROLES) if "admin" in roles else roles
+    return roles | (set(DEPARTMENT_MEMBER_ROLES) - EXPLICIT_ROLES) if "admin" in roles else roles
 
 
 effective_roles = _effective  # the same inheritance for a role set that is not one person's bindings
@@ -378,11 +378,24 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
 def ended_session(db, token, csrf, expected_session_id=None):
     """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
     result = db.execute(_session_lookup(db, digest(token))).first() if token else None
-    if result is None or not result.Session.revoked or expected_session_id not in (None, result.Session.id):
+    if result is None or expected_session_id not in (None, result.Session.id):
+        return None
+    if result.Session.revoked:
+        require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
+                "CSRF_FAILED", "Refresh your session before saving", 403)
+        return result.Session
+    if result.Session.support_grant_id is None:
         return None
     require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
             "CSRF_FAILED", "Refresh your session before saving", 403)
-    return result.Session
+    try:
+        _support_roles(db, result.Session, result.Department, now())
+    except Problem as refused:
+        if refused.code != "SUPPORT_ENDED":
+            raise
+        revoke_session(result.Session, cleanup=False)
+        return result.Session
+    return None
 
 
 def _lock_idle_check(connection, department_id, session_id):
@@ -406,12 +419,19 @@ def _response_authority(db, token, csrf, write, settings, *, paused_too=False):
             with DatabaseSession(bind=connection) as check:
                 _authorize_session(check, token, csrf, write, settings, paused_too=paused_too)
 
+        keep_parents = '_request_parents' in db.info
         between_read_snapshots(db, confirm)
         db.expire_all()
+        if keep_parents:
+            db.info['_request_parents'] = {}
         try:
-            return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
+            authority = _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
         except _IdleExpired:
             raise DatabaseWriteTimeout() from None
+        if keep_parents:
+            department = authority[1]
+            db.info['_request_parents'][(type(department), department.id)] = department
+        return authority
 
 
 def _admit_activity(connection, expected, token, csrf, write, settings, arrived):
@@ -459,11 +479,16 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
         arrived = request_db.activity_at
         request_db.activity_at = None
         if _activity_values(state, arrived, limits):
+            keep_parents = '_request_parents' in db.info
             fold = between_read_snapshots(db, lambda connection: _admit_activity(
                 connection, actor, token, csrf, write, settings, arrived))
             db.expire_all()
+            if keep_parents:
+                db.info['_request_parents'] = {}
             # Bind handler permissions to the snapshot that supplies its response.
-            actor, _, _, _ = _response_authority(db, token, csrf, write, settings)
+            actor, department, _, _ = _response_authority(db, token, csrf, write, settings)
+            if keep_parents:
+                db.info['_request_parents'][(type(department), department.id)] = department
             if fold is not None:
                 db.info['_session_activity'] = fold
     from .services import workspace_access  # registers the shared graph visibility policy

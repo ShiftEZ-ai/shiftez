@@ -3,6 +3,7 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList,allRows} from './issue_marker.js';
+import {findingNumbers} from './findings.js';
 import {bidi,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
 import {ApiError,onSessionReset,ownChange,readOutcome,outcomeData,sessionChanged} from './api.js';
 import {openPicker} from './picker.js';
@@ -44,9 +45,9 @@ function hold(pub:string,data:ChangeSet,at:number){
   if(was&&now&&was.id===now.id&&was.revision!==now.revision?now.revision<was.revision:at<(asked.get(pub)||0))return;
   sets.set(pub,{status:hasLive(data)?'loaded':'empty',data});asked.set(pub,at);
 }
-const keep=(pub:string,reply:{workspace?:Row|null;changes?:PublishedChange[];urgent_route?:ChangeSet['urgent_route']})=>{
+const keep=(pub:string,reply:{workspace?:Row|null;changes?:PublishedChange[];urgent_route?:ChangeSet['urgent_route'];stopping?:Row[]})=>{
   const was=outcomeData(sets.get(pub));
-  const next:ChangeSet={workspace:reply.workspace??was?.workspace??null,changes:reply.changes??was?.changes??[],urgent_route:reply.urgent_route??was?.urgent_route??{active:false,approver_count:0}};
+  const next:ChangeSet={workspace:reply.workspace??was?.workspace??null,changes:reply.changes??was?.changes??[],urgent_route:reply.urgent_route??was?.urgent_route??{active:false,approver_count:0},stopping:reply.stopping??was?.stopping};
   hold(pub,next,++turn);
 };
 /** Reads one change list from the server; what is held stays on the page until the answer is in. */
@@ -110,6 +111,8 @@ const KIND:Record<string,string>={replace:'Replace',swap:'Swap',absence:'Absence
 // The categories a coordinator marks an absence with: the contract's one list (sick, leave, emergency, other), never typed here.
 const REASONS=ABSENCE_CATEGORIES;
 const offline=(e?:unknown)=>!navigator.onLine||e instanceof ApiError&&e.status===0&&e.code!=='PAGE_LEFT';
+/** How many problems stop the change: some that are shown do not (they are older, or an absence leaves them). */
+const stopping=(v?:Row|null)=>Number(v?.stopping_count??v?.error_count??0);
 /** Nothing but a trainee's missing supervisor holds this change up: no place is open (#5095). */
 const onlySupervisor=(c:PublishedChange)=>!!c.must_fix?.length&&c.must_fix.every(f=>f.code==='SUPERVISION_PAIRING');
 /** The change-list rule (D12): unsent changes go together (routine); one may go alone only as urgent. */
@@ -419,9 +422,11 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     catch(e){if(!offline(e)){refused(e);return;}}
     function refused(e:unknown){show(el('div',{class:'pc-step'},failure(e,'This change was not made.'),...(movedOn(e)?news(base):[]),el('div',{class:'actions'},
       button('Choose someone else',()=>pick(leaving,!leaving,absent),'ghost small'),el('span',{class:'grow'}),button('Try again',()=>review(cmd,c,leaving,absent),'primary small'))));}
-    const v=reply?.validation,errors=v?.error_count||0,found=((reply?.change as {findings?:Row[]}|undefined)?.findings||reply?.issues?.added||[]) as Row[];
+    const v=reply?.validation,errors=stopping(v),found=((reply?.change as {findings?:Row[]}|undefined)?.findings||reply?.issues?.added||[]) as Row[];
+    // What stops the list is named here too when it is somebody else's: the person of this change cannot be the reason then.
+    const stops=reply?.stopping,shown=stops?[...stops,...found.filter(f=>f.level!=='must')]:found;
     const route=set().urgent_route;let urgency:Urgency=route.active&&urgentFirst(s,zone)?'urgent':'routine';
-    const check=!reply?'':errors||v?.warning_count?el('div',{class:'pc-check'},...findingGroups(found,hooks),
+    const check=!reply?'':errors||v?.warning_count||shown.length?el('div',{class:'pc-check'},...findingGroups(shown,hooks),
         errors?note(`${plural(errors,'must-fix finding')}: fix these findings before sending the changes.`,'error'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),el('span',{},'Passes every check'),
         el('button',{type:'button',class:'icon-button bare','aria-label':'What was checked','data-help':'',
@@ -610,8 +615,9 @@ const failure=(e:unknown,lead:string)=>note(`${lead} ${(e as Error).message||''}
 function findingGroups(found:Row[],hooks:PublishedHooks):HTMLElement[]{
   // The one issue list (issue_marker.ts): maintenance findings carry their level, person, day and rule names; older replies
   // only severity and ids. The same words on several people or days are one item with them as chips.
+  // A rule's finding is called by the rule's name alone: its numbers, or what the rule is about, say what is wrong.
   return found.length?[issueList(found.map(f=>({severity:(f.level?f.level==='must':f.severity==='error')?'error':'warning',
-    words:String(f.message||f.rule_name||''),where:[f.person_name||(f.person_id?hooks.name(String(f.person_id)):''),f.starts_on?formatDay(String(f.starts_on),hooks.zone):''].filter(Boolean).join(' · '),
+    words:String(f.message||f.rule_name||''),where:[f.person_name||(f.person_id?hooks.name(String(f.person_id)):''),findingNumbers(f)||(f.rule_id&&f.rule_name===f.message&&f.rule_about!==f.message?f.rule_about:''),f.level==='must'&&f.rule_id&&f.rule_name!==f.message?f.rule_name:'',f.starts_on?formatDay(String(f.starts_on),hooks.zone):''].filter(Boolean).join(' · '),
     ...(f.shift_id?{shift:String(f.shift_id)}:{})})),{limit:12})]:[];
 }
 /** Sends changes; the reply is the review candidate, so the hidden list (its revision binds the next change) is read again. */
@@ -665,7 +671,7 @@ export function openChanges(pub:string,hooks:PublishedHooks){
       const isUnavail=outcome?.status==='unavailable';
       const hasConfirmed=outcome?.status!=='unavailable'||outcome.last!==undefined;
       setHead(title,isUnavail&&!all.length?'Published rota · unavailable':isUnavail?`Published rota · ${plural(all.length,'change')} (may be out of date)`:`Published rota · ${plural(all.length,'change')}`);
-      const unsent=all.filter(c=>c.status==='draft'),errors=Number(set().workspace?.validation?.error_count||0);
+      const unsent=all.filter(c=>c.status==='draft'),errors=stopping(set().workspace?.validation),stops=set().stopping||[];
       const fixes=all.filter(c=>c.must_fix?.length),places=fixes.some(c=>(c.kind==='absence'||c.kind==='move')&&!onlySupervisor(c));
       const row=(c:PublishedChange)=>{const s=byId.get(c.shift_id),what=changeWhat(c,hooks,byId);
         const where=s?`${sessionWhen(s,hooks.zone)} · ${hooks.place(s)}${c.kind==='cancel'?` · ${plural(s.participants.length,'person','people')} freed`:''}`:'A session outside this view';
@@ -697,6 +703,8 @@ export function openChanges(pub:string,hooks:PublishedHooks){
         ...(again?[note(`Send again: the rota changed after you sent ${plural(again,'change')}`,'warning')]:[]),
         endedChanges(ended(pub),hooks,async c=>{after(await step(pub,hooks,()=>undoChange(pub,c.id,set(),'Seen')));draw();}),
         all.length?el('ul',{class:'home-needs-list pc-changes'},...all.map(row)):hasConfirmed&&!isUnavail&&!ended(pub).length?emptyLine('No changes.'):'',
+        // Every reason is named, with the way to its session, also when it is no change of this list that brings it.
+        ...(unsent.length&&stops.length?[el('section',{class:'pc-check','aria-label':'What must be fixed before sending'},...findingGroups(stops,hooks))]:[]),
         ...(unsent.length?[el('footer',{class:'rc-lp-foot pc-list-foot'},why,el('span',{class:'grow'}),send)]:edit?[el('footer',{class:'rc-lp-foot pc-list-foot'},el('span',{class:'grow'}),edit)]:[]));};
     listPanel={pub,draw:()=>{if(alive(body))draw();}};
     reload();

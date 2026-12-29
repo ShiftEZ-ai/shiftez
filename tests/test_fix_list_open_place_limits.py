@@ -16,7 +16,7 @@ def _uid(name: str) -> str:
 
 
 def _snapshot(people_names=('Clinician A',), *, shifts=(), policies=(), scheduling_facts=(),
-              extra_services=(), extra_departments=()):
+              availability=(), extra_services=(), extra_departments=()):
     dept = _uid('dept-main')
     rank = _uid('rank-main')
     room_type = _uid('room-type-main')
@@ -122,7 +122,7 @@ def _snapshot(people_names=('Clinician A',), *, shifts=(), policies=(), scheduli
         'memberships': memberships,
         'eligibilities': eligibilities,
         'grants': [],
-        'availability': [],
+        'availability': list(availability),
         'rotations': [],
         'programme_memberships': [],
         'mentorships': [],
@@ -597,3 +597,222 @@ def test_api_parity_between_fix_list_and_fill_options_and_personal_fact_privacy(
     summary_text = json.dumps(h.get('coordinator', f"/api/workspaces/{w['id']}/summary"))
     assert secret_reason not in summary_text
     assert fact['id'] not in json.dumps(h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['causes'])
+
+
+def test_external_commitment_blocks_max_hours_even_with_zero_rota_duties():
+    """Exact repro: 0 rota duties + 8h external_commitment + open 4h Saturday + mandatory max_hours 8/week."""
+    p0 = _uid('person-0')
+    open_sid = _uid('shift-open-sat-ext-hours')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': open_sid, 'start': '2026-10-17T08:00:00+02:00', 'end': '2026-10-17T12:00:00+02:00',
+             'people': []},
+        ],
+        policies=[
+            _policy('Weekly hours cap', {'kind': 'max_hours', 'hours': 8, 'window': 'week'}),
+        ],
+        availability=[
+            {
+                'id': _uid('ext-fri-8h'),
+                'person_id': p0,
+                'kind': 'external_commitment',
+                'start': '2026-10-16T08:00:00+02:00',
+                'end': '2026-10-16T16:00:00+02:00',
+                'counts_as_unavailable': True,
+                'retracted': False,
+            },
+        ],
+    )
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Weekly hours cap', 'rule_id': _uid('policy-Weekly hours cap'),
+                    'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Weekly hours cap". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )
+
+
+@pytest.mark.parametrize(
+    'policy_name, rule, ext_start, ext_end',
+    [
+        (
+            'Weekly duty limit',
+            {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
+            '2026-10-16T08:00:00+02:00',
+            '2026-10-16T12:00:00+02:00',
+        ),
+        (
+            'Consecutive days limit',
+            {'kind': 'max_consecutive_days', 'maximum': 1},
+            '2026-10-16T08:00:00+02:00',
+            '2026-10-16T16:00:00+02:00',
+        ),
+        (
+            'Rest between duties',
+            {'kind': 'min_rest', 'hours': 11},
+            '2026-10-16T22:00:00+02:00',
+            '2026-10-17T06:00:00+02:00',
+        ),
+        (
+            'Consecutive weekends limit',
+            {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 5, 'weekend_days': 2},
+            '2026-10-10T08:00:00+02:00',
+            '2026-10-10T12:00:00+02:00',
+        ),
+        (
+            'Night then morning',
+            {'kind': 'forbidden_transition', 'from_type_ids': [_uid('type-sat-clinic')],
+             'to_type_ids': [_uid('type-sat-clinic')]},
+            '2026-10-16T08:00:00+02:00',
+            '2026-10-16T16:00:00+02:00',
+        ),
+    ],
+    ids=['max_duties', 'max_consecutive_days', 'min_rest', 'max_consecutive_weekends', 'forbidden_transition'],
+)
+def test_external_commitment_blocks_sibling_workload_and_rest_rules(policy_name, rule, ext_start, ext_end):
+    """Fail-closed fast-free pass never skips external_commitment for sibling workload/rest/transition rules."""
+    p0 = _uid('person-0')
+    open_sid = _uid(f'shift-open-sat-ext-{policy_name}')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': open_sid, 'start': '2026-10-17T08:00:00+02:00', 'end': '2026-10-17T12:00:00+02:00',
+             'people': []},
+        ],
+        policies=[_policy(policy_name, rule)],
+        availability=[
+            {
+                'id': _uid(f'ext-{policy_name}'),
+                'person_id': p0,
+                'kind': 'external_commitment',
+                'start': ext_start,
+                'end': ext_end,
+                'counts_as_unavailable': True,
+                'retracted': False,
+            },
+        ],
+    )
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': policy_name, 'rule_id': _uid(f'policy-{policy_name}'),
+                    'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        f'1 eligible, all at a limit: 1 at "{policy_name}". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )
+
+
+def test_cross_department_duty_blocks_max_hours_with_zero_own_rota_duties():
+    """Cross-department published duty counts toward main-department max_hours even with 0 own-rota duties."""
+    p0 = _uid('person-0')
+    open_sid = _uid('shift-open-sat-xdept-hours')
+    other_dept = _uid('dept-other')
+    other_type = _uid('type-other')
+    other_service = _uid('service-other')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': _uid('shift-other-dept-fri'), 'workspace_id': _uid('workspace-other'),
+             'assignment_type_id': other_type, 'service_ids': [other_service],
+             'start': '2026-10-16T08:00:00+02:00', 'end': '2026-10-16T16:00:00+02:00',
+             'people': [p0], 'in_focus': False},
+            {'id': open_sid, 'start': '2026-10-17T08:00:00+02:00', 'end': '2026-10-17T12:00:00+02:00',
+             'people': []},
+        ],
+        policies=[
+            _policy('Weekly hours cap', {'kind': 'max_hours', 'hours': 8, 'window': 'week'}),
+        ],
+        extra_departments=[(other_dept, other_type, other_service)],
+    )
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Weekly hours cap', 'rule_id': _uid('policy-Weekly hours cap'),
+                    'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Weekly hours cap". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )
+
+
+def test_api_parity_external_commitment_max_hours_matches_fill_options(h):
+    """Exact API repro: 1 eligible, 0 rota duties, 8h external_commitment + 4h open Sat + max_hours 8/week."""
+    p0 = h.seed['people'][0]
+    svc = h.configure('services', {'name': 'Saturday clinic', 'mode': 'physical', 'starts_on': '2020-01-01',
+                                   'active': True})['record']['id']
+    h.command('credentialer', 'eligibility.create', {
+        'person_id': p0, 'service_id': svc, 'starts_on': '2020-01-01',
+    })
+    typ = h.configure('assignment_types', {
+        'name': 'Saturday clinic', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 3}]},
+    })['record']['id']
+
+    proposal = h.command('coordinator', 'policy.create', {
+        'name': 'Weekly hours cap',
+        'owner': 'Synthetic owner',
+        'source': 'Synthetic fixture',
+        'starts_on': '2020-01-01',
+        'definition': {
+            'rule': {'kind': 'max_hours', 'hours': 8, 'window': 'week'},
+            'scope': {},
+            'severity': 'mandatory',
+            'exception_allowed': False,
+        },
+    })['record']
+    h.command('approver', 'policy.activate', {'reason': 'Synthetic activation', 'acknowledge_unresolved': True},
+              proposal['id'], proposal['revision'])
+
+    h.command('coordinator', 'availability.record', {
+        'person_id': p0,
+        'kind': 'external_commitment',
+        'start': '2026-10-16T08:00:00+02:00',
+        'end': '2026-10-16T16:00:00+02:00',
+        'private_reason': 'Synthetic external duty',
+    })
+
+    w = h.workspace('October hours', '2026-10-01', '2026-11-01')
+    created = h.command('coordinator', 'shift.create', {
+        'workspace_id': w['id'],
+        'assignment_type_id': typ,
+        'location_id': h.seed['locations'][0],
+        'service_ids': [svc],
+        'start': '2026-10-17T08:00:00+02:00',
+        'end': '2026-10-17T12:00:00+02:00',
+        'participants': [],
+        'attributes': {},
+    }, revision=w['revision'])
+    w = created['workspace']
+    open_shift_id = created['shifts'][0]['id']
+
+    resp = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_id': open_shift_id,
+    })
+    assert resp.status_code == 200, resp.text
+    cand = next(row for row in resp.json()['candidates'] if row['person_id'] == p0)
+    assert cand['status'] == 'blocked'
+    max_hours_finding = next(f for f in cand['findings'] if f['code'] == 'MAX_HOURS')
+    assert max_hours_finding['detail']['actual'] == 12
+    assert max_hours_finding['detail']['maximum'] == 8
+
+    fl = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")
+    reason = next(
+        ev['reason']
+        for cause in fl['causes']
+        for ev in cause['evidence']
+        if ev['code'] == 'COVERAGE_GAP' and ev['shift_id'] == open_shift_id
+    )
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Weekly hours cap". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )

@@ -1044,7 +1044,15 @@ class FindingCauses:
             for part in row['participants']:
                 duties[part['person_id']].append((row, part, aware(part['start']), aware(part['end'])))
         for mine in duties.values():
-            mine.sort(key=lambda item: (item[0]['start'], live_order[item[0]['id']]))
+            mine.sort(key=lambda item: (item[2], live_order[item[0]['id']]))
+        # External commitments in `availability` are counted as non-rota work by `validation.evaluate()`
+        # (workload limits, rest/travel gaps, forbidden transitions, and duty runs). Never fast-free a
+        # candidate who has any external commitment — fall through to canonical `evaluate()`.
+        external_commitment_people = frozenset(
+            row['person_id']
+            for row in (fast_dict.get('availability') or ())
+            if row.get('kind') == 'external_commitment'
+        )
 
         baseline_observations = [
             row for row in finding_observations({'findings': findings})
@@ -1084,12 +1092,17 @@ class FindingCauses:
             if kind == 'balance_goal':
                 has_mandatory_balance_goals = True
                 has_complex_blocking = True
-            elif kind in {'absence_closure', 'allocation_preference', 'restriction'}:
+            elif kind in {'absence_closure', 'restriction'}:
                 # Restrictions are checked directly by candidate_evidence().
                 continue
-            elif kind == 'minimum_cover':
-                if rule.get('selection_order'):
+            elif kind == 'allocation_preference':
+                if rule.get('session_priority') and not rule.get('strict_weekly_group'):
                     has_complex_blocking = True
+            elif kind == 'minimum_cover':
+                if (rule.get('selection_order') or rule.get('when_person_ids')
+                        or rule.get('when_conditions') or rule.get('companion_count') == 'supervisor'):
+                    has_complex_blocking = True
+                    has_session_limit_policies = True
             elif kind == 'block_quota':
                 if rule.get('comparison') == 'maximum':
                     mandatory_quota_max.append(pol)
@@ -1103,8 +1116,11 @@ class FindingCauses:
                 cap = float(rule['hours'])
                 min_max_hours = cap if min_max_hours is None else min(min_max_hours, cap)
             elif kind == 'max_duties':
-                cap = int(rule['maximum'])
-                min_max_duties = cap if min_max_duties is None else min(min_max_duties, cap)
+                if rule.get('group_by') == 'supervisor':
+                    has_complex_blocking = True
+                else:
+                    cap = int(rule['maximum'])
+                    min_max_duties = cap if min_max_duties is None else min(min_max_duties, cap)
             elif kind == 'max_consecutive_days':
                 cap = int(rule['maximum'])
                 min_max_consec_days = cap if min_max_consec_days is None else min(min_max_consec_days, cap)
@@ -1292,7 +1308,8 @@ class FindingCauses:
             if sid not in live_times:
                 return True
             definition = _effective_type_definition_view(fast, shift)
-            if not quota_fast_eligible or _needs_session_check(shift, definition):
+            if (not quota_fast_eligible or _needs_session_check(shift, definition)
+                    or pid in external_commitment_people):
                 return False
             mine = duties.get(pid, ())
             start, end = live_times[sid]
@@ -1333,7 +1350,8 @@ class FindingCauses:
                     q_end = str(qrow.get('ends_on') or '')
                     if q_start and q_end and (q_end <= lo_day or q_start > hi_day):
                         continue
-                    if qrow.get('state') == 'unresolved' or qrow.get('actual') is None or qrow.get('amount') is None:
+                    if (qrow.get('status') == 'unresolved' or qrow.get('state') == 'unresolved'
+                            or qrow.get('actual') is None or qrow.get('amount') is None):
                         return False
                     add_max = _upper_bound_addition(definition, start, end, qrow.get('metric'))
                     if add_max is None or float(qrow['actual']) + add_max > float(qrow['amount']) - 1e-9:
@@ -1403,8 +1421,8 @@ class FindingCauses:
                 'id': 'candidate-' + pid, 'shift_id': sid,
             }
             near = {row['id'] for row in live if live_times[row['id']][0] < end and start < live_times[row['id']][1]}
-            before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
-            after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]
+            before = [d[0]['id'] for d in mine if d[2] < start][-1:]
+            after = [d[0]['id'] for d in mine if d[2] > start][:1]
             own = {d[0]['id'] for d in mine}
             keep = [row for row in live if row['id'] in near or row['id'] in own or row['id'] == sid]
             quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
@@ -1546,7 +1564,7 @@ class FindingCauses:
             }
             unassigned = sorted(
                 (pid for pid in eligible if any(pid not in assigned_by_peer[peer['id']] for peer in peers)),
-                key=lambda pid: (len(duties.get(pid, ())), pid),
+                key=lambda pid: (len(duties.get(pid, ())), pid in external_commitment_people, pid),
             )
             if not unassigned:
                 place_cache[cache_key] = None

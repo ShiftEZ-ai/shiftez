@@ -2501,27 +2501,27 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         result['affected_drafts'] = [{'workspace_id': w.id, 'name': w.name, 'revision': w.revision,
             'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(
                 db, actor, [candidate], options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))]
-    current = catalogue_version(db, actor, catalogue_id, 'active')
-    department = db.get(m.Department, actor.department_id)
-    organisation = db.get(m.Organisation, department.organisation_id) if department else None
-    revision = {
-        'department_revision': department.revision if department else None,
-        'catalogue_revision': department.catalogue_revision if department else None,
-        'organisation_revision': organisation.revision if organisation else None,
-        'input_revision': organisation.input_revision if organisation else None,
-        'availability_revision': organisation.availability_revision if organisation else None,
-        'policy_id': current.id if current else None,
-        'policy_revision': current.revision if current else None,
-    }
-    inputs = {'catalogue_version': body.get('catalogue_version', 1), 'day': body.get('day'),
-              'on': body.get('on', True), 'settings': body.get('settings') or {},
-              'balance_between_people': body.get('balance_between_people', True),
-              'legacy_effective_on': body.get('legacy_effective_on'),
-              'reach_preview': bool(want_reach)}
-    fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
-    result['check_revision'] = revision
-    result['check_fingerprint'] = fingerprint
-    result['check_inputs'] = inputs
+    if context is not None and context.reply in ('compact', 'incremental'):
+        department = db.get(m.Department, actor.department_id)
+        organisation = db.get(m.Organisation, department.organisation_id) if department else None
+        revision = {
+            'department_revision': department.revision if department else None,
+            'catalogue_revision': department.catalogue_revision if department else None,
+            'organisation_revision': organisation.revision if organisation else None,
+            'input_revision': organisation.input_revision if organisation else None,
+            'availability_revision': organisation.availability_revision if organisation else None,
+            'policy_id': current.id if current else None,
+            'policy_revision': current.revision if current else None,
+        }
+        inputs = {'catalogue_version': body.get('catalogue_version', 1), 'day': body.get('day'),
+                  'on': body.get('on', True), 'settings': body.get('settings') or {},
+                  'balance_between_people': body.get('balance_between_people', True),
+                  'legacy_effective_on': body.get('legacy_effective_on'),
+                  'reach_preview': bool(want_reach)}
+        fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+        result['check_revision'] = revision
+        result['check_fingerprint'] = fingerprint
+        result['check_inputs'] = inputs
     if body.get('reply') == 'incremental':
         # Evaluate the complete rule first. Only this final projection is
         # incremental, so global findings and cross-line cascades cannot be

@@ -17,6 +17,7 @@ from .test_rule_catalogue_api import approve, line, propose
 from .test_rule_conditions import line as condition, tree
 
 CHECK = '/api/rules/catalogue/duties_per_week/check'
+CHECK_METADATA = {'check_revision', 'check_fingerprint', 'check_inputs'}
 
 
 def varied(h):
@@ -62,7 +63,10 @@ def test_a_compact_check_holds_the_same_reach_and_findings_as_the_full_one(h):
     lines = varied(h)
     full, compact = answered(h, CHECK, lines=lines), answered(h, CHECK, lines=lines, reply='compact')
     assert full == answered(h, CHECK, lines=lines, reply='full')
-    assert {k: v for k, v in full.items() if k != 'reach_details'} == {k: v for k, v in compact.items() if k != 'reach_details'}
+    excluded = {'reach_details', *CHECK_METADATA}
+    assert {k: v for k, v in full.items() if k not in excluded} == {k: v for k, v in compact.items() if k not in excluded}
+    assert not CHECK_METADATA & full.keys()
+    assert CHECK_METADATA <= compact.keys()
     reach = compact['reach_details']
     assert s.RuleCompactReach.model_validate(reach).model_dump() == reach
     assert [row['line_id'] for row in reach['lines']] == [one['id'] for one in lines]  # each line once
@@ -178,7 +182,7 @@ def test_a_compact_check_is_for_the_same_readers_and_refuses_the_same_lines(h):
     twice = [lines[0], {**lines[0], 'id': str(uuid4())}]
     found = answered(h, CHECK, lines=twice, reply='compact')
     full = answered(h, CHECK, lines=twice)
-    assert found['duplicates'] and found == full | {'reach_details': found['reach_details']}
+    assert found['duplicates'] and {k: v for k, v in found.items() if k not in CHECK_METADATA} == full | {'reach_details': found['reach_details']}
     for side, key in SIDES:
         assert union(opened(found['reach_details']), side, key) == union(full['reach_details']['lines'], side, key)
     refused = {reply: propose(h, 'duties_per_week', twice, status=422, reply=reply)['error'] for reply in ('full', 'compact')}
@@ -386,8 +390,9 @@ def test_both_forms_resolve_identical_clinics_by_equivalence_class(h):
     assert set(expected_people[many_lines[0]['id']]) == holders
     full_check = answered(h, CHECK, lines=many_lines, reply='full')
     compact_check = answered(h, CHECK, lines=many_lines, reply='compact')
-    assert {k: v for k, v in full_check.items() if k != 'reach_details'} == {
-        k: v for k, v in compact_check.items() if k != 'reach_details'}
+    excluded = {'reach_details', *CHECK_METADATA}
+    assert {k: v for k, v in full_check.items() if k not in excluded} == {
+        k: v for k, v in compact_check.items() if k not in excluded}
     assert union(full_check['reach_details']['lines'], 'people', 'person_id') == expected_people
     assert union(opened(compact_check['reach_details']), 'people', 'person_id') == expected_people
     assert set(union(full_check['reach_details']['lines'], 'clinics', 'service_id')[many_lines[0]['id']]) == set(services)

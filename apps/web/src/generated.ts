@@ -5834,6 +5834,9 @@ export type QuotaProration = {
   "commitments"?: number | null;
   "remaining"?: number | null;
   "tentative_commitments"?: number | null;
+  "earlier_days"?: number | null;
+  "earlier_amount"?: number | null;
+  "unmatched_days"?: number | null;
 };
 
 export type RankedTurnDates = {

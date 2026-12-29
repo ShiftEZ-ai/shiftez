@@ -60,7 +60,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
-ALGORITHM_VERSION = "bounded-greedy-83"
+# 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
+ALGORITHM_VERSION = "bounded-greedy-84"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -1696,9 +1697,9 @@ class Recheck:
             for sid in sessions:
                 self.order_peers[sid].append(live)
         people = set(data['people']) | {p['person_id'] for s in data['shifts'] for p in s['participants']}
-        self.parts = self._check(self.live_ids, people)
+        self.parts = self._check(self.live_ids, people, include_unkeyed=True)
 
-    def _check(self, shift_ids, people, changed=frozenset()):
+    def _check(self, shift_ids, people, changed=frozenset(), *, include_unkeyed=False):
         def person_shifts(pid):
             ids = self.person_duties.get(pid, set()) | changed
             return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
@@ -1706,9 +1707,12 @@ class Recheck:
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
                      'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
                      'mandatory_order_groups': self.order_groups}}, explain_findings=False)
-        sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
+        sessions = {i: [] for i in [*shift_ids, None] if include_unkeyed or i is not None}
+        persons, rows = {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
-            sessions[f['shift_id']].append(f)
+            shift_id = f.get('shift_id')
+            if shift_id is not None or include_unkeyed:
+                sessions.setdefault(shift_id, []).append(f)
         for f in r['person_findings']:
             persons.setdefault(f['person_id'], []).append(f)
         for row in (r['quota_report'] or {}).get('rows', []):

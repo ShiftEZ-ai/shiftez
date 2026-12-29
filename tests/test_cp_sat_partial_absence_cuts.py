@@ -80,6 +80,97 @@ def _codes(result):
     return [finding['code'] for finding in finding_observations(result)]
 
 
+def _pooled_world(*, staggered=False, include_healthy=False, with_policy=True):
+    people = [_id('pool-p1'), _id('pool-p2')]
+    if include_healthy:
+        people.append(_id('pool-p3'))
+    loc, service, typ = (_id(value) for value in ('pool-loc', 'pool-service', 'pool-type'))
+    shifts = [_id('pool-s1'), _id('pool-s2')]
+    start, end = '2027-01-04T08:00:00+00:00', '2027-01-04T16:00:00+00:00'
+    people_specs = [{'id': pid, 'name': f'Synthetic Pool {index}'} for index, pid in enumerate(people, 1)]
+    def participant(index, sid, pid):
+        return {'id': _id(f'pool-assignment-{index}'), 'shift_id': sid, 'person_id': pid,
+                'start': start, 'end': end, 'participation': 'staff', 'overtime': False,
+                'revision': 1, 'fixed': True}
+    shift_rows = [
+        {'id': shifts[0], 'assignment_type_id': typ, 'location_id': loc, 'service_ids': [service],
+         'start': start, 'end': end, 'participants': [participant(1, shifts[0], people[0])]},
+        {'id': shifts[1], 'assignment_type_id': typ, 'location_id': loc, 'service_ids': [service],
+         'start': start, 'end': end, 'participants': []},
+    ]
+    if staggered:
+        shift_rows[1]['participants'] = [participant(2, shifts[1], people[1])]
+    else:
+        shift_rows[0]['participants'].append(participant(2, shifts[0], people[1]))
+    data = _base_snapshot(
+        people_specs=people_specs,
+        locations=[{'id': loc, 'name': 'Synthetic Pool Room'}],
+        services=[{'id': service, 'name': 'Synthetic Pool Service'}],
+        types=[{'id': typ, 'name': 'Synthetic Pool Duty',
+                'definition': {'requirements': [{'minimum': 0, 'maximum': 2}]}}],
+        shifts=shift_rows,
+        availability=[],
+    )
+    data['focus_ids'] = shifts
+    if with_policy:
+        data['policies'] = [{
+            'id': _id('pool-policy'), 'revision': 1, 'name': 'Synthetic pooled cover',
+            'kind': 'minimum_cover', 'status': 'active', 'active': True,
+            'department_id': data['workspace']['department_id'], 'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': {
+                'scope': {'service_ids': [service]},
+                'severity': 'mandatory',
+                'rule': {'kind': 'minimum_cover', 'minimum': 1, 'aggregation': 'service_group'},
+            },
+        }]
+    if staggered:
+        data['availability'].extend([
+            {'id': _id('pool-leave-1'), 'person_id': people[0], 'kind': 'recorded_leave',
+             'start': '2027-01-04T12:00:00+00:00', 'end': end},
+            {'id': _id('pool-leave-2'), 'person_id': people[1], 'kind': 'recorded_leave',
+             'start': start, 'end': '2027-01-04T12:00:00+00:00'},
+        ])
+    else:
+        data['availability'].extend([
+            {'id': _id('pool-leave-1'), 'person_id': people[0], 'kind': 'recorded_leave',
+             'start': '2027-01-04T12:00:00+00:00', 'end': end},
+            {'id': _id('pool-leave-2'), 'person_id': people[1], 'kind': 'recorded_leave',
+             'start': start, 'end': '2027-01-04T12:00:00+00:00'},
+        ])
+    return data, shifts, people
+
+
+def test_service_group_peer_cuts_cover_empty_peer_without_additions():
+    data, shifts, _ = _pooled_world()
+    checked = evaluate(deepcopy(data))
+    assert not [finding for finding in checked['findings'] if finding['code'] == 'SCOPED_COVERAGE_GAP'], checked['findings']
+    result = cp_sat_generate(deepcopy(data), 5, workers=1, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert not result['additions'], result
+
+
+def test_service_group_peer_cuts_cover_staggered_non_empty_peers_without_additions():
+    data, shifts, _ = _pooled_world(staggered=True)
+    checked = evaluate(deepcopy(data))
+    assert not [finding for finding in checked['findings'] if finding['code'] == 'SCOPED_COVERAGE_GAP'], checked['findings']
+    result = cp_sat_generate(deepcopy(data), 5, workers=1, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert not result['additions'], result
+
+
+def test_service_group_peer_cuts_do_not_schedule_healthy_person_on_empty_peer():
+    data, shifts, people = _pooled_world(include_healthy=True)
+    result = cp_sat_generate(deepcopy(data), 5, workers=1, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert not [row for row in result['additions']
+                if row['shift_id'] == shifts[1] and row['participant']['person_id'] == people[2]], result
+
+
+def test_non_service_group_policy_adds_no_peer_boundary_cuts():
+    data, shifts, people = _pooled_world(with_policy=False)
+    result = cp_sat_generate(deepcopy(data), 5, workers=1, deterministic=True)
+    assert result['solver_status'] == 'OPTIMAL', result
+    assert result['model_size'] == {'variables': 5, 'constraints': 7}, result
 def test_complementary_kept_absences_cover_with_cp_sat_and_bounded_greedy():
     data, shift = _world(override=False)
     checked = evaluate(data)

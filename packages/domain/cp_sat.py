@@ -1922,6 +1922,21 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 bounds.update(participation_coverage_boundaries(
                     data, shift, participant, start, end,
                     intervals=presence(sid, participant['person_id'])))
+        for policy in data['policies']:
+            rule = policy['definition']['rule']
+            if (policy.get('status') != 'active' or not policy.get('active', True)
+                    or policy.get('_v2_source_projection_only')
+                    or rule.get('kind') != 'minimum_cover'
+                    or rule.get('aggregation') != 'service_group'):
+                continue
+            peers = staffing_peers(data, policy, start, end, shifts=shifts)
+            if not any(peer['id'] == sid for peer in peers):
+                continue
+            for peer in peers:
+                for participant in kept_participants[peer['id']]:
+                    bounds.update(participation_coverage_boundaries(
+                        data, peer, participant, start, end,
+                        intervals=presence(peer['id'], participant['person_id'])))
         for r in definition['requirements']:
             bounds.update(t for t in (start + timedelta(minutes=r['from_minute']),
                 start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end) if start < t < end)

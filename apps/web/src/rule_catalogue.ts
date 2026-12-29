@@ -1733,15 +1733,23 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const body=lineProposal(draft,withW().map(clone));
           const done=busy(b);
           let proposedId='';
+          const send=async(sentReason:string)=>{
+            proposedId=String((await propose(e,body,sentReason)).id||'');
+            pendingLines.delete(e.id);d.close();
+            notify(`Proposed change to ${e.name}. It applies once another person approves it.`,'success',undefined,undefined,
+              proposedId?{label:'Open proposal',run:()=>o.navigate(ruleNotice(proposedId,()=>e,e.name).hash)}:undefined);
+            s.relax!.done();
+          };
           try{const [now]=await checkBeforeProposing([{e,body:{...body,day:s.day}}],()=>proposeLine(b,reason))||[];if(!now)return;
-            proposalLeavers.replaceChildren(leaving(e,now.leavers,body.lines,body.settings||{},names)||'');
+            const warning=leaving(e,now.leavers,body.lines,body.settings||{},names);
+            proposalLeavers.replaceChildren(warning||'');
             if(now.duplicates.length||now.issues.length){notify([...now.duplicates.map(x=>checkWords(e,()=>body.lines,names).same(x)+'.'),...now.issues.map(x=>String(x.message))].join(' '),'error');return;}
-            proposedId=String((await propose(e,body,reason)).id||'');}
+            if(warning&&!rota){
+              confirmAction(`Propose change to ${e.name}`,'',sent=>send(sent.trim().length>=3?sent:reason),'Propose',warning,true,false,'Reason',true);
+              return;
+            }
+            await send(reason);}
           finally{await done();}
-          pendingLines.delete(e.id);d.close();
-          notify(`Proposed change to ${e.name}. It applies once another person approves it.`,'success',undefined,undefined,
-            proposedId?{label:'Open proposal',run:()=>o.navigate(ruleNotice(proposedId,()=>e,e.name).hash)}:undefined);
-          s.relax!.done();
         }
         d.body.append(el('div',{class:'rc-lp-kind'},el('span',{class:'rp all'},s.family),info),
           saysBox,overlapHost,proposalLeavers,...(why?[section(rota?'Justification':'Reason',why.wrap)]:[]),

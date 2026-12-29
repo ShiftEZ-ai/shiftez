@@ -232,11 +232,22 @@ def register(app) -> None:
         with transaction(engine) as db:
             actor = authenticate(db, token, csrf, write=True, settings=settings,
                                  expected_session_id=request.headers.get("x-session-id"))
-            admit(request, organisation_id=actor.organisation_id)
-            existing = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == actor.identity_id,
-                m.CommandReceipt.department_id == actor.department_id, m.CommandReceipt.key == public_key))
+            organisation_id, identity_id, department_id = actor.organisation_id, actor.identity_id, actor.department_id
+        # Quota counters use a separate short transaction.  In particular, do
+        # not hold the authentication read transaction while taking the counter
+        # upsert lock on SQLite or PostgreSQL.
+        admit(request, organisation_id=organisation_id)
+        with transaction(engine) as db:
+            existing = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == identity_id,
+                m.CommandReceipt.department_id == department_id, m.CommandReceipt.key == public_key))
             if existing:
-                authorize_receipt(db, actor, existing)
+                # Re-authenticate in this transaction so the receipt check is
+                # made against the current tenant and role binding.
+                current_actor = authenticate(db, token, csrf, write=True, settings=settings,
+                                             expected_session_id=request.headers.get("x-session-id"))
+                require((current_actor.identity_id, current_actor.department_id) == (identity_id, department_id),
+                        "AUTH_CONTEXT_CHANGED", "The signed-in context changed; retry the operation", 409)
+                authorize_receipt(db, current_actor, existing)
                 replayed = True
         result = execute(engine, settings, token, csrf, public_key, command, request.state.correlation_id)
         response = JSONResponse(result)

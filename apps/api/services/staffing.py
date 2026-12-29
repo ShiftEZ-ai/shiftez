@@ -519,9 +519,29 @@ def _checkout_staffing_index(base_index, *, target_shift=None):
                       '_staffing_selection_cache', '_policy_applies_cache', '_scope_interval_cache',
                       '_line_index_cache', '_bucket_keys_cache', '_cover_trigger_cache',
                       '_restriction_index_cache', '_allocation_match_cache', '_workload_matches_cache',
-                      '_workload_normalization_cache', '_distribution_cache', '_assignment_presence_cache',
-                      '_date_set_cache', '_leadership_cache', '_person_dates_cache'):
+                      '_workload_normalization_cache', '_distribution_cache',
+                      '_leadership_cache', '_person_dates_cache'):
         fast[cache_key] = {}
+    # Multi-session checkouts (e.g. Why across several sessions) reuse synthetic
+    # candidate seat IDs across different shift times, so only single-session
+    # checkouts may share `_assignment_presence_cache`.
+    if target_shift is not None:
+        fast['_assignment_presence_cache'] = {}
+    else:
+        fast.pop('_assignment_presence_cache', None)
+    # Preserve the prepared date-set cache structure while copying its mutable
+    # lookup maps so requests cannot mutate the cached base index.
+    base_date_sets = base_index['fast'].get('_date_set_cache')
+    if isinstance(base_date_sets, dict) and 'first' in base_date_sets:
+        fast['_date_set_cache'] = {
+            **base_date_sets,
+            'days': dict(base_date_sets['days']),
+            'set_ids': dict(base_date_sets['set_ids']),
+            'error_days': dict(base_date_sets['error_days']),
+            'markers': dict(base_date_sets['markers']),
+        }
+    else:
+        fast.pop('_date_set_cache', None)
     checked_out = {
         **base_index,
         'fast': fast,
@@ -3257,7 +3277,6 @@ def why(source, options, value: s.WhyInput) -> dict:
             if cached_result is not None:
                 return copy.deepcopy(cached_result)
     from packages.domain.score import placement_effects, schedule_score
-    from packages.domain.validation import index_person_rows
     from packages.domain.solver_summary import WHY_GROUPS, why_group
     from packages.domain.supervision_teams import shown_role
     from packages.domain.validation import role_on_duty
@@ -3268,10 +3287,6 @@ def why(source, options, value: s.WhyInput) -> dict:
     department_people = {row['person_id'] for row in source['memberships'] if row['department_id'] == workspace['department_id']}
     require(value.person_id is None or value.person_id in department_people, 'NOT_FOUND', 'Person not found in this department', 404)
     require(len(department_people) <= MAX_DIRECTORY_MATCHES, 'STAFFING_DIRECTORY_LIMIT', 'Narrow the department to see why.', 409)
-    # Assignment trials share request-local fact caches. Keep the complete rota for global normalisation.
-    source = {**source, '_person_rows': index_person_rows(source), '_person_dates_cache': {}, '_scope_interval_cache': {},
-              '_line_index_cache': {}, '_bucket_keys_cache': {}, '_workload_normalization_cache': {}, '_distribution_cache': {},
-              '_allocation_match_cache': {}, '_policy_applies_cache': {}, '_policy_applies_people': True}
     validation = copy.deepcopy(source.get('_why_validation')) if source.get('_why_validation') else None
     if validation and {row['shift_id'] for row in validation.get('coverage', ())} != focus:
         validation = None
@@ -3288,10 +3303,13 @@ def why(source, options, value: s.WhyInput) -> dict:
     # Reuse their expensive immutable people index when available, while
     # checking out fresh mutable caches so candidate trials cannot contaminate a
     # later request or the retained cache entry.
-    cached_base_index = source.pop('_why_base_index', None)
+    cached_base_index = source.get('_why_base_index')
     if cached_base_index is None:
-        base_index = people_index(source)
-        why_key = source.get('_why_key')
+        index_source = {
+            k: v for k, v in source.items()
+            if k not in {'_why_validation', '_why_issued_roles', '_why_key', '_why_base_index'}
+        }
+        base_index = people_index(index_source)
         if why_key is not None:
             source_key, _ = why_key
             with _WHY_CACHE_LOCK:

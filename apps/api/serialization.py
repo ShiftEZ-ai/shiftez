@@ -16,7 +16,7 @@ from packages.contracts.schemas import (AutoscheduleAnimationSettings, GENERATIO
                                         PRINT_MIN_SCALE_DEFAULT, PRINT_MIN_SCALE_LIMITS,
                                         ProposalReconciliation, SCHEDULE_DETAIL_FIELDS, WishSettings)
 from packages.domain.time import aware
-from packages.domain.rota_summary import normalized_check, normalized_score
+from packages.domain.rota_summary import normalized_check, normalized_score, public_check
 from packages.domain.serialization import PLAIN, json_default, json_value
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS, coupled_witness, unvalidated_checkpoint
@@ -1160,12 +1160,10 @@ def schedule_projection(data):
 
 
 def without_round_evidence(check):
-    # Never pass a retained or cached named allocation through a general read.
+    # Never pass internal check keys or a retained/cached named allocation through a general read or refusal.
     if not isinstance(check, dict):
         return check
-    value = {key: item for key, item in check.items()
-             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending', 'ranked_turns', 'rejected_turns',
-                            '_ranked_pending')}
+    value = public_check(check)
     for key in ('validation', 'original_validation', 'reconciliation'):
         if key in value:
             value[key] = without_round_evidence(value[key])

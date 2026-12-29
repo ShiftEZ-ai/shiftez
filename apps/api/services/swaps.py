@@ -2199,9 +2199,10 @@ def prepare(db, actor, row, value):
             payload={"workspace_id": workspace.id, "first_assignment_id": mapping[row.first_assignment_id],
                      "second_assignment_id": mapping[row.second_assignment_id], "reason": value.reason}), pick=True, named=named)
     # Both kinds are asked the same, also about a problem that neither of the two has anything to do with.
+    from apps.api.serialization import without_round_evidence
     from .published_changes import stopping_problems
     require(not stopping_problems(workspace, result["validation"]), "SWAP_INVALID", "The complete duty transfer failed validation; no change was saved",
-            422, result["validation"])
+            422, without_round_evidence(result["validation"]))
     prepared = workspace_shifts(db, workspace.id)
     require(agreed_content(db, publication, row, prepared) == desired,
             "SWAP_CONTENT_CHANGED", "Prepared amendment differs from the consented duties", 409)

@@ -20,6 +20,7 @@ import {recordMatcher,type SearchOptions} from './search.js';
 import {addDays,staffingTally,findingsNow} from './planner_logic.js';
 import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
 export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
+import {clearPlannerReadOrder,onPlannerReadOrderChange,plannerRulesAllowed} from './planner_read_order.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
@@ -76,11 +77,26 @@ type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:
 // One loaded map per rota version; the request itself revalidates with the ETag, so an unchanged rota is not resent.
 let map:RuleMap|null=null,mapKey='',loading:Promise<RuleMap>|null=null,loadingKey='';
 let mapOutcome:ReadOutcome<RuleMap>|null=null,mapOutcomeKey='';
-onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';});
+onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';deferredRules.clear();clearPlannerReadOrder();});
 /** The explainer's sentences by rule for the loaded rota version (rules_explained.ts): each row says its rule in them. */
 let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>(),onSentences:(()=>void)|null=null;
-function loadSentences(onLoad?:()=>void){
-  if(!dataNow)return;const k=keyOf(dataNow);
+/** Rule reads that wait for a session editor's supervisor check (planner_read_order.ts), by rota. */
+const deferredRules=new Map<string,(()=>void)[]>();
+onPlannerReadOrderChange(rota=>{
+  const runs=deferredRules.get(rota);if(!runs||!plannerRulesAllowed(rota))return;
+  deferredRules.delete(rota);for(const run of runs)run();
+});
+/** True when the read has to wait; `run` then follows, and judges by itself whether it is still wanted. The Rules panel
+ *  that somebody opened never waits. */
+function rulesWait(rota:string,run:()=>void,explicit=false){
+  if(explicit||plannerRulesAllowed(rota)||pinned?.workspace===rota&&(pinned.target.kind==='rota'||pinned.tab==='rules'))return false;
+  const runs=deferredRules.get(rota);if(runs)runs.push(run);else deferredRules.set(rota,[run]);
+  return true;
+}
+function loadSentences(onLoad?:()=>void,explicit=false){
+  if(!dataNow)return;const data=dataNow,rota=data.workspace.id,k=keyOf(data);
+  // A redraw asked for by an earlier page is dropped, as mountRules does with onSentences.
+  if(saidKey!==k&&rulesWait(rota,()=>{if(dataNow?.workspace.id===rota)loadSentences(dataNow===data?onLoad:undefined,explicit);},explicit))return;
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
@@ -859,6 +875,7 @@ function dutiesOf(personId:string):HTMLElement{
  *  so a redraw meanwhile could not release the old view. It finds the panel shown by then instead. */
 function drawWhenReady(state:object){
   if(!dataNow)return;
+  if(rulesWait(dataNow.workspace.id,()=>{if(pinned===state)drawWhenReady(state);}))return;
   // The rota version asked for (a string, not the data): a live refresh's newer answer owns the panel, so an older
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
@@ -1238,7 +1255,9 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
-  function load(){return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
+  function load(explicit=false):Promise<void>{
+    if(rulesWait(data.workspace.id,()=>{if(dataNow===data)void load();else adopt();},explicit))return Promise.resolve();
+    return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
     if(outcome.status==='unavailable'){
       if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}
       else if(pinned)drawPanel();

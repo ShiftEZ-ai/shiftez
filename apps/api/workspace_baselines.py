@@ -2100,6 +2100,22 @@ def latest(db, workspace_id, *, include_payload=True):
     return db.scalar(query.order_by(*_latest_ordering()).limit(1))
 
 
+def captured_type(db, baseline, organisation_id, type_id):
+    """Read one captured duty type from `baseline`, reusing the verified baseline cache when exact."""
+    if baseline is None:
+        return None
+    if hasattr(db, 'get_bind') and organisation_id:
+        cached_key, cached_payload = _cached_baseline_entry(
+            ref(db.get_bind().engine), organisation_id, baseline.workspace_id)
+        if (cached_key is not None and cached_payload is not None
+                and cached_key[4] == baseline.id
+                and cached_key[5] == baseline.payload_hash
+                and cached_key[6] == baseline.workspace_revision):
+            return (cached_payload.get('types') or {}).get(type_id)
+    return db.scalar(select(m.WorkspaceBaseline.canonical_payload['types'][type_id])
+                     .where(m.WorkspaceBaseline.id == baseline.id))
+
+
 def latest_for_verified(db, workspace_id, organisation_id):
     """Read the latest baseline in one query, skipping TOAST payload transfer on a process-cache hit."""
     engine_ref = ref(db.get_bind().engine)
@@ -3346,7 +3362,9 @@ def refresh(db, actor, command):
                                      reason="Refreshed draft baseline after reviewed source decisions")
     guard_change_authority(db, actor, workspace, before, after={**before, "_baseline_id": new_row.id})
     # Earlier history was recorded against a different baseline. End that chain without moving the content revision.
-    db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
+    from .change_snapshots import compact_before_snapshot
+    db.add(m.ChangeSet(workspace_id=workspace.id,
+                       before_snapshot=compact_before_snapshot(before, before["shifts"]),
                        resulting_content_revision=workspace.content_revision, actor_id=actor.identity_id,
                        reason=value.reason, undone=True))
     from .services.people import with_adjustment_names

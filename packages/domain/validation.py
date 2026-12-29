@@ -30,7 +30,7 @@ from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
-from .overlap import evaluate_overlaps
+from .overlap import evaluate_overlaps, stands_on
 from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
@@ -80,7 +80,12 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 109: a limit the department has replaced since the draft was made is a hint, as Submit reads only today's (#4746).
 # 110: a gap that a rule finds on the draft's lists and on today's is reported once (#4744).
 # 111: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
-ENGINE_VERSION = "manual-core-111"
+# 113: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+# 115: cross-rota travel limits apply when naming either duty (#4866).
+# 116: in an amendment, a finding about two duties stands on the amendment's own (#4891).
+# 117: team leads on leave do not count toward shared concurrent minima (#4904).
+# 120: a rule keeps the rooms and pools of a published rota as they were published (#4843).
+ENGINE_VERSION = "manual-core-120"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2175,6 +2180,12 @@ def duty_room(data, location_id):
     return data['locations'][location_id].get('location_type_id'), ancestor_ids(data, location_id)
 
 
+def room_areas(data, location_id):
+    """The places around a booked room, itself first, that have to be open and in use: today's for a published rota (#4843)."""
+    return (duty_room(data, location_id)[1] if (data.get('_duty_places') or {}).get('published')
+            else ancestor_ids(data, location_id))
+
+
 def duty_room_kind(data, location_id):
     """The dates of a room's kind; the draft's list does not have to know a kind that was added later."""
     kinds, today = data.get("location_types") or {}, duty_room(data, location_id)[0]
@@ -2190,7 +2201,7 @@ def duty_places(data, shifts):
         definition, room = _effective_type_definition_view(data, shift), moved['rooms'].get(shift['location_id'])
         asked = {demand['resource_pool_id'] for demand in definition.get('resources') or ()}
         pools.update({ident: moved['pools'][ident] for ident in asked & moved['pools'].keys()})
-        if room and (definition.get('allowed_location_type_ids') or any(
+        if room and (moved.get('published') or definition.get('allowed_location_type_ids') or any(
                 moved['pools'].get(ident, data.get('resource_pools', {}).get(ident, {}).get('location_id')) for ident in asked)):
             rooms[shift['location_id']] = room
     return {'rooms': rooms, 'pools': pools} if rooms or pools else {}
@@ -2207,7 +2218,7 @@ def location_authorities(data, location_id):
         places = data.get(key) or {}
         if location_id in places:
             chain = [places.get(ident, {"id": ident, "active": False})
-                     for ident in ancestor_ids({"locations": places}, location_id)]
+                     for ident in room_areas(data if key == "locations" else {"locations": places}, location_id)]
             if key == "_captured_locations":
                 states = data.get("_current_locations") or {}
                 chain = [states.get(row["id"], {"id": row["id"], "active": False})
@@ -2871,8 +2882,12 @@ def companion_credits(data, policy, shift, a, b, available, supervision, *, incl
             for pid in sorted(supervisors)}
 
 
-def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None, include_credit=True):
-    """One line's distinct-person staffing observations, including triggers and permitted overflow."""
+def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, available=None, include_credit=True,
+                    overlap_pairs=None):
+    """One line's distinct-person staffing observations, including triggers and permitted overflow.
+
+    `overlap_pairs`: bookings whose typed reason does not count for a minimum (DoubleBooked). A maximum counts everybody
+    scheduled, so it never reads them."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     pooled = rule.get('aggregation', 'assignment') != 'assignment'
     peers = (staffing_peers(data, policy, a, b) if peers is None else peers) if pooled else [shift]
@@ -2885,7 +2900,8 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
         if rule.get('companion_count') == 'supervisor':
             definition = _effective_type_definition_view(data, shift)
             if available is None:
-                available = rule_coverage_people(data, shift, a, b, presence=presence, definition=definition)
+                available = rule_coverage_people(data, shift, a, b, presence=presence, definition=definition,
+                                                 overlap_pairs=overlap_pairs)
             credits = companion_credits(data, policy, shift, a, b, available, definition.get('supervision'),
                                         include_credit=include_credit)
             if not credits:
@@ -2904,7 +2920,7 @@ def staffing_counts(data, policy, shift, a, b, *, peers=None, presence=None, ava
             return [{'required': rule['minimum']}]
         people = {pid for peer in peers for pid in staffing_credit(data, policy, peer, a, b,
             {p['person_id']: 1 for p in (available if available is not None and peer['id'] == shift['id'] else
-                rule_coverage_people(data, peer, a, b, presence=presence))})}
+                rule_coverage_people(data, peer, a, b, presence=presence, overlap_pairs=overlap_pairs))})}
         focus = set(data['focus_ids']) if pooled else set()
         return [{'required': rule['minimum'], 'available': len(people),
                  **({'affected_shift_ids': sorted(s['id'] for s in peers if s['id'] in focus)} if pooled else {})}]
@@ -3065,7 +3081,7 @@ def workload_gap_blockers(selected, index, *, limit=None):
 
 
 def pair_scope(data, policy, pid):
-    """The one answer to which duties a rest or next-day limit names, for the check, the solver, trials and reach.
+    """The one answer to which duties a rest, travel or next-day limit names, for the check, the solver, trials and reach.
 
     A limit holds for a pair when its scope names either duty and either duty is in the rota being checked. The two
     need not be the same duty: the named one may stand in the rota before or after. External work has no scope."""
@@ -3124,7 +3140,9 @@ def workload_gaps(data, rule, selected, focus, names=None):
     data = safety_scope_inputs(data, rule)
     required = rest_required_hours(rule)
     pairs = workload_predecessors(selected)
-    if names is not None:
+    # Rest looks behind work the limit does not name; travel does not. After an unnamed short duty C between the named
+    # places A and B the person sets out from C, not from A, so A-C-B holds no journey A-B and gives no finding for it.
+    if names is not None and kind == 'min_rest':
         pairs = chain(pairs, hidden_rest_gaps(rule, selected, names))
     for previous, current in pairs:
         s, _, _, b = previous
@@ -3181,6 +3199,9 @@ def workload_selected(data, policy, pid, entries):
     entries = week_parts(data, policy, entries)
     if kind == 'min_rest':
         selected = list(entries)
+    elif kind == 'travel_buffer':
+        # The limit names one duty of a pair (`pair_scope`); the other can be of any type, place or time.
+        selected = [row for row in entries if rule.get('include_overtime', True) or not row[1].get('overtime', False)]
     else:
         include_ot = rule.get('include_overtime', True)
         wm_cache = data.get('_workload_matches_cache')
@@ -3344,6 +3365,39 @@ class TrialPresence(dict):
     def __missing__(self, key):
         self.load(self.shifts[key[0]])
         return dict.__getitem__(self, key)
+
+
+class DoubleBooked:
+    """The (duty, person) bookings whose typed reason does not count: the person has another booking at the same time.
+
+    Both overlapping bookings are in it, unlike the one duty that reports the overlap, so cover shared by both duties
+    cannot count the person through the other one. A caller that already holds each person's bookings passes `bookings`
+    (person to (duty, booking, start, end) rows); otherwise the first question reads the people with a typed reason.
+    One check asks about the same booking for every part of a duty, so each answer is kept."""
+
+    def __init__(self, shifts, bookings=None):
+        self.shifts, self.bookings, self.known, self.answers = shifts, bookings or self._reasoned, None, {}
+
+    def _reasoned(self, pid):
+        if self.known is None:
+            from .assignment_override import has_override_reason
+            reasoned = {p['person_id'] for s in self.shifts for p in s['participants'] if has_override_reason(p)}
+            self.known = defaultdict(list)
+            for shift in self.shifts if reasoned else ():
+                for p in shift.get('participants') or ():
+                    if p['person_id'] in reasoned:
+                        start, end = p.get('start') or shift.get('start'), p.get('end') or shift.get('end')
+                        if start is not None and end is not None:
+                            self.known[p['person_id']].append((shift, p, aware(start), aware(end)))
+        return self.known.get(pid, ())
+
+    def __contains__(self, key):
+        if key not in self.answers:
+            sid, pid = key
+            rows = self.bookings(pid)
+            self.answers[key] = any(overlaps(a, b, c, d) for own, _, a, b in rows if own['id'] == sid
+                                    for other, _, c, d in rows if other['id'] != sid)
+        return self.answers[key]
 
 
 def incremental_edit_scope(data, before, previous, rule_sources):
@@ -3926,9 +3980,24 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     commitments = defaultdict(list)
     person_order = None
     scoped_sup_only = False
+    # Trials ask on which duties a typed reason counts. They read the bookings this check already holds.
+    booked = None
     if person_shifts is not None:
         presence = TrialPresence(shifts_by_id)
         supervisors = set()
+
+        def booked(pid):
+            rows = []
+            for shift in person_shifts(pid):
+                if shift['id'] not in shifts_by_id:
+                    continue
+                for p in shift.get('participants') or ():
+                    if p['person_id'] == pid:
+                        start, end = p.get('start') or shift.get('start'), p.get('end') or shift.get('end')
+                        if start is not None and end is not None:
+                            rows.append((shift, p, aware(start), aware(end)))
+            return rows
+
         for shift in checked_sessions:
             if shift['id'] in focus:
                 for pid in presence.load(shift):
@@ -4043,6 +4112,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     sup_commitments[pid].append((sid, a, b))
     else:
         presence = {}
+
+        def booked(pid):
+            return commitments.get(pid, ())
+
         # Assignment-copy trials retain each cached seat's reservation times and planned presence.
         presence_cache = data.get('_assignment_presence_cache')
         for shift in shifts:
@@ -4073,6 +4146,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         entries.sort(key=lambda row: row[2])
     if person_order is None:
         person_order = list(commitments.keys())
+    # A duty's own staffing and cover shared by several duties read the same bookings.
+    double_booked = DoubleBooked(shifts, booked)
     overlap_groups = defaultdict(list)
     if can_inc_overlaps:
         inc_people = set(partial['people'])
@@ -4121,6 +4196,17 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             and usual_assignee_ids(shift) - {p['person_id'] for p in shift['participants']} for shift in shifts)):
             # Only this complete check has the same reservations as the broader session-flag projection.
             overlap_witness['conflicts'] = overlap_conflicts
+        if partial is not None and not complete_partial:
+            # This check looks for overlaps of the edited people only. Whoever else keeps a checked duty with a typed
+            # reason is refused or excused there as a whole check does.
+            from .assignment_override import has_override_reason
+            others = {p['person_id'] for shift in checked_sessions if shift['id'] in focus for p in shift['participants']
+                      if p['person_id'] not in partial['people'] and has_override_reason(p)
+                      and (shift['id'], p['person_id']) in double_booked}
+            if others:
+                overlap_pairs.update(evaluate_overlaps(
+                    {**data, '_partial': None}, focus_ids=focus, include_unavailability=False, pairs_only=True,
+                    commitments={pid: sorted(double_booked.bookings(pid), key=lambda row: row[2]) for pid in others}))
         for conflict in overlap_conflicts:
             if ("_published_session_checks" in data and conflict["shift_id"] not in data["_published_session_checks"]
                     and conflict["person_id"] not in data["person_rule_subjects"]):
@@ -4178,7 +4264,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     def coverage_people(shift, a, b):
         return rule_coverage_people(data, shift, a, b, presence=presence, definition=definitions[shift['id']],
-                                    overlap_pairs=overlap_pairs)
+                                    overlap_pairs=double_booked)
 
     # Reuse identical pooled-coverage lookups only within this immutable evaluation.
     # Every edit/allocation attempt calls evaluate again with a fresh cache.
@@ -4236,10 +4322,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if concurrent:  # Which of them reports the shared count depends on the sessions being checked.
                 concurrent = (concurrent, tuple((other in lead_selected, other in lead_focus)
                                                 for other in (sid, *(peer for peer, _ in concurrent))))
-            # A typed reason does not count on a duty that overlaps another: that can change while this duty stays the same.
-            overlapping = tuple(p['person_id'] for p in shift['participants']
-                                if (sid, p['person_id']) in overlap_pairs and has_override_reason(p))
-            if same and cached[4][1:] == (dependencies, concurrent, overlapping):
+            # Another duty's edit can end or start an overlap, and with it what a typed reason here counts for or excuses.
+            voided = tuple((p['person_id'], (sid, p['person_id']) in double_booked, (sid, p['person_id']) in overlap_pairs)
+                           for p in shift['participants']
+                           if has_override_reason(p) and ((sid, p['person_id']) in double_booked
+                                                          or (sid, p['person_id']) in overlap_pairs))
+            if same and cached[4][1:] == (dependencies, concurrent, voided):
                 findings.extend(cached[1])
                 coverage.extend(cached[2])
                 seen.update(cached[3])
@@ -4248,7 +4336,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 {**p, 'segments': [dict(seg) for seg in p['segments']]} if isinstance(p.get('segments'), list) else dict(p)
                 for p in own[2]
             ]
-            session_signature = ((*own[:2], participants_copy), dependencies, concurrent, overlapping)
+            session_signature = ((*own[:2], participants_copy), dependencies, concurrent, voided)
         found_at, covered_at, keys_at = len(findings), len(coverage), len(added_keys)
         person_ids = [p["person_id"] for p in shift["participants"]]
         if len(person_ids) != len(set(person_ids)):
@@ -4432,7 +4520,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 anchor = pooled_anchor([s['id'] for s in peers], coverage_selected, coverage_focus)
                 if rule.get('aggregation') == 'service_group' and anchor and sid != anchor:
                     continue
-                observations = staffing_counts(data, policy, shift, a, b, peers=peers, presence=presence, available=available)
+                observations = staffing_counts(data, policy, shift, a, b, peers=peers, presence=presence, available=available,
+                                               overlap_pairs=double_booked)
                 if not observations:
                     continue
                 detail = observations[0]
@@ -4577,7 +4666,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif sid not in (data.get('_todays_supervision') or ()) and any(  # there the duty type asks for none any more
                     chosen_role(p) == 'trainee' or p.get('supervisor_person_id') for p in scheduled):
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
-            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled) if has_lead_shift else None
+            lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled,
+                                     overlap_pairs=double_booked) if has_lead_shift else None
             if lead:
                 for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):
@@ -4786,7 +4876,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     and policy_applies(data, policy, pid, s, a, b)
                     and (p_include_ot or not p["overtime"])]
             names = None
-            if kind in {'min_rest', 'forbidden_transition'}:
+            if kind in {'min_rest', 'travel_buffer', 'forbidden_transition'}:
                 # These limits bind a pair of duties, and the one they name can stand in the rota before or after.
                 if not any(s['id'] in focus for s, _, _, _ in entries):
                     return
@@ -4803,12 +4893,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     s, _, a, _ = entries[i]
                     t, _, _, d = entries[j]
                     exc = exception_for(data, policy, pid, a, d)
+                    duty, turned = stands_on(data, focus, t, s, named=targets)
                     add('RULE_EXCEPTION' if exc else 'FORBIDDEN_TRANSITION',
                         'Approved exception applies' if exc else policy['name'],
-                        next((row['id'] for row in (t, s) if row['id'] in targets),
-                             t['id'] if t['id'] in focus else s['id']), pid, a, d,
+                        duty['id'], pid, a, d,
                         'warning' if exc else severity, policy,
-                        {'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']})
+                        {**({'exception_id': exc['id']} if exc else {'from_shift_id': s['id'], 'to_shift_id': t['id']}), **turned})
                 for external in person_rows(data, 'availability', pid):
                     if external['kind'] != 'external_commitment':
                         continue
@@ -4894,7 +4984,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             elif kind == 'travel_buffer' and detail:
                                 pair_ids = {detail.get('previous_shift_id'), detail.get('next_shift_id')}
                                 overridden = any(s['id'] in pair_ids and excused(s['id'], p) for s, p, _, _ in selected)
-                out_detail = ({"exception_id": exc["id"]} if exc
+                out_detail = ({"exception_id": exc["id"], **{k: detail[k] for k in ('stood_on',) if k in (detail or {})}} if exc
                               else ({**(detail or {}), 'override_applied': True} if overridden else detail))
                 add("RULE_EXCEPTION" if exc else code, "Approved exception applies" if exc else message,
                     (chosen or focal[0][0])["id"], pid, a, b, "warning" if exc or overridden else severity, policy,
@@ -4908,15 +4998,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if kind in {"min_rest", "travel_buffer"}:
                 for gap in workload_gaps(data, rule, selected, focus, names):
                     s, t = gap['previous'], gap['current']
+                    duty, turned = stands_on(data, focus, t, s)
                     detail = {"required_hours": gap['required_hours'], "actual_hours": gap['actual_hours'],
-                              "previous_shift_id": s['id'], "next_shift_id": t['id']}
+                              "previous_shift_id": s['id'], "next_shift_id": t['id'], **turned}
                     if gap['unknown_location']:
                         if gap['actual_hours'] < gap['required_hours']:
-                            violation("EXTERNAL_LOCATION_UNKNOWN", "External duty location is unknown; transition feasibility cannot be confirmed", gap['start'], gap['end'], t if t["id"] in focus else s, detail)
+                            violation("EXTERNAL_LOCATION_UNKNOWN", "External duty location is unknown; transition feasibility cannot be confirmed", gap['start'], gap['end'], duty, detail)
                         continue
                     if not defer_limit and gap['actual_hours'] < gap['required_hours']:
                         violation("MIN_REST" if kind == "min_rest" else "TRAVEL_BUFFER", policy["name"], gap['start'], gap['end'],
-                                  t if t["id"] in focus else s, detail)
+                                  duty, detail)
             elif kind == "max_hours":
                 limit = rule["hours"]
                 for a, b, actual in hour_windows:
@@ -5017,7 +5108,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if partial is not None and not complete_partial:
         if partial.get("include_resources"):
             from .resources import evaluate_resources
-            evaluate_resources(data, definitions, shifts, partial["shifts"], add, ancestor_ids, valid_dates,
+            evaluate_resources(data, definitions, shifts, partial["shifts"], add, room_areas, valid_dates,
                                may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
         subjects = partial["people"] if data.get("quota_subjects") is None else partial["people"] & set(data["quota_subjects"])
         # Own-duty prechecks request no quotas; department reports cannot decide their overlap/rest/limit errors.
@@ -5248,7 +5339,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
     from .resources import evaluate_resources
     session_report_focus = focus if session_focus is None else (focus & session_focus)
-    evaluate_resources(data, definitions, shifts, session_report_focus, add, ancestor_ids, valid_dates,
+    evaluate_resources(data, definitions, shifts, session_report_focus, add, room_areas, valid_dates,
                        may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
     from .fill_priority import allocation_round_measurements, trainee_place_report
     focused = {sid: shifts_by_id[sid] for sid in sorted(session_report_focus & shifts_by_id.keys())}

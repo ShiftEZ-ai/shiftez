@@ -1596,7 +1596,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                              'comparison': comparison, 'limit': limit, 'metric': 'days'})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
-        names = pair_scope(data, policy, pid) if rule['kind'] == 'min_rest' else None
+        names = pair_scope(data, policy, pid)
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
         for observation in workload_gaps(data, rule, selected, focus, names):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
@@ -1659,12 +1659,13 @@ def _reach_coverage(data, policy, a, b):
     from .conditions import counting_key
     from .participation import presence_intervals
     from .time import overlaps
-    from .validation import authority_intervals, person_rows, qualified_supervisor, staffing_counts, staffing_peers, supervision_commitments, supervision_counts
+    from .validation import DoubleBooked, authority_intervals, person_rows, qualified_supervisor, staffing_counts, staffing_peers, supervision_commitments, supervision_counts
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
     if rule['kind'] == 'supervision_limit':
         data = {**data, '_supervision_commitments': supervision_commitments(data)}
         qualification = {**data, '_supervision_commitments': {}}
+    double_booked = DoubleBooked([shift for shift in data['shifts'] if not inactive(shift)])
     rows = []
     for shift in data['shifts']:
         start, end = max(a, aware(shift['start'])), min(b, aware(shift['end']))
@@ -1704,7 +1705,7 @@ def _reach_coverage(data, policy, a, b):
                                  'bucket': [list(atom) for atom in counting_key(policy)],
                                  **{k: v for k, v in detail.items() if k not in {'scheduled', 'maximum'}}})
                 continue
-            for detail in sorted(staffing_counts(data, policy, shift, lo, hi, peers=peers), key=lambda row: row.get('service_id', '')):
+            for detail in sorted(staffing_counts(data, policy, shift, lo, hi, peers=peers, overlap_pairs=double_booked), key=lambda row: row.get('service_id', '')):
                 result = {'shift_id': shift['id'], 'starts_on': lo.isoformat(), 'ends_on': hi.isoformat(),
                           'actual': detail['available'] if rule['kind'] == 'minimum_cover' else detail['scheduled'],
                           'limit': detail['required'] if rule['kind'] == 'minimum_cover' else detail['maximum'],
@@ -1719,13 +1720,14 @@ def _reach_leadership(data, policy, a, b):
     """Observe the same flagged, qualified coverage as validation, retaining each source line."""
     from . import leadership
     from .generation_scope import selected_session_ids
-    from .validation import coverage_boundaries, coverage_boundary_inputs
+    from .validation import DoubleBooked, coverage_boundaries, coverage_boundary_inputs
     data = {**data, 'policies': active_rules(data)}
     inputs = coverage_boundary_inputs(data)
     line = policy.get('template_line') or {}
     focus = set(data['focus_ids'])
     selected = focus.intersection(selected_session_ids(data))
     rows = []
+    double_booked = DoubleBooked([shift for shift in data.get('shifts', []) if not inactive(shift)])
     for shift in data.get('shifts', []):
         if shift['id'] not in focus or inactive(shift):
             continue
@@ -1739,7 +1741,7 @@ def _reach_leadership(data, policy, a, b):
                    and (r['policy'].get('template_line') or {}) == line]
             if not own:
                 continue
-            lead = leadership.counts(data, shift, lo, hi)
+            lead = leadership.counts(data, shift, lo, hi, overlap_pairs=double_booked)
             for r in own:
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
                     groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)

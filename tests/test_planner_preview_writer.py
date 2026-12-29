@@ -623,7 +623,7 @@ def _budget_spent_behind_the_held_rota(monkeypatch, engine):
 
     def about_to_wait(_connection, _cursor, statement, *_):
         # SQLite waits for its one writer; on PostgreSQL the trial's first row that refers to the rota waits for its lock.
-        if statement == 'BEGIN IMMEDIATE' or statement.startswith('INSERT INTO change_sets '):
+        if statement == 'BEGIN IMMEDIATE' or statement.startswith(('UPDATE workspaces ', 'INSERT INTO change_sets ')):
             reached.append(statement)
             clock.run()
 

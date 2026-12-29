@@ -290,6 +290,9 @@ JOB_PAYLOADS = dict.fromkeys((
 # The key before ':' identifies the writer module or storage mechanism.
 FORMATS_BY_WRITER = {
     "api/baseline_manifest:MANIFEST_FORMAT": scoped("workspace_baseline_manifests"),
+    "api/change_snapshots:DELTA_FORMAT": scoped("change_sets"),
+    "api/change_snapshots:FULL_FORMAT": scoped("change_sets"),
+    "api/change_snapshots:SUPPORTED_FORMATS": scoped("change_sets"),
     "api/serialization:CANDIDATE_EVIDENCE_VERSION": scoped("job_candidate_evidence"),
     "api/publication_rules:FORMAT": scoped("publication_rules"),
     "api/snapshots:COVER_EVIDENCE_FORMAT": scoped("publications"),
@@ -396,6 +399,7 @@ CACHES = {
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
+    "api/services/workspace_reads:_fast_etag_metadata_query": platform("Query structure"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
@@ -413,6 +417,7 @@ CACHES = {
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
+    "api/db:_writer_queues": platform("Per-engine waiting-writer admission counts"),
     "api/db:_deadline_connection": platform("Database deadline state"),
     **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),

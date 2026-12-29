@@ -50,7 +50,7 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
-from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
+from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
@@ -409,7 +409,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     getattr(request.state, "error_code", "LOGIN_REJECTED"), correlation,
                     window=settings.password_login_window_seconds),
                     context={"route": "auth.login", "phase": "fallback_audit"})
-            except (SQLAlchemyError, DatabaseWriteTimeout):
+            except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": correlation})
         # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
         # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
@@ -463,7 +463,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.error("problem", exc_info=exc, extra={"correlation_id": request.state.correlation_id, "error_code": exc.code})
         retry = (exc.details.get("retry_after")
                  if isinstance(exc.details, dict)
-                 and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY"}) else None)
+                 and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY", s.DATABASE_WRITER_BUSY}) else None)
         if exc.code == "RULE_CATALOGUE_BUSY" and retry is None:
             retry = getattr(getattr(request.app.state, "settings", None), "catalogue_build_wait_seconds", 1)
         if request.url.path == "/auth/start" and re.search(r"text/html(?!\s*;\s*q=0(\.0*)?\s*(,|$))", request.headers.get("accept", ""), re.I):
@@ -1007,7 +1007,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     db, [digest("oidc-callback"), login_digest("peer:" + peer(request), settings)], outcome,
                     request.state.correlation_id, window=settings.password_login_window_seconds),
                     context={"route": "auth.oidc_callback", "phase": "fallback_audit"})
-            except (SQLAlchemyError, DatabaseWriteTimeout):
+            except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
                           "error_code": outcome})
             response = RedirectResponse("/?signin_error=" + public_error, status_code=303)
@@ -1298,7 +1298,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     # Pulses can suppress ping frames, but must never suppress lease renewal.
                     try:
                         renewed = await run_in_threadpool(stream_leases.renew, engine, identity, lease_id)
-                    except (DatabaseWriteTimeout, SQLAlchemyError) as exc:
+                    except (DatabaseWriteTimeout, DatabaseWriterBusy, SQLAlchemyError) as exc:
                         stream_failed(exc)
                         renewed = False
                     if not renewed:
@@ -2405,22 +2405,14 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post('/api/planner/supervisor-options', response_model=s.SupervisorOptionsResult)
     def planner_supervisor_options(value: s.SupervisorOptionsInput, request: Request):
         from .services import supervisor_options as service
-        admit_before_writer(request, csrf=True)
         postgres = engine.dialect.name == 'postgresql'
-        prepared = None
-        if value.move_assignment_id is None:
-            # The editor's proposal is the session save's own write, rolled back in one short pass. PostgreSQL keeps
-            # it off the instance-wide writer (row locks only); SQLite needs its writer for this pass alone.
-            trial = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
-            with transaction(trial, write=True, serialize=not postgres) as db:
-                prepared = service.editor_proposal(db, actor_for(request, db, write=True), value)
-        # Candidate trials are pure computation on one consistent read: no writer and no row locks while they run.
+        # Pure read-only evaluation on one consistent snapshot: no writer lock, no trial write, no rollback.
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if postgres else engine)
         with transaction(reader) as db:
             if not postgres:
                 db.execute(text('BEGIN'))
-            return service.evaluate_options(db, actor_for(request, db, write=True), value, prepared)
+            return service.evaluate_options(db, actor_for(request, db, write=True), value)
 
     continuation_slot = Lock()
 
@@ -2622,6 +2614,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    search_options: s.SearchOptions | None = Depends(parse_search_options)):
 
         with transaction(engine) as db:
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             from .services.conditional_reads import conditional_response
@@ -2631,7 +2624,6 @@ def create_app(settings: Settings | None = None, engine=None):
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
                               copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None,
                               max_days]
-            db.info['_request_parents'] = {}
             tag, today = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
@@ -3324,15 +3316,20 @@ def create_app(settings: Settings | None = None, engine=None):
                           shift_id: list[s.ID] = Query(default=[], max_length=s.LIVE_EDIT_SESSIONS * 2)):
         """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
         from .services.conditional_reads import conditional_json, conditional_response, revision_etag
-        from .services.workspace_reads import fast_etag
+        from .services.workspace_reads import fast_etag, part_etag
         # An edit's sessions, findings and outline are drawn as one: they describe one committed state.
         one_state = query.part == 'edit' and engine.dialect.name == 'postgresql'
         with transaction(engine.execution_options(isolation_level='REPEATABLE READ') if one_state else engine) as db:
             if query.part == 'edit' and not one_state:
                 db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
-            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace, include_job_state=query.part == 'edit'), query.model_dump(mode="json"), sorted(set(shift_id)))
+            if query.part == 'edit':
+                tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace, include_job_state=True),
+                                    query.model_dump(mode="json"), sorted(set(shift_id)))
+            else:
+                tag = part_etag(db, actor, workspace, query, settings)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3435,6 +3432,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(reader) as db:
             if not postgres:
                 db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
             from .services.conditional_reads import conditional_json, conditional_response, revision_etag
@@ -3457,7 +3455,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             if view == 'compact':
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
-                                                  review_progress=review_progress)
+                                                  review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
             # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
             outdated = set()
@@ -3674,6 +3672,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def duty_reader():
         """Read the duties, their current attendance and their revision stamps in one snapshot."""
         with transaction(engine, snapshot=True) as db:
+            db.info['_request_parents'] = {}
             yield db
 
     @app.get("/api/publications/{publication_id}")

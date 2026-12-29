@@ -159,8 +159,8 @@ def scoped(db, cls, object_id, actor, *, options=(), include_withdrawn=False, de
             require(db.scalar(select(cls.id).where(cls.id == row.id, visible)) is not None,
                     "NOT_FOUND", "Record not found", 404)
     if isinstance(row, m.Workspace):
-        from .workspace_access import require_visible
-        require_visible(db, actor, row)
+        from .workspace_access import check_visible
+        check_visible(db, actor, row)
     if isinstance(row, m.Job) and row.kind in {'merge_preview', 'merge_apply'}:
         require(row.requested_by == actor.identity_id, 'NOT_FOUND', 'Record not found', 404)
     return row

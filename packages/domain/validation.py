@@ -5267,9 +5267,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     if partial is None and not data.get('skip_coverage') and not data.get('_skip_staffing_quota'):
         args = focused, presence, coverage, staffing, cover_peers
         if apply_round_source is not None:
-            apply_rounds = allocation_round_measurements(data, *args, original=apply_round_source)
+            apply_rounds = allocation_round_measurements(data, *args, original=apply_round_source,
+                                                         overlap_pairs=double_booked)
         allocation_rounds = allocation_round_measurements(saved if apply_round_source is not None else data, *args,
-                                                          original=allocation_round_source)
+                                                          original=allocation_round_source,
+                                                          overlap_pairs=double_booked)
 
     rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,

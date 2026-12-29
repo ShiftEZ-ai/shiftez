@@ -1200,8 +1200,9 @@ def workload_parameters(data, policy):
 def workload_report(data, policy, planned_values=None):
     from .score_normalization import share_satisfaction, workload_costs
     # Fixed preparation is shared within this report; default caches expire with the call.
-    data = {**data, **{key: data.get(key, {}) for key in (
-        "_distribution_cache", "_policy_applies_cache", "_workload_normalization_cache")}}
+    extra = {key: data.get(key, {}) for key in (
+        "_distribution_cache", "_policy_applies_cache", "_workload_normalization_cache")}
+    data = data.view(**extra) if hasattr(data, 'view') else {**data, **extra}
     parameters = workload_parameters(data, policy)
     who, demand, unit = parameters['people'], parameters['demand'], parameters['unit']
     loads = dict.fromkeys(who, 0)

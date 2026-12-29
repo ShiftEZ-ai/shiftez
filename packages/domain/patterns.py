@@ -229,7 +229,7 @@ def alternation_history_goal(data, policy, until):
 def duty_alternation_context(data, policy):
     """Canonical governed units, eligible pools and active priority tiers for a duty_alternation rule."""
     from .validation import (counting_policy, coverage_eligible, effective_type_definition,
-                             policy_applies, scope_matches_throughout, session_matches, within_dates)
+                             named_people, policy_applies, scope_matches_throughout, session_matches, within_dates)
 
     rule = policy['definition']['rule']
     zone = data['organisation']['timezone']
@@ -279,7 +279,8 @@ def duty_alternation_context(data, policy):
         return sorted(pids, key=lambda pid: (person_order.get(pid, len(person_order)), pid))
 
     eligible, active_tier, tier_index = {}, {}, {}
-    all_people = sorted(data.get('people', ()))
+    named = named_people(policy['definition']['scope'])
+    all_people = sorted(pid for pid in data.get('people', ()) if named is None or pid in named)
     for d, shift in governed:
         sid = shift['id']
         start, end = aware(shift['start']), aware(shift['end'])
@@ -440,12 +441,13 @@ def _evaluate_duty_alternation(data, policy, focus, add):
         prev_worked = dict(worked_today)
 
 
-def evaluate_shapes(data, commitments, focus, add):
+def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None):
     """Findings for every active advisory shape rule. `commitments`: person -> [(shift, participant, start, end)]."""
     zone = data['organisation']['timezone']
     focus_days = shape_focus_days(data, focus)
-    from .validation import policy_applies
-    for policy in data['policies']:
+    from .validation import named_people, policy_applies
+    shape_policies = data['policies'] if policies is None else policies
+    for policy in shape_policies:
         data.get('_check_budget', lambda: None)()
         rule = policy['definition']['rule']
         if rule['kind'] not in SHAPE_KINDS:
@@ -454,9 +456,12 @@ def evaluate_shapes(data, commitments, focus, add):
             _evaluate_duty_alternation(data, policy, focus, add)
             continue
         gap_focus = effective_gap_focus(policy, focus_days) if rule['kind'] == 'days_off_run' else ()
+        named = named_people(policy['definition']['scope'])
         counted, focal = {}, {}
         for pid, entries in commitments.items():
             data.get('_check_budget', lambda: None)()
+            if named is not None and pid not in named:
+                continue
             if rule['kind'] == 'together_apart' and pid not in rule['person_ids']:
                 continue
             rows = shape_duties(data, policy, pid, entries)
@@ -493,8 +498,9 @@ def evaluate_shapes(data, commitments, focus, add):
             for a, b, code, words in breaches(rule, types):
                 report(pid, a, b, code, words)
 
-    outcomes = wish_outcomes(data) if data.get('wishes') else {}
-    for wish in data.get('wishes') or []:
+    shape_wishes = data.get('wishes') if wishes is None else wishes
+    outcomes = wish_outcomes(data) if shape_wishes else {}
+    for wish in shape_wishes or []:
         if data.get('person_rule_subjects') is not None and wish['person_id'] not in data['person_rule_subjects']:
             continue
         if wish_shape(wish) is None or wish['id'] not in outcomes or outcomes[wish['id']][0] == 1:

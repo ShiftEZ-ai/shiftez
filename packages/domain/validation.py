@@ -1538,6 +1538,10 @@ def _policy_applies(data, policy, person_id, shift, a, b):
     scope = policy["definition"]["scope"]
     a = max(a, _midnight(policy['starts_on'], data['organisation']['timezone'])) if policy.get('starts_on') else a
     b = min(b, _midnight(policy['ends_on'], data['organisation']['timezone'])) if policy.get('ends_on') else b
+    if policy.get('_outrank_whole_window') and shift is not None:
+        window = outrank_window(data, policy['definition']['rule'], a, b)
+        if window is not None:
+            shift = {**shift, '_outrank_window': window}
     return scope_applies(data, scope, person_id, shift, a, b)
 
 
@@ -2031,6 +2035,7 @@ def counting_policy(policy):
 def workload_matches(data, policy, person_id, shift, a, b):
     """Known person scope selects institutional work without filtering out other departments."""
     # Greedy trials change participants, while these dated scope facts stay fixed for the run.
+    original_shift = shift
     if shift is not None and COUNTED in shift:
         _, a, b = shift[COUNTED]
     cache = data.get('_workload_matches_cache')
@@ -2071,18 +2076,49 @@ def workload_matches(data, policy, person_id, shift, a, b):
             if cached is not None and cached[0] is shift:
                 return cached[1]
     counted = counting_policy(policy)
+    rule = counted['definition']['rule']
     zone = data['organisation']['timezone']
     lo = max(a, _midnight(counted['starts_on'], zone)) if counted.get('starts_on') else a
     hi = min(b, _midnight(counted['ends_on'], zone)) if counted.get('ends_on') else b
+    if policy.get('_outrank_whole_window') and shift is not None:
+        window = outrank_window(data, rule, lo, hi)
+        if window is not None:
+            shift = {**shift, '_outrank_window': window}
     matched = within_dates(counted, a, b, zone) and lo < hi and scope_applies(data, scope, person_id, shift, lo, hi)
     if cache is not None and not entry[3]:
-        entry[2][key] = (shift, matched)
+        entry[2][key] = (original_shift, matched)
     return matched
 
 
 def workload_windows(a, b, rule, zone, week_start):
     """Canonical limit windows contributed by one reserved duty."""
     return _workload_windows(aware(a), aware(b), rule['window'], rule.get('window_days'), zone, week_start)
+
+
+def outrank_window(data, rule, start, end):
+    """The complete counting window used to decide whether an outranked line may be replaced."""
+    zone = data['organisation']['timezone']
+    kind = rule.get('kind')
+    if kind == 'block_quota':
+        first = _midnight(rule['starts_on'], zone) if rule.get('starts_on') else start
+        last = _midnight(rule['ends_on'], zone) if rule.get('ends_on') else end
+        return (first, last) if first < last else None
+    if kind in {'max_duties', 'max_hours'}:
+        windows = workload_windows(start, end, rule, zone, data['organisation']['week_start'])
+        if not windows:
+            return None
+        for first, last in windows:
+            if first <= start < last:
+                return first, last
+        return min(windows)
+    if kind in {'max_consecutive_days', 'max_consecutive_weekends'}:
+        # A run has no fixed calendar width. Use the active workspace horizon so a dated
+        # narrower line cannot replace the broader line for only part of the run.
+        workspace = data.get('workspace') or {}
+        first = _midnight(workspace['starts_on'], zone) if workspace.get('starts_on') else start
+        last = _midnight(workspace['ends_on'], zone) if workspace.get('ends_on') else end
+        return (first, last) if first < last else None
+    return None
 
 
 def _focal_workload_windows(data, rule, selected, focal, zone):

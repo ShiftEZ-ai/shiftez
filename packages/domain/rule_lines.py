@@ -2908,6 +2908,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     scope = valid['scope']
     authored = line.get('_authored_selectors')
     display_scope = scope_of({**line, **authored}) if authored else None
+    dynamic = ()
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
@@ -2928,6 +2929,9 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
             **({'_overtime_holders': settings[kind]['required_policy_ids']}
                if kind == 'allocation_overtime' and line.get('overtime_pins') and settings.get(kind, {}).get('required_policy_ids') else {}),
             **({'_quota_full_window': quota_window} if quota_window else {}),
+            **({'_outrank_whole_window': True}
+               if dynamic and kind in {'block_quota', 'max_duties', 'max_hours',
+                                       'max_consecutive_days', 'max_consecutive_weekends'} else {}),
             **({'_apply_quality': _apply_quality_line(policy, line)}
                if policy.get('id') and _has_apply_limit(valid['rule'], level, line) else {}),
             '_catalogue_sources': sources,

@@ -115,7 +115,7 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   inherits:{label:'Inherits a conflict',tone:'err',level:'must',about:'a blank number taken from a broader line contradicts the line’s own'},
   ambiguous_count:{label:'Counts two ways',tone:'err',level:'must',about:AMBIGUOUS_COUNT},
   uncounted_elsewhere:{label:'Misses work elsewhere',tone:'err',level:'must',about:'a maximum replaces a broader limit, but no longer counts work elsewhere'},
-  shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
+  shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people on every date'},
   both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
   weaker:{label:'Weaker than another line',tone:'warn',level:'could',about:'a broader safety line allows less, for all or some of its people; the stricter one holds there'},
   duplicate:{label:'Duplicate',tone:'err',level:'must',about:'the same who, where and days twice'},
@@ -651,9 +651,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
   // Reach is today's: only an active line matching no one today ("No one") hides its blank-strength candidates.
+  // A line temporarily replaced by a dated narrower line holds again later, so it is never "No one".
   // Lines that start later or have ended still have a known strength from applied_strengths; the rule summary uses
   // the exact same condition so rule and line badges always agree.
-  const reachesNoOne=(e:Entry,l:RuleLine)=>e.reach[l.id]===0&&effective(l)==='active';
+  const holdsAgainOf=(e:Entry,l:RuleLine):string|null|undefined=>{
+    if(ruleChanges(e))return undefined;
+    const map=e.line_holds_again;return map&&Object.hasOwn(map,l.id)?map[l.id]:undefined;
+  };
+  const reachesNoOne=(e:Entry,l:RuleLine)=>e.reach[l.id]===0&&effective(l)==='active'&&holdsAgainOf(e,l)===undefined;
   const lineApplied=(e:Entry,l:RuleLine)=>reachesNoOne(e,l)?undefined:appliedOf(e)?.[l.id];
   // The live read's applied strengths describe the rule in force: a changed draft reads as before until it is checked.
   const levels=(e:Entry,lines:RuleLine[])=>captured?capturedRuleLevels(lines):ruleLevels(e,lines,appliedOf(e),false,l=>reachesNoOne(e,l));
@@ -765,7 +770,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       el('span',{class:'rt-ln-who'},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,marks)),
       el('span',{class:'rt-ln-what'},el('span',{class:'rt-ln-when'},...when.flatMap((w,i)=>i?[' · ',w]:[w])),el('span',{class:'rt-ln-num'},...lock,num,tail),
         el('span',{class:'rt-ln-flags'},state?badge(state,'info'):'',ov.some(o=>isActionableOverlap(e,l,o,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('⚠ Overlaps','warn'):'',days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`⚠ Ends in ${plural(days,'day')}`,'warn'):hasRunOut(l)&&l.ends_on?badge(`⚠ Ended ${formatDate(lastIncludedDate(l.ends_on))}`,'warn'):'',
-          reached===0?reachNode(reached,l,data.day):'')),
+          reached===0?reachNode(reached,l,data.day,holdsAgainOf(e,l)):'')),
       el('span',{class:'rt-ln-open'},captured?'':button('↗',()=>go(`rules/${e.id}/${l.id}`),'',{class:'icon-button bare','aria-label':`Open line ${n+1} of ${e.name}`,'data-tip':'Open in the rule'})));
   }
   /** On or off from the switch or the selection bar: a draft change, proposed with the rest. A rule not in force gets

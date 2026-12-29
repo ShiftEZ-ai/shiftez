@@ -6867,6 +6867,8 @@ class RuleLineReplacement(Schema):
 class RuleCatalogueInForceEntry(Schema):
     also_in_force: list[RuleInForce]
     line_replaces: dict[ID, list[RuleLineReplacement]] = Field(default_factory=dict)
+    line_holds_again: dict[ID, date | None] = Field(default_factory=dict,
+        description='Active lines replaced for all their people today that hold again later: the date they hold again, or null when no single date is fixed.')
     applied_strengths: dict[ID, dict[str, list[Level] | None]] = Field(default_factory=dict,
         description='Live display levels by source line and number on the read day or the line’s effective start. Null means unresolved.')
 

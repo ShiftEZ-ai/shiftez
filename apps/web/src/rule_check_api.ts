@@ -12,6 +12,8 @@ export type Relation={line_id:string;line_no:number;overrides:boolean;both_apply
   fix:null|'match_strength'|'match_settings';default_severity?:Record<string,string>;
   /** The stricter value that applies to this line when both lines remain active. */
   effective_numbers?:Record<string,number|null>;
+  /** When this line overrides a broader line for all its people only until an end date, the day that broader line holds again. */
+  holds_again_from?:string|null;
   /** maintenance: with `fix: match_settings`, the broader line's effective settings this line may take (copied as they are). */default_settings?:Record<string,unknown>};
 /** One draft whose dates overlap the line: what problems the change adds or clears. `status` and `started_at` come from the
  *  check job (elapsed time only, never an estimate). */
@@ -262,10 +264,10 @@ export const effectRecheckable=(x:Effect)=>x.activation_blocker!=='RULE_INTRODUC
  *  `subject`: who this line names ("Marta Turner"); `broader`: the broader line in words ("Internship ≥ 1"); `strength`: the
  *  number whose strength differs, both strengths in words; `differs`: what else keeps them apart (the reason `where_differs`
  *  stands for place, days and hours alike); `still`: what the broader line still asks ("Marta Turner still needs 1 duty"). */
-export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;differs?:string;still?:string}):
+export function relationText(r:Relation,o:{subject:string;broader:string;strength?:{label:string;theirs:string;mine:string}|null;differs?:string;still?:string;holdsAgain?:string}):
   {warn:boolean;lead:string;link:string;tail:string;fix:string|null}{
   const link=`line ${r.line_no}`;
-  if(r.overrides)return {warn:false,lead:'Overrides ',link,tail:` for ${o.subject} · ${o.broader} at the same clinics`,fix:null};
+  if(r.overrides)return {warn:false,lead:'Overrides ',link,tail:` for ${o.subject} · ${o.broader} at the same clinics${o.holdsAgain?` (${link} holds again from ${o.holdsAgain})`:''}`,fix:null};
   if(r.reason==='safety')return {warn:true,lead:'Does not override ',link,tail:': safety lines all apply, so the stricter number binds.',fix:null};
   const why=r.reason==='strength_differs'&&o.strength?`its ${o.strength.label} is ${o.strength.theirs}, this one ${o.strength.mine}`
     :r.reason==='settings_differ'?'its settings differ':r.reason==='where_differs'&&o.differs||'they differ';

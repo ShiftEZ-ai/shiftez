@@ -3681,7 +3681,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     _categories = bound_fact_cache(data.get("_categories_cache"), cache_source) if has_active_policies else None
     _capabilities = bound_fact_cache(data.get("_capabilities_cache"), cache_source) if has_active_policies else None
     data_payload = {**data, "policies": policies, "_active_policies": policies,
-            "_person_rows": data["_person_rows"] if "_person_rows" in data else index_person_rows(data),
+            "_person_rows": (data["_person_rows"]
+                             if ("_person_rows" in data and ("_series_state_cache" in data or has_active_policies))
+                             else index_person_rows(data)),
             "_policy_applies_cache": data.get("_policy_applies_cache", {}),
             "_policy_applies_people": True,
             "_workload_matches_cache": data.get("_workload_matches_cache", {}),

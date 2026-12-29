@@ -2098,7 +2098,12 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
 
 
 def conditions_match(data, tree, person_id, shift, a, b, *, duty_bounds=None):
-    return tree is None or evaluate(tree, rule_holds(data, person_id, shift, a, b, duty_bounds=duty_bounds))
+    if tree is None:
+        return True
+    holds = (rule_holds(data, person_id, shift, a, b)
+             if duty_bounds is None
+             else rule_holds(data, person_id, shift, a, b, duty_bounds=duty_bounds))
+    return evaluate(tree, holds)
 
 
 def cover_trigger_ids(data, rule, shift, person_ids):
@@ -2803,7 +2808,9 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
                       else scope_intervals(data, scope, person_id, lo, hi)):
                 return False
         if (cat_set and not cat_set & categories_for(data, person_id, lo, hi)
-                or not conditions_match(data, tree, person_id, shift, lo, hi, duty_bounds=sub_bounds)):
+                or not (conditions_match(data, tree, person_id, shift, lo, hi)
+                        if sub_bounds is None
+                        else conditions_match(data, tree, person_id, shift, lo, hi, duty_bounds=sub_bounds))):
             return False
         if is_date_proj:
             return all(scope_intervals_exist(data, {k: scope[k]}, person_id, lo, hi)

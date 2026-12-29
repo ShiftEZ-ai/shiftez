@@ -63,6 +63,28 @@ def test_each_kind_reads_the_same_on_its_card_and_in_the_kind_filter(browser, li
         context.close()
 
 
+def test_phone_inbox_long_unread_title_wraps_and_names_unread_state(browser, live_server, h):
+    """Long notification titles wrap within the card and expose unread state to assistive tech."""
+    title = 'Synthetic announcement with a deliberately long title for a narrow phone notification card ' * 2
+    with transaction(h.app.state.engine, write=True) as db:
+        content = _announcement_content(db, h, title)
+        event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='announcement',
+                         payload={'content_id': content.id}, state='available_in_app', next_attempt_at=m.now())
+        db.add(event)
+        db.flush()
+        db.add(m.Notification(outbox_id=event.id, identity_id=h.seed['identities']['coordinator'], title=title,
+                              message='Synthetic long title check', source_kind='department_content', source_id=content.id))
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'inbox')
+        card = page.locator('.note-item').filter(has_text=title).first
+        expect(card).to_be_visible()
+        expect(card.locator('.note-main')).to_have_attribute('aria-label', 'Unread: ' + title.rstrip())
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+    finally:
+        context.close()
+
+
 def test_a_finished_run_opens_its_auto_schedule_panel_from_the_inbox(browser, live_server, h):
     from apps.api.db import retry_write
     from apps.worker.main import claim_job, dispatch_batch, finish_job

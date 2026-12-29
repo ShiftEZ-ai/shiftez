@@ -3096,7 +3096,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .note-icon svg{width:16px;height:16px}
 .note-main{display:flex;flex-direction:column;gap:var(--space-0-5);min-width:0;border:0;background:transparent;padding:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
 .note-top{display:flex;align-items:baseline;gap:var(--space-2);flex-wrap:wrap}
-.note-top strong{font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
+.note-top strong{font-size:calc((var(--text-sm) + var(--text-base)) / 2);min-width:0;overflow-wrap:anywhere}
+.note-top small{overflow-wrap:anywhere}
 .note-item.read .note-top strong{font-weight:500;color:var(--ink-2)}
 .note-msg{font-size:var(--text-sm);color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .note-item:is(.owed,.open) .note-msg{display:block}
@@ -4984,6 +4985,12 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
   .request-kinds:has(input:checked):not(.choosing)>.request-kind-change{display:inline-flex}
   .request-detail{max-width:none;white-space:normal}
   .request-when{white-space:normal}
+}
+@media (max-width:420px){
+  /* The kind picker is the first decision in the form. Give each label a full reading line on the smallest phones so
+     long translated names and the disabled explanation never compete with a neighbouring option. */
+  .request-kinds{grid-template-columns:minmax(0,1fr)}
+  .request-kind{min-height:48px;padding-block:var(--space-2)}
 }
 /* End of Requests */
 /* ---------- Schedule: one timeline, layers, day dots ---------- */

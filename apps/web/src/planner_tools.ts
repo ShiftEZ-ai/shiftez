@@ -290,12 +290,17 @@ function listNumbers(data:WorkspaceData,fresh?:boolean):Column<Row>[]{
 }
 
 /** Incremental in-place patch for the week/month grid view; returns false to fail closed to a full redraw. */
-export function patchScheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,filters:PlannerViewDefinition,layout:string,range:PlanRange,week:WeekHooks,fixed?:ReturnType<typeof calendarPeriod>,dryRun=false):boolean{
+export function patchScheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,filters:PlannerViewDefinition,layout:string,range:PlanRange,week:WeekHooks,fixed?:ReturnType<typeof calendarPeriod>,dryRun=false,planOut?:{commit?:()=>boolean}):boolean{
   if(layout!=='week'||phoneQuery.matches&&weekLayoutNow()==='agenda')return false;
   const zone=ctx.me.organisation.timezone,period=fixed||calendarPeriod(data.workspace,range,0,ctx.me.organisation.week_start);
   const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||touchesAnyDay(s,period.days,zone))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
-  const patched=patchWeekGrid(target,ctx,data,visible,week,dryRun);
+  const innerPlan=planOut?{} as {commit?:()=>boolean}:undefined;
+  const patched=patchWeekGrid(target,ctx,data,visible,week,dryRun,innerPlan);
+  if(patched&&dryRun&&planOut&&innerPlan?.commit){
+    const run=innerPlan.commit;
+    planOut.commit=()=>{const ok=run();if(ok)weekView.kept=visible.map(s=>String(s.id));return ok;};
+  }
   if(patched&&!dryRun)weekView.kept=visible.map(s=>String(s.id));
   return patched;
 }

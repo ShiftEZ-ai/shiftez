@@ -13,7 +13,7 @@ import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import {factsOf,ownAway,placesQuiet,placesWords,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
-import {diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
+import {deepEqual,diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
 import type {Row} from './types.js';
 
@@ -201,15 +201,26 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     for(const [c,at] of [[near,-1],[card,0]] as const)for(const n of c?.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark')||[])n.tabIndex=at;near=card;});
   for(const n of root.querySelectorAll<HTMLElement>('.wl-day :is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
   host.replaceChildren(root);
+  let preparedMonth:{b:LayoutBoard;baseB:LayoutBoard;no:MonthOptions;nb:LayoutBoard;commit:()=>boolean}|null=null;
   if(!o.whole)registerSchedulePatcher(host,(raw)=>{
-    const next=raw as {savingOnly?:boolean;board?:LayoutBoard;options?:MonthOptions;dryRun?:boolean}|null|undefined;
+    const next=raw as {savingOnly?:boolean;board?:LayoutBoard;options?:MonthOptions;dryRun?:boolean;planOut?:{commit?:()=>boolean}}|null|undefined;
     if(!next||!root.isConnected||o.whole||next.options?.whole)return false;
     const baseB=next.savingOnly?rawB:next.board!,no=next.savingOnly?o:next.options!;
     const nb:LayoutBoard={...baseB,data:withSaving(baseB.data),sessions:rowsWithSaving(baseB.sessions,String(baseB.data.workspace.id))};
+    if(!next.dryRun&&!next.savingOnly&&preparedMonth
+      &&preparedMonth.b===b&&preparedMonth.baseB===baseB&&preparedMonth.no===no
+      &&preparedMonth.nb.data===nb.data
+      &&preparedMonth.nb.sessions.length===nb.sessions.length
+      &&preparedMonth.nb.sessions.every((s,i)=>s===nb.sessions[i])){
+      const run=preparedMonth.commit;
+      preparedMonth=null;
+      return run();
+    }
+    preparedMonth=null;
     if(b.density!==nb.density||b.shadeWeekends!==nb.shadeWeekends||b.weekStart!==nb.weekStart||b.today!==nb.today||b.zone!==nb.zone||b.groupLabel!==nb.groupLabel)return false;
     if(o.show!==no.show||o.cells!==no.cells||!!b.hooks!==!!nb.hooks||b.hooks?.proposal!==nb.hooks?.proposal)return false;
     if(b.days.length!==nb.days.length||b.days.some((d,i)=>d!==nb.days[i]))return false;
-    if(JSON.stringify(b.heads)!==JSON.stringify(nb.heads)||JSON.stringify(o.props||null)!==JSON.stringify(no.props||null))return false;
+    if(!deepEqual(b.heads,nb.heads)||!deepEqual(o.props||null,no.props||null))return false;
     if(!nb.sessions.length)return false;
     const diff=diffScheduleData(b.data,nb.data,b.days,b.zone);
     if(diff.structural)return false;
@@ -239,26 +250,39 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       }
     }
     for(const d of affectedDays)if(!dayCards.get(d)?.isConnected)return false;
-    if(next.dryRun)return true;
-    // Commit state with the existing live legend so newly added marks update it in place.
-    rawB=baseB;b={...nb,legend:key};o=no;facts=nextFacts;byDay=nextByDay;shows=b.shows||(()=>true);groupsAll=nextGroupsAll;
-    for(const d of affectedDays){
-      const oldCard=dayCards.get(d)!,oldHead=buttons.get(d),tab=oldHead?.tabIndex??-1,wasNear=near===oldCard;
-      const newCard=buildDayCard(d),newHead=buttons.get(d);
-      if(newHead)newHead.tabIndex=tab;
-      if(wasNear){
-        near=newCard;
-        for(const n of newCard.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark'))n.tabIndex=0;
-      }else{
-        for(const n of newCard.querySelectorAll<HTMLElement>(':is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
+    const expectedB=b;
+    const commit=():boolean=>{
+      if(!root.isConnected||b!==expectedB)return false;
+      // Commit state with the existing live legend so newly added marks update it in place.
+      rawB=baseB;b={...nb,legend:key};o=no;facts=nextFacts;byDay=nextByDay;shows=b.shows||(()=>true);groupsAll=nextGroupsAll;
+      for(const d of affectedDays){
+        const oldCard=dayCards.get(d)!,oldHead=buttons.get(d),tab=oldHead?.tabIndex??-1,wasNear=near===oldCard;
+        const newCard=buildDayCard(d),newHead=buttons.get(d);
+        if(newHead)newHead.tabIndex=tab;
+        if(wasNear){
+          near=newCard;
+          for(const n of newCard.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark'))n.tabIndex=0;
+        }else{
+          for(const n of newCard.querySelectorAll<HTMLElement>(':is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
+        }
+        keepFocus(oldCard,()=>oldCard.replaceWith(newCard));
       }
-      keepFocus(oldCard,()=>oldCard.replaceWith(newCard));
+      if(!next.savingOnly)for(const idx of affectedWeeks){
+        const entry=weekHeads[idx],oldWh=entry.node,newWh=weekHead(entry.row);
+        entry.node=newWh;
+        keepFocus(oldWh,()=>oldWh.replaceWith(newWh));
+      }
+      return true;
+    };
+    if(next.dryRun){
+      const plan={b:expectedB,baseB,no,nb,commit};
+      preparedMonth=plan;
+      if(next.planOut)next.planOut.commit=()=>{
+        if(preparedMonth===plan)preparedMonth=null;
+        return commit();
+      };
+      return true;
     }
-    if(!next.savingOnly)for(const idx of affectedWeeks){
-      const entry=weekHeads[idx],oldWh=entry.node,newWh=weekHead(entry.row);
-      entry.node=newWh;
-      keepFocus(oldWh,()=>oldWh.replaceWith(newWh));
-    }
-    return true;
+    return commit();
   });
 }

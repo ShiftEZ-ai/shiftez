@@ -750,9 +750,30 @@ def _integrations(db, actor, sections, start, *, probe=_ABSENT):
 SOURCES = (_department, _organisation, _notifications, _planning, _branding, _sign_in, _ai_provider, _integrations)
 
 
+def _has_audit_query(actor, actions, *, target=_ABSENT, shared=False):
+    """Whether any matching audit event exists, using the same per-(department, action) index shape as `_audited`."""
+    event, department = m.AuditEvent, m.Department
+    home = department.organisation_id == actor.organisation_id if shared else department.id == actor.department_id
+    target_filter = () if target is _ABSENT else (_target_match(event.target_id, target),)
+    arms = [
+        select(
+            select(literal(1))
+            .where(event.department_id == department.id, event.action == action, *target_filter)
+            .order_by(event.created_at.desc())
+            .limit(1)
+            .correlate(department)
+            .scalar_subquery()
+            .label('hit')
+        ).where(home)
+        for action in actions
+    ]
+    hits = (arms[0] if len(arms) == 1 else union_all(*arms)).subquery()
+    return select(func.max(hits.c.hit))
+
+
 def _probe_sources(db, actor, sections, starts):
     """Discover which `start is None` sources hold any rows (and top revisions) in one round trip."""
-    section_set, e = set(sections), m.AuditEvent
+    section_set = set(sections)
     probes = (
         (0, bool(section_set & set(DEPARTMENT_FIELDS)),
          lambda: _max_revision_query(m.DefinitionHistory, actor, kinds=tuple(DEPARTMENT_KINDS), object_id=actor.department_id)),
@@ -767,11 +788,11 @@ def _probe_sources(db, actor, sections, starts):
         (4, 'branding' in section_set,
          lambda: _max_revision_query(m.DefinitionHistory, actor, kinds=('application_branding',), object_id='application', shared=True)),
         (5, 'sign_in' in section_set,
-         lambda: select(literal(1)).where(_here(e, actor), e.action.in_(SIGN_IN_ACTIONS), e.target_id == 'environment').limit(1)),
+         lambda: _has_audit_query(actor, SIGN_IN_ACTIONS, target='environment', shared=True)),
         (6, 'ai_provider' in section_set,
-         lambda: select(literal(1)).where(e.department_id == actor.department_id, e.action.in_(tuple(AI_FIELDS))).limit(1)),
+         lambda: _has_audit_query(actor, tuple(AI_FIELDS))),
         (7, 'integrations' in section_set,
-         lambda: select(literal(1)).where(e.department_id == actor.department_id, e.action.in_(tuple(GITHUB_FIELDS)), e.target_id.is_(None)).limit(1)),
+         lambda: _has_audit_query(actor, tuple(GITHUB_FIELDS), target=None)),
     )
     arms = [select(literal(idx).label('idx'), cast(query().scalar_subquery(), Integer).label('top'))
             for idx, active, query in probes if starts[idx] is None and active]

@@ -884,8 +884,8 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
             'uq_definition_history_department_object_revision'}, (place, scans)
         audit_by_id = [rows for table, _, index, rows in scans if (table, index) == ('audit_events', 'audit_events_pkey')]
         assert all(rows <= 1 for rows in audit_by_id) and (place != 'first' or not audit_by_id), (place, scans)
-        assert {index for table, _, index, _ in scans if table == 'audit_events'} - {'audit_events_pkey'} == {
-            'ix_audit_events_target_action_at'}, (place, scans)
+        audit_indexes = {index for table, _, index, _ in scans if table == 'audit_events'} - {'audit_events_pkey'}
+        assert audit_indexes and audit_indexes <= {'ix_audit_events_target_action_at', 'ix_audit_events_department_action_at'}, (place, scans)
 
 
 def test_audited_history_matches_full_sort_across_ties_actions_targets_and_pages(on_each, monkeypatch):

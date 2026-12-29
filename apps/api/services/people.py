@@ -129,17 +129,10 @@ def period_records(db, department_id, first, last, whole=None):
     def wanted(cls):
         touches = (cls.starts_on < last) & (cls.ends_on.is_(None) | (cls.ends_on > first))
         return touches if whole is None else touches | (cls.person_id == whole)
-    tables = {'memberships': m.Membership, 'eligibilities': m.Eligibility,
-              'grants': m.CapabilityGrant, 'rotations': m.Rotation,
-              'programme_memberships': m.ProgrammeMembership}
-    result = records_many(db, {name: (cls, and_(cls.department_id == department_id, wanted(cls)))
-                               for name, cls in tables.items()})
-    if result['rotations']:
-        # Rotations resolve their mentor through the live attachment relationship.
-        rotation_ids = [row['id'] for row in result['rotations']]
-        result['rotations'] = [record(r) for r in db.scalars(select(m.Rotation).where(
-            m.Rotation.department_id == department_id, m.Rotation.id.in_(rotation_ids)))]
-    return result
+    return {name: [record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id, wanted(cls)))]
+            for name, cls in {'memberships': m.Membership, 'eligibilities': m.Eligibility,
+                              'grants': m.CapabilityGrant, 'rotations': m.Rotation,
+                              'programme_memberships': m.ProgrammeMembership}.items()}
 
 
 def imported_aliases(db, actor, person_ids=None):

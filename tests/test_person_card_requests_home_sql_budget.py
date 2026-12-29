@@ -116,3 +116,33 @@ def test_person_card_requests_and_home_sql_budgets_and_parity(h, monkeypatch):
     if (me_pid := staff_client.get("/api/me").json().get("person_id")):
         own_card = staff_client.get(f"/api/people/{me_pid}/card")
         assert own_card.status_code == 200 and "rules" not in own_card.json()["permitted_sections"]
+
+
+def test_person_card_categorys_contract_and_live_rank_update(h, monkeypatch):
+    """Person Card keeps the canonical `person.categorys` key and refreshes on new rank memberships across reader paths."""
+    freeze_clock(monkeypatch, datetime(2026, 10, 12, 9, 0, tzinfo=timezone.utc))
+    target = h.seed["people"][0]
+    coord, staff = h.client("coordinator"), h.client("staff")
+    # Ensure `staff` exercises the colleague (non-workload / `current_people`) path too.
+    colleague = next((pid for pid in h.seed["people"] if pid != staff.get("/api/me").json().get("person_id")), target)
+
+    # Both coordinator (shared dept_data fast path) and staff colleague (`current_people` path) return `categorys`, not `categories`.
+    before_coord = coord.get(f"/api/people/{colleague}/card?partial=true")
+    before_staff = staff.get(f"/api/people/{colleague}/card?partial=true")
+    assert before_coord.status_code == 200 and before_staff.status_code == 200
+    for resp in (before_coord, before_staff):
+        person = resp.json()["person"]
+        assert "categorys" in person and "categories" not in person
+        assert isinstance(person["categorys"], list)
+
+    # Adding a new rank and membership invalidates the ETag and exposes the new rank in `person.categorys`.
+    rank_id = h.configure("categories", {"name": "Synthetic new rank", "starts_on": "2020-01-01"})["record"]["id"]
+    h.command("coordinator", "membership.create", {"person_id": colleague, "starts_on": "2020-01-01", "category_id": rank_id})
+
+    for client, before in ((coord, before_coord), (staff, before_staff)):
+        after = client.get(f"/api/people/{colleague}/card?partial=true", headers={"If-None-Match": before.headers["etag"]})
+        assert after.status_code == 200
+        assert after.headers["etag"] != before.headers["etag"]
+        person = after.json()["person"]
+        assert "categorys" in person and "categories" not in person
+        assert {"id": rank_id, "name": "Synthetic new rank"} in person["categorys"]

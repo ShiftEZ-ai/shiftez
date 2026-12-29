@@ -190,10 +190,13 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
 
     entry = visible_people(db, actor, [{**person_rec, **facts}], prefetched_contacts={
         'types': prefetched['contact_types'], 'rows': prefetched['person_contacts']})[0]
-    for cat_key, id_key in (('categories', 'current_category_ids'), ('programmes', 'current_programme_ids'),
-                            ('rotation_types', 'current_rotation_type_ids'), ('cohorts', 'current_cohort_ids')):
+    for entry_key, cat_key, id_key in (
+            ('categorys', 'categories', 'current_category_ids'),
+            ('programmes', 'programmes', 'current_programme_ids'),
+            ('rotation_types', 'rotation_types', 'current_rotation_type_ids'),
+            ('cohorts', 'cohorts', 'current_cohort_ids')):
         table = catalogues.get(cat_key, {})
-        entry[cat_key] = [{'id': table[rid]['id'], 'name': table[rid]['name']} for rid in facts.get(id_key, []) if rid in table]
+        entry[entry_key] = [{'id': table[rid]['id'], 'name': table[rid]['name']} for rid in facts.get(id_key, []) if rid in table]
 
     own_pub_cache = shared.get('own_published_shifts') if shared else None
     if pubs and own_pub_cache is not None:

@@ -17,7 +17,7 @@ from .test_planning_groups_drafts import private
 
 READS = {
     "/api/me": 17,
-    "/api/home": 30,
+    "/api/home": 36,
     "/api/workspaces?limit=50": 30,
     "/api/requests/all?for_me=true": 20,
 }

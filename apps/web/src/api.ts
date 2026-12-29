@@ -1599,7 +1599,6 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
 // Identical reads already on their way are shared (the planner and the sidebar counts both ask for the rota list on load).
 // A save or a refresh (readAfresh) starts reads anew, so nobody is handed data from before a change.
 const inflight=new Map<string,Promise<unknown>>();
-const pendingFreshBackground=new Map<string,Promise<unknown>>();
 // One guard for every page: a page's reads belong to it. Leaving the page aborts them (the server stops sending, and the
 // page that was left stops building: its awaits reject with PAGE_LEFT, which every caller already ignores through
 // `sessionChanged`), so a late answer can never redraw or report over the page that replaced it. Reads that serve the
@@ -1795,23 +1794,12 @@ export function newest<A extends unknown[],T>(load:(...args:A)=>Promise<T>){
     try{const answer=await load(...args);return mine===last?answer:undefined;}catch(err){if(mine===last)throw err;return undefined;}};
 }
 export const background=<T=any>(path:string):Promise<T>=>read<T>(path,'app');
-/** A background read that never joins an earlier in-flight read for the same path (e.g. a new inbox rise).
- *  Coalesced reads opt into sharing only the pending read created by this helper. */
-export const freshBackground=<T=any>(path:string,{coalesce=false}:{coalesce?:boolean}={}):Promise<T>=>{
-  if(!coalesce){
-    forgetInflight(path);
-    return read<T>(path,'app');
-  }
-  const pending=pendingFreshBackground.get(path);
-  if(pending)return pending as Promise<T>;
+/** A background read that never joins an earlier in-flight read for the same path (e.g. a new inbox rise). */
+export const freshBackground=<T=any>(path:string):Promise<T>=>{
   forgetInflight(path);
-  const next=read<T>(path,'app').finally(()=>{
-    if(pendingFreshBackground.get(path)===next)pendingFreshBackground.delete(path);
-  });
-  pendingFreshBackground.set(path,next);
-  return next;
+  return read<T>(path,'app');
 };
-export const readAfresh=()=>{inflight.clear();pendingFreshBackground.clear();};
+export const readAfresh=()=>inflight.clear();
 /** A page was refused (app.ts drawPage): what was asked before that says nothing after it. Its reads still on their way
  *  are stopped, nobody joins one, and no reply is kept from before. */
 export const dropEarlierReads=()=>{leavePage();readAfresh();forgetReads(null);};
@@ -2152,5 +2140,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-onSessionReset(()=>pendingFreshBackground.clear());
 export function clearSessionState(){nextSession();signedInAs='';ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}

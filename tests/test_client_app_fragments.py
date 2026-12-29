@@ -1907,32 +1907,6 @@ console.log(JSON.stringify({
     }, got
 
 
-def test_coalesced_fresh_background_shares_only_its_pending_read(client_modules):
-    got = node(
-        f"const api=await import({json.dumps((client_modules / 'api.js').as_uri())});"
-        "globalThis.document={cookie:''};globalThis.window=globalThis;"
-        "Object.defineProperty(globalThis,'navigator',{value:{},configurable:true});"
-        r"""
-const replies = [];
-globalThis.fetch = path => new Promise(resolve => replies.push({path, resolve}));
-const a = api.freshBackground('/api/notifications', {coalesce: true});
-const b = api.freshBackground('/api/notifications', {coalesce: true});
-const separate = api.freshBackground('/api/people', {coalesce: true});
-const pending = replies.length;
-replies[0].resolve(new Response(JSON.stringify({notifications: [{id: 'newest'}], unread_total: 1}), {status: 200}));
-replies[1].resolve(new Response(JSON.stringify({people: [{id: 'person'}]}), {status: 200}));
-const [first, shared, other] = await Promise.all([a, b, separate]);
-console.log(JSON.stringify({pending, same: a === b, first: first.notifications[0].id,
-  shared: shared.notifications[0].id, other: other.people[0].id}));""")
-    assert got == {
-        'pending': 2,
-        'same': True,
-        'first': 'newest',
-        'shared': 'newest',
-        'other': 'person',
-    }, got
-
-
 def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(client_modules):
     """Issue 2427: boot records the initial unread count from /api/pulse, and inboxPulse uses freshBackground
     so back-to-back rises never lose a toast or duplicate one."""
@@ -1972,57 +1946,6 @@ console.log(JSON.stringify({sentWhilePending, toasts, shownCounts, seenUnread}))
         'toasts': ['First', 'Second'],
         'shownCounts': [1, 2],
         'seenUnread': 2,
-    }, got
-
-
-def test_ten_delayed_inbox_pulses_coalesce_and_apply_the_newest_reply(client_modules):
-    """Ten rises during one delayed notifications read send one request and apply only the newest sequence."""
-    source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    inbox_pulse = cut(source, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
-    got = node(
-        "globalThis.document={cookie:'',hidden:false};"
-        "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
-        f"const n=await import({json.dumps((client_modules/'notifications.js').as_uri())});"
-        f"const {{DUTY_REMINDER_EVENT_ID}}=await import({json.dumps((client_modules/'generated.js').as_uri())});"
-        r"""
-const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
-let inboxAlerts = freshInboxAlerts(), seenUnread = null, tabPushEnabled = false;
-const sessionKey = () => 0;
-const view = 'home', shownCounts = [], toasts = [], calls = [];
-const showUnread = count => shownCounts.push(count);
-const tabAlertsOn = () => false, runShown = () => false, navigate = () => {};
-const notify = title => toasts.push(title);
-let pending = null;
-const freshBackground = (path, options = {}) => {
-  if (options.coalesce && pending) return pending;
-  let resolve;
-  const request = new Promise(done => { resolve = done; });
-  calls.push({path, resolve});
-  if (options.coalesce) pending = request.finally(() => { pending = null; });
-  return options.coalesce ? pending : request;
-};
-""" + inbox_pulse + r"""
-setInboxBaseline(inboxAlerts, 0);
-seenUnread = inboxAlerts.seen;
-const pulses = Array.from({length: 10}, (_, index) => inboxPulse(index + 1, true));
-const newest = {notifications: Array.from({length: 10}, (_, index) => ({id: String(10 - index), title: 'Notice ' + (10 - index)})), unread_total: 10};
-const bytes = new TextEncoder().encode(JSON.stringify(newest)).length;
-const beforeRequests = 10, beforeBytes = beforeRequests * bytes;
-const inFlight = calls.length;
-calls[0].resolve(newest);
-await Promise.all(pulses);
-const afterRequests = calls.length, afterBytes = afterRequests * bytes;
-console.log(JSON.stringify({inFlight, afterRequests, beforeRequests, beforeBytes, afterBytes,
-  shownCounts, toasts, seenUnread}));""")
-    assert got == {
-        'inFlight': 1,
-        'afterRequests': 1,
-        'beforeRequests': 10,
-        'beforeBytes': 3390,
-        'afterBytes': 339,
-        'shownCounts': list(range(1, 11)),
-        'toasts': [f'Notice {i}' for i in range(1, 11)],
-        'seenUnread': 10,
     }, got
 
 

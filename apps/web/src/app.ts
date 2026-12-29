@@ -15392,14 +15392,12 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
   showUnread(unread);
   const alerts=inboxAlerts,rise=beginInboxRise(alerts,unread);seenUnread=alerts.seen;
   if(!rise)return;
-  // Overlapping rises share one request. Only the newest rise may consume its reply, so an older delayed answer cannot
-  // advance unread or toast state after a newer pulse has superseded it.
-  const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications',{coalesce:true}).catch(e=>{
-    if(session===sessionKey()&&rise.seq===alerts.readSeq){failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;}
-    if(rise.seq!==alerts.readSeq)return undefined;
+  // A rise never reuses an older notification read; a failed read leaves the rise unseen for the next pulse.
+  const reply=await freshBackground<{notifications:Row[];unread_total?:number}>('/api/notifications').catch(e=>{
+    if(session===sessionKey()){failInboxRise(alerts,rise.seq,unread,rise.before);if(inboxAlerts===alerts)seenUnread=alerts.seen;}
     throw e;
   });
-  if(reply===undefined||rise.seq!==alerts.readSeq||inboxAlerts!==alerts||session!==sessionKey())return;
+  if(inboxAlerts!==alerts||session!==sessionKey())return;
   const arrivals=takeInboxArrivals(alerts,rise.seq,unread,reply);
   seenUnread=alerts.seen;
   if(!arrivals.length)return;

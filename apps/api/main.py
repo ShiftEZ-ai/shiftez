@@ -738,6 +738,27 @@ def create_app(settings: Settings | None = None, engine=None):
             raise values
         return values
 
+    @app.post("/api/signup", response_model=s.OrganisationSignupAccepted)
+    def organisation_signup(data: s.OrganisationSignupInput, request: Request):
+        request.state.database.write_intent = True
+        enforce(engine, "signup-address", [peer_key(request)], getattr(settings, "signup_address_limit", 10),
+                getattr(settings, "signup_window_seconds", 3600), "Too many signup attempts; try again later")
+        from .services import organisation_signup as signup
+        result = retry_write(engine, lambda db: signup.request(db, data, settings, request.state.correlation_id),
+                             context={"route": "signup.request"})
+        return {key: result[key] for key in ("signup_id", "status", "expires_at")}
+
+    @app.post("/api/signup/verify", response_model=s.OrganisationSignupVerification)
+    def verify_organisation_signup(data: s.OrganisationSignupVerificationInput, request: Request):
+        request.state.database.write_intent = True
+        enforce(engine, "signup-verification-address", [peer_key(request)], 30, 900,
+                "Too many verification attempts; try again later")
+        enforce(engine, "signup-verification-token", [digest(data.token)], 10, 900,
+                "Too many verification attempts; try again later")
+        from .services import organisation_signup as signup
+        return retry_write(engine, lambda db: signup.verify(db, data.token, settings, request.state.correlation_id),
+                           context={"route": "signup.verify"})
+
     @app.get("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def admin_auth_config(request: Request):
         with transaction(engine) as db:

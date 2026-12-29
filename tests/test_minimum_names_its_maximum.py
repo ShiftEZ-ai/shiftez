@@ -666,3 +666,19 @@ def test_two_different_roles_solvable_rota_has_no_false_shortfall_in_readiness_o
     assert all(row == (False, 'unfilled', len(plain)) for row in shared[1] if not row[0]), shared[1]
     assert shared[2] == []
     assert shared[3] == ('candidate_feasible', 'FEASIBLE')
+
+
+def test_grouped_three_way_overlap_keeps_every_pair(cause_data):
+    data, pid = cause_data
+    sessions(data, '2026-10-05', '2026-10-06', '2026-10-07')
+    first, second, third = data['shifts']
+    first.update(start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    second.update(start='2026-10-05T10:00:00+02:00', end='2026-10-05T14:00:00+02:00')
+    third.update(start='2026-10-05T10:00:00+02:00', end='2026-10-05T15:00:00+02:00')
+    for shift in (first, second, third):
+        booked(data, pid, shift, locked=True)
+    third['participants'][0]['override_reason'] = 'Synthetic typed reason'
+    checked = evaluate(data)
+    overlap = next(f for f in checked['findings'] if f['code'] == 'TIME_OVERLAP')
+    from packages.domain.overlap import overlap_pair_keys
+    assert {(first['id'], pid), (second['id'], pid), (third['id'], pid)} <= overlap_pair_keys(overlap)

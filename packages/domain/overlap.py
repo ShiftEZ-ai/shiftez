@@ -70,10 +70,14 @@ def overlap_pair_keys(row):
     other_shift_id = row.get('other_shift_id') or detail.get('other_shift_id')
     if other_shift_id is None and isinstance(overlap, dict):
         other_shift_id = overlap.get('other_shift_id')
-    shift_id = row.get('shift_id')
+    shift_id = row.get('shift_id') or (overlap.get('shift_id') if isinstance(overlap, dict) else None)
     keys = {(shift_id, person_id)} if shift_id is not None else set()
     if other_shift_id is not None:
         keys.add((other_shift_id, person_id))
+    if isinstance(detail, dict):
+        for derived in detail.get('derived_findings') or ():
+            if isinstance(derived, dict):
+                keys.update(overlap_pair_keys({**derived, 'person_id': derived.get('person_id') or person_id}))
     return keys
 
 

@@ -100,6 +100,9 @@ NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "ma
 PERSON_ROWS = ("memberships", "grants", "eligibilities", "availability", "rotations", "programme_memberships", "mentorships")
 # Quotas and balance own their periods; minimum rest already selects every neighbouring commitment.
 VALIDITY_FOCAL_ONLY_KINDS = WORKLOAD_COUNT_KINDS - {'block_quota', 'balance_goal', 'min_rest'}
+CROSS_DEPARTMENT_WORKLOAD_KINDS = frozenset({
+    'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
+})
 
 
 class PersonRowsIndex(dict):
@@ -1519,6 +1522,35 @@ def policy_applies(data, policy, person_id, shift, a, b):
     if key not in entry[2]:
         entry[2][key] = _policy_applies(data, policy, person_id, shift, a, b)
     return entry[2][key]
+
+
+def cross_department_workload_policy(data, policy):
+    """Whether a mandatory person-wide workload rule may anchor across shared departments."""
+    if not data.get('organisation', {}).get('share_people_between_departments'):
+        return False
+    definition = policy.get('definition') or {}
+    rule, scope = definition.get('rule') or {}, definition.get('scope') or {}
+    if definition.get('severity') != 'mandatory' or rule.get('kind') not in CROSS_DEPARTMENT_WORKLOAD_KINDS:
+        return False
+    if (any(scope.get(key) for key in ('service_id', 'service_ids', 'location_id', 'assignment_type_id', 'capability_ids'))
+            or any(rule.get(key) for key in ('assignment_type_id', 'assignment_type_ids'))):
+        return False
+    if has_session_lines(scope_tree(scope)):
+        return False
+    policy_org = policy.get('organisation_id')
+    data_org = data.get('organisation', {}).get('id')
+    return not policy_org or not data_org or policy_org == data_org
+
+
+def workload_focal_entries(data, policy, person_id, entries, focus, *, matcher=None, reaches=None):
+    """Return focused workload anchors plus eligible owning-department anchors."""
+    focus = set(focus)
+    cross_department = cross_department_workload_policy(data, policy)
+    matcher = matcher or policy_applies
+    return [row for row in entries
+            if (row[0]['id'] in focus or cross_department and type_department(data, row[0]) == policy['department_id'])
+            and (reaches is None or reaches(policy, row[0], row[2], row[3]))
+            and matcher(data, policy, person_id, row[0], row[2], row[3])]
 
 
 def _policy_applies(data, policy, person_id, shift, a, b):
@@ -4797,10 +4829,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             elif observed is not None:
                 focal = observed[0]
             else:
-                focal = [
-                    (s, p, a, b) for s, p, a, b in week_parts(data, policy, entries) if s["id"] in focus
-                    and policy_applies(data, policy, pid, s, a, b)
-                    and (p_include_ot or not p["overtime"])]
+                focal = [row for row in workload_focal_entries(data, policy, pid, week_parts(data, policy, entries), focus)
+                         if p_include_ot or not row[1]["overtime"]]
             names = None
             if kind in {'min_rest', 'travel_buffer', 'forbidden_transition'}:
                 # These limits bind a pair of duties, and the one they name can stand in the rota before or after.

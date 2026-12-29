@@ -3,10 +3,16 @@
 Both are platform data. Anyone signed in reads the published notes of the versions that run here; only the Developer
 role writes notes or moves a rollout. feature_flags.py decides what a rollout means for one organisation.
 """
+from datetime import timezone
+import logging
+from pathlib import Path
+
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
 from apps.api.auth import require_role
+from apps.api.db import transaction
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.version import __version__
@@ -15,9 +21,110 @@ from .audit_log import record_event
 from .common import expected
 from .feature_flags import reaches
 
+log = logging.getLogger("rota.api")
+BUNDLE_PATH = Path(__file__).resolve().parents[3] / "packages/contracts/release_notes.json"
+
 
 def _order(version):
     return tuple(map(int, version.split(".")))
+
+
+def _utc(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def load_bundled_notes(bundle_path=None):
+    """Read and validate bundled release notes from local disk (no network)."""
+    path = Path(bundle_path) if bundle_path is not None else BUNDLE_PATH
+    if not path.exists():
+        if bundle_path is None:
+            log.warning("release_notes_bundle_missing", extra={"path": str(path)})
+        return []
+    bundle = s.ReleaseNotesBundle.model_validate_json(path.read_text(encoding="utf-8"))
+    return sorted(bundle.releases, key=lambda entry: _order(entry.version))
+
+
+def latest_published_version(db, *, current_version=None):
+    """Highest published release note version that runs here (<= current_version), or None."""
+    running = _order(current_version or __version__)
+    versions = [v for v in db.scalars(select(m.ReleaseNote.version).where(m.ReleaseNote.published.is_(True)))
+                if _order(v) <= running]
+    return max(versions, key=_order, default=None)
+
+
+def _entry_matches_row(row, entry, items):
+    return (row.title == entry.title and row.summary == entry.summary and row.items == items
+            and bool(row.published) is True and _utc(row.published_at) == _utc(entry.published_at))
+
+
+def _partition_bundle(current_version, bundle_path):
+    running = _order(current_version or __version__)
+    all_entries = load_bundled_notes(bundle_path)
+    eligible = [entry for entry in all_entries if _order(entry.version) <= running]
+    return eligible, len(all_entries) - len(eligible)
+
+
+def _existing_by_version(db, eligible):
+    return {row.version: row for row in db.scalars(
+        select(m.ReleaseNote).where(m.ReleaseNote.version.in_([e.version for e in eligible])))}
+
+
+def sync_bundled_notes(db, *, current_version=None, bundle_path=None):
+    """Idempotently upsert bundled release notes <= current_version while preserving Developer overrides."""
+    eligible, skipped_upcoming = _partition_bundle(current_version, bundle_path)
+    counts = {"created": 0, "updated": 0, "unchanged": 0, "preserved": 0, "skipped_upcoming": skipped_upcoming}
+    if not eligible:
+        return counts
+    existing, now = _existing_by_version(db, eligible), m.now()
+    for entry in eligible:
+        items, row = [item.model_dump() for item in entry.items], existing.get(entry.version)
+        if row is None:
+            db.add(m.ReleaseNote(version=entry.version, title=entry.title, summary=entry.summary, items=items,
+                                 published=True, published_at=entry.published_at, updated_by=None, updated_at=now))
+            counts["created"] += 1
+        elif row.updated_by is not None:  # In-app Developer saves always record updated_by; never overwrite them.
+            counts["preserved"] += 1
+        elif _entry_matches_row(row, entry, items):
+            counts["unchanged"] += 1
+        else:
+            row.title, row.summary, row.items = entry.title, entry.summary, items
+            row.published, row.published_at, row.updated_at = True, entry.published_at, now
+            row.revision += 1
+            counts["updated"] += 1
+    if counts["created"] or counts["updated"]:
+        db.flush()
+    return counts
+
+
+def sync_bundled_notes_for_engine(engine, *, current_version=None, bundle_path=None):
+    """Fast engine wrapper: a single read-only query when already synced, write transaction only on diff."""
+    eligible, skipped_upcoming = _partition_bundle(current_version, bundle_path)
+    if not eligible:
+        return {"created": 0, "updated": 0, "unchanged": 0, "preserved": 0, "skipped_upcoming": skipped_upcoming}
+    with transaction(engine) as db:
+        existing = _existing_by_version(db, eligible)
+        unchanged = preserved = 0
+        needs_write = False
+        for entry in eligible:
+            row = existing.get(entry.version)
+            if row is None or (row.updated_by is None and not _entry_matches_row(row, entry, [i.model_dump() for i in entry.items])):
+                needs_write = True
+                break
+            preserved += row.updated_by is not None
+            unchanged += row.updated_by is None
+        if not needs_write:
+            return {"created": 0, "updated": 0, "unchanged": unchanged, "preserved": preserved, "skipped_upcoming": skipped_upcoming}
+    for attempt in range(2):
+        try:
+            with transaction(engine, write=True) as db:
+                return sync_bundled_notes(db, current_version=current_version, bundle_path=bundle_path)
+        except IntegrityError:
+            if attempt == 1:
+                raise
 
 
 def _can_manage(actor):

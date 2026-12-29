@@ -4045,6 +4045,7 @@ export type Me = {
   "production_qualified": boolean;
   "version": string;
   "release": string;
+  "latest_release_version"?: string | null;
   "bulk_staged_count": number;
   "bulk_review_count": number;
 };

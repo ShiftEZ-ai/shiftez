@@ -3942,6 +3942,18 @@
         "title": "Release",
         "type": "string"
       },
+      "latest_release_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Release Version"
+      },
       "bulk_staged_count": {
         "description": "Active staged changes owned by this identity in the current department that have not expired.",
         "minimum": 0,

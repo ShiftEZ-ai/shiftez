@@ -232,10 +232,15 @@ def create_app(settings: Settings | None = None, engine=None):
         return accepts_schema(db)
 
     def warm_worker():
+        from .services import releases
         with transaction(engine) as db:
             if not schema_ready(db):
                 log.error("api_process_warmup_failed", extra={"error_code": "SCHEMA_UNAVAILABLE"})
                 return "failed"
+        try:
+            releases.sync_bundled_notes_for_engine(engine)
+        except Exception as exc:
+            log.warning("release_notes_sync_failed", exc_info=exc, extra={"error_code": type(exc).__name__})
         read_projection_warming.warm_process(engine)
         return "done"
 
@@ -1060,7 +1065,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, feature_flags, organisation_settings, support_access, training
+        from .services import access, bulk_staged, feature_flags, organisation_settings, releases, support_access, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1094,7 +1099,8 @@ def create_app(settings: Settings | None = None, engine=None):
                         .where(m.AssignmentType.department_id == actor.department_id))],
                     "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
-                    "version": __version__, "release": build()["release"]}  # the web client compares its own build at start
+                    "version": __version__, "release": build()["release"],
+                    "latest_release_version": releases.latest_published_version(db)}  # the web client compares its own build at start
 
     @app.get("/api/about")
     def about(request: Request):

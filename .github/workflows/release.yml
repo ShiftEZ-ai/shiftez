@@ -1159,7 +1159,13 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # Create the release. No other job here may write to the repository
+      pull-requests: read # Read merged PR metadata when generating notes outside the bundled release list
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.build-and-publish.outputs.commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - name: Create the release unless it exists
         env:
           TAG: ${{ needs.build-and-publish.outputs.release_tag }}
@@ -1184,9 +1190,16 @@ jobs:
             printf '%s\n' "${answer}" >&2
             exit 1
           fi
-          notes="$(printf '**Image:** `%s`\n\n**Commit:** `%s`' "${IMAGE_NAME}@${DIGEST}" "${COMMIT_SHA}")"
-          # --notes goes above the generated notes. --verify-tag never creates a missing tag.
-          args=("${TAG}" --verify-tag --title "${TAG}" --generate-notes --notes "${notes}")
+          notes_file="$(mktemp)"
+          trap 'rm -f "${notes_file}"' EXIT
+          python3 scripts/generate_release_notes.py render-markdown \
+            --tag "${TAG}" \
+            --image-ref "${IMAGE_NAME}@${DIGEST}" \
+            --commit-sha "${COMMIT_SHA}" \
+            --fetch-prs \
+            --output "${notes_file}"
+          # --verify-tag never creates a missing tag.
+          args=("${TAG}" --verify-tag --title "${TAG}" --notes-file "${notes_file}")
           if [[ "${TAG}" == *-* ]]; then
             args+=(--prerelease)
           fi

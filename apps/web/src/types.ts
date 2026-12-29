@@ -26,6 +26,8 @@ export interface Me {
   department: Row & {name: string; offline_duties_ttl_hours?: number}; environment: string; deployment: string; production_qualified: boolean;
   /** The running server version, and release (version+commit: apps/api/version.py build()); the bundle's own is WEB_RELEASE. */
   version: string; release: string;
+  /** Highest published release note version running here (<= version), for the shell version pill unread indicator. */
+  latest_release_version?: string | null;
   /** The department's rule catalogue: 1 until its rules are converted to one rule per idea, then 2 (server-resolved). */
   catalogue_version: 1 | 2;
   /** Whether new supervision formats may be written in this release (reader-first stage sets false). */

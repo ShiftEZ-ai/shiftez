@@ -191,7 +191,7 @@ button:disabled,button.is-disabled,button[aria-disabled=true],:is(select,input)[
 /* Controls that fill a strip which clips or scrolls (tabs/panels, section lists, the sidebar, table headers, calendar days and row heads, the
    footer, the Account menu's scrolling rows): the ring is drawn inside, so the strip never cuts it (tests/test_browser_overflow.py
    measures every ring). Each selector stays at most two classes or attributes: :is() takes its most specific one. */
-:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
+:is(.rule-tabs [role=tab],.rule-detail-panels>[role=tabpanel],.config-nav .button,.nav button,th .dt-sort,th .dt-check-menu,.wk-day,.wk-corner,.wk-rowhead,.pg-head>.pg-name,.pg-chip,.wk-scroller,.week-scroller,.app-footer .health-pill,.app-footer .footer-key,.app-footer .link-button,.app-footer .version-pill,.view-legend .pill-more,.auto-progress .auto-stage,.auto-outcome,.truncate .link-button,.ov-change-text .link-button,[aria-label=Account]>.menu-item):focus-visible{outline-offset:-2px}
 /* The one control look (.field's) for every field, also those built outside field() (search boxes, inline editors,
    steppers): zero specificity, so a component's own class still sets its size; nothing is left in the browser's look. */
 :where(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color],[type=hidden],[type=submit],[type=button],[type=reset]),select,textarea){padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink)}
@@ -5369,6 +5369,10 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-panel [data-may-be-old]{margin:var(--space-2) var(--space-4);flex:none}
 .env-badge{background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs)}
 .env-badge.production{background:var(--sub);color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line-2)}
+.version-pill{display:inline-flex;align-items:center;gap:var(--space-1-5);height:24px;padding:0 var(--space-2);border:1px solid var(--line-2);border-radius:var(--r-full);background:var(--sub);color:var(--ink-2);font-size:var(--text-xs);font-weight:550;line-height:1;white-space:nowrap;flex:none}
+.version-pill:hover{background:var(--hover);border-color:var(--control-line);color:var(--ink)}
+.version-pill[aria-current=page]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text)}
+.version-pill-dot{width:7px;height:7px;flex:none;border-radius:var(--r-full);background:var(--accent);border:1px solid var(--accent)}
 .footer-key{display:inline-flex;align-items:center;gap:var(--space-1);height:24px;padding:0 var(--space-1-5);border:0;border-radius:var(--r-sm);background:transparent;color:var(--muted);font:inherit;font-size:var(--text-xs);cursor:pointer;flex:none}
 .footer-key:hover,.footer-key.is-open{background:var(--hover);color:var(--ink)}
 .footer-key .icon{width:14px;height:14px}
@@ -8184,7 +8188,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
-  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .version-pill{border:1px solid ButtonText;color:ButtonText}
   .badge,.role-chip,.tag-chip,.code-chip,.rp{border:1px solid CanvasText}
   .rp.except,.tag-chip.rc-not{border:1px dashed CanvasText}
   .badge.rc-level[data-level=mandatory],.rc-strength[data-level=mandatory]{forced-color-adjust:none;background:Highlight;border:1px solid ButtonText;color:HighlightText}

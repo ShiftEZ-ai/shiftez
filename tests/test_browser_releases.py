@@ -5,9 +5,12 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import delete
 
+from apps.api import models as m
+from apps.api.db import transaction
 from apps.api.version import __version__
-from .conftest import grant_branding_editor
+from .conftest import TEST_PASSWORD, grant_branding_editor
 from .test_browser import browser, live_server, navigate, pick, save_dialog, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -20,6 +23,9 @@ def shot(page, name):
 
 
 def test_notes_are_written_published_and_read(browser, live_server, h):
+    # Clear startup-synced rows to exercise authoring notes from an empty release_notes table.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.ReleaseNote))
     context, page = sign_in(browser, live_server, 'operator', viewport={'width': 1440, 'height': 900})
     navigate(page, 'releases')
     page.get_by_role('button', name='Write notes', exact=True).click()
@@ -104,3 +110,85 @@ def test_a_rollout_offers_the_feature_and_the_organisation_turns_it_off(browser,
     page.locator('.sidebar button[aria-haspopup]').last.click()
     expect(page.get_by_role('menuitem', name='What’s new')).to_be_visible()
     context.close()
+
+
+@pytest.mark.parametrize(
+    ('viewport', 'scheme'),
+    [
+        ({'width': 1440, 'height': 900}, 'light'),
+        ({'width': 1440, 'height': 900}, 'dark'),
+        ({'width': 390, 'height': 844}, 'light'),
+        ({'width': 390, 'height': 844}, 'dark'),
+    ],
+)
+def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server, h, viewport, scheme):
+    """Startup syncs bundled release notes; the always-visible shell version pill shows an unread dot on both desktop
+    and phone in light and dark themes, opens #releases in 1 click, clears immediately, and stays cleared on reload."""
+    context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
+    try:
+        page.emulate_media(color_scheme=scheme)
+        navigate(page, 'home')
+
+        pill = page.locator('[data-version-pill]')
+        dot = pill.locator('.version-pill-dot')
+        expect(pill).to_be_visible()
+        expect(pill).to_contain_text(f'v{__version__}')
+        expect(pill).to_have_attribute('data-unread', 'true')
+        expect(dot).to_be_visible()
+        assert (pill.get_attribute('aria-label') or '').startswith(f'v{__version__}')
+        # Strict CSP: zero inline [style] attributes on the shell footer, version pill, dot, or main view.
+        assert pill.get_attribute('style') is None
+        assert dot.get_attribute('style') is None
+        assert page.locator('.app-footer [style], #main [style]').count() == 0
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+        # 1 click opens #releases with all bundled versions and clears the unread dot immediately.
+        pill.click()
+        expect(page.locator('#main .rel-note')).to_have_count(4)
+        for version in ('0.1.9', '0.1.8', '0.1.7', '0.1.6'):
+            expect(page.locator(f'.rel-note[data-version="{version}"]')).to_be_visible()
+        expect(page.get_by_text('No release notes yet')).to_have_count(0)
+        expect(pill).not_to_have_attribute('data-unread', 'true')
+        expect(dot).to_be_hidden()
+        assert pill.get_attribute('style') is None
+        assert dot.get_attribute('style') is None
+        assert page.locator('.app-footer [style], #main [style]').count() == 0
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+
+        # Navigating away and reloading keeps the unread dot cleared for this account.
+        navigate(page, 'home')
+        expect(pill).to_be_visible()
+        expect(dot).to_be_hidden()
+        page.reload()
+        expect(pill).to_be_visible()
+        expect(dot).to_be_hidden()
+    finally:
+        context.close()
+
+
+def test_version_pill_seen_state_is_isolated_per_account_and_clears_via_direct_route(browser, live_server, h):
+    """Seen state in localStorage is scoped per identity_id, and visiting #releases directly clears the unread dot."""
+    context, page = sign_in(browser, live_server, 'staff', viewport={'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'home')
+        pill = page.locator('[data-version-pill]')
+        dot = pill.locator('.version-pill-dot')
+        expect(dot).to_be_visible()
+        # Direct route navigation (not only clicking the pill) clears the unread dot.
+        navigate(page, 'releases')
+        expect(page.locator('.rel-note[data-version="0.1.9"]')).to_be_visible()
+        expect(dot).to_be_hidden()
+
+        # Sign in as a different account in the same browser context: its own unread dot must still appear.
+        page.locator('.sidebar .account-button').click()
+        page.get_by_role('menuitem', name='Sign out').click()
+        expect(page.get_by_role('button', name='Continue')).to_be_visible()
+        page.get_by_label('Username or email').fill('admin')
+        page.get_by_role('button', name='Continue').click()
+        page.get_by_label('Password', exact=True).fill(TEST_PASSWORD)
+        page.get_by_role('button', name='Sign in', exact=True).click()
+        expect(pill).to_be_visible()
+        expect(pill).to_have_attribute('data-unread', 'true')
+        expect(dot).to_be_visible()
+    finally:
+        context.close()

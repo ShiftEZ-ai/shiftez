@@ -694,6 +694,7 @@ class Me(Schema):
     production_qualified: bool
     version: str
     release: str
+    latest_release_version: str | None = None
     bulk_staged_count: int = Field(ge=0, strict=True,
         description="Active staged changes owned by this identity in the current department that have not expired.")
     bulk_review_count: int = Field(ge=0, strict=True,
@@ -4996,6 +4997,34 @@ class ReleaseList(Schema):
     version: str
     can_manage: bool
     releases: list[ReleaseNoteEntry]
+
+
+class BundledReleaseNote(Schema):
+    """One version entry stored in packages/contracts/release_notes.json."""
+    version: ReleaseVersion
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['title'])]
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, max_length=RELEASE_LIMITS['summary'])] = ''
+    published_at: AwareDatetime
+    items: list[ReleaseItem] = Field(default_factory=list, max_length=RELEASE_LIMITS['items'])
+
+    @model_validator(mode='after')
+    def bundled_notes_say_something(self):
+        if not (self.items or self.summary):
+            raise ValueError('Add a summary or one change for each bundled release')
+        return self
+
+
+class ReleaseNotesBundle(Schema):
+    releases: list[BundledReleaseNote]
+
+    @model_validator(mode='after')
+    def unique_versions(self):
+        seen: set[str] = set()
+        for entry in self.releases:
+            if entry.version in seen:
+                raise ValueError(f'Duplicate release version in bundle: {entry.version}')
+            seen.add(entry.version)
+        return self
 
 
 class FeatureRolloutInput(Schema):

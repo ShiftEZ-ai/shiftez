@@ -9,7 +9,7 @@
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
 import {el,icon,button,badge,bidi,note,plural,notify,confirmAction,isolate,labelOf,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,onSessionReset,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
 import {elapsed,working} from './loading.js';
-import {dockPanel,closeDock} from './side_panel.js';
+import {dockPanel,closeDock,type Dock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
 import {issueList} from './issue_marker.js';
 import {CAPABILITIES,type LiveChange,type WorkerSummary} from './generated.js';
@@ -130,7 +130,7 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
   // A new preview reads the rota as it is now: a failed merge may mean the rota moved on since this page read it.
   // Only its revision is asked for, so the summary's small view is enough.
   const again=async(choices:Map<string,Choice>,why='')=>{const now=await get<WorkerSummary>(`/api/workspaces/${h.rota.id}/summary?view=worker`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices,why);};
-  dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:el('span',{},bidi(labelOf(w)),' → ',bidi(labelOf(h.rota))),width:480,build:({body,close})=>{
+  const build=({body,close}:Dock)=>{
     body.append(working('Checking your changes against the rota…'));
     mergeJob<{merge:MergePreview}>('workspace.merge.preview',{source_workspace_id:w.id,reason:'Preview merge into the rota',...(kept.size?{choices:Object.fromEntries(kept)}:{})},h.rota,h.rota.revision,line=>body.replaceChildren(line),()=>!body.isConnected)
       .then(r=>{if(r)draw(r.merge);},e=>{if(sessionChanged(e))return;body.replaceChildren(note((e as Error).message,'error',e),el('div',{class:'actions'},button('Try again',()=>again(kept),'secondary small')));});
@@ -228,5 +228,6 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
           if(!sessionChanged(e))body.querySelector('.merge-foot')?.before(el('div',{class:'merge-error'},note((e as Error).message,'error',e),
             el('div',{class:'actions'},button('Preview again',()=>again(decided),'secondary small'))));}}
     }
-  }});
+  };
+  dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:el('span',{},bidi(labelOf(w)),' → ',bidi(labelOf(h.rota))),width:480,build});
 }

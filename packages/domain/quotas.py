@@ -435,26 +435,31 @@ def membership_overlaps(row, start, end):
     return row["starts_on"] < end and (not row.get("ends_on") or start < row["ends_on"])
 
 
-def duty_witness(data, scope, person_id, a, b, department_id, *, budget=None):
+def duty_witness(data, scope, person_id, a, b, department_id, *, budget=None, clock=None):
     """Reuse an identical subject witness during this report's proration."""
+    from .conditions import OVERRIDDEN
     if budget is not None and budget[0] <= 0:
         raise ScopeContextLimit('The report-wide quota subject context budget is exhausted')
+    if clock is not None and not has_session_lines(scope_tree(scope), {OVERRIDDEN}):
+        clock = None
+    extra = {'clock': clock} if clock is not None else {}
     cache = data.get('_quota_witness_cache')
     if cache is None:
-        return scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget)
-    key = (department_id, person_id, a, b, witness_scope_key(cache, scope))
+        return scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget, **extra)
+    clock_key = None if clock is None else freeze_key(clock)
+    key = (department_id, person_id, a, b, witness_scope_key(cache, scope), clock_key)
     if key not in cache:
-        cache[key] = scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget)
+        cache[key] = scope_has_duty_witness(data, scope, person_id, a, b, department_id, budget=budget, **extra)
     return cache[key]
 
 
-def departmental_dates(data, person_id, scope, first, last, *, budget=None, reasons=None):
+def departmental_dates(data, person_id, scope, first, last, *, budget=None, reasons=None, clock=None):
     """Return present department days, excluding every validator-away kind covering local noon.
 
     Approved leave, recorded leave, and actual absence use the same away-day meaning as UNAVAILABLE.
     `reasons`, when given, receives each excluded day's reason (a `QuotaExcludedDateReason`).
     """
-    from .conditions import rule_holds, _condition_points
+    from .conditions import rule_holds, _condition_points, override_date_points
     from .fairness import AWAY
     from .validation import category_scope_ids, person_rows
     data = safety_scope_inputs(data, scope)
@@ -465,6 +470,8 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
     days = []
     a, b = local_midnight(date.fromisoformat(first), zone), local_midnight(date.fromisoformat(last), zone)
     points = set(_condition_points(data, scope.get('conditions'), person_id, a, b))
+    if tree:
+        points.update(override_date_points(data, scope, a, b, clock=clock))
     # Keep this predicate correct even if a caller's condition points omit a dated person row.
     for name in ('memberships', 'rotations'):
         for row in person_rows(data, name, person_id):
@@ -494,7 +501,7 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
             exclude('out_of_scope', *segment)
             continue
         if tree and not duty_witness(data, scope, person_id, start, end,
-                                              data['workspace']['department_id'], budget=budget):
+                                              data['workspace']['department_id'], budget=budget, clock=clock):
             exclude('out_of_scope', *segment)
             continue
         memberships = person_rows(data, 'memberships', person_id)
@@ -895,13 +902,14 @@ def quota_duty_dates(data, scope, lo, hi, cache):
 
 
 def _day_scope(policy, cache):
-    """The scope that decides a person's presence, with its text as a cache key: prepared once for all people."""
-    from .conditions import quota_day_scope
+    """The scope that decides a person's presence, its text and clock: prepared once for all people."""
+    from .conditions import _scope_clock, quota_day_scope
     scope = policy['definition']['scope']
     known = cache.get(('day_scope', id(scope)))
     if known is None or known[0] is not scope:
         projected = quota_day_scope(scope)
-        known = cache['day_scope', id(scope)] = scope, projected, json.dumps(projected, sort_keys=True)
+        clock = _scope_clock(scope)
+        known = cache['day_scope', id(scope)] = scope, projected, json.dumps(projected, sort_keys=True), clock
     return known[1:]
 
 
@@ -1027,10 +1035,11 @@ def _kept_days(data, scope, pid, days, cache):
     Which line holds can hang on the date itself, so it is asked with the date known, and once for all days that cannot
     differ: they lie between the same two dates on which a record of the person or a line begins or ends, and every date
     condition of the line and of those it gives way to answers alike on them."""
-    from .conditions import _condition_points, _has_relative, and_scope_conditions, quota_day_scope, selector_scopes
+    from .conditions import _condition_points, _has_relative, _scope_clock, and_scope_conditions, quota_day_scope, selector_scopes
     if not days:
         return set()
     zone, department = data['organisation']['timezone'], data['workspace']['department_id']
+    clock = _scope_clock(scope)
     key = ('freed_days_lines', json.dumps(scope, sort_keys=True))
     if key not in cache:
         scopes = selector_scopes(data.get('policies', []), [scope], data.get('_line_index_cache'))
@@ -1046,7 +1055,7 @@ def _kept_days(data, scope, pid, days, cache):
         alike = (bisect_right(points, start), *(read(day) for read in readers), *([day] if relative else []))
         if alike not in answers:
             on_day = and_scope_conditions(asked, [{'field': 'date', 'op': 'on_or_after', 'value': day.isoformat()}])
-            answers[alike] = duty_witness(data, on_day, pid, start, local_midnight(day + timedelta(days=1), zone), department)
+            answers[alike] = duty_witness(data, on_day, pid, start, local_midnight(day + timedelta(days=1), zone), department, clock=clock)
         if answers[alike]:
             kept.add(day)
     return kept
@@ -1073,7 +1082,7 @@ def _explicit_days(data, policy, pid, cache, budget):
     stop = min(last, rule['ends_on'], policy.get('ends_on') or last)
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
     weekdays = rule.get('proration_weekdays')
-    scope, scope_text = _day_scope(policy, cache)
+    scope, scope_text, clock = _day_scope(policy, cache)
     spans = planned_spans(data, start, stop)
     session_based = basis in {'countable_session_days', 'eligible_duty_days'}
     lo, hi = date.fromisoformat(first), date.fromisoformat(last)
@@ -1090,7 +1099,7 @@ def _explicit_days(data, policy, pid, cache, budget):
         return cache[key]
     reasons, present = {}, set()
     for a, b in spans:
-        present.update(departmental_dates(data, pid, scope, a, b, budget=budget, reasons=reasons))
+        present.update(departmental_dates(data, pid, scope, a, b, budget=budget, reasons=reasons, clock=clock))
     freed = None if session_based else freed_days(data, policy, pid, present, spans, cache)
     left = None
     if freed:
@@ -1207,10 +1216,11 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
 
 
 def _present_dates(data, policy, pid, first, last, cache, budget):
-    scope, scope_text = _day_scope(policy, cache)
-    key = ('proration_scope', pid, scope_text, first, last)
+    scope, scope_text, clock = _day_scope(policy, cache)
+    clock_key = None if clock is None else freeze_key(clock)
+    key = ('proration_scope', pid, scope_text, clock_key, first, last)
     if key not in cache:
-        cache[key] = departmental_dates(data, pid, scope, first, last, budget=budget)
+        cache[key] = departmental_dates(data, pid, scope, first, last, budget=budget, clock=clock)
     return cache[key]
 
 

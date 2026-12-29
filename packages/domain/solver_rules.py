@@ -77,7 +77,8 @@ from .rule_serialization import stored_definition
 # 115: CP-SAT cuts duty intervals at kept participants' partial absences and pooled service-group peer absences (#5129).
 # 117: team leads on leave do not count toward shared concurrent minima (#4904).
 # 118: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
-COMPILER_VERSION = 'cp-sat-118'
+# 120: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
+COMPILER_VERSION = 'cp-sat-120'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

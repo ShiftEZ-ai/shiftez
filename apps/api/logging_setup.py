@@ -4,7 +4,7 @@ Callers pass ids and codes through ``extra``; never secrets, cookies, tokens,
 request bodies, names or private reasons.
 """
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -15,21 +15,12 @@ from .tracing import current_trace
 
 _RESERVED = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName", "color_message"}
 _CALLBACK_QUERY = re.compile(r'(/(?:auth|api/email/microsoft)/callback)\?[^\s"\']*')
-_SENSITIVE_KEY = re.compile(
-    r"(?:authorization|cookie|password|secret|token|credential|body|query|email|phone|name)",
-    re.IGNORECASE,
-)
-_CONTEXT_KEYS = (
-    "request_id", "trace_id", "span_id", "organisation_id", "actor_id",
-    "correlation_id", "command_kind",
-)
+_SENSITIVE_KEY = re.compile(r"(?:authorization|cookie|password|secret|token|credential|body|query|email|phone|name)", re.IGNORECASE)
+_CONTEXT_KEYS = ("request_id", "trace_id", "span_id", "organisation_id", "actor_id", "correlation_id")
 
 
 def _redact_callback(value):
-    return (
-        _CALLBACK_QUERY.sub(r'\1?[redacted]', value)
-        if isinstance(value, str) else value
-    )
+    return _CALLBACK_QUERY.sub(r'\1?[redacted]', value) if isinstance(value, str) else value
 
 
 def _safe_log_value(key, value):
@@ -75,20 +66,10 @@ class JsonFormatter(logging.Formatter):
         return exception_stack(exc_info[1])
 
     def format(self, record):
-        entry = {
-            "ts": datetime.fromtimestamp(record.created, UTC).isoformat(
-                timespec="milliseconds",
-            ),
-            "level": record.levelname, "logger": record.name,
-            "message": _redact_callback(record.getMessage()),
-        }
+        entry = {"ts": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds"),
+                 "level": record.levelname, "logger": record.name, "message": _redact_callback(record.getMessage())}
         context = current_trace()
-        if not getattr(record, "_suppress_trace", False):
-            # correlation_id is supplied explicitly by request/database logging. Avoid
-            # synthesising it for unrelated records in the same request, where it can
-            # make event grouping ambiguous. request_id carries the same trace anchor.
-            entry.update({key: context[key] for key in _CONTEXT_KEYS
-                          if key != "correlation_id" and context.get(key)})
+        entry.update({key: context[key] for key in _CONTEXT_KEYS if context.get(key)})
         entry.update({k: _safe_log_value(k, v) for k, v in vars(record).items()
                       if k not in _RESERVED and not k.startswith("_")})
         if record.exc_info:

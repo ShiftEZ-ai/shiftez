@@ -39,10 +39,7 @@ from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, Datab
                          allow_long_idle, bind_organisation, is_transient_database_error, make_engine, organisation_engine, retry_write,
                          transaction)
 from apps.api.logging_setup import configure_logging
-from apps.api.tracing import (
-    bind_trace, clear_trace, extract_trace_refs, reset_trace, trace_context,
-    trace_headers, update_trace,
-)
+from apps.api.tracing import bind_trace, extract_trace_refs, reset_trace, trace_context, trace_headers, update_trace
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
@@ -51,7 +48,7 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_
                                     job_progress_record, progress_mapping, progress_stage,
                                     job_read_metadata, json_value)
 from apps.api.snapshots import currency_hint, fingerprint
-from apps.api.version import build, release_evidence
+from apps.api.version import build
 from apps.api.errors import Problem
 from apps.api.services.generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                                  prune_generation_resume, resume_current,
@@ -874,10 +871,6 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
     for event in events:
-        trace_token = bind_trace(
-            extract_trace_refs(getattr(event, 'trace_metadata', None))
-            or extract_trace_refs(event.payload)
-        )
         try:
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
@@ -935,8 +928,6 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})
-        finally:
-            reset_trace(trace_token)
         event.revision += 1
         departments.add(event.department_id)
         live.signal(db, event.department_id, scope="inbox", id=event.id)
@@ -1079,7 +1070,7 @@ def recover_checkpoint_candidate(snapshot, result):
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
     candidate = overlay(snapshot, result, additions, removals)
-    validation = {**evaluate(candidate, allocation_round_source=snapshot), 'release_evidence': release_evidence()}
+    validation = evaluate(candidate, allocation_round_source=snapshot)
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'
@@ -2137,15 +2128,10 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             "attempt": attempt,
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
             "organisation_id": organisation_id,
-            "trace": job.trace_metadata or {},
+            "trace": (job.input_snapshot or {}).get("_trace", {}),
             "queued_at": job.created_at,
             "resume_state": job.resume_state, 'resume_checkpoint': job.resume_checkpoint,
             "search_control": job.search_control, "progress": job.progress}
-
-
-def _claim_trace(claim):
-    """Prefer the validated durable trace column, with legacy input fallback."""
-    return extract_trace_refs(claim.get('trace')) or extract_trace_refs(claim.get('input'))
 
 
 def check_inputs_unchanged(db, workspace, stamp):
@@ -3497,16 +3483,6 @@ def issue_invoices(engine, settings=None):
 
 
 def housekeeping(engine, settings):
-    # Housekeeping spans every organisation. Never let a previous job's context
-    # stamp another organisation's durable work.
-    clear_trace()
-    try:
-        return _housekeeping(engine, settings)
-    finally:
-        clear_trace()
-
-
-def _housekeeping(engine, settings):
     healthy = True
     try:
         issue_invoices(engine, settings)
@@ -3577,24 +3553,6 @@ def _housekeeping(engine, settings):
 
 def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
                 recovered=None, stop=None):
-    # A worker pass is a top-level boundary. Clear stale metadata on both entry
-    # and exit so early returns cannot carry one tenant into the next pass.
-    clear_trace()
-    try:
-        return _process_one(
-            engine, scheduler=scheduler, solver_workers=solver_workers,
-            settings=settings,
-            recover_owned=recover_owned, kinds=kinds, recovered=recovered, stop=stop,
-        )
-    finally:
-        clear_trace()
-
-
-def _process_one(
-    engine, *, scheduler=None, solver_workers=1, settings=None,
-    recover_owned=False, kinds=None,
-    recovered=None, stop=None,
-):
     """One pass of the main loop, or with `kinds` one claim without maintenance.
 
     `recovered` is called once this pass's claim has committed, before the claimed job runs. Once `stop` is asked, no job is
@@ -3618,7 +3576,6 @@ def _process_one(
     claim = claim_pending(engine, kinds=CHECK_KINDS) if early else None
     check_first = claim is not None
     departments, healthy = set(), True
-    trace_token = None
     if not check_first:
         if not claim_first:
             departments, healthy = housekeeping(engine, settings)
@@ -3642,11 +3599,8 @@ def _process_one(
         # to the job's organisation.
         pass_writer = engine.execution_options(rota_defer_busy_writer=False)
         engine = organisation_engine(pass_writer, claim['organisation_id'])
-        trace_token = bind_trace(_claim_trace(claim))
-        update_trace(
-            organisation_id=claim.get('organisation_id'),
-            actor_id=claim.get('requested_by'),
-        )
+        trace_token = bind_trace(extract_trace_refs(claim.get('input')))
+        update_trace(organisation_id=claim.get('organisation_id'), actor_id=claim.get('requested_by'))
         claim['resume_days'] = settings.generation_resume_days
         result, error, error_detail = None, None, None
         started = time.monotonic()
@@ -4580,10 +4534,6 @@ def _process_one(
                            **settle_timing,
                            **({'result_persistence_seconds': completed - computed} if generation_timings else {})})
         finally:
-            # Release the tenant trace before any global maintenance or email work.
-            if trace_token is not None:
-                reset_trace(trace_token)
-                trace_token = None
             # Release both Python graphs and native CP-SAT arenas on success, failure, cancellation, or write timeout.
             stop.drop(held)
             probe_claim = {'id': claim.get('id')}
@@ -4598,6 +4548,8 @@ def _process_one(
             claim = probe_claim
             _release_job_memory(probe_claim)
     if interactive or stop.asked.is_set():
+        if claim:
+            reset_trace(trace_token)
         return bool(claim)
     if claim:
         engine = pass_writer  # what follows serves every organisation again
@@ -4638,6 +4590,8 @@ def _process_one(
     departments |= email_departments
     # Projection warming is maintenance, not a claimed job. Callers use this
     # result to assert that cancellation left no runnable work.
+    if claim:
+        reset_trace(trace_token)
     return bool(departments or claim)
 
 
@@ -4660,17 +4614,11 @@ def interactive_loop(engine, settings, stopped, wake, kinds=INTERACTIVE_KINDS, s
 
 
 def process_push_one(engine, settings, *, record_worker_heartbeat=True):
-    clear_trace()
-    try:
-        from .push_delivery import dispatch_pending as push_pending
-        departments = sent_or_later(
-            'outbox_pass_failed', lambda: dispatch_pending(engine),
-        )
-        departments |= push_pending(engine, settings)
-        heartbeat(engine, record_worker=record_worker_heartbeat)
-        return bool(departments)
-    finally:
-        clear_trace()
+    from .push_delivery import dispatch_pending as push_pending
+    departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine))
+    departments |= push_pending(engine, settings)
+    heartbeat(engine, record_worker=record_worker_heartbeat)
+    return bool(departments)
 
 
 def _wake_job_waiter(notification, wake, *, wake_scope=live.WORKER_JOB_WAKE_SCOPE):

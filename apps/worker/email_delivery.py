@@ -29,7 +29,7 @@ from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
 from .failure_logging import failure_code
-from apps.api.tracing import extract_trace_refs, trace_context, trace_headers
+from apps.api.tracing import trace_context, trace_headers
 
 log = logging.getLogger("rota.worker.email")
 
@@ -369,10 +369,8 @@ def send_microsoft(db, delivery, message, config, settings):
     try:
         # MIME preserves the shared calendar attachment; sendMail saves to the signed-in mailbox's Sent Items.
         with httpx.Client(timeout=config.timeout_seconds, follow_redirects=False, trust_env=False) as client:
-            response = client.post(
-                config.m365_graph_url.rstrip("/") + "/me/sendMail",
-                headers={"Authorization": "Bearer " + token,
-                         "Content-Type": "text/plain", **trace_headers()},
+            response = client.post(config.m365_graph_url.rstrip("/") + "/me/sendMail",
+                headers={"Authorization": "Bearer " + token, "Content-Type": "text/plain", **trace_headers()},
                 content=base64.b64encode(message.as_bytes(policy=policy.SMTP)))
     except httpx.HTTPError:
         raise DeliveryError("GRAPH_UNAVAILABLE", retry=True) from None
@@ -655,9 +653,7 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 person_id=identity.person_id if identity.id is None else None)
             if child.id not in _ACCEPTED:
                 asked.append(child.id)
-                organisation_id = department.organisation_id
-                trace = extract_trace_refs(child.trace_metadata) or extract_trace_refs(child.payload)
-                with trace_context({**trace, 'organisation_id': organisation_id}):
+                with trace_context(child.payload.get('_trace')):
                     send(db, delivery, message, config, settings)
                 _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None

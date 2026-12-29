@@ -4174,9 +4174,10 @@ export const routineReason=(text:string,routine=true)=>routine&&text.trim().leng
 // results are remembered, bounded so memory stays small.
 const dateFormatterCache=new Map<string,Intl.DateTimeFormat>();
 export const dateFormatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale?:string)=>{
-  const key=`${kind}|${locale||''}|${zone}`;
+  const entries=Object.entries(options).filter(([,v])=>v!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0);
+  const key=JSON.stringify([kind,locale||'',zone,entries]);
   let f=dateFormatterCache.get(key);
-  if(!f){if(dateFormatterCache.size>500)dateFormatterCache.clear();f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});dateFormatterCache.set(key,f);}
+  if(!f){if(dateFormatterCache.size>=500)dateFormatterCache.clear();f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});dateFormatterCache.set(key,f);}
   return f;
 };
 const results=new Map<string,string>();

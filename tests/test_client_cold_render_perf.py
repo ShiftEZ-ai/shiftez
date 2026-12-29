@@ -115,6 +115,49 @@ process.exit(0);
     assert got['protectedId'] == 'b'
 
 
+def test_date_formatter_cache_keys_options_and_caps_at_500(client_modules):
+    got = node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
+globalThis.window=globalThis;
+globalThis.addEventListener=()=>{};globalThis.dispatchEvent=()=>true;
+globalThis.location={hash:'',href:'http://x/'};
+globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
+const dom = await import(base + 'dom.js');
+const sample = new Date('2026-10-05T12:00:00Z');
+const shortFmt = dom.dateFormatter('same', 'UTC', {month: 'short', day: 'numeric'}, 'en-GB');
+const longFmt = dom.dateFormatter('same', 'UTC', {month: 'long', day: 'numeric'}, 'en-GB');
+const reorderedFmt = dom.dateFormatter('same', 'UTC', {day: 'numeric', month: 'short', year: undefined}, 'en-GB');
+let last500 = null;
+for (let i = 0; i < 498; i++) {
+  last500 = dom.dateFormatter(`cap-${i}`, 'UTC', {day: 'numeric'}, 'en-GB');
+}
+const hitAt500First = dom.dateFormatter('same', 'UTC', {month: 'short', day: 'numeric'}, 'en-GB') === shortFmt;
+const hitAt500Last = dom.dateFormatter('cap-497', 'UTC', {day: 'numeric'}, 'en-GB') === last500;
+// Inserting entry 501 must evict when size >= 500 so cache never exceeds 500 entries.
+dom.dateFormatter('cap-498', 'UTC', {day: 'numeric'}, 'en-GB');
+const evictedFirst = dom.dateFormatter('same', 'UTC', {month: 'short', day: 'numeric'}, 'en-GB') !== shortFmt;
+const evictedLast = dom.dateFormatter('cap-497', 'UTC', {day: 'numeric'}, 'en-GB') !== last500;
+console.log(JSON.stringify({
+  distinctInstances: shortFmt !== longFmt,
+  deterministicKeyOrder: shortFmt === reorderedFmt,
+  shortOut: shortFmt.format(sample),
+  longOut: longFmt.format(sample),
+  hitAt500First,
+  hitAt500Last,
+  evictedFirst,
+  evictedLast,
+}));
+process.exit(0);
+""")
+    assert got['distinctInstances'] is True
+    assert got['deterministicKeyOrder'] is True
+    assert got['shortOut'] == '5 Oct'
+    assert got['longOut'] == '5 October'
+    assert got['hitAt500First'] is True
+    assert got['hitAt500Last'] is True
+    assert got['evictedFirst'] is True
+    assert got['evictedLast'] is True
+
+
 def test_service_worker_install_caps_concurrent_precaching():
     web = ROOT / 'apps/web/dist'
     got = node(f"const swPath={json.dumps(str(web / 'sw.js'))};" + r"""

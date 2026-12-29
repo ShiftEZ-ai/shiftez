@@ -5,7 +5,7 @@ import copy
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from apps.api import models as m, publication_rules, workspace_baselines
 from apps.api.db import transaction
@@ -20,7 +20,8 @@ from .test_todays_lists import FRIDAY, SATURDAY, add_entry, known_entry, step, w
 from .test_todays_lists_published import publish
 from .unit_seed import SqliteScenarioPool
 
-IN_FORCE_NOW = aware('2026-10-06T09:00:00Z')  # rota covers 2026-10-04..2026-10-18
+FUTURE_NOW = aware('2026-10-01T09:00:00Z')  # strictly before 2026-10-04..2026-10-11
+IN_FORCE_NOW = aware('2026-10-06T09:00:00Z')  # rota covers 2026-10-04..2026-10-11
 PAST_NOW = aware('2026-10-19T09:00:00Z')
 
 
@@ -76,9 +77,11 @@ def stored_evidence(h, workspace_id):
 
 def run_check(h):
     """Trigger the one-time worker check and dispatch resulting inbox notices."""
-    worker._published_limit_notices_due[h.app.state.engine] = 0
-    told = worker.tell_published_limit_notices(h.app.state.engine)
-    with transaction(h.app.state.engine, write=True) as db:
+    engine = h.app.state.engine
+    worker._published_limit_notices_progress.pop(engine, None)
+    worker._published_limit_notices_due[engine] = 0
+    told = worker.tell_published_limit_notices(engine)
+    with transaction(engine, write=True) as db:
         worker.dispatch_batch(db)
     return told
 
@@ -89,21 +92,36 @@ def planner_notes(h, role='coordinator'):
 
 
 def publish_broken(h, monkeypatch, kind, *, days=(FRIDAY, SATURDAY), severity='mandatory',
-                   rota_name='Synthetic published rota', rule_body=None):
+                   rota_name='Synthetic published rota', rule_body=None,
+                   start='2026-10-04', end='2026-10-11'):
     """Create a draft, apply a later list change of `kind`, and publish under the pre-#4592 build."""
     with pre_4592(monkeypatch):
         if kind in ('date set', 'clinic tag', 'area', 'reopened rank'):
             scope, enter, _ = known_entry(h, kind)
             rule = make_limit(h, scope, rule=rule_body, severity=severity)
-            draft = worked(h, days=days, rota=h.workspace(rota_name))
+            draft = worked(h, days=days, rota=h.workspace(rota_name, start=start, end=end))
             enter()
         elif kind in ('new rank', 'skill'):
-            draft = worked(h, days=days, rota=h.workspace(rota_name))
+            draft = worked(h, days=days, rota=h.workspace(rota_name, start=start, end=end))
             scope = add_entry(h, 'rank' if kind == 'new rank' else 'skill')
             rule = make_limit(h, scope, rule=rule_body, severity=severity)
         else:
             raise ValueError(kind)
         published = publish(h, draft)
+    return published, rule
+
+
+def publish_many_broken(h, monkeypatch, specs):
+    """Publish several pre-#4592 rotas that all share one late-added rank limit.
+
+    `specs` is a list of `(rota_name, start, end, days)` tuples.
+    """
+    with pre_4592(monkeypatch):
+        drafts = [worked(h, days=days, rota=h.workspace(name, start=start, end=end))
+                  for name, start, end, days in specs]
+        scope = add_entry(h, 'rank')
+        rule = make_limit(h, scope)
+        published = [publish(h, draft) for draft in drafts]
     return published, rule
 
 
@@ -250,10 +268,185 @@ def test_already_acknowledged_mandatory_breach_is_not_named(h, monkeypatch):
     assert planner_notes(h, 'coordinator') == []
 
 
+def test_future_published_rota_is_named_while_past_rota_is_not(h, monkeypatch):
+    """A published rota starting in the future (`starts_on > today`) IS active/in-force and MUST notify planners
+    before upcoming unsafe shifts begin, whereas a past rota (`until <= today`) is NOT notified."""
+    freeze_clock(monkeypatch, lambda: aware('2026-09-22T09:00:00Z'))
+    past_days = (
+        ('2026-09-25T08:00:00+02:00', '2026-09-25T16:00:00+02:00'),
+        ('2026-09-26T08:00:00+02:00', '2026-09-26T16:00:00+02:00'),
+    )
+    [past_pub_ws, future_pub_ws], _ = publish_many_broken(h, monkeypatch, [
+        ('Synthetic past rota', '2026-09-20', '2026-09-27', past_days),
+        ('Synthetic future rota', '2026-10-04', '2026-10-11', (FRIDAY, SATURDAY)),
+    ])
+
+    freeze_clock(monkeypatch, lambda: FUTURE_NOW)  # 2026-10-01: past ended 2026-09-27, future starts 2026-10-04
+    reopen(h, 'coordinator')
+    with transaction(h.app.state.engine) as db:
+        past_pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == past_pub_ws['id']))
+        future_pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == future_pub_ws['id']))
+        assert past_pub.ends_on <= FUTURE_NOW.date()
+        assert future_pub.starts_on > FUTURE_NOW.date()
+
+    past_before = stored_evidence(h, past_pub_ws['id'])
+    future_before = stored_evidence(h, future_pub_ws['id'])
+
+    assert run_check(h) == 1
+    assert run_check(h) == 0
+    [note] = planner_notes(h, 'coordinator')
+    assert 'Synthetic future rota' in note['title']
+    assert note['link']['workspace_id'] == future_pub_ws['id']
+    assert stored_evidence(h, past_pub_ws['id']) == past_before
+    assert stored_evidence(h, future_pub_ws['id']) == future_before
+
+
+def test_batched_history_reads_and_single_outbox_write_per_org(h, monkeypatch):
+    """DefinitionHistory is batched once per organisation and outbox inserts use one write transaction per org."""
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    week2 = (
+        ('2026-10-16T08:00:00+02:00', '2026-10-16T16:00:00+02:00'),
+        ('2026-10-17T08:00:00+02:00', '2026-10-17T16:00:00+02:00'),
+    )
+    week3 = (
+        ('2026-10-23T08:00:00+02:00', '2026-10-23T16:00:00+02:00'),
+        ('2026-10-24T08:00:00+02:00', '2026-10-24T16:00:00+02:00'),
+    )
+    published, _ = publish_many_broken(h, monkeypatch, [
+        ('Synthetic batch rota 1', '2026-10-04', '2026-10-11', (FRIDAY, SATURDAY)),
+        ('Synthetic batch rota 2', '2026-10-11', '2026-10-18', week2),
+        ('Synthetic batch rota 3', '2026-10-18', '2026-10-25', week3),
+    ])
+    engine = h.app.state.engine
+    history_queries = []
+    write_calls = []
+    real_retry_write = worker.retry_write
+
+    def count_sql(conn, cursor, statement, parameters, context, executemany):
+        if 'definition_history' in statement.lower() and 'scheduling_fact' not in repr(parameters):
+            history_queries.append(statement)
+
+    def counted_write(*args, **kwargs):
+        write_calls.append(1)
+        return real_retry_write(*args, **kwargs)
+
+    event.listen(engine, 'before_cursor_execute', count_sql)
+    monkeypatch.setattr(worker, 'retry_write', counted_write)
+    try:
+        worker._published_limit_notices_progress.pop(engine, None)
+        worker._published_limit_notices_due[engine] = 0
+        assert worker.tell_published_limit_notices(engine) == 3
+    finally:
+        event.remove(engine, 'before_cursor_execute', count_sql)
+
+    # Batched once per org (2 DefinitionHistory queries for 1 chunk), not 2 * 3 = 6.
+    assert len(history_queries) <= 2, f'Expected batched history reads, saw {len(history_queries)}'
+    # One batched retry_write transaction for all 3 outbox inserts in the org.
+    assert len(write_calls) == 1
+    assert worker._published_limit_notices_due[engine] is None
+
+    with transaction(engine, write=True) as db:
+        worker.dispatch_batch(db)
+    notes = planner_notes(h, 'coordinator')
+    assert len(notes) == 3
+    assert {note['link']['workspace_id'] for note in notes} == {ws['id'] for ws in published}
+
+
+def test_bounded_slicing_resumes_across_ticks_and_notifies_each_once(h, monkeypatch):
+    """Bounded per-tick publication limits resume cleanly via the per-engine cursor across publications and orgs."""
+    from apps.api.auth import PASSWORDS
+    from .conftest import TEST_PASSWORD
+    from .test_organisation_isolation import second_organisation
+
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    week2 = (
+        ('2026-10-16T08:00:00+02:00', '2026-10-16T16:00:00+02:00'),
+        ('2026-10-17T08:00:00+02:00', '2026-10-17T16:00:00+02:00'),
+    )
+    week3 = (
+        ('2026-10-23T08:00:00+02:00', '2026-10-23T16:00:00+02:00'),
+        ('2026-10-24T08:00:00+02:00', '2026-10-24T16:00:00+02:00'),
+    )
+    week4_clean = (
+        ('2026-10-30T08:00:00+02:00', '2026-10-30T16:00:00+02:00'),  # 1 day only -> clean, must still advance cursor
+    )
+    published, _ = publish_many_broken(h, monkeypatch, [
+        ('Synthetic slice rota 1', '2026-10-04', '2026-10-11', (FRIDAY, SATURDAY)),
+        ('Synthetic slice rota 2', '2026-10-11', '2026-10-18', week2),
+        ('Synthetic slice rota 3', '2026-10-18', '2026-10-25', week3),
+        ('Synthetic slice clean rota', '2026-10-25', '2026-11-01', week4_clean),
+    ])
+    broken_ids = {ws['id'] for ws in published[:3]}
+    engine = h.app.state.engine
+    with transaction(engine, write=True) as db:
+        second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
+
+    worker._published_limit_notices_progress.pop(engine, None)
+    worker._published_limit_notices_due[engine] = 0
+
+    ticks = []
+    for _ in range(10):
+        ticks.append(worker.tell_published_limit_notices(engine, limit=2))
+        if worker._published_limit_notices_due[engine] is None:
+            break
+    else:
+        pytest.fail('Bounded slicing did not complete within 10 ticks')
+
+    # With 4 candidate publications in Org A + Org B and limit=2, scanning must span multiple ticks.
+    assert len(ticks) >= 2
+    assert max(ticks) <= 2
+    assert sum(ticks) == 3
+    assert worker._published_limit_notices_due[engine] is None
+    assert engine not in worker._published_limit_notices_progress
+
+    # Once done, subsequent ticks do nothing.
+    assert worker.tell_published_limit_notices(engine, limit=2) == 0
+
+    with transaction(engine, write=True) as db:
+        worker.dispatch_batch(db)
+    notes = planner_notes(h, 'coordinator')
+    assert len(notes) == 3
+    assert {note['link']['workspace_id'] for note in notes} == broken_ids
+    assert planner_notes(h, 'b_coordinator') == []
+
+
+def test_time_bounded_slicing_resumes_across_ticks(h, monkeypatch):
+    """When the wall-time budget expires mid-organisation, scanning pauses and resumes on the next tick."""
+    freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
+    week2 = (
+        ('2026-10-16T08:00:00+02:00', '2026-10-16T16:00:00+02:00'),
+        ('2026-10-17T08:00:00+02:00', '2026-10-17T16:00:00+02:00'),
+    )
+    published, _ = publish_many_broken(h, monkeypatch, [
+        ('Synthetic timed rota 1', '2026-10-04', '2026-10-11', (FRIDAY, SATURDAY)),
+        ('Synthetic timed rota 2', '2026-10-11', '2026-10-18', week2),
+    ])
+    engine = h.app.state.engine
+    worker._published_limit_notices_progress.pop(engine, None)
+    worker._published_limit_notices_due[engine] = 0
+
+    # budget_seconds=0 lets 1 publication evaluate per tick before yielding back to housekeeping.
+    assert worker.tell_published_limit_notices(engine, limit=20, budget_seconds=0) == 1
+    assert worker._published_limit_notices_due[engine] == 0
+    assert engine in worker._published_limit_notices_progress
+
+    assert worker.tell_published_limit_notices(engine, limit=20, budget_seconds=0) == 1
+    assert worker._published_limit_notices_due[engine] is None
+    assert engine not in worker._published_limit_notices_progress
+    assert worker.tell_published_limit_notices(engine, limit=20, budget_seconds=0) == 0
+
+    with transaction(engine, write=True) as db:
+        worker.dispatch_batch(db)
+    notes = planner_notes(h, 'coordinator')
+    assert len(notes) == 2
+    assert {note['link']['workspace_id'] for note in notes} == {ws['id'] for ws in published}
+
+
 def test_notice_waits_after_worker_start(h, monkeypatch):
     freeze_clock(monkeypatch, lambda: IN_FORCE_NOW)
     publish_broken(h, monkeypatch, 'clinic tag')
     engine = h.app.state.engine
+    worker._published_limit_notices_progress.pop(engine, None)
     worker._published_limit_notices_due.pop(engine, None)
     assert worker.tell_published_limit_notices(engine) == 0
     now = worker.time.monotonic()
@@ -310,7 +503,7 @@ def test_two_workers_name_a_broken_rota_once(pg, monkeypatch):
 
     def tell(_):
         with transaction(engine, write=True) as db:
-            return sum(notices.tell_missed(db, *entry) for entry in found)
+            return notices.tell_missed_batch(db, found)
 
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(tell, range(2))) == [0, 1]

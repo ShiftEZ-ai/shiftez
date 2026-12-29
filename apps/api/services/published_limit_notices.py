@@ -10,6 +10,7 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import date, timedelta
 import logging
+import time
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -33,6 +34,7 @@ ACTION = 'published_limit_missed'
 TODAYS_LISTS_ENGINE = 96
 _CATALOGUE_KINDS = tuple(sorted({*SAFETY_SCOPE_DEFINITIONS.values(), 'operating_calendars', 'services'}))
 _HISTORY_KINDS = (*_CATALOGUE_KINDS, 'tags', 'tag.member_add', 'tag.member_remove')
+_IN_CHUNK_SIZE = 500  # stay safely below SQLite's bind-parameter limit even with extra filter predicates
 
 
 def event_key(publication_id: str) -> str:
@@ -52,12 +54,34 @@ def _published_before_todays_lists(publication) -> bool:
     return not suffix.isdigit() or int(suffix) < TODAYS_LISTS_ENGINE
 
 
-def _lists_at_publish(db, department_id, frozen_inputs, live_inputs, when, publication):
+def _load_department_history(db, department_ids, max_when):
+    """Batch DefinitionHistory reads once per organisation across all candidate departments."""
+    from .planning import chunks
+
+    H = m.DefinitionHistory
+    history_by_dept = defaultdict(list)
+    all_history_ids_by_dept = defaultdict(lambda: defaultdict(set))
+    catalogue_and_tags = (*_CATALOGUE_KINDS, 'tags')
+    for chunk in chunks(sorted(set(department_ids)), _IN_CHUNK_SIZE):
+        for row in db.scalars(select(H).where(
+                H.department_id.in_(chunk), H.kind.in_(_HISTORY_KINDS), H.created_at <= max_when)):
+            history_by_dept[row.department_id].append(row)
+        for dept_id, kind, object_id in db.execute(select(H.department_id, H.kind, H.object_id).where(
+                H.department_id.in_(chunk), H.kind.in_(catalogue_and_tags)).distinct()):
+            all_history_ids_by_dept[dept_id][kind].add(object_id)
+    return history_by_dept, all_history_ids_by_dept
+
+
+def _lists_at_publish(db, department_id, frozen_inputs, live_inputs, when, publication, *,
+                      history_rows=None, all_history_ids=None):
     """Reconstruct the department lists in force at publication time (`when`) without mutating stored rows."""
     when = aware(when)
     H = m.DefinitionHistory
-    history_rows = list(db.scalars(select(H).where(
-        H.department_id == department_id, H.kind.in_(_HISTORY_KINDS), H.created_at <= when)))
+    if history_rows is None:
+        history_rows = list(db.scalars(select(H).where(
+            H.department_id == department_id, H.kind.in_(_HISTORY_KINDS), H.created_at <= when)))
+    else:
+        history_rows = [row for row in history_rows if aware(row.created_at) <= when]
 
     latest_by_kind = defaultdict(dict)
     member_adds = {}
@@ -73,18 +97,20 @@ def _lists_at_publish(db, department_id, frozen_inputs, live_inputs, when, publi
                 latest_by_kind[row.kind][row.object_id] = row
 
     # Any id with any history row at any time (including after `when`) must come from history <= `when`, never from live.
-    all_history_ids = defaultdict(set)
-    for kind, object_id in db.execute(select(H.kind, H.object_id).where(
-            H.department_id == department_id, H.kind.in_((*_CATALOGUE_KINDS, 'tags'))).distinct()):
-        all_history_ids[kind].add(object_id)
+    if all_history_ids is None:
+        all_history_ids = defaultdict(set)
+        for kind, object_id in db.execute(select(H.kind, H.object_id).where(
+                H.department_id == department_id, H.kind.in_((*_CATALOGUE_KINDS, 'tags'))).distinct()):
+            all_history_ids[kind].add(object_id)
 
     at_publish = {}
     for kind in _CATALOGUE_KINDS:
         rows = {ident: dict(row) for ident, row in (frozen_inputs.get(kind) or {}).items()}
         for object_id, hist in latest_by_kind[kind].items():
             rows[object_id] = dict(hist.snapshot)
+        known_history_ids = all_history_ids.get(kind, ())
         for ident, row in (live_inputs.get(kind) or {}).items():
-            if row.get('department_id') == department_id and ident not in rows and ident not in all_history_ids[kind]:
+            if row.get('department_id') == department_id and ident not in rows and ident not in known_history_ids:
                 created = row.get('created_at')
                 if created is None or aware(created) <= when:
                     rows[ident] = dict(row)
@@ -94,8 +120,9 @@ def _lists_at_publish(db, department_id, frozen_inputs, live_inputs, when, publi
     tags = {ident: deepcopy(row) for ident, row in (frozen_inputs.get('tags') or {}).items()}
     for tag in tags.values():
         tag['members'] = {k: list(v) for k, v in (tag.get('members') or {}).items()}
+    known_tag_history_ids = all_history_ids.get('tags', ())
     for ident, row in (live_inputs.get('tags') or {}).items():
-        if row.get('department_id') == department_id and ident not in tags and ident not in all_history_ids['tags']:
+        if row.get('department_id') == department_id and ident not in tags and ident not in known_tag_history_ids:
             created = row.get('created_at')
             if created is None or aware(created) <= when:
                 copied = deepcopy(row)
@@ -185,7 +212,8 @@ def _finding_spans(finding, person_shifts_by_person, tz):
     return [(first_day, last_day)]
 
 
-def _missed_for_publication(db, publication, workspace, live_inputs, tz):
+def _missed_for_publication(db, publication, workspace, live_inputs, tz, *,
+                            history_rows=None, all_history_ids=None):
     """Return sorted breach records for one pre-#4592 publication, or [] when nothing was missed."""
     if not _published_before_todays_lists(publication):
         return []
@@ -197,7 +225,8 @@ def _missed_for_publication(db, publication, workspace, live_inputs, tz):
         from .workspace_inputs import apply_input_entries
         apply_input_entries(frozen_inputs, workspace.input_entries, workspace.department_id)
     at_publish = _lists_at_publish(db, workspace.department_id, frozen_inputs, live_inputs,
-                                   publication.created_at, publication)
+                                   publication.created_at, publication,
+                                   history_rows=history_rows, all_history_ids=all_history_ids)
     lists = _changed_lists(frozen_inputs, at_publish, workspace.department_id)
     if not lists[1]:
         return []
@@ -262,66 +291,139 @@ def organisations_to_check(db):
         m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)))
 
 
-def missed_limits(db, organisation_id, now):
-    """For one organisation (already bound on `db`): return [(department_id, publication_id, workspace_id, breaches)].
+def missed_limits_slice(db, organisation_id, now, *, after_publication_id=None, limit=None, deadline=None):
+    """Inspect a bounded slice of one organisation (already bound on `db`).
+
+    Returns `(found, next_cursor, evaluated)` where:
+    - `found` is `[(department_id, publication_id, workspace_id, breaches)]`,
+    - `next_cursor` is the last publication ID inspected when more candidates remain (or `None` when done),
+    - `evaluated` is how many active candidate publications were evaluated in this slice.
 
     Strictly read-only: never modifies publications, workspaces or stored evidence. Past rotas are skipped.
     """
     from apps.worker import organisation_faults
+    from .planning import chunks
 
     org = db.get(m.Organisation, organisation_id)
     if org is None or org.paused_at is not None:
-        return []
+        return [], None, 0
     tz = ZoneInfo(org.timezone)
     today = aware(now).astimezone(tz).date()
     department_ids = list(db.scalars(select(m.Department.id).where(
         m.Department.organisation_id == organisation_id).order_by(m.Department.id)))
     if not department_ids:
-        return []
+        return [], None, 0
 
-    pubs = schedule.current_publications(db, department_ids, today)
-    keys = {event_key(pub.id): pub for pub in pubs if _published_before_todays_lists(pub)}
-    if not keys:
-        return []
-    already = set(db.scalars(select(m.Outbox.event_key).where(m.Outbox.event_key.in_(list(keys)))))
-    candidates = [pub for key, pub in keys.items() if key not in already]
+    # `current_publications(..., today)` selects every in-force publication with `until(pub) > today`,
+    # intentionally including future published rotas (`starts_on > today`) so planners are alerted before
+    # upcoming shifts begin (matching credential_impact.py and published_operational.py), while skipping
+    # past rotas (`until(pub) <= today`).
+    pubs = [pub for chunk in chunks(department_ids, _IN_CHUNK_SIZE)
+            for pub in schedule.current_publications(db, chunk, today)]
+    pre = [pub for pub in pubs if _published_before_todays_lists(pub)
+           and (after_publication_id is None or pub.id > after_publication_id)]
+    if not pre:
+        return [], None, 0
+    pre.sort(key=lambda pub: pub.id)
+
+    keys = [event_key(pub.id) for pub in pre]
+    already = set()
+    for chunk in chunks(keys, _IN_CHUNK_SIZE):
+        already.update(db.scalars(select(m.Outbox.event_key).where(m.Outbox.event_key.in_(chunk))))
+    candidates = [pub for pub in pre if event_key(pub.id) not in already]
     if not candidates:
-        return []
+        return [], None, 0
 
-    live_inputs = snapshot_inputs(db, org)
-    workspaces = {row.id: row for row in db.scalars(
-        select(m.Workspace).options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
-        .where(m.Workspace.id.in_([pub.workspace_id for pub in candidates])))}
-    found = []
-    for pub in candidates:
+    has_more = limit is not None and len(candidates) > limit
+    batch = candidates[:limit] if limit is not None else candidates
+    workspaces = {}
+    for chunk in chunks(sorted({pub.workspace_id for pub in batch}), _IN_CHUNK_SIZE):
+        for row in db.scalars(
+                select(m.Workspace).options(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
+                .where(m.Workspace.id.in_(chunk))):
+            workspaces[row.id] = row
+
+    active_batch = []
+    for pub in batch:
         workspace = workspaces.get(pub.workspace_id)
         if workspace is None or workspace.status != 'published' or workspace.archived_at is not None:
             continue
+        active_batch.append((pub, workspace))
+    if not active_batch:
+        return [], (batch[-1].id if has_more else None), 0
+
+    live_inputs = snapshot_inputs(db, org)
+    max_when = max(aware(pub.created_at) for pub, _ in active_batch)
+    history_by_dept, all_history_ids_by_dept = _load_department_history(
+        db, [pub.department_id for pub, _ in active_batch], max_when)
+
+    found = []
+    evaluated = 0
+    last_seen_id = None
+    for pub, workspace in active_batch:
+        if deadline is not None and evaluated > 0 and time.monotonic() >= deadline:
+            return found, last_seen_id, evaluated
         try:
-            breaches = _missed_for_publication(db, pub, workspace, live_inputs, tz)
+            breaches = _missed_for_publication(
+                db, pub, workspace, live_inputs, tz,
+                history_rows=history_by_dept[pub.department_id],
+                all_history_ids=all_history_ids_by_dept[pub.department_id])
         except Exception as exc:
             if organisation_faults.everyones(exc):
                 raise
             log.warning('published_limit_notice_failed', extra={
                 'publication_id': pub.id, 'error_code': type(exc).__name__})
+            evaluated += 1
+            last_seen_id = pub.id
             continue
+        evaluated += 1
+        last_seen_id = pub.id
         if breaches:
             found.append((pub.department_id, pub.id, pub.workspace_id, breaches))
+    return found, (batch[-1].id if has_more else None), evaluated
+
+
+def missed_limits(db, organisation_id, now):
+    """For one organisation (already bound on `db`): return [(department_id, publication_id, workspace_id, breaches)].
+
+    Strictly read-only: never modifies publications, workspaces or stored evidence. Past rotas are skipped.
+    """
+    found, _, _ = missed_limits_slice(db, organisation_id, now)
     return found
+
+
+def tell_missed_batch(db, entries):
+    """Queue planner notices for a batch of publications in one transaction, once per publication.
+
+    Returns the number of new outbox rows added.
+    """
+    from .planning import chunks
+
+    if not entries:
+        return 0
+    deduped = {}
+    for department_id, publication_id, workspace_id, breaches in entries:
+        deduped.setdefault(event_key(publication_id), (department_id, publication_id, workspace_id, breaches))
+    existing = set()
+    for chunk in chunks(sorted(deduped), _IN_CHUNK_SIZE):
+        existing.update(db.scalars(select(m.Outbox.event_key).where(m.Outbox.event_key.in_(chunk))))
+    added = 0
+    for key, (department_id, publication_id, workspace_id, breaches) in deduped.items():
+        if key in existing:
+            continue
+        db.add(m.Outbox(department_id=department_id, kind='review', event_key=key, payload={
+            'action': ACTION,
+            'publication_id': publication_id,
+            'workspace_id': workspace_id,
+            'breaches': breaches,
+        }))
+        added += 1
+    return added
 
 
 def tell_missed(db, department_id, publication_id, workspace_id, breaches):
     """Queue one planner notice for this publication, once. Returns whether a new outbox row was added."""
-    key = event_key(publication_id)
-    if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)) is not None:
-        return False
-    db.add(m.Outbox(department_id=department_id, kind='review', event_key=key, payload={
-        'action': ACTION,
-        'publication_id': publication_id,
-        'workspace_id': workspace_id,
-        'breaches': breaches,
-    }))
-    return True
+    return bool(tell_missed_batch(db, [(department_id, publication_id, workspace_id, breaches)]))
 
 
 def _days_text(spans) -> str:
@@ -335,6 +437,7 @@ def _days_text(spans) -> str:
 def describe(db, event, *, names=None):
     """Plain planner text naming the rota, limit, person and days without mutating stored evidence."""
     from apps.worker.main import notification_summary
+    from .planning import chunks
 
     payload = event.payload or {}
     workspace = db.get(m.Workspace, payload.get('workspace_id')) if payload.get('workspace_id') else None
@@ -350,18 +453,22 @@ def describe(db, event, *, names=None):
     breaches = payload.get('breaches') or []
     department_id = getattr(event, 'department_id', None) or (
         workspace.department_id if workspace is not None else publication.department_id if publication is not None else None)
-    policy_ids = {row['policy_id'] for row in breaches if row.get('policy_id')}
-    policy_names = dict(db.execute(select(m.Policy.id, m.Policy.name).where(
-        *(([m.Policy.department_id == department_id] if department_id else [])),
-        m.Policy.id.in_(policy_ids))).all()) if policy_ids else {}
+    policy_ids = sorted({row['policy_id'] for row in breaches if row.get('policy_id')})
+    policy_names = {}
+    for chunk in chunks(policy_ids, _IN_CHUNK_SIZE):
+        policy_names.update(db.execute(select(m.Policy.id, m.Policy.name).where(
+            *(([m.Policy.department_id == department_id] if department_id else [])),
+            m.Policy.id.in_(chunk))).all())
     person_ids = {row['person_id'] for row in breaches if row.get('person_id')}
     if names is None:
-        person_names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
-            m.Person.id.in_(person_ids))).all()) if person_ids else {}
+        person_names = {}
+        missing = sorted(person_ids)
     else:
-        missing = person_ids - names.keys()
-        person_names = {**names, **(dict(db.execute(select(m.Person.id, m.Person.display_name).where(
-            m.Person.id.in_(missing))).all()) if missing else {})}
+        person_names = dict(names)
+        missing = sorted(person_ids - names.keys())
+    for chunk in chunks(missing, _IN_CHUNK_SIZE):
+        person_names.update(db.execute(select(m.Person.id, m.Person.display_name).where(
+            m.Person.id.in_(chunk))).all())
 
     entries = []
     for row in breaches:

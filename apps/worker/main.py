@@ -3008,7 +3008,10 @@ def watch_agreed_swaps(engine):
 ENDED_EARLIER_SECONDS = 600  # after a worker starts: by then no process of the earlier release publishes beside it
 _ended_earlier_due = WeakKeyDictionary()  # when to look, or None once done
 PUBLISHED_LIMIT_NOTICE_SECONDS = 600  # wait until no process of an earlier release can still publish beside this worker
+PUBLISHED_LIMIT_NOTICE_BATCH = 20  # max pre-#4592 candidate publications evaluated per housekeeping tick
+PUBLISHED_LIMIT_NOTICE_PASS_SECONDS = 2  # stop scanning after this much time; resume on the next tick
 _published_limit_notices_due = WeakKeyDictionary()  # when to look, or None once done
+_published_limit_notices_progress = WeakKeyDictionary()  # engine -> [organisations_deque, after_publication_id]
 
 
 def tell_swaps_ended_earlier(engine):
@@ -3037,28 +3040,63 @@ def tell_swaps_ended_earlier(engine):
     return told
 
 
-def tell_published_limit_notices(engine):
+def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
+                                 budget_seconds=PUBLISHED_LIMIT_NOTICE_PASS_SECONDS):
     """Once per worker start: name each still-in-force pre-#4592 published rota that broke a mandatory limit on a
-    later list change, once per publication (#4619). Never alters the rota or its stored evidence."""
+    later list change, once per publication (#4619). Never alters the rota or its stored evidence.
+
+    Bounded per housekeeping tick by `limit` candidate publications and `budget_seconds` wall time; unfinished
+    scans keep a per-engine cursor and resume on the next tick until every organisation finishes."""
     from apps.api.services import published_limit_notices
 
-    due = _published_limit_notices_due.setdefault(engine, time.monotonic() + PUBLISHED_LIMIT_NOTICE_SECONDS)
-    if due is None or time.monotonic() < due:
+    started = time.monotonic()
+    due = _published_limit_notices_due.setdefault(engine, started + PUBLISHED_LIMIT_NOTICE_SECONDS)
+    if due is None or started < due:
         return 0
-    _published_limit_notices_due[engine] = time.monotonic() + PUBLISHED_LIMIT_NOTICE_SECONDS
-    with transaction(engine) as db:
-        organisations = published_limit_notices.organisations_to_check(db)
+    _published_limit_notices_due[engine] = started + PUBLISHED_LIMIT_NOTICE_SECONDS
+    progress = _published_limit_notices_progress.get(engine)
+    if progress is None:
+        with transaction(engine) as db:
+            organisations = deque(published_limit_notices.organisations_to_check(db))
+        progress = [organisations, None]
+        _published_limit_notices_progress[engine] = progress
+    organisations, after_publication_id = progress
+    deadline = started + budget_seconds
+    remaining = max(1, limit)
+    orgs_checked = 0
     told = 0
     now = m.now()
-    for organisation_id in organisations:
-        with transaction(organisation_engine(engine, organisation_id)) as db:
-            found = published_limit_notices.missed_limits(db, organisation_id, now)
-        for department_id, publication_id, workspace_id, breaches in found:
-            def tell(db):
+    while organisations:
+        if remaining <= 0 or (orgs_checked > 0 and time.monotonic() >= deadline):
+            break
+        organisation_id = organisations[0]
+        bound = organisation_engine(engine, organisation_id)
+        _touch_alive_file()
+        with transaction(bound) as db:
+            found, next_cursor, evaluated = published_limit_notices.missed_limits_slice(
+                db, organisation_id, now, after_publication_id=after_publication_id,
+                limit=remaining, deadline=deadline)
+        if found:
+            def tell(db, batch=found):
                 require_current_schema(db)
-                return published_limit_notices.tell_missed(db, department_id, publication_id, workspace_id, breaches)
-            told += retry_write(organisation_engine(engine, organisation_id), tell)
-    _published_limit_notices_due[engine] = None
+                return published_limit_notices.tell_missed_batch(db, batch)
+            try:
+                told += retry_write(bound, tell)
+            except DatabaseWriteDeferred:
+                _published_limit_notices_due[engine] = 0
+                raise
+        orgs_checked += 1
+        remaining -= evaluated
+        if next_cursor is not None:
+            progress[1] = next_cursor
+            break
+        organisations.popleft()
+        progress[1] = after_publication_id = None
+    if not organisations:
+        _published_limit_notices_progress.pop(engine, None)
+        _published_limit_notices_due[engine] = None
+    else:
+        _published_limit_notices_due[engine] = 0
     return told
 
 

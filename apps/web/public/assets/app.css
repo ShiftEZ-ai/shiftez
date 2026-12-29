@@ -3127,12 +3127,12 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 
 /* The shell stays legible when the page title or an unread count grows. The title may yield space, while the bell and
    account controls keep their touch targets and never disappear behind a clipped action row. */
-.topbar .page-title{flex:0 1 auto;max-width:min(32ch,42%)}
+.topbar .page-title{flex:1 1 0;max-width:none}
 .topbar .page-title h1{min-width:0}
 .topbar>.actions{flex:none}
 .note-pop-head{min-height:44px}
 @media(max-width:720px){
-  .topbar .page-title{max-width:min(15ch,38vw)}
+  .topbar .page-title{max-width:min(15ch,42vw)}
   .note-pop{max-height:min(70dvh,560px)}
   .note-pop .note-list{padding:var(--space-1)}
 }
@@ -3144,6 +3144,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-none .empty-state{padding:var(--space-4-5) var(--space-4);min-height:0}.dt-none .empty-state .empty-icon{display:none}.dt-none .empty-state h2{font-size:var(--text-base);margin:0 0 var(--space-0-5)}.dt-none .empty-state>.button{margin-left:0;max-width:100%}
 .dt .ct-main{display:flex;flex-direction:row;align-items:center;gap:var(--space-2-5);padding:0;border:0;min-width:220px}.dt .ct-name{display:flex;flex-direction:column;min-width:0}.dt .ct-name small{color:var(--muted);font-size:var(--text-xs)}
 .page-sub{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);margin-left:var(--space-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}@media(max-width:720px){.page-sub{display:none}}
+@media(max-width:1100px){.page-sub{display:none}}
 
 .dt .ct-name h3{font-size:calc((var(--text-sm) + var(--text-base)) / 2);margin:0;font-weight:600}
 .page-actions .field{margin:0;display:flex;align-items:center}

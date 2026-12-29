@@ -1,5 +1,6 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from dataclasses import replace
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import base64
@@ -5418,6 +5419,69 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return organisation_settings.overview(db, actor_for(request, db))
 
+    @app.post("/api/organisation/export")
+    def organisation_export(request: Request):
+        """Create an encrypted, expiring, tenant-only export artifact."""
+        from .services import organisation_export as exports
+        request.state.database.write_intent = True
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "operator")
+            bundle = exports.export_organisation_bundle(db, actor.organisation_id, actor=actor,
+                                                        correlation_id=request.state.correlation_id)
+            return exports.seal_export_artifact(bundle, settings)
+
+    @app.post("/api/organisation/export/verify")
+    def organisation_export_verify(value: dict, request: Request):
+        from .services import organisation_export as exports
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "operator")
+            bundle = (exports.open_export_artifact(value, settings, db=db, actor=actor,
+                                                   correlation_id=request.state.correlation_id)
+                      if "ciphertext" in value else value)
+            return exports.verify_export_drift(db, bundle, actor.organisation_id)
+
+    @app.post("/api/organisation/restore")
+    def organisation_restore(value: dict, request: Request, target_organisation_id: str | None = Query(None)):
+        from .services import organisation_export as exports
+        request.state.database.write_intent = True
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "operator")
+            # A tenant-bound session may only restore into its own empty slot. Operators use
+            # the platform endpoint below, which explicitly binds the requested target.
+            if target_organisation_id not in (None, actor.organisation_id):
+                require(False, "FORBIDDEN", "Cross-organisation restore requires an operator route", 403)
+            payload = (exports.open_export_artifact(value, settings, db=db, actor=actor,
+                                                    correlation_id=request.state.correlation_id)
+                       if "ciphertext" in value else value)
+            return exports.restore_organisation(db, payload, target_organisation_id=target_organisation_id,
+                                                actor=actor, correlation_id=request.state.correlation_id)
+
+    @app.post("/api/people/{person_id}/dsar")
+    def person_dsar(person_id: s.ID, request: Request):
+        from .services import organisation_export as exports
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "operator", "staff")
+            require(actor.person_id == person_id or actor.permits("admin", "operator"),
+                    "FORBIDDEN", "A DSAR export may only be requested for your own person record", 403)
+            return exports.export_person_data(db, actor, person_id)
+
+    @app.post("/api/people/{person_id}/erase")
+    def person_erase(person_id: s.ID, request: Request, value: dict):
+        from .services import organisation_export as exports
+        request.state.database.write_intent = True
+        with transaction(engine, write=True) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin")
+            command = s.Command(kind="person.anonymise", target_id=person_id,
+                                expected_revision=value.get("expected_revision"), payload=value)
+            return exports.erase_person_data(db, actor, command, settings)
+
     @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
     def organisation_members(request: Request):
         from .services import organisation_settings
@@ -5579,6 +5643,22 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import platform_organisations
         with transaction(engine) as db:
             return platform_organisations.detail(db, actor_for(request, db), organisation_id, settings)
+
+    @app.post("/api/platform/organisations/{organisation_id}/restore")
+    def restore_platform_organisation(organisation_id: s.ID, value: dict, request: Request):
+        from .services import organisation_export as exports, platform_organisations
+        def operation(db, operator):
+            department = db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
+                                   .order_by(m.Department.created_at, m.Department.id).limit(1))
+            require(department is not None, "NOT_FOUND", "Restore target organisation is not provisioned", 404)
+            actor = replace(operator, organisation_id=organisation_id, department_id=department.id)
+            payload = (exports.open_export_artifact(value, settings, db=db, actor=actor,
+                                                    correlation_id=request.state.correlation_id)
+                       if "ciphertext" in value else value)
+            return exports.restore_organisation(db, payload, target_organisation_id=organisation_id,
+                                                actor=actor, correlation_id=request.state.correlation_id)
+        return platform_organisations._write(engine, platform_writer(request), organisation_id, operation,
+                                             request.state.correlation_id)
 
     def platform_writer(request):
         """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""

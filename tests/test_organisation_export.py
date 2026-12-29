@@ -1,10 +1,12 @@
 """Organisation logical export and restore isolation proof."""
 
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, func, select, text
 
-from apps.api.services.organisation_export import (_digest, export_organisation_bundle, restore_organisation)
+from apps.api.services.organisation_export import (_digest, export_organisation_bundle, restore_organisation,
+                                                   open_export_artifact, seal_export_artifact, verify_export_drift)
 from packages.contracts import tenancy
 
 
@@ -203,3 +205,19 @@ def test_restore_maps_database_names_to_sqlalchemy_column_keys():
         result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
         assert result["readback_content_sha256"] == bundle["content_sha256"]
         assert db.scalar(select(metadata.tables["contact_types"].c.format)) == "phone"
+
+
+def test_encrypted_artifact_expires_and_drift_is_explicit():
+    metadata, inventory = _schema()
+    engine = create_engine("sqlite://")
+    metadata.create_all(engine)
+    with engine.begin() as db:
+        db.execute(metadata.tables["organisations"].insert(), {"id": "org-a", "name": "A"})
+        bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
+        settings = type("Settings", (), {"fmuc_data_key": "00" * 32})()
+        artifact = seal_export_artifact(bundle, settings)
+        assert open_export_artifact(artifact, settings)["content_sha256"] == bundle["content_sha256"]
+        check = verify_export_drift(db, bundle, "org-a", metadata=metadata, inventory=inventory)
+        assert check["drift"] is False
+        with pytest.raises(ValueError, match="expired"):
+            open_export_artifact(artifact, settings, now=datetime.now(timezone.utc) + timedelta(days=2))

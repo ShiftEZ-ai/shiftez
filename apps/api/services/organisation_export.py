@@ -17,22 +17,27 @@ from __future__ import annotations
 
 import base64
 from copy import deepcopy
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
+import secrets
 from typing import Any, Mapping
 from uuid import UUID
 
 from sqlalchemy import and_, false, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql.schema import MetaData, Table
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from apps.api.data_crypto import configured_data_key
 
 from apps.api import models as m
 from packages.contracts import tenancy
 
 
 EXPORT_FORMAT = 1
+ARTIFACT_FORMAT = 1
+ARTIFACT_TTL = timedelta(hours=24)
 _BYTES = "bytes"
 _DATE = "date"
 _DATETIME = "datetime"
@@ -158,13 +163,29 @@ def _bundle_from_rows(organisation_id: str, rows: Mapping[str, list[dict[str, An
         encoded = [{key: _json_value(value) for key, value in row.items()} for row in rows[name]]
         encoded.sort(key=_canonical)
         tables[name] = {"rows": encoded, "count": len(encoded), "sha256": _digest(encoded)}
-    content = {"organisation_id": organisation_id, "tables": tables, "files": []}
+    files = []
+    for table_name, table_rows in rows.items():
+        # ``stored`` is the tenancy inventory's declaration of binary/file fields.
+        # Keep the row intact for a lossless restore and add a separately indexed
+        # file manifest so object-storage migration and drift checks stay explicit.
+        declaration = tenancy.TABLES.get(table_name)
+        fields = (declaration.stored.split() if declaration and declaration.stored else ())
+        for row in table_rows:
+            row_id = row.get("id")
+            for field in fields:
+                value = row.get(field)
+                if isinstance(value, bytes):
+                    files.append({"table": table_name, "row_id": row_id, "field": field,
+                                  "sha256": hashlib.sha256(value).hexdigest(), "bytes": len(value),
+                                  "content": base64.b64encode(value).decode("ascii")})
+    files.sort(key=_canonical)
+    content = {"organisation_id": organisation_id, "tables": tables, "files": files}
     return {
         "format": EXPORT_FORMAT,
         "organisation_id": organisation_id,
         "created_at": datetime.now().astimezone().isoformat(),
         "tables": tables,
-        "files": [],
+        "files": files,
         "content_sha256": _digest(content),
     }
 
@@ -209,6 +230,16 @@ def _load_bundle(payload: bytes | bytearray | str | Mapping[str, Any]) -> dict[s
             raise OrganisationExportError("Organisation export has an invalid table section")
         if part.get("count") != len(part["rows"]) or part.get("sha256") != _digest(part["rows"]):
             raise OrganisationExportError(f"Checksum mismatch for exported table {name}")
+    for item in bundle["files"]:
+        if (not isinstance(item, dict) or not isinstance(item.get("content"), str)
+                or not isinstance(item.get("sha256"), str) or not isinstance(item.get("bytes"), int)):
+            raise OrganisationExportError("Organisation export has an invalid file inventory")
+        try:
+            content = base64.b64decode(item["content"], validate=True)
+        except (ValueError, TypeError):
+            raise OrganisationExportError("Organisation export has an invalid file encoding") from None
+        if len(content) != item["bytes"] or hashlib.sha256(content).hexdigest() != item["sha256"]:
+            raise OrganisationExportError("Organisation export file checksum mismatch")
     content = {"organisation_id": bundle["organisation_id"], "tables": tables, "files": bundle["files"]}
     if bundle.get("content_sha256") != _digest(content):
         raise OrganisationExportError("Organisation export content checksum mismatch")
@@ -483,5 +514,124 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
     result["readback_content_sha256"] = readback_digest
     if actor is not None:
         _audit(db, actor, "organisation.restore", target_id, bundle, reason, correlation_id)
+    return result
+
+
+def verify_export_drift(db, bundle_or_payload, organisation_id: str, *, metadata=None, inventory=None) -> dict[str, Any]:
+    """Compare a captured export with the current tenant and fail on inventory drift."""
+    metadata, inventory = metadata or m.Base.metadata, inventory or tenancy.TABLES
+    expected = _load_bundle(bundle_or_payload)
+    if expected["organisation_id"] != organisation_id:
+        raise OrganisationExportError("Organisation export does not match the requested organisation")
+    current = export_organisation_bundle(db, organisation_id, metadata=metadata, inventory=inventory)
+    expected_digest = expected["content_sha256"]
+    return {"organisation_id": organisation_id, "expected_sha256": expected_digest,
+            "current_sha256": current["content_sha256"], "drift": expected_digest != current["content_sha256"],
+            "table_counts": {name: part["count"] for name, part in current["tables"].items()}}
+
+
+def seal_export_artifact(bundle_or_payload, settings, *, ttl: timedelta = ARTIFACT_TTL) -> dict[str, Any]:
+    """Encrypt a canonical bundle with the configured data key and attach expiry metadata."""
+    key = configured_data_key(settings)
+    if key is None:
+        raise OrganisationExportError("Organisation export encryption is not configured")
+    bundle = _load_bundle(bundle_or_payload)
+    expires_at = datetime.now(timezone.utc) + ttl
+    header = {"format": ARTIFACT_FORMAT, "organisation_id": bundle["organisation_id"],
+              "content_sha256": bundle["content_sha256"], "created_at": datetime.now(timezone.utc).isoformat(),
+              "expires_at": expires_at.isoformat()}
+    nonce = secrets.token_bytes(12)
+    ciphertext = nonce + AESGCM(key).encrypt(nonce, _canonical(bundle), _canonical(header))
+    return {**header, "artifact_id": secrets.token_hex(16), "ciphertext": base64.urlsafe_b64encode(ciphertext).decode("ascii")}
+
+
+def open_export_artifact(artifact: Mapping[str, Any], settings, *, now: datetime | None = None,
+                         db=None, actor=None, correlation_id: str | None = None) -> dict[str, Any]:
+    """Decrypt an artifact only while its signed metadata and expiry are valid."""
+    key = configured_data_key(settings)
+    if key is None or artifact.get("format") != ARTIFACT_FORMAT:
+        raise OrganisationExportError("Invalid or unconfigured organisation export artifact")
+    try:
+        expires_at = datetime.fromisoformat(artifact["expires_at"])
+        if expires_at.tzinfo is None or expires_at <= (now or datetime.now(timezone.utc)):
+            raise OrganisationExportError("Organisation export artifact has expired")
+        raw = base64.urlsafe_b64decode(artifact["ciphertext"])
+        nonce, ciphertext = raw[:12], raw[12:]
+        header = {key: artifact[key] for key in ("format", "organisation_id", "content_sha256", "created_at", "expires_at")}
+        payload = AESGCM(key).decrypt(nonce, ciphertext, _canonical(header))
+        bundle = _load_bundle(payload)
+    except OrganisationExportError:
+        raise
+    except (KeyError, ValueError, TypeError, UnicodeError) as exc:
+        raise OrganisationExportError("Invalid organisation export artifact") from exc
+    if bundle["organisation_id"] != artifact.get("organisation_id") or bundle["content_sha256"] != artifact.get("content_sha256"):
+        raise OrganisationExportError("Organisation export artifact metadata mismatch")
+    if db is not None and actor is not None:
+        _audit(db, actor, "schedule.export", bundle["organisation_id"], bundle,
+               "Organisation export artifact accessed", correlation_id)
+    return bundle
+
+
+def export_person_data(db, actor, person_id: str, *, metadata=None, inventory=None) -> dict[str, Any]:
+    """Return a bounded DSAR export containing only one person's owned records."""
+    metadata, inventory = metadata or m.Base.metadata, inventory or tenancy.TABLES
+    require_org = getattr(actor, "organisation_id", None)
+    if not require_org:
+        raise OrganisationExportError("A tenant-bound actor is required")
+    person = db.scalar(select(m.Person).where(m.Person.id == person_id, m.Person.organisation_id == require_org))
+    if person is None:
+        raise OrganisationExportError("Person not found")
+    identity_ids = set(db.scalars(select(m.Identity.id).where(m.Identity.person_id == person_id)))
+    rows = _owned_rows(db, metadata, inventory, require_org)
+    selected = {}
+    for name, table_rows in rows.items():
+        kept = [row for row in table_rows if row.get("person_id") == person_id or row.get("reporter_person_id") == person_id
+                or row.get("identity_id") in identity_ids or row.get("actor_id") in identity_ids]
+        if name == "people":
+            kept += [row for row in table_rows if row.get("id") == person_id]
+        if kept:
+            selected[name] = kept
+    # Sign-in records are platform-owned in the tenancy inventory, but remain
+    # personal data for a DSAR. Include only identities linked to this person.
+    for name in ("identities", "accounts", "sessions"):
+        table = metadata.tables.get(name)
+        if table is None:
+            continue
+        columns = {column.name for column in table.c}
+        if "person_id" in columns:
+            predicate = table.c.person_id == person_id
+        elif "identity_id" in columns:
+            predicate = table.c.identity_id.in_(identity_ids)
+        else:
+            continue
+        selected[name] = _table_rows(db, table, predicate)
+    bundle = _bundle_from_rows(require_org, selected)
+    bundle["kind"] = "person-dsar"
+    bundle["person_id"] = person_id
+    bundle["content_sha256"] = _digest({"organisation_id": require_org, "tables": bundle["tables"], "files": bundle["files"]})
+    if actor is not None:
+        _audit(db, actor, "schedule.export", require_org, bundle, "GDPR data subject access export", None)
+    return bundle
+
+
+def erase_person_data(db, actor, command, settings):
+    """Use the established leaver anonymisation path, refusing legal holds."""
+    if db.info.get("legal_hold") or db.info.get("retention_hold"):
+        raise OrganisationExportError("Person data is subject to a legal or retention hold")
+    from .leavers import anonymise
+    return anonymise(db, actor, command, settings)
+
+
+def restore_organisation_worker(db, payload, target_organisation_id: str, *, actor=None,
+                                correlation_id: str | None = None, dedupe_key: str | None = None):
+    """Worker entry point with transaction-local idempotency and the same fail-closed restore."""
+    if dedupe_key:
+        completed = db.info.setdefault("organisation_restore_jobs", set())
+        if dedupe_key in completed:
+            return {"organisation_id": target_organisation_id, "deduplicated": True}
+    result = restore_organisation(db, payload, target_organisation_id=target_organisation_id,
+                                  actor=actor, correlation_id=correlation_id)
+    if dedupe_key:
+        db.info.setdefault("organisation_restore_jobs", set()).add(dedupe_key)
     return result
 

@@ -58,9 +58,9 @@ class EvaluationSnapshot(dict):
     the session answers below are worked out once and end with it. A copy ({**data}) is a plain dict without them."""
     __slots__ = ('fact_token', 'session_selectors', 'scope_answers', 'session_kinds', 'safety_view')
 
-    def __init__(self, facts):
+    def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
-        self.fact_token = _fact_token(self)
+        self.fact_token = _fact_token(self) if fact_token is None else fact_token
         self.forget_answers()
 
     def forget_answers(self):
@@ -75,7 +75,7 @@ class EvaluationSnapshot(dict):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
-        view = EvaluationSnapshot({**self, **private})
+        view = EvaluationSnapshot({**self, **private}, fact_token=self.fact_token)
         view.session_selectors, view.scope_answers, view.session_kinds = (
             self.session_selectors, self.scope_answers, self.session_kinds)
         return view

@@ -59,6 +59,7 @@ export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|nu
   /** Line id → how specific its who is (the server's rule_lines.tier). */line_specificity?:Record<string,number>;
   /** Team leads with no version yet: duty types still setting their own lead, to convert first (the server's plan). */legacy_leads?:number;
   /** Winning line id → the broader line and the numbers it replaces (rule_lines.outranking_by_number). */line_replaces?:Record<string,RuleLineReplacement[]>;
+  /** Active lines replaced for all their people today that hold again later: the date they hold again, or null when no single date is fixed. */line_holds_again?:Record<string,string|null>;
   /** Line id → whether it is in force on the catalogue's day, its rule's own dates included (rule_lines.line_validity). */line_validity?:Record<string,RuleLineValidity>;
   /** Line id → number → the strengths it applies at on the catalogue's day (absent on a captured source). */applied_strengths?:Applied;
   /** Stored-rule check warnings already known from the catalogue read. */warnings?:Row[]};
@@ -84,7 +85,7 @@ export type LineRow={entry:Entry;line:RuleLine;n:number};
 export type LinesView={root:HTMLElement;refresh:(filterChanged?:boolean)=>void;ids:()=>string[];position:(id:string)=>PanelPosition|undefined};
 /** An open rule as its lines' view reads and changes it: every number, person count and check comes from the rule page. */
 export interface RuleLines{ctx:Context;entry:Entry;draft:Draft;/** The draft's lines, then those a waiting proposal adds. */rows:LineRow[];day:string;editable:boolean;names:Namer;marks:RuleViewKey;
-  proposed:(id:string)=>boolean;changedLine:(l:RuleLine)=>boolean;reach:(l:RuleLine)=>number|null;inherited:(id:string)=>Inherited|undefined;applied:(id:string)=>AppliedLine|undefined;
+  proposed:(id:string)=>boolean;changedLine:(l:RuleLine)=>boolean;reach:(l:RuleLine)=>number|null;holdsAgain?:(id:string)=>string|null|undefined;inherited:(id:string)=>Inherited|undefined;applied:(id:string)=>AppliedLine|undefined;
   /** What the server says each line replaces, of the draft once it is checked. */replaces:()=>Entry['line_replaces']|undefined;
   /** Whether the server's check of the draft as it stands is in. */checked:()=>boolean;/** Why the findings may not be about the draft as it stands (it was changed, and its check is under way or failed); '' when they are. */unsettled:()=>string;issues:(id:string)=>{kind:string;title:string;message:string;other:string}[];pointed:()=>string|null;/** A line's finding as a button that says why and opens the other line; '' without one. */check:(l:RuleLine)=>Child;open:(id:string)=>void;decide:()=>void;openTag:(tag:Row)=>void;
   /** Applies a change to the draft: it is kept, checked and drawn again. */edit:(change:(d:Draft)=>void)=>void;add:(at:HTMLElement)=>void;/** A new line in the editor, already saying this. */start:(part:Partial<RuleLine>)=>void;/** Whether only lines with a finding are asked for (Show these lines). */affected:()=>boolean}
@@ -209,10 +210,11 @@ export const numbersNode=(line:LineNumbers,inh:Inherited|undefined,from:(id:stri
   const n=numbersEl(withUnitParts(numberParts(line,inh,applies,applied),unit),from);return key?key.numbers(n):n;};
 /** A prohibition is distinct from a zero workload quota. */
 /** A line's reach in a table cell: a count, "—" when not known, or flagged when the line reaches no one today. Reach is
- *  today's: a line that starts later or has ended says that (its Valid facts), never "No one". */
-export const reachNode=(n:number|null|undefined,line?:RuleLine,today=departmentToday()):Child=>{if(n==null)return '—';if(n)return String(n);
+ *  today's: a line that starts later, has ended, or is only replaced temporarily by a dated line never says "No one". */
+export const reachNode=(n:number|null|undefined,line?:RuleLine,today=departmentToday(),holdsAgain?:string|null):Child=>{if(n==null)return '—';if(n)return String(n);
   const valid=line?validFacets(line,today):[];
   if(valid.includes('Starts later')||valid.includes('Ended'))return ruleMark(el('span',{class:'muted'},valid.includes('Ended')?'Ended':'Starts later'),valid.includes('Ended')?'ended':'starts_later');
+  if(holdsAgain!==undefined)return holdsAgain?el('span',{class:'muted','data-tip':`Replaced today; holds again from ${formatDate(holdsAgain)}`},`Holds from ${formatDate(holdsAgain)}`):'';
   const b=ruleMark(badge('⚠ No one','warn'),'no_one');b.dataset.tip='No active person matches its who and where today: change who or where, or end the line';return b;};
 /** "Everyone · All clinics": a line named for an inherited number's tooltip. */
 export const sourceWords=(lines:()=>RuleLine[],names:Namer)=>(id:string)=>{const l=lines().find(x=>x.id===id);return l?`${countWords(l.who,names,'Everyone')} · ${countWords(l.where,names,'All clinics')}`:'a broader line';};
@@ -851,6 +853,10 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
       for(const x of c.reach_details?.lines||[]){let on=by.get(x.line_id);if(!on)by.set(x.line_id,on=new Set());for(const p of (x.people||[]) as Row[])on.add(p.person_id);}}
     return by;};
   const inhOf=(id:string)=>(found?.inherited??(!changes()?e.inherited:undefined)??{})[id],from=sourceWords(()=>draft.lines,names);
+  const holdsAgainOf=(id:string):string|null|undefined=>{
+    const map=found?.line_holds_again??(!changes()?e.line_holds_again:undefined);
+    return map&&Object.hasOwn(map,id)?map[id]:undefined;
+  };
   // Applied strengths the same way: the check of the draft as it stands, else (no change) the rule in force's.
   const appliedOf=(id:string)=>(found?.applied_strengths??(!changes()?e.applied_strengths:undefined))?.[id];
   const strengthChangesOf=(id:string)=>(found?.strength_changes??(!changes()?primedCheck?.strength_changes:undefined))?.[id];
@@ -888,7 +894,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
       edit:combinationSlot(e,k)?undefined:edit((r,finish)=>numberEditor(e,k,r.line,finish),(l,v)=>setNumber(l,k,v))})),
     {key:'valid',label:'Valid',class:'rc-col-narrow',text:r=>validText(r.line),sort:r=>r.line.ends_on||'9999',cell:r=>validCell(r.line),
       edit:edit(r=>validEditor(r.line),(l,v)=>{l.starts_on=v.starts_on||null;l.ends_on=v.ends_on||null;})},
-    {key:'reach',label:'Reach',num:true,sort:r=>reachOf(r.line)??0,text:r=>String(reachOf(r.line)??''),cell:r=>marks.stamp(reachNode(reachOf(r.line),r.line))},
+    {key:'reach',label:'Reach',num:true,sort:r=>reachOf(r.line)??0,text:r=>{const n=reachOf(r.line),ha=holdsAgainOf(r.line.id);return n===0&&ha!==undefined?(ha?`Holds from ${formatDate(ha)}`:''):String(n??'');},cell:r=>marks.stamp(reachNode(reachOf(r.line),r.line,data.day,holdsAgainOf(r.line.id)))},
     // H-14: a click on the note opens the line's panel (its whole note, edited there), never a free-text edit in place.
     {key:'note',label:'Note',whenAny:r=>!!displayLineNote(r.line.note,r.entry.name),text:r=>displayLineNote(r.line.note,r.entry.name),cell:r=>displayLineNote(r.line.note,r.entry.name)},
     // all clinics first, then each where as exceptionTree lays it out (its anchor, then its exceptions).
@@ -955,7 +961,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     where:r=>!onlyAffected||issuesOf(r.line.id).length>0,
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const table:LinesView=o.bench?o.bench.lines({ctx,entry:e,draft,rows,day:data.day,editable,names,marks,proposed:id=>proposedIds.has(id),
-    changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,inherited:inhOf,applied:appliedOf,
+    changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,holdsAgain:holdsAgainOf,inherited:inhOf,applied:appliedOf,
     replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found||(editable&&!!o.bench&&!changes()&&e.warnings!==undefined),unsettled:()=>found||!changes()?'':checkOutcome?.status==='unavailable'?'Not checked':'Being checked',issues:issuesOf,pointed:()=>pointed,check:checkCell,
     open:id=>proposedIds.has(id)?decideProposal():panel.open(id),decide:decideProposal,openTag:o.openTag,edit:change=>{change(draft);changed();},
     add:at=>newLinePicker(ctx,e,at as HTMLButtonElement,draft,changed,id=>panel.open(id)),
@@ -970,7 +976,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const fromSaved=e.rule?savedReach(ctx,e.rule.id,data.day,primed):()=>Promise.resolve(null);
   // The latest check of the draft as it stands (the detail read's until something changes).
   const countingOf=(id:string)=>{const c=found??primedCheck;return c?(c.counting_attention||[]).find(x=>x.line_id===id)||null:undefined;};
-  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,inherited:inhOf,applied:appliedOf,strengthChanges:strengthChangesOf,from,checkState:()=>found?'checked':checkOutcome?.status==='unavailable'?'unavailable':editable&&(!o.bench||changes()>0)?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
+  const panel=lineEditor(ctx,e,draft,names,o,{family,saved,day:data.day,fromSaved,editable,changed,counting:countingOf,current:()=>found??primedCheck,holdsAgain:holdsAgainOf,inherited:inhOf,applied:appliedOf,strengthChanges:strengthChangesOf,from,checkState:()=>found?'checked':checkOutcome?.status==='unavailable'?'unavailable':editable&&(!o.bench||changes()>0)?'checking':'saved',issues:id=>[...issuesOf(id).map(x=>x.kind==='refused'?`${x.title}: ${x.message}`:x.title)],
     order:()=>table.ids(),position:id=>table.position(id),reachChanged:(id,n)=>{if(shownReach.get(id)!==n){shownReach.set(id,n);whenPressEnds(target.closest('#main')||target,()=>table.refresh());}},  // comes by itself, as the check does
     openLine:id=>show(id),point:id=>{if(pointed!==id){pointed=id;table.refresh();}},opened:o.bench?.opened});  // the open line is outlined by the dock (its mark) after each draw
   panelReach=panel.reachOf;
@@ -1411,7 +1417,7 @@ export function renderOverlapCard(o:OverlapCardOptions):HTMLElement{
  *  Keep change. ↑ ↓ move through the table's order (the unsaved-changes guard asks first). */
 function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{editable:boolean;
   /** The line's counting-end warning from the check the page holds (undefined: none yet). */counting:(id:string)=>CountingEnd|null|undefined;
-  /** The page's check of the draft as it stands (null: none yet). */current?:()=>Check|null;changed:()=>void;inherited:(id:string)=>Inherited|undefined;
+  /** The page's check of the draft as it stands (null: none yet). */current?:()=>Check|null;holdsAgain?:(id:string)=>string|null|undefined;changed:()=>void;inherited:(id:string)=>Inherited|undefined;
   /** A line's applied strengths as the page's check (else the rule in force) says them. */applied?:(id:string)=>AppliedLine|undefined;
   /** Future dates on which a blank strength changes, from the server's check. */strengthChanges?:(id:string)=>StrengthChangesLine|undefined;from:(id:string)=>string;checkState:()=>string;issues:(id:string)=>string[];position:(id:string)=>PanelPosition|undefined;order:()=>string[];
   family:string;saved:RuleLine[];day:string;reachChanged?:(id:string,people:number|null)=>void;fromSaved:(lineId?:string,line?:RuleLine)=>Promise<{lines:Row[];counted:boolean;period:string}|null>;
@@ -1422,7 +1428,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   relax?:{done:()=>void;rota?:{adjustment:Adjustment;workspace_id:string;name?:string;revision?:number}}}){
   let id:string|null=null,dock:Dock|null=null,position:PanelPosition|undefined;
   let reached:LineReach|null=null,editing:RuleLine|null=null;
-  let checkedLine:{key:string;messages:string[];applied:AppliedLine|undefined;changes:StrengthChangesLine|undefined;bare:boolean}|null=null;
+  let checkedLine:{key:string;messages:string[];applied:AppliedLine|undefined;changes:StrengthChangesLine|undefined;bare:boolean;holdsAgain:string|null|undefined}|null=null;
+  const holdsAgainFor=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.holdsAgain:s.holdsAgain?.(l.id);
   // No tick beside a line while the rule has no number left.
   const leftBare=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.bare:!!(s.current?.()?.warnings??(s.checkState()==='saved'?e.warnings:undefined))?.some(x=>x.kind==='no_number');
   const applied=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.applied:s.applied?.(l.id);
@@ -1471,8 +1478,11 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const heads={who:el('span',{class:'rc-lp-count'}),where:el('span',{class:'rc-lp-count'})};
         const says=el('p',{class:'rc-says-text'});
         editing=w;
-        const paint=()=>{for(const k of ['who','where'] as const){const x=reach.link(k);keepSame(heads[k],x?[' · ',x]:[]);}
-          keepSame(says,lineSays(e,w,names,{who:reach.link('who'),where:reach.link('where')},s.inherited(next),draft.settings,applied(w),strengthChanges(w)));
+        const paint=()=>{const ha=holdsAgainFor(w),temporarilyReplaced=ha!==undefined&&reach.now()?.people.size===0;
+          for(const k of ['who','where'] as const){
+            if(k==='who'&&temporarilyReplaced){keepSame(heads[k],ha?[' · ',el('span',{class:'muted'},`Holds from ${formatDate(ha)}`)]:[]);continue;}
+            const x=reach.link(k);keepSame(heads[k],x?[' · ',x]:[]);}
+          keepSame(says,lineSays(e,w,names,{who:temporarilyReplaced?null:reach.link('who'),where:reach.link('where')},s.inherited(next),draft.settings,applied(w),strengthChanges(w)));
           d.setHead(title(w),status(next));};
         reach.onChange(()=>{paint();sync();s.reachChanged?.(next,reach.now()?.people.size??null);});
         let numberRead:(()=>void)[]=[],refreshStrengths=()=>{},refreshBroader=()=>{},sayBare=(_:boolean)=>{};
@@ -1600,7 +1610,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
               if(canon){if(!w.settings||!Object.keys(w.settings).length)w.settings=canon.settings;
                 for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&w.numbers[k].level===undefined&&x?.level!==undefined)w.numbers[k]={...w.numbers[k],level:x.level};
                 learnDates([w],c.dated);}
-              checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],changes:c.strength_changes?.[w.id],bare:c.warnings.some(x=>x.kind==='no_number'),messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
+              const haMap=c.line_holds_again;
+              checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],changes:c.strength_changes?.[w.id],bare:c.warnings.some(x=>x.kind==='no_number'),
+                holdsAgain:haMap&&Object.hasOwn(haMap,w.id)?haMap[w.id]:undefined,
+                messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
                 ...c.warnings.filter(x=>warnsOf(x,w.id)).map(x=>checkWords(e,withW,names).warn(x))]};
               const rel=relationOf(c,w.id);
@@ -1817,6 +1830,7 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
   const still=stricter('min')?`${subject} still needs ${v('min')} ${unit(v('min')!)}`
     :stricter('max')?(v('max')===0?(unit(0)?`${subject} still has no ${unit(0)}`:`${subject} is still not allowed`):`${subject} still has at most ${v('max')} ${unit(v('max')!)}`):'';
   const t=relationText(r,{subject,broader:`${treeText(other.who,names,'Everyone')} ${numbersText(other,undefined,appliesWord(e))}`.trim(),still,
+    holdsAgain:r.holds_again_from?formatDate(r.holds_again_from):undefined,
     strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null,differs:whereWhenDiffers(w,other)});
   const link=el('button',{type:'button',class:'rc-reach-link'},t.link);link.addEventListener('click',open);
   return [icon(t.warn?'alert':'check'),el('span',{},t.lead,link,t.tail),t.fix&&fix?button(t.fix,fix,'secondary small'):''];
@@ -2076,7 +2090,7 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     refreshBroader:()=>cells.forEach(x=>x.refreshBroader()),
     /** Whether the check finds no number in any line of the rule. */sayBare:(on:boolean)=>cells.forEach(x=>x.sayBare?.(on))};
 }
-export type Check=Checked&{lines:RuleLine[];duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;strength_changes?:StrengthChanges;
+export type Check=Checked&{lines:RuleLine[];duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;line_holds_again?:Record<string,string|null>;applied_strengths?:Applied;strength_changes?:StrengthChanges;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
   /** The dates the app gives lines without: the ones it saves. */dated?:Record<string,[string|null,string|null]>;/** Lines that end when the app ends one nobody gave an end. */block_years?:string[];
   /** Line id → active people count for the checked draft (cheap alternative to full reach_details). */reach?:Record<string,number>;
@@ -2108,6 +2122,7 @@ export function mergeIncrementalCheck(held:Check, next:Check):Check{
       strength_changes:merge(held.strength_changes,next.strength_changes) as Check['strength_changes'],
       line_specificity:merge(held.line_specificity,next.line_specificity) as Check['line_specificity'],
       inherited:merge(held.inherited,next.inherited) as Check['inherited'],line_replaces:merge(held.line_replaces,next.line_replaces) as Check['line_replaces'],
+      line_holds_again:merge(held.line_holds_again,next.line_holds_again) as Check['line_holds_again'],
       reach_details:held.reach_details&&next.reach_details?{ids:[...new Set([...(held.reach_details.ids||[]),...(next.reach_details.ids||[])])],
         lines:[...held.reach_details.lines.filter(row=>!changed.has(String(row.line_id))),...next.reach_details.lines]}:next.reach_details};
   }
@@ -2143,7 +2158,8 @@ export function mergeIncrementalCheck(held:Check, next:Check):Check{
     strength_changes:applyMap('strength_changes') as Check['strength_changes'],
     line_specificity:applyMap('line_specificity') as Check['line_specificity'],
     inherited:applyMap('inherited') as Check['inherited'],relations:applyMap('relations') as Check['relations'],
-    line_replaces:applyMap('line_replaces') as Check['line_replaces']};
+    line_replaces:applyMap('line_replaces') as Check['line_replaces'],
+    line_holds_again:applyMap('line_holds_again') as Check['line_holds_again']};
 }
 /** The check in words (the server numbers lines in the order they were added, which a sorted table does not show). */
 export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer){
@@ -2152,9 +2168,9 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
   const brief=(l:RuleLine)=>`${treeText(l.who,names,'Everyone',4)} ${numberParts(l,undefined,appliesWord(e)).map(x=>x.text).join('')}`.trim();
   const short=(id:string)=>{const all=lines(),l=all.find(x=>x.id===id);if(!l)return 'A line';const b=brief(l);return all.some(x=>x!==l&&brief(x)===b)?said(id):b;};
   return {said,short,same:(d:Row)=>`${said(d.line_ids[0])} is there twice: what it counts, who, where, days and dates overlap`,
-    over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
+    over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today${x.holds_again_from?`; holds again from ${formatDate(String(x.holds_again_from))}`:''}`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
-    gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
+    gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}${x.holds_again_from?` (holds again from ${formatDate(String(x.holds_again_from))})`:''}`,
     warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):['pool_shortfall','split_order','already_ended','no_effect','impossible'].includes(String(w.kind))||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} ${w.from?`from ${formatDate(String(w.from))}`:'today'}: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
@@ -2212,20 +2228,23 @@ export function lineGivesWay(
   if(mine.length){
     const winnerIds=[...new Set(mine.flatMap(x=>(x.winner_ids as string[])||[]))];
     const people=mine.length===1&&typeof mine[0].people==='number'?mine[0].people:null;
-    sentences.push('Gives way to ',...joinLinks(winnerIds),people!=null?` for ${plural(people,'person','people')}`:'','.');
+    const holdsAgain=mine.length===1&&mine[0].holds_again_from?`; holds again from ${formatDate(String(mine[0].holds_again_from))}`:'';
+    sentences.push('Gives way to ',...joinLinks(winnerIds),people!=null?` for ${plural(people,'person','people')}`:'',holdsAgain,'.');
   }
   if(others.length){
     if(sentences.length)sentences.push(' ');
     const broaderIds=[...new Set(others.map(x=>String(x.line_id)))];
     const sole=others.length===1&&((others[0].winner_ids as string[])||[]).length===1&&typeof others[0].people==='number'?others[0].people:null;
-    sentences.push(...joinLinks(broaderIds),broaderIds.length===1?' gives way to this line':' give way to this line',sole!=null?` for ${plural(sole,'person','people')}`:'','.');
+    const holdsAgain=others.length===1&&others[0].holds_again_from?`; holds again from ${formatDate(String(others[0].holds_again_from))}`:'';
+    sentences.push(...joinLinks(broaderIds),broaderIds.length===1?' gives way to this line':' give way to this line',sole!=null?` for ${plural(sole,'person','people')}`:'',holdsAgain,'.');
   }
   const fullOf=(id:string)=>{const l=all.find(x=>x.id===id);return l?lineWords(e,l,names):'';};
   const detailsBody:Child[]=[];
   for(const x of mine){
     const nums=(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:'';
     const forWho=typeof x.people==='number'?` for ${plural(x.people,'person','people')} today`:'';
-    if(nums||forWho)detailsBody.push(el('p',{class:'muted rc-gives-way-meta'},`This line gives way${nums}${forWho}.`));
+    const holdsAgain=x.holds_again_from?`; holds again from ${formatDate(String(x.holds_again_from))}`:'';
+    if(nums||forWho||holdsAgain)detailsBody.push(el('p',{class:'muted rc-gives-way-meta'},`This line gives way${nums}${forWho}${holdsAgain}.`));
     const items=((x.winner_ids as string[])||[]).map(wid=>{
       const full=fullOf(wid),shortLabel=words.short(wid);
       return el('li',{},link(wid),full&&shortLabel!==`“${full}”`?el('span',{class:'muted'},` — ${full}`):'');
@@ -2238,7 +2257,8 @@ export function lineGivesWay(
       const nums=(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:'';
       const winners=(x.winner_ids as string[])||[];
       const forWho=typeof x.people==='number'?(winners.length===1?` for ${plural(x.people,'person','people')} today`:` (${plural(x.people,'person','people')} today across ${plural(winners.length,'specific line')})`):'';
-      return el('li',{},link(bid),...(full&&shortLabel!==`“${full}”`?[el('span',{class:'muted'},` — ${full}`),' · ']:[' ']),`gives way to this line${nums}${forWho}.`);
+      const holdsAgain=x.holds_again_from?`; holds again from ${formatDate(String(x.holds_again_from))}`:'';
+      return el('li',{},link(bid),...(full&&shortLabel!==`“${full}”`?[el('span',{class:'muted'},` — ${full}`),' · ']:[' ']),`gives way to this line${nums}${forWho}${holdsAgain}.`);
     });
     detailsBody.push(el('ul',{class:'rc-prop-gives'},...capped(items,['line','lines'])));
   }

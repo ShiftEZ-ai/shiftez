@@ -6697,6 +6697,7 @@ export type RuleCatalogueInForce = {
 export type RuleCatalogueInForceEntry = {
   "also_in_force": Array<RuleInForce>;
   "line_replaces"?: Record<string, Array<RuleLineReplacement>>;
+  "line_holds_again"?: Record<string, string | null>;
   "applied_strengths"?: Record<string, Record<string, Array<"mandatory" | "critical" | "high" | "medium" | "low" | "off"> | null>>;
 };
 

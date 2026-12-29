@@ -80901,6 +80901,24 @@
         "title": "Line Replaces",
         "type": "object"
       },
+      "line_holds_again": {
+        "description": "Active lines replaced for all their people today that hold again later: the date they hold again, or null when no single date is fixed.",
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "Line Holds Again",
+        "type": "object"
+      },
       "applied_strengths": {
         "description": "Live display levels by source line and number on the read day or the line\u2019s effective start. Null means unresolved.",
         "patternProperties": {

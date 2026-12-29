@@ -1846,6 +1846,8 @@ def save_dialog(dialog,label=None):
     submit()
     # D-077: a draft edit saves on one press (the impact shown is optional), so there is no second Save to retry.
     expect(dialog).not_to_be_visible(timeout=60000)
+    # #4591: a same-day session edit parks its editor immediately while shift.update finishes in the background.
+    expect(dialog.page.locator("#save-state.saving, .wk-saving")).to_have_count(0, timeout=60000)
 
 
 def decide(page,label):

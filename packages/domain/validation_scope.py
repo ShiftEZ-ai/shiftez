@@ -2,7 +2,7 @@
 from bisect import bisect_left
 from datetime import timedelta
 from itertools import accumulate
-from .time import aware, parse_date, zone_info
+from .time import aware, overlaps, parse_date, zone_info
 
 # The session fields an assignment-only edit may change; any other difference is a session edit.
 ASSIGNMENT_FIELDS = frozenset({'participants', 'revision', 'series_modified'})
@@ -33,9 +33,26 @@ def affected_sessions(shifts, changed, *, spans=None):
     return result
 
 
+def reason_peers(shifts, changed):
+    """Duties on which a typed reason may start or stop counting when `changed` duties gain or lose somebody.
+
+    A reason does not count for cover while its person is booked elsewhere at the same time (validation.DoubleBooked).
+    So an edit also changes who covers that person's other duty, and with it any minimum that duty shares."""
+    from .assignment_override import has_override_reason
+    moved = {}
+    for row in changed:
+        for p in row['participants']:
+            moved.setdefault(p['person_id'], []).append((row['id'], aware(p['start']), aware(p['end'])))
+    return [shift for shift in shifts if any(
+        p['person_id'] in moved and has_override_reason(p) and any(
+            sid != shift['id'] and overlaps(a, b, aware(p['start']), aware(p['end'])) for sid, a, b in moved[p['person_id']])
+        for p in shift['participants'])]
+
+
 def assignment_scope(data, before, after):
     people = {p['person_id'] for row in [*before, *after] for p in row['participants']}
-    shifts = affected_sessions(data['shifts'], [*before, *after]) | {row['id'] for row in after}
+    peers = reason_peers(data['shifts'], [*before, *after])
+    shifts = affected_sessions(data['shifts'], [*before, *after, *peers]) | {row['id'] for row in after}
     zone = zone_info(data['organisation']['timezone'])
     dates = set()
     for row in [*before, *after]:

@@ -3362,7 +3362,9 @@ def refresh(db, actor, command):
                                      reason="Refreshed draft baseline after reviewed source decisions")
     guard_change_authority(db, actor, workspace, before, after={**before, "_baseline_id": new_row.id})
     # Earlier history was recorded against a different baseline. End that chain without moving the content revision.
-    db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
+    from .change_snapshots import compact_before_snapshot
+    db.add(m.ChangeSet(workspace_id=workspace.id,
+                       before_snapshot=compact_before_snapshot(before, before["shifts"]),
                        resulting_content_revision=workspace.content_revision, actor_id=actor.identity_id,
                        reason=value.reason, undone=True))
     from .services.people import with_adjustment_names

@@ -877,9 +877,9 @@
     "sha256": "ab119ea87fb947956b45743b5a932c4e7f953e5b5696e77139da5638347381a4",
     "review": "Adds defaulted composite-service scope and duty-mode columns plus a check constraint to eligibilities. SQLite uses Alembic batch recreation to preserve the existing interval check. Existing grants retain empty scope and any duty mode, preserving their behavior."
   },
-  "0193_rotation_service_grants": {
-    "class": "destructive",
-    "sha256": "4f09cef711a69b57ebbbdca14ca4b51ad0d9d7d2ac4f4ac18c6e13916e61a460",
-    "review": "Creates an empty tenant-bound rotation service grant table, adds lookup indexes and forced RLS, and preserves all existing rows and columns. Forward-only recovery retains the new relation."
+  "0193_standardized_audit_envelope": {
+    "class": "additive",
+    "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
+    "sha256": "f45409a5ab94492ba73faa29602faf6dee9cfa82c846e75534c937e5502adba7"
   }
 }

@@ -23,6 +23,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from apps.api import models as m
 from apps.api.db import liveness_write, record_fault
+from apps.api.request_context import get_request_context
 
 log = logging.getLogger(__name__)
 
@@ -51,9 +52,16 @@ def _event(actor, command, error, key, correlation_id):
     if isinstance(error.details, dict) and error.details.get('stale_approval'):
         detail['stale_approval'] = True
     special = command.kind == 'department.settings' and command.payload.get('score_check_enabled') is True and error.code == 'FORBIDDEN'
-    values = dict(id=ident, department_id=actor.department_id, actor_id=actor.identity_id,
-                  action='department.score_check_refused' if special else 'command.refused',
-                  target_id=actor.department_id if special else target,
+    context = get_request_context()
+    event_action = 'department.score_check_refused' if special else 'command.refused'
+    target_id = actor.department_id if special else target
+    values = dict(id=ident, organisation_id=actor.organisation_id, department_id=actor.department_id,
+                  actor_id=actor.identity_id, action=event_action, target_type=event_action.split('.', 1)[0],
+                  target_id=target_id, outcome='denied',
+                  ip_address=context.ip_address if context else None,
+                  user_agent=context.user_agent if context else None,
+                  request_id=context.request_id if context else correlation_id,
+                  trace_id=context.trace_id if context else correlation_id, schema_version=1,
                   reason='Score-check enablement refused' if special else 'Command refused',
                   detail=({'error_code': error.code} if special else detail),
                   correlation_id=correlation_id)

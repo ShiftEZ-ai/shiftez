@@ -1708,7 +1708,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             req = group['requirement']
             leads_by_person = defaultdict(list)
             factual_flags = []
-            unqualified_kept = set()  # Kept leads who do not meet the line: never the required lead, always in the maximum.
             for duty, duty_req in group['duties']:
                 sid = duty['id']
                 if sid not in shift_lookup:
@@ -1721,18 +1720,27 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if not any(lo <= group['start'] and group['end'] <= hi
                                for lo, hi in presence_intervals(participants[sid, pid])):
                         continue
-                    if membership is not None:
-                        factual_flags.append((pid, term))
-                        if pid not in membership:
-                            continue
-                    if (leadership.matches(data, pid, duty, duty_req, group['start'], group['end'])
-                            and (req['continuity'] != 'whole_duty'
-                                 or leadership.covers_required(data, participants[sid, pid], duty))):
-                        leads_by_person[pid].append(term)
-                    else:
-                        model.add(term == 0).with_name('duty:' + sid)
-                        if isinstance(term, int):
-                            unqualified_kept.add(pid)
+                    # Maximum counts every factual team-lead flag, independently of tier
+                    # membership or interval availability. A person is distinct across duties.
+                    factual_flags.append((pid, term))
+                    line_qualified = (
+                        leadership.matches(data, pid, duty, duty_req, group['start'], group['end'])
+                        and (duty_req['continuity'] != 'whole_duty'
+                             or leadership.covers_required(data, participants[sid, pid], duty))
+                    )
+                    if not line_qualified:
+                        if not isinstance(term, int):
+                            model.add(term == 0).with_name('duty:' + sid)
+                        continue
+                    # Availability is interval-specific. A promotable attendee on leave for
+                    # one sub-interval stays eligible for other intervals of the same shift.
+                    if not leadership.available_lead(data, duty, participants[sid, pid],
+                                                     group['start'], group['end'],
+                                                     overlap_pairs=data['_kept_double_booked']):
+                        continue
+                    if membership is not None and pid not in membership:
+                        continue
+                    leads_by_person[pid].append(term)
             distinct_terms = {}
             for pid, terms in sorted(leads_by_person.items()):
                 distinct_terms[pid] = terms[0] if len(terms) == 1 else model.new_bool_var('lead_shared_person')
@@ -1747,8 +1755,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                staffed=lead_group_staffed(group), code='LEAD_GAP', start=group['start'], end=group['end'],
                                lead_requirement=req)
             if req['maximum'] is not None:
-                cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else (
-                    len(unqualified_kept) + sum(term for pid, term in distinct_terms.items() if pid not in unqualified_kept))
+                cap_count = sum(distinct(factual_flags).values())
                 cap = model.add(cap_count <= req['maximum']).with_name('duty:' + subject)
                 if subject in editable:
                     # The validator never keeps an excess reported by a session this run may change.

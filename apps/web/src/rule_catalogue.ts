@@ -34,6 +34,7 @@ import {RULE_FAMILIES,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIO
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
+import {locationPath} from './location_paths.js';
 import {METRIC_WORDS,RANKED_METRICS,RANKED_OFF,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
@@ -1192,7 +1193,7 @@ export function groupings(ctx:Context,names:Namer,today:string){
   const people=(tag:string)=>membersOf(ctx,tag).filter(m=>m.kind==='people').map(m=>m.id);
   const named=(l:RuleLine)=>valuesOf(l.who).filter(v=>!negativeOp(v.op));
   const places=new Map((ctx.catalogues.locations||[]).map(r=>[r.id,r]));
-  const top=(id:string)=>{let r=places.get(id),n=0;while(r?.parent_id&&places.has(r.parent_id)&&n++<20)r=places.get(r.parent_id);return r?labelOf(r):'No building';};
+  const top=(id:string)=>places.has(id)?locationPath(ctx.catalogues.locations||[],id):'No building';
   const facet=(tree:Conditions|null|undefined,keep:(x:{field:string;value:string;op:string})=>boolean,label:(x:{field:string;value:string;op:string})=>string,none:string,excluded?:(values:{field:string;value:string;op:string}[])=>string|string[]):string|string[]=>{
     const values=valuesOf(tree).filter(keep);
     if(!values.length)return none;

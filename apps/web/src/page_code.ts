@@ -43,6 +43,7 @@ export const dropWords=plannerCode.on('dropWords');
 export const comparePanel=plannerCode.here('comparePanel');
 export const moveAssignmentDialog=plannerCode.here('moveAssignmentDialog');
 export const scheduleView=plannerCode.here('scheduleView');
+export const patchScheduleView=plannerCode.on('patchScheduleView');
 export const mountRules=plannerCode.here('mountRules');
 export const selectTicked=plannerCode.here('selectTicked');
 export const openRotaRules=plannerCode.here('openRotaRules');

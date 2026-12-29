@@ -3,7 +3,7 @@ export {notChecked,openSession,coverOf,drawnPeople,sessionSummary,assignCandidat
 export {scheduleEmpty,scheduleNav,layered,calendarDays,dayTimeline} from './schedule.js';
 export {scheduleGrid} from './schedule_grid.js';
 export {refreshPeople,findsPerson,whomShown,timelineItems} from './planner_people.js';
-export {bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
+export {bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,patchScheduleView} from './planner_tools.js';
 export {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin,highlightRule} from './planner_rules.js';
 export {publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff} from './published_changes.js';
 export {openAmendment} from './published_amendment.js';

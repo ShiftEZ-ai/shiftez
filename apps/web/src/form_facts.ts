@@ -13,9 +13,11 @@ import type {Row,PersonRow,WorkspaceData} from './types.js';
 import type {WorkspaceCompactDetail,PersonAmount,RuleCatalogueEntry,RuleLine} from './generated.js';
 import type {ConditionField} from './conditions.js';
 import type {Context} from './forms.js';
+import {locationChoices} from './location_paths.js';
 
 export type ChoiceRow = Pick<Row, 'id'> & Partial<Row>;
 export const options=(rows:ChoiceRow[])=>rows.map(r=>({value:r.id,label:labelOf(r)+(r.active===false?' · inactive':'')}));
+export const locationOptions=(rows:ChoiceRow[])=>locationChoices(rows);
 export function all(ctx:Context,kind:'people'):PersonRow[];
 export function all(ctx:Context,kind:string):Row[];
 export function all(ctx:Context,kind:string):Row[]{return ctx.catalogues[kind]||[];}
@@ -152,7 +154,7 @@ export function quotaLimits(given:Record<string,any>={}){
 }
 export const ruleConditionFields=(ctx:Context,tags=true):ConditionField[]=>RULE_FIELDS.map(f=>({key:f.key,label:f.label,creatable:f.value_kind==='tags',group:SESSION_FIELDS.includes(f.key)?'What · duties':'Who · people',
   // Tags that label the field's kind are offered with its records (a tags line offers tags labelling people).
-  choices:[...(f.kind==='people'?peopleChoices(ctx):f.kind?options(all(ctx,f.kind)):[]),...(tags?tagChoices(ctx,f.key):[])],
+  choices:[...(f.kind==='people'?peopleChoices(ctx):f.kind==='locations'?locationOptions(all(ctx,'locations')):f.kind?options(all(ctx,f.kind)):[]),...(tags?tagChoices(ctx,f.key):[])],
   // A date set line may narrow to some of its named entries (Eid al-Fitr, National Day).
   ...(f.kind==='date_sets'?{entries:(ids:string[])=>entryChoices(all(ctx,'date_sets').filter(r=>ids.includes(r.id)))}:{}),
   // The Tag field with no tags yet says so, with the way to make some (Configuration › Tags).

@@ -2927,13 +2927,17 @@ def preparation_stamp(db, workspace):
     revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
                     .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
     db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
-    return {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
-            'department_revisions': [list(row) for row in revisions],
-            'toolchain': digest(toolchain(quota_policy_limit()))}
+    stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
+             'department_revisions': [list(row) for row in revisions],
+             'toolchain': digest(toolchain(quota_policy_limit()))}
+    if workspace.base_publication_id:
+        stamp['change_list_revision'] = db.scalar(select(m.PublicationChangeList.revision).where(
+            m.PublicationChangeList.publication_id == workspace.base_publication_id))
+    return stamp
 
 
 def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, options):
-    if (state['kind'] != 'shift.update' or workspace.status != 'draft'
+    if (state['kind'] not in {'shift.update', 'publication.change'} or workspace.status != 'draft'
             or options.get('shared_inputs') is not None or not currency_match(stamp, stamp)):
         return None
     # A session edit changes local rows and these workspace fields. Keep their complete stamp
@@ -2941,7 +2945,9 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     local_fields = {'revision', 'content_revision', 'submitted_fingerprint', 'last_edited_by'}
     workspace_scope = {name: value for name, value in workspace_record.items() if name not in local_fields}
     # validation_stamp ends in the workspace revisions, status and archive time.
-    source_stamp = {**stamp, 'content_revision': None, 'validation_stamp': stamp['validation_stamp'][:-4]}
+    source_stamp = {**stamp, 'content_revision': None,
+                    **({'change_list_revision': None} if 'change_list_revision' in stamp else {}),
+                    'validation_stamp': stamp['validation_stamp'][:-4]}
     scope = (db.get_transaction(), db.get_nested_transaction(), state['seed'], workspace_scope, source_stamp)
     held = db.info.get('_edit_snapshot_sources')
     if held is None or held[0] != scope:
@@ -2949,11 +2955,13 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     return held[1]
 
 
-def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
+def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
+        if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+            kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
         return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     import pickle
     state = db.info.get('_planning_preparation')
@@ -2963,7 +2971,10 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest', 'include_external'} or value is None
                                  for key, value in kwargs.items())
-    if supported and state and state.get('kind') in {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create'}:
+    prepared_kinds = {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
+                      'publication.change', 'publication.change.undo'}
+    if (supported and state and state.get('kind') in prepared_kinds
+            and not db.info.get('_cold_publication_workspace')):
         db.flush()
         index = state['next_snapshot']
         state['next_snapshot'] += 1
@@ -2995,12 +3006,16 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
                 409, {'recoverable': True})
         event_currency = []
         sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
-        value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **kwargs)
+        gather_kwargs = ({**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
+                         if _known_own_shifts is not None and 'own_shifts' not in kwargs else kwargs)
+        value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **gather_kwargs)
         budget()
         serialized = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         budget()  # a graph serialized past the deadline is not kept
         state['prepared_snapshots'][index] = (key, serialized, event_currency)
         return value
+    if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+        kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
     if not supported or not (writer or state and not state['replay']):
         return _domain_snapshot(db, workspace, *args, **kwargs)
     db.flush()

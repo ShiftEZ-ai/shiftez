@@ -19,7 +19,7 @@ from apps.api import models as m
 from apps.api.db import bind_organisation
 from apps.api.auth import Actor, _local_today, current_roles, department_roles, require_role
 from apps.api.errors import Problem, require
-from apps.api.serialization import record
+from apps.api.serialization import json_value, record
 from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts, frozen_series_states,
                                 inactive_series_shift_ids, shift_records)
 from .access import SWAP_AUTOMATION_ISSUER
@@ -2039,7 +2039,97 @@ def semantic_content(shifts):
                              for part in p["segments"]]} if p.get("segments") else {})}
             for p in shift["participants"]], key=snapshot_hash)
         cleaned.append(item)
-    return snapshot_hash(sorted(cleaned, key=snapshot_hash))
+    if len(cleaned) > 1:
+        cleaned.sort(key=snapshot_hash)
+    return snapshot_hash(cleaned)
+
+
+def _same_instant(a, b):
+    if a == b and type(a) is type(b):
+        return True
+    return aware(a) == aware(b)
+
+
+def _same_json(a, b):
+    if a is b:
+        return True
+    ta, tb = type(a), type(b)
+    if ta is tb:
+        if ta is dict:
+            return len(a) == len(b) and a.keys() == b.keys() and all(_same_json(a[k], b[k]) for k in a)
+        if ta is list or ta is tuple:
+            return len(a) == len(b) and all(_same_json(x, y) for x, y in zip(a, b))
+        return a == b
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_same_json(x, y) for x, y in zip(a, b))
+    if isinstance(a, (dict, list, tuple, bool, int, float)) or isinstance(b, (dict, list, tuple, bool, int, float)):
+        return False
+    return json_value(a) == json_value(b)
+
+
+def _same_participant(a, b):
+    if (a["person_id"] != b["person_id"]
+            or a["participation"] != b["participation"]
+            or type(a["overtime"]) is not type(b["overtime"]) or a["overtime"] != b["overtime"]
+            or a.get("supervisor_person_id") != b.get("supervisor_person_id")
+            or type(a.get("team_lead", False)) is not type(b.get("team_lead", False))
+            or a.get("team_lead", False) != b.get("team_lead", False)
+            or not _same_instant(a["start"], b["start"])
+            or not _same_instant(a["end"], b["end"])):
+        return False
+    sa, sb = a.get("segments"), b.get("segments")
+    if not sa and not sb:
+        return True
+    if not sa or not sb or len(sa) != len(sb):
+        return False
+    return all(_same_instant(x["start"], y["start"]) and _same_instant(x["end"], y["end"]) for x, y in zip(sa, sb))
+
+
+def _participant_sort_key(p):
+    sup = p.get("supervisor_person_id")
+    segs = p.get("segments")
+    return (
+        p["person_id"],
+        aware(p["start"]),
+        aware(p["end"]),
+        p["participation"],
+        type(p["overtime"]).__name__,
+        p["overtime"],
+        sup is not None,
+        sup or "",
+        type(p.get("team_lead", False)).__name__,
+        p.get("team_lead", False),
+        tuple((aware(part["start"]), aware(part["end"])) for part in segs) if segs else (),
+    )
+
+
+def same_semantic_shift(a, b):
+    """Exact single-shift equivalence to ``semantic_content([a]) == semantic_content([b])`` without JSON hashing."""
+    if a is b:
+        return True
+    if (a["assignment_type_id"] != b["assignment_type_id"]
+            or a["type_revision"] != b["type_revision"]
+            or a["location_id"] != b["location_id"]
+            or type(a["cancelled"]) is not type(b["cancelled"]) or a["cancelled"] != b["cancelled"]
+            or type(a["locked"]) is not type(b["locked"]) or a["locked"] != b["locked"]
+            or a["series_id"] != b["series_id"]):
+        return False
+    if not _same_instant(a["start"], b["start"]) or not _same_instant(a["end"], b["end"]):
+        return False
+    sa, sb = a["service_ids"], b["service_ids"]
+    if len(sa) != len(sb) or (sa != sb and sorted(sa) != sorted(sb)):
+        return False
+    pa, pb = a["participants"], b["participants"]
+    if len(pa) != len(pb):
+        return False
+    if len(pa) == 1:
+        if not _same_participant(pa[0], pb[0]):
+            return False
+    elif len(pa) > 1:
+        if [_participant_sort_key(p) for p in pa] != [_participant_sort_key(p) for p in pb]:
+            if sorted(_participant_sort_key(p) for p in pa) != sorted(_participant_sort_key(p) for p in pb):
+                return False
+    return _same_json(a["attributes"], b["attributes"]) and _same_json(a["type_snapshot"], b["type_snapshot"])
 
 
 def expected_content(db, publication, row, data=None):

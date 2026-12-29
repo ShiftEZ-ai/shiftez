@@ -2,8 +2,8 @@
 from datetime import date
 import json
 
-from .conditions import (absolute_values, active_rules, change_points, reported_rule_id, safety_scope_inputs,
-                         scope_matches_throughout, scope_segments, setup_excludes)
+from .conditions import (EvaluationSnapshot, _session_answer, absolute_values, active_rules, change_points,
+                         reported_rule_id, safety_scope_inputs, scope_matches_throughout, scope_segments, setup_excludes)
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
@@ -73,7 +73,7 @@ def concurrent_groups(data, shift, a=None, b=None):
     A line's obligation comes in one part per local day and clock window. Every part is swept, or an overnight duty
     would not be cut where another begins or ends after midnight.
     """
-    if inactive(shift):
+    if inactive(shift) or data.get('_has_concurrent_lead') is False:
         return []
     a, b = aware(a or shift['start']), aware(b or shift['end'])
     base = {}
@@ -183,22 +183,36 @@ def duplicate_lead_turns(group):
 
 
 def _windows(data, policy, shift, a, b):
-    from .validation import policy_session_scope, scope_intervals, within_dates
+    from .validation import every_day_all_day, policy_session_scope, scope_intervals, within_dates
     scope = policy_session_scope(data, policy)
     if (policy.get('department_id') and department_id(data, shift) != policy['department_id']
             or setup_excludes(data, policy, shift)):
         return []
+    zone = data['organisation']['timezone']
+    if type(data) is EvaluationSnapshot and a < b:
+        if not within_dates(policy, a, b, zone):
+            return []
+        if every_day_all_day(scope):
+            ans = _session_answer(data, scope, shift, a, b)
+            if ans is False:
+                return []
+            if ans is True:
+                p_start = local_midnight(date.fromisoformat(str(policy['starts_on'])), zone) if policy.get('starts_on') else None
+                p_end = local_midnight(date.fromisoformat(str(policy['ends_on'])), zone) if policy.get('ends_on') else None
+                lo = max(a, p_start) if p_start is not None else a
+                hi = min(b, p_end) if p_end is not None else b
+                return [(lo, hi)] if lo < hi else []
     out = []
     for lo, hi in scope_intervals(data, scope, None, a, b):
         # Local dates and nested clock predicates can change within the window.
         points = {lo, hi}
         for field in ('starts_on', 'ends_on'):
             if policy.get(field):
-                point = local_midnight(date.fromisoformat(str(policy[field])), data['organisation']['timezone'])
+                point = local_midnight(date.fromisoformat(str(policy[field])), zone)
                 if lo < point < hi:
                     points.add(point)
         for x, y in zip(sorted(points), sorted(points)[1:]):
-            if within_dates(policy, x, y, data['organisation']['timezone']):
+            if within_dates(policy, x, y, zone):
                 out.extend((u, v) for u, v, matched in scope_segments(data, scope, None, shift, x, y) if matched)
     return out
 
@@ -219,7 +233,9 @@ def prepare(data):
     data.setdefault('_person_dates_cache', {})
     data.setdefault('_scope_interval_cache', {})
     data.pop('_leadership_policies', None)
-    data['_leadership_policies'] = _policies(data)
+    policies = _policies(data)
+    data['_leadership_policies'] = policies
+    data['_has_concurrent_lead'] = any(_concurrent(p['definition']['rule']) for p in policies)
     data['_leadership_cache'] = {}
 
 
@@ -228,12 +244,16 @@ def requirements(data, shift, a, b):
     cache = data.get('_leadership_cache')
     if cache is None:
         return _requirements(data, shift, a, b)
-    start, end = aware(shift['start']), aware(shift['end'])
-    key = shift['id'], start, end, id(shift['type_snapshot'])
-    if key not in cache:
+    sid = shift['id']
+    raw_start, raw_end, snap = shift['start'], shift['end'], shift['type_snapshot']
+    entry = cache.get(sid)
+    if entry is not None and entry[0] is snap and entry[1] == raw_start and entry[2] == raw_end:
+        _, _, _, start, end, rows = entry
+    else:
+        start, end = aware(raw_start), aware(raw_end)
+        rows = _requirements(data, shift, start, end)
         # The snapshot stays alive with its address.
-        cache[key] = shift['type_snapshot'], _requirements(data, shift, start, end)
-    rows = cache[key][1]
+        cache[sid] = (snap, raw_start, raw_end, start, end, rows)
     if not rows:
         return []
     if a <= start and end <= b:
@@ -244,15 +264,17 @@ def requirements(data, shift, a, b):
 
 def _requirements(data, shift, a, b):
     """Duty-side obligations, never filtered by whether any person qualifies."""
-    from .validation import effective_type_definition
+    from .validation import SetupPolicies, _effective_type_definition_view
     a, b = aware(a), aware(b)
-    definition = effective_type_definition(data, shift)
+    definition = _effective_type_definition_view(data, shift)
     policies = _policies(data)
     if definition.get('purpose', 'staffed') != 'staffed' or not (definition.get('lead') or policies):
         return []
-    receipt = next((row for row in data.get('type_lead_ownership', [])
-                    if row['assignment_type_id'] == shift['assignment_type_id']
-                    and row['department_id'] == department_id(data, shift)), None)
+    ownership = data.get('type_lead_ownership')
+    receipt = (next((row for row in ownership
+                     if row['assignment_type_id'] == shift['assignment_type_id']
+                     and row['department_id'] == department_id(data, shift)), None)
+               if ownership else None)
     # Ownership splits a duty that spans the cutover. Per-duty findings keep each owner's interval and citation.
     # A count conflict requires simultaneous bounds on the same interval.
     cutover = local_midnight(date.fromisoformat(str(receipt['effective_on'])), data['organisation']['timezone']) if receipt else b
@@ -266,20 +288,27 @@ def _requirements(data, shift, a, b):
                        'continuity': 'continuous', 'legacy': lead,
                        'origin': {'legacy_type_id': shift['assignment_type_id'],
                                   'legacy_type_revision': shift.get('type_revision', shift['type_snapshot'].get('revision', 1))}})
-    for policy in policies:
-        rule = policy['definition']['rule']
-        for lo, hi in _windows(data, policy, shift, a, b):
-            origin = {}
-            if receipt:
-                # Until the explicit transfer date, the legacy type remains the sole owner.
-                lo = max(lo, cutover)
-                origin = {'legacy_type_id': receipt['assignment_type_id'],
-                          'legacy_type_revision': receipt['source_type_revision'], 'ownership_id': receipt['id']}
-            elif lead:
-                # Admission requires conversion of every legacy type before new Rules can own it.
-                continue
-            if lo < hi:
-                result.append({'start': lo, 'end': hi, **rule, 'policy': policy, 'origin': origin})
+    if policies and (receipt or not lead):
+        lcache = data.get('_leadership_cache')
+        if lcache is not None:
+            skey = ('_setup_policies', id(policies))
+            setup_entry = lcache.get(skey)
+            if setup_entry is None or setup_entry[0] is not policies:
+                setup_entry = lcache[skey] = (policies, SetupPolicies(None, policies, department_of=department_id))
+            shift_policies = setup_entry[1](shift, data)
+        else:
+            shift_policies = policies
+        for policy in shift_policies:
+            rule = policy['definition']['rule']
+            for lo, hi in _windows(data, policy, shift, a, b):
+                origin = {}
+                if receipt:
+                    # Until the explicit transfer date, the legacy type remains the sole owner.
+                    lo = max(lo, cutover)
+                    origin = {'legacy_type_id': receipt['assignment_type_id'],
+                              'legacy_type_revision': receipt['source_type_revision'], 'ownership_id': receipt['id']}
+                if lo < hi:
+                    result.append({'start': lo, 'end': hi, **rule, 'policy': policy, 'origin': origin})
     return result
 
 
@@ -416,6 +445,35 @@ def coverage_qualified(data, pid, shift, a, b):
         return True
     start, end = aware(shift['start']), aware(shift['end'])
     return (aware(a) == start and aware(b) == end) or qualified(data, pid, shift, start, end)
+
+
+def coverage_qualified_people(data, candidates, shift, a, b):
+    """Batch equivalent of {pid: 1 for pid in candidates if coverage_qualified(data, pid, shift, a, b)}."""
+    if not candidates:
+        return {}
+    a, b = aware(a), aware(b)
+    rules = requirements(data, shift, a, b)
+    if not rules:
+        return {}
+    whole_duty = any(r['continuity'] == 'whole_duty' for r in rules)
+    start, end = aware(shift['start']), aware(shift['end'])
+    need_whole = whole_duty and (a != start or b != end)
+    whole_rules = requirements(data, shift, start, end) if need_whole else None
+    if need_whole and not whole_rules:
+        return {}
+    has_legacy = any('legacy' in r for r in rules) or (need_whole and any('legacy' in r for r in whole_rules))
+    if has_legacy:
+        return {pid: 1 for pid in candidates if coverage_qualified(data, pid, shift, a, b)}
+    from .validation import scope_people
+    checks = [(r['policy']['definition']['scope'], r['start'], r['end']) for r in rules]
+    if need_whole:
+        checks.extend((r['policy']['definition']['scope'], r['start'], r['end']) for r in whole_rules)
+    remaining = candidates
+    for scope, lo, hi in checks:
+        remaining = scope_people(data, scope, remaining, shift, lo, hi)
+        if not remaining:
+            return {}
+    return {pid: 1 for pid in candidates if pid in remaining}
 
 
 def summary(data, shift, a=None, b=None):
@@ -807,23 +865,42 @@ def counts(data, shift, a, b, *, available=None, scheduled=None, overlap_pairs=N
     available = (rule_coverage_people(data, shift, a, b, overlap_pairs=overlap_pairs)
                 if available is None else available)
     scheduled = [p for p in shift['participants'] if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))] if scheduled is None else scheduled
-    start, end = aware(shift['start']), aware(shift['end'])
     whole = lead['continuity'] == 'whole_duty'
-    pool, orders = lead_order(data, shift, a, b, available, lead, overlap_pairs=overlap_pairs)
+    has_order = any(r.get('selection_order') for r in lead['_requirements'])
+    if has_order:
+        pool, orders = lead_order(data, shift, a, b, available, lead, overlap_pairs=overlap_pairs)
+    else:
+        pool, orders = set(), []
     flagged_available = [p for p in available if p.get('team_lead')]
-    named = (pool & {p['person_id'] for p in flagged_available} if orders else
-             _eligible_leads(data, shift, flagged_available, a, b, whole=whole))
-    outside = [(r, named - first_eligible_group(groups)) for r, groups in orders]
-    outside_with_groups = [(r, groups, named - first_eligible_group(groups)) for r, groups in orders]
-    count = len(named.difference(*(people for _, people in outside)))
-    if outside:
+    if not flagged_available:
+        named = set()
+    elif orders:
+        named = pool & {p['person_id'] for p in flagged_available}
+    else:
+        named = _eligible_leads(data, shift, flagged_available, a, b, whole=whole)
+    if orders:
+        outside = [(r, named - first_eligible_group(groups)) for r, groups in orders]
+        outside_with_groups = [(r, groups, named - first_eligible_group(groups)) for r, groups in orders]
+        count = len(named.difference(*(people for _, people in outside)))
         lead['_outside_selected_group'] = outside
         lead['_outside_selected_group_details'] = outside_with_groups
-    flagged = [p for p in shift['participants'] if p.get('team_lead') and any(
-        lo < r['end'] and r['start'] < hi for lo, hi in presence_intervals(p)
-        for r in requirements(data, shift, start, end))] if whole else [p for p in scheduled if p.get('team_lead')]
+    else:
+        count = len(named)
+    if whole:
+        raw_flagged = [p for p in shift['participants'] if p.get('team_lead')]
+        if raw_flagged:
+            start, end = aware(shift['start']), aware(shift['end'])
+            all_reqs = requirements(data, shift, start, end)
+            flagged = [p for p in raw_flagged if any(
+                lo < r['end'] and r['start'] < hi for lo, hi in presence_intervals(p)
+                for r in all_reqs)]
+        else:
+            flagged = []
+    else:
+        flagged = [p for p in scheduled if p.get('team_lead')]
     lead['available'], lead['scheduled'] = count, len(flagged)
-    concurrent = [r for r in lead['_requirements'] if _concurrent(r)]
+    concurrent = ([] if data.get('_has_concurrent_lead') is False
+                  else [r for r in lead['_requirements'] if _concurrent(r)])
     if concurrent:
         # Shared obligations count distinct people over the matching duty set.
         groups = concurrent_groups(data, shift, a, b)

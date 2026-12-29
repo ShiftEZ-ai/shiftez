@@ -1094,6 +1094,37 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         terms.append(term)
         return terms, term
 
+    def interval_expression_key(expression):
+        """Return a stable key for an interval expression without changing it."""
+        if isinstance(expression, int):
+            return ('constant', expression)
+        flat = cp_model.FlatIntExpr(expression)
+        return ('linear', int(flat.offset), tuple(
+            (variable.index, int(coefficient))
+            for variable, coefficient in zip(flat.vars, flat.coeffs)
+            if coefficient))
+
+    def interval_value_key(value):
+        if isinstance(value, int) or value is None or isinstance(value, str):
+            return value
+        if isinstance(value, (tuple, list, set, frozenset)):
+            return tuple(sorted((interval_value_key(item) for item in value), key=repr))
+        if isinstance(value, dict):
+            return tuple(sorted((key, interval_value_key(item)) for key, item in value.items()))
+        if hasattr(value, 'index'):
+            return ('variable', value.index)
+        return repr(value)
+
+    # A shortfall is shared only within one session.  The cache is cleared at
+    # the beginning of each session below, while all per-piece callers still
+    # add their own constraints, report rows and weighted objective terms.
+    interval_shortfalls = {}
+
+    def shared_interval_shortfall(key, high, name='unfilled_coverage'):
+        if key not in interval_shortfalls:
+            interval_shortfalls[key] = model.new_int_var(0, max(0, high), name)
+        return interval_shortfalls[key]
+
     def penalise(expression, policy, worst=1, bound=1, subject=None, *, unit=1):
         if feasibility_only:
             return
@@ -1556,7 +1587,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if editable_cover and policy['definition']['rule']['kind'] == 'minimum_cover':
                 strict_constraints.add(len(model.proto.constraints) - 1)
             return
-        deficit = model.new_int_var(0, max(0, capacity), 'preference_deficit')
+        shortfall_key = ('limit', interval_expression_key(expression), bound, capacity,
+                         reported_rule_id(policy), policy['definition']['rule']['kind'],
+                         policy['definition']['severity'], kept_gap, editable_cover,
+                         subject, tuple(sorted(sessions)), tuple(sorted(people)),
+                         record_objective, diagnostic_cover, variable_minima, _round_check)
+        deficit = shared_interval_shortfall(shortfall_key, capacity, 'preference_deficit')
         if mandatory:
             # Keep the dormant deficit in a linear bound so unchanged outside-scope gaps can be tolerated.
             constraint = model.add(expression - deficit <= bound).with_name(name)
@@ -1638,7 +1674,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     def coverage_floor(expression, minimum, sid, minutes, open_extra=False, staffed=None, code='COVERAGE_GAP',
                        start=None, end=None, lead_requirement=None):
         may_keep_gap = open_extra or diagnostic_proposal or sid in retained_gap_sessions
-        deficit = model.new_int_var(0, minimum, 'unfilled_coverage') if may_keep_gap or variable_minima else 0
+        lead_source = leadership.reading(lead_requirement) if lead_requirement else None
+        shortfall_key = ('floor', interval_expression_key(expression), minimum, sid, code,
+                         interval_value_key(lead_source), interval_value_key(staffed),
+                         may_keep_gap, variable_minima, _round_check)
+        deficit = (shared_interval_shortfall(shortfall_key, minimum)
+                   if may_keep_gap or variable_minima else 0)
         if _round_check or (not feasibility_only and not open_extra and sid not in retained_gap_sessions):
             diagnostic_domains[deficit.index] = minimum
         floor = model.add(expression + deficit >= minimum).with_name('duty:' + sid)
@@ -1945,6 +1986,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     for shift in shifts:
         control.check()
         sid = shift['id']
+        interval_shortfalls.clear()
         if sid not in focus and sid not in editable:
             continue
         start, end = aware(shift['start']), aware(shift['end'])

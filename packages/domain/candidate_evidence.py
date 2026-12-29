@@ -180,7 +180,7 @@ def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
     if not series_placement_allowed(data, shift, person_id):
         return False
-    definition = effective_type_definition(data, shift)
+    definition = _effective_type_definition_view(data, shift)
     return (qualified(data, person_id, shift, definition,
                       aware(shift['start']), aware(shift['end']))
             and candidate_evidence(data, person_id, shift)['eligible_and_available'])

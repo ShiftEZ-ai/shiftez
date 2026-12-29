@@ -25,6 +25,7 @@ _KINDS = {
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
     'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
     'organisation.compliance_floor': ('organisation compliance floor', 'organisation compliance floors', 'organisation', 'warn', 'propose activate retire restore'),
+    'organisation.policy_blueprint': ('organisation policy blueprint', 'organisation policy blueprints', 'organisation', 'warn', 'create update publish archive adopt resync'),
     'support': ('support access', 'support access', 'organisation', 'warn', 'request approve decline end open leave'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
     'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
@@ -145,6 +146,7 @@ _VERBS = {
     'enabled': 'changed AI availability for', 'key': 'replaced the key for',
     'rollback': 'rolled back', 'share': 'shared', 'designate': 'designated', 'archive_due': 'archived',
     'merge': 'merged', 'change': 'changed', 'changes': 'changed', 'submit': 'submitted',
+    'adopt': 'adopted', 'resync': 'proposed a re-sync for',
     'withdraw': 'withdrew', 'provider': 'changed', 'system': 'updated', 'subscribe': 'subscribed',
     'unsubscribe': 'unsubscribed', 'rotate': 'rotated', 'resume': 'resumed',
 }

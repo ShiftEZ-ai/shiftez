@@ -59,6 +59,16 @@ EXPECTED = {
                      ('POST', '/api/organisation/compliance-floors/{floor_id}/retire'),
                      ('POST', '/api/organisation/compliance-floors/{floor_id}/restore')),
                     {'neighbours': {'sibling': (409, 'INDEPENDENT_APPROVAL')}}),
+    ('POST', '/api/organisation/policy-blueprints'): {**ELSEWHERE, 'together': True,
+        'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
+    **dict.fromkeys((
+        ('PUT', '/api/organisation/policy-blueprints/{blueprint_id}'),
+        ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/publish'),
+        ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/archive'),
+    ), {'together': True, 'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED'),
+        'neighbours': {'sibling': (403, 'ORGANISATION_ADMIN_REQUIRED')}}),
+    ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt'): {'neighbours': {'sibling': (200, None)}},
+    ('POST', '/api/organisation/policy-blueprints/{blueprint_id}/adopt'): {'neighbours': {'sibling': (409, 'ALREADY_ADOPTED')}},
 }
 
 

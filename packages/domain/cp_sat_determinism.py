@@ -36,9 +36,16 @@ _MODEL_PRIVATE_KEYS = (
 )
 
 # Tenant-scoped, bounded in-process baselines and detected drifts; declared in packages/contracts/tenancy.py.
-_DETERMINISTIC_BUILDS: OrderedDict[tuple[tuple[str | None, str | None, str | None], str], tuple[dict, tuple[dict, ...]]] = OrderedDict()
-_DETERMINISTIC_DRIFTS: OrderedDict[tuple[tuple[str | None, str | None, str | None], str], dict] = OrderedDict()
+_DETERMINISTIC_BUILDS: OrderedDict[tuple[tuple[str, str | None, str | None], str], tuple[dict, tuple[dict, ...]]] = OrderedDict()
+_DETERMINISTIC_DRIFTS: OrderedDict[tuple[tuple[str, str | None, str | None], str], dict] = OrderedDict()
 _LOCK = threading.Lock()
+
+
+def _normalize_scope_id(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
 
 
 def tenant_scope(snapshot) -> tuple[str | None, str | None, str | None]:
@@ -46,22 +53,26 @@ def tenant_scope(snapshot) -> tuple[str | None, str | None, str | None]:
     organisation = snapshot.get('organisation') if isinstance(snapshot, dict) else None
     department = snapshot.get('department') if isinstance(snapshot, dict) else None
     workspace = snapshot.get('workspace') if isinstance(snapshot, dict) else None
-    org_id = organisation.get('id') if isinstance(organisation, dict) else None
-    dept_id = ((department.get('id') if isinstance(department, dict) else None)
-               or (workspace.get('department_id') if isinstance(workspace, dict) else None))
-    ws_id = workspace.get('id') if isinstance(workspace, dict) else None
-    return (
-        str(org_id) if org_id is not None else None,
-        str(dept_id) if dept_id is not None else None,
-        str(ws_id) if ws_id is not None else None,
+    org_id = _normalize_scope_id(organisation.get('id') if isinstance(organisation, dict) else None)
+    dept_id = (
+        _normalize_scope_id(department.get('id') if isinstance(department, dict) else None)
+        or _normalize_scope_id(workspace.get('department_id') if isinstance(workspace, dict) else None)
     )
+    ws_id = _normalize_scope_id(workspace.get('id') if isinstance(workspace, dict) else None)
+    return (org_id, dept_id, ws_id)
 
 
 def _json_default(value):
+    if isinstance(value, (set, frozenset)):
+        return sorted(json.dumps(item, sort_keys=True, separators=(',', ':'), default=_json_default) for item in value)
     try:
         return _private_digest_value(value)
     except TypeError:
+        pass
+    try:
         return str(value)
+    except Exception as exc:
+        raise TypeError(f'unserializable:{type(value).__name__}') from exc
 
 
 # Per-request operational metadata keys that never affect CP-SAT model preparation.
@@ -85,74 +96,90 @@ def deterministic_input_hash(
     round_check: bool = False,
     ranked_check: bool = False,
     key: str | None = None,
-) -> str:
-    """Compute a canonical SHA-256 input hash covering all semantic model inputs, options, mode, and versions."""
-    normalized = (
-        {name: value for name, value in snapshot.items() if name not in _NON_MODEL_REQUEST_KEYS}
-        if isinstance(snapshot, dict) else snapshot
-    )
-    memory_key = None
-    if isinstance(normalized, dict) and isinstance(normalized.get('fingerprint'), str) and normalized['fingerprint']:
-        try:
-            memory_key = in_memory_preparation_key(
-                normalized, options, feasibility_only, diagnostic_proposal, key=key,
-            )
-        except (KeyError, TypeError, ValueError):
-            memory_key = None
-    extra_private = {
-        name: normalized[name]
-        for name in _MODEL_PRIVATE_KEYS
-        if isinstance(normalized, dict) and name in normalized
-    }
-    mode = {
-        'feasibility_only': bool(feasibility_only),
-        'diagnostic_proposal': bool(diagnostic_proposal),
-        'for_reconciliation': bool(for_reconciliation),
-        'round_check': bool(round_check),
-        'ranked_check': bool(ranked_check),
-    }
-    if memory_key is not None:
-        payload = {
-            'preparation_key': memory_key[3],
-            'private_digest': memory_key[4],
-            'extra_private': extra_private,
-            'mode': mode,
-        }
-    else:
-        public_inputs = {
-            name: value for name, value in (normalized or {}).items()
-            if not name.startswith('_') and name not in {
-                'generation_options', 'generation_defaults', 'generation_options_overridden',
-                'diagnostic_proposal', 'continuation', 'generation_manifest', 'effective_inputs',
-            }
-        }
-        semantic_private = {
+) -> str | None:
+    """Compute a canonical SHA-256 input hash covering all semantic model inputs, options, mode, and versions.
+
+    Returns None (and logs a PII-free warning) if the input cannot be canonically serialized.
+    """
+    try:
+        normalized = (
+            {name: value for name, value in snapshot.items() if name not in _NON_MODEL_REQUEST_KEYS}
+            if isinstance(snapshot, dict) else snapshot
+        )
+        memory_key = None
+        if isinstance(normalized, dict) and isinstance(normalized.get('fingerprint'), str) and normalized['fingerprint']:
+            try:
+                memory_key = in_memory_preparation_key(
+                    normalized, options, feasibility_only, diagnostic_proposal, key=key,
+                )
+            except Exception:
+                memory_key = None
+        extra_private = {
             name: normalized[name]
-            for name in sorted(SEMANTIC_PREPARATION_KEYS)
+            for name in _MODEL_PRIVATE_KEYS
             if isinstance(normalized, dict) and name in normalized
         }
-        options_dump = options.model_dump(mode='json') if hasattr(options, 'model_dump') else dict(options or {})
-        payload = {
-            'inputs': public_inputs,
-            'semantic_private': semantic_private,
-            'extra_private': extra_private,
-            'options': options_dump,
-            'compiler': COMPILER_VERSION,
-            'solver': solver_version,
-            'mode': mode,
+        mode = {
+            'feasibility_only': bool(feasibility_only),
+            'diagnostic_proposal': bool(diagnostic_proposal),
+            'for_reconciliation': bool(for_reconciliation),
+            'round_check': bool(round_check),
+            'ranked_check': bool(ranked_check),
         }
-    encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), default=_json_default).encode('utf-8')
-    return hashlib.sha256(encoded).hexdigest()
+        if memory_key is not None:
+            payload = {
+                'preparation_key': memory_key[3],
+                'private_digest': memory_key[4],
+                'extra_private': extra_private,
+                'mode': mode,
+            }
+        else:
+            public_inputs = {
+                name: value for name, value in (normalized or {}).items()
+                if not name.startswith('_') and name not in {
+                    'generation_options', 'generation_defaults', 'generation_options_overridden',
+                    'diagnostic_proposal', 'continuation', 'generation_manifest', 'effective_inputs',
+                }
+            }
+            semantic_private = {
+                name: normalized[name]
+                for name in sorted(SEMANTIC_PREPARATION_KEYS)
+                if isinstance(normalized, dict) and name in normalized
+            }
+            options_dump = options.model_dump(mode='json') if hasattr(options, 'model_dump') else dict(options or {})
+            payload = {
+                'inputs': public_inputs,
+                'semantic_private': semantic_private,
+                'extra_private': extra_private,
+                'options': options_dump,
+                'compiler': COMPILER_VERSION,
+                'solver': solver_version,
+                'mode': mode,
+            }
+        encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), default=_json_default).encode('utf-8')
+        return hashlib.sha256(encoded).hexdigest()
+    except Exception as exc:
+        root_exc = exc.__cause__ if exc.__cause__ is not None else exc
+        log.warning(
+            'cp_sat_deterministic_input_hash_unavailable',
+            extra={'error_code': type(root_exc).__name__},
+        )
+        return None
 
 
-def model_fingerprint(model) -> dict:
-    """Return the canonical structural fingerprint of a compiled CP-SAT model."""
-    raw = str(model.proto).encode('utf-8')
-    return {
-        'variables': len(model.proto.variables),
-        'constraints': len(model.proto.constraints),
-        'proto_hash': hashlib.sha256(raw).hexdigest(),
-    }
+def model_fingerprint(model) -> dict | None:
+    """Return the canonical structural fingerprint of a compiled CP-SAT model, or None if inspection fails."""
+    try:
+        proto = model.proto
+        raw = str(proto).encode('utf-8')
+        return {
+            'variables': len(proto.variables),
+            'constraints': len(proto.constraints),
+            'proto_hash': hashlib.sha256(raw).hexdigest(),
+        }
+    except Exception as exc:
+        log.warning('cp_sat_model_fingerprint_unavailable', extra={'error_code': type(exc).__name__})
+        return None
 
 
 def extract_refused_choices(evidence) -> tuple[list[dict], str, int]:
@@ -284,72 +311,87 @@ def observe_deterministic_build(
     round_check: bool = False,
     ranked_check: bool = False,
     key: str | None = None,
-) -> tuple[dict, dict | None]:
+) -> tuple[dict | None, dict | None]:
     """Fingerprint a deterministic model build and detect/record any divergence against the tenant baseline."""
-    scope = tenant_scope(snapshot)
-    input_hash = deterministic_input_hash(
-        snapshot,
-        options,
-        feasibility_only=feasibility_only,
-        diagnostic_proposal=diagnostic_proposal,
-        for_reconciliation=for_reconciliation,
-        round_check=round_check,
-        ranked_check=ranked_check,
-        key=key,
-    )
-    fp = model_fingerprint(model)
-    refused, refused_hash, refused_count = extract_refused_choices(evidence)
-    build_summary = {
-        'input_hash': input_hash,
-        'variables': fp['variables'],
-        'constraints': fp['constraints'],
-        'proto_hash': fp['proto_hash'],
-        'refused_choices_count': refused_count,
-        'refused_choices_hash': refused_hash,
-    }
-    cache_key = (scope, input_hash)
-    drift = None
-    with _LOCK:
-        existing = _DETERMINISTIC_BUILDS.get(cache_key)
-        if existing is None:
-            _DETERMINISTIC_BUILDS[cache_key] = (build_summary, tuple(refused))
-            while len(_DETERMINISTIC_BUILDS) > MAX_RECORDED_BUILDS:
-                _DETERMINISTIC_BUILDS.popitem(last=False)
-        else:
-            _DETERMINISTIC_BUILDS.move_to_end(cache_key)
-            baseline_summary, baseline_refused = existing
-            drift = compare_builds(
-                baseline_summary,
-                build_summary,
-                observed_refused=refused,
-                baseline_refused=baseline_refused,
-                tenant=scope,
-                input_fingerprint=snapshot.get('fingerprint') if isinstance(snapshot, dict) else None,
-                source='in_process',
-            )
-            if drift is not None:
-                _DETERMINISTIC_DRIFTS[cache_key] = deepcopy(drift)
-                _DETERMINISTIC_DRIFTS.move_to_end(cache_key)
-                while len(_DETERMINISTIC_DRIFTS) > MAX_RECORDED_DRIFTS:
-                    _DETERMINISTIC_DRIFTS.popitem(last=False)
-    if drift is not None:
-        _log_drift(drift)
-    return build_summary, drift
+    try:
+        scope = tenant_scope(snapshot)
+        input_hash = deterministic_input_hash(
+            snapshot,
+            options,
+            feasibility_only=feasibility_only,
+            diagnostic_proposal=diagnostic_proposal,
+            for_reconciliation=for_reconciliation,
+            round_check=round_check,
+            ranked_check=ranked_check,
+            key=key,
+        )
+        if input_hash is None:
+            return None, None
+        fp = model_fingerprint(model)
+        if fp is None:
+            return None, None
+        refused, refused_hash, refused_count = extract_refused_choices(evidence)
+        build_summary = {
+            'input_hash': input_hash,
+            'variables': fp['variables'],
+            'constraints': fp['constraints'],
+            'proto_hash': fp['proto_hash'],
+            'refused_choices_count': refused_count,
+            'refused_choices_hash': refused_hash,
+        }
+        org_id = scope[0]
+        if not org_id:
+            # Fail closed when organisation_id is absent/blank: never read or write process-wide tenant caches.
+            return build_summary, None
+        cache_key = ((org_id, scope[1], scope[2]), input_hash)
+        drift = None
+        with _LOCK:
+            existing = _DETERMINISTIC_BUILDS.get(cache_key)
+            if existing is None:
+                _DETERMINISTIC_BUILDS[cache_key] = (build_summary, tuple(refused))
+                while len(_DETERMINISTIC_BUILDS) > MAX_RECORDED_BUILDS:
+                    _DETERMINISTIC_BUILDS.popitem(last=False)
+            else:
+                _DETERMINISTIC_BUILDS.move_to_end(cache_key)
+                baseline_summary, baseline_refused = existing
+                drift = compare_builds(
+                    baseline_summary,
+                    build_summary,
+                    observed_refused=refused,
+                    baseline_refused=baseline_refused,
+                    tenant=scope,
+                    input_fingerprint=snapshot.get('fingerprint') if isinstance(snapshot, dict) else None,
+                    source='in_process',
+                )
+                if drift is not None:
+                    _DETERMINISTIC_DRIFTS[cache_key] = deepcopy(drift)
+                    _DETERMINISTIC_DRIFTS.move_to_end(cache_key)
+                    while len(_DETERMINISTIC_DRIFTS) > MAX_RECORDED_DRIFTS:
+                        _DETERMINISTIC_DRIFTS.popitem(last=False)
+        if drift is not None:
+            _log_drift(drift)
+        return build_summary, drift
+    except Exception as exc:
+        log.warning('cp_sat_determinism_observation_unavailable', extra={'error_code': type(exc).__name__})
+        return None, None
 
 
 def recorded_drifts(*, organisation_id: str | None, department_id: str | None = None,
                     workspace_id: str | None = None) -> list[dict]:
     """Return saved drift diagnostics strictly for the named tenant scope."""
-    if not organisation_id:
+    org_filter = _normalize_scope_id(organisation_id)
+    if not org_filter:
         raise ValueError('organisation_id is required to read deterministic drift diagnostics')
+    dept_filter = _normalize_scope_id(department_id) if department_id is not None else None
+    ws_filter = _normalize_scope_id(workspace_id) if workspace_id is not None else None
     with _LOCK:
         matches = []
         for ((org_id, dept_id, ws_id), _), record in _DETERMINISTIC_DRIFTS.items():
-            if org_id != organisation_id:
+            if org_id != org_filter:
                 continue
-            if department_id is not None and dept_id != department_id:
+            if department_id is not None and dept_id != dept_filter:
                 continue
-            if workspace_id is not None and ws_id != workspace_id:
+            if workspace_id is not None and ws_id != ws_filter:
                 continue
             matches.append(deepcopy(record))
         return matches
@@ -362,6 +404,9 @@ def clear_recorded_determinism_state(*, organisation_id: str | None = None) -> N
             _DETERMINISTIC_BUILDS.clear()
             _DETERMINISTIC_DRIFTS.clear()
             return
+        org_filter = _normalize_scope_id(organisation_id)
+        if not org_filter:
+            return
         for store in (_DETERMINISTIC_BUILDS, _DETERMINISTIC_DRIFTS):
-            for key in [k for k in store if k[0][0] == organisation_id]:
+            for key in [k for k in store if k[0][0] == org_filter]:
                 del store[key]

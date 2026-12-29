@@ -115,18 +115,22 @@ def detect_cross_process_determinism_drift(engine, claim, result):
     if row is None or not isinstance(row[1], dict):
         return result
     baseline_job_id, baseline_build = row
-    refused, _, _ = extract_refused_choices(result.get('candidate_evidence'))
-    drift = compare_builds(
-        baseline_build,
-        current_build,
-        observed_refused=refused,
-        tenant=tenant_scope(claim.get('input')),
-        input_fingerprint=claim.get('input_fingerprint') or (claim.get('input') or {}).get('fingerprint'),
-        compiler_version=result.get('algorithm_version'),
-        solver_version_str=result.get('solver_version'),
-        source='cross_process',
-        baseline_job_id=baseline_job_id,
-    )
+    try:
+        refused, _, _ = extract_refused_choices(result.get('candidate_evidence'))
+        drift = compare_builds(
+            baseline_build,
+            current_build,
+            observed_refused=refused,
+            tenant=tenant_scope(claim.get('input')),
+            input_fingerprint=claim.get('input_fingerprint') or (claim.get('input') or {}).get('fingerprint'),
+            compiler_version=result.get('algorithm_version'),
+            solver_version_str=result.get('solver_version'),
+            source='cross_process',
+            baseline_job_id=baseline_job_id,
+        )
+    except Exception as exc:
+        log.warning('determinism_drift_check_unavailable', extra={'error_code': type(exc).__name__})
+        return result
     if drift is None:
         return result
     _log_drift(drift)

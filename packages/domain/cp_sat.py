@@ -2928,7 +2928,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             round_check=_round_check,
             ranked_check=_ranked_check,
         )
-        result['deterministic_build'] = build_summary
+        if build_summary is not None:
+            result['deterministic_build'] = build_summary
         if drift is not None:
             result['determinism_drift'] = drift
     if _on_objectives is not None:

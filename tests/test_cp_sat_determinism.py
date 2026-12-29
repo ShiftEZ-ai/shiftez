@@ -306,3 +306,186 @@ print(json.dumps(cp_sat_determinism.model_fingerprint(model), sort_keys=True))
         outputs.append(proc.stdout.strip())
     assert len(set(outputs)) == 1, outputs
 
+
+def test_proto_inspection_runtime_error_logs_pii_free_warning_and_never_crashes_generation(h, monkeypatch, caplog):
+    data, org_id, _, _ = _two_person_snapshot(h)
+    secret_detail = 'Synthetic Secret Proto Detail'
+
+    class _ExplodingProtoProxy:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+
+        def __getattr__(self, name):
+            return getattr(self._wrapped, name)
+
+        def __str__(self):
+            raise RuntimeError(secret_detail)
+
+    class _ModelProxy:
+        def __init__(self, wrapped):
+            self._wrapped = wrapped
+
+        @property
+        def proto(self):
+            return _ExplodingProtoProxy(self._wrapped.proto)
+
+    real_observe = cp_sat_determinism.observe_deterministic_build
+    monkeypatch.setattr(
+        cp_sat_determinism,
+        'observe_deterministic_build',
+        lambda snapshot, options, model, evidence, **kwargs: real_observe(
+            snapshot, options, _ModelProxy(model), evidence, **kwargs
+        ),
+    )
+
+    with caplog.at_level(logging.WARNING, logger='rota.solver'):
+        result = cp_sat.generate(copy.deepcopy(data), 2, workers=1, deterministic=True)
+
+    assert result['status'] == 'candidate_feasible'
+    assert 'deterministic_build' not in result
+    assert 'determinism_drift' not in result
+    assert len(cp_sat_determinism._DETERMINISTIC_BUILDS) == 0
+    assert len(cp_sat_determinism._DETERMINISTIC_DRIFTS) == 0
+    assert cp_sat_determinism.recorded_drifts(organisation_id=org_id) == []
+    warnings = [rec for rec in caplog.records if rec.message == 'cp_sat_model_fingerprint_unavailable']
+    assert len(warnings) == 1
+    assert warnings[0].error_code == 'RuntimeError'
+    assert secret_detail not in repr(warnings[0].__dict__)
+
+    # Any unexpected exception inside observe_deterministic_build also degrades cleanly without crashing.
+    caplog.clear()
+    monkeypatch.setattr(cp_sat_determinism, 'observe_deterministic_build', real_observe)
+
+    def _boom(_evidence):
+        raise RuntimeError(secret_detail)
+
+    monkeypatch.setattr(cp_sat_determinism, 'extract_refused_choices', _boom)
+    with caplog.at_level(logging.WARNING, logger='rota.solver'):
+        fallback = cp_sat.generate(copy.deepcopy(data), 2, workers=1, deterministic=True)
+
+    assert fallback['status'] == 'candidate_feasible'
+    assert 'deterministic_build' not in fallback
+    assert 'determinism_drift' not in fallback
+    obs_warnings = [rec for rec in caplog.records if rec.message == 'cp_sat_determinism_observation_unavailable']
+    assert len(obs_warnings) == 1
+    assert obs_warnings[0].error_code == 'RuntimeError'
+    assert secret_detail not in repr(obs_warnings[0].__dict__)
+
+
+def test_input_serialization_error_logs_pii_free_warning_and_never_crashes_generation(h, caplog):
+    data, org_id, _, _ = _two_person_snapshot(h)
+    secret_detail = 'Synthetic Secret Input Detail'
+
+    class _ExplodingValue:
+        def __str__(self):
+            raise RuntimeError(secret_detail)
+
+        def __repr__(self):
+            raise RuntimeError(secret_detail)
+
+    # Direct hashing of an unserializable value, a set containing one, and a circular reference all fail closed.
+    with caplog.at_level(logging.WARNING, logger='rota.solver'):
+        assert cp_sat_determinism.deterministic_input_hash({'bad': _ExplodingValue()}, {}) is None
+        assert cp_sat_determinism.deterministic_input_hash({'bad_set': {_ExplodingValue()}}, {}) is None
+        cyclic: dict = {}
+        cyclic['self'] = cyclic
+        assert cp_sat_determinism.deterministic_input_hash(cyclic, {}) is None
+
+    hash_warnings = [rec for rec in caplog.records if rec.message == 'cp_sat_deterministic_input_hash_unavailable']
+    assert [rec.error_code for rec in hash_warnings] == ['RuntimeError', 'RuntimeError', 'ValueError']
+    for rec in hash_warnings:
+        assert secret_detail not in repr(rec.__dict__)
+
+    # End-to-end deterministic generation must still succeed when an opaque snapshot value fails serialization.
+    caplog.clear()
+    broken_snapshot = copy.deepcopy(data)
+    broken_snapshot['_round_breaches'] = _ExplodingValue()
+    with caplog.at_level(logging.WARNING, logger='rota.solver'):
+        result = cp_sat.generate(broken_snapshot, 2, workers=1, deterministic=True)
+
+    assert result['status'] == 'candidate_feasible'
+    assert 'deterministic_build' not in result
+    assert 'determinism_drift' not in result
+    assert len(cp_sat_determinism._DETERMINISTIC_BUILDS) == 0
+    assert len(cp_sat_determinism._DETERMINISTIC_DRIFTS) == 0
+    assert cp_sat_determinism.recorded_drifts(organisation_id=org_id) == []
+    gen_warnings = [rec for rec in caplog.records if rec.message == 'cp_sat_deterministic_input_hash_unavailable']
+    assert len(gen_warnings) == 1
+    assert gen_warnings[0].error_code == 'RuntimeError'
+    assert secret_detail not in repr(gen_warnings[0].__dict__)
+
+
+def test_missing_or_blank_organisation_id_fails_closed_for_determinism_caches(h, monkeypatch):
+    from ortools.sat.python import cp_model
+
+    data, _, dept_id, ws_id = _two_person_snapshot(h)
+    target_pid = sorted(data['people'])[0]
+    target_sid = data['shifts'][0]['id']
+    real_evidence = cp_sat.candidate_evidence
+
+    def spurious_refusal(evidence_data, person_id, shift, *args, **kwargs):
+        report = real_evidence(evidence_data, person_id, shift, *args, **kwargs)
+        if person_id == target_pid and shift['id'] == target_sid:
+            return {
+                **report,
+                'eligible_and_available': False,
+                'exclusions': [{'code': 'RESTRICTION', 'rule_id': 'synthetic-rule-unscoped', 'rule_revision': 1}],
+            }
+        return report
+
+    # Direct observation with completely omitted 'organisation' must neither write nor read shared caches.
+    bare_snapshot = {'department': {'id': dept_id}, 'workspace': {'id': ws_id}}
+    assert cp_sat_determinism.tenant_scope(bare_snapshot) == (None, dept_id, ws_id)
+    bare_model = cp_model.CpModel()
+    bare_model.new_bool_var('x')
+    build_a, drift_a = cp_sat_determinism.observe_deterministic_build(bare_snapshot, {}, bare_model, [])
+    assert isinstance(build_a, dict)
+    assert drift_a is None
+    assert len(cp_sat_determinism._DETERMINISTIC_BUILDS) == 0
+    assert len(cp_sat_determinism._DETERMINISTIC_DRIFTS) == 0
+
+    # Even if a bogus (None, ...) key existed in _DETERMINISTIC_BUILDS, missing org_id must never read it.
+    poisoned_key = ((None, dept_id, ws_id), build_a['input_hash'])
+    cp_sat_determinism._DETERMINISTIC_BUILDS[poisoned_key] = (
+        {**build_a, 'variables': build_a['variables'] + 99, 'proto_hash': '0' * 64},
+        (),
+    )
+    try:
+        build_b, drift_b = cp_sat_determinism.observe_deterministic_build(bare_snapshot, {}, bare_model, [])
+        assert build_b == build_a
+        assert drift_b is None
+        assert len(cp_sat_determinism._DETERMINISTIC_DRIFTS) == 0
+    finally:
+        cp_sat_determinism.clear_recorded_determinism_state()
+
+    # End-to-end generation with omitted, None, empty, or whitespace organisation_id never writes or reads caches.
+    for org_override in ('omit_id', {'id': None}, {'id': ''}, {'id': '   '}):
+        unscoped = copy.deepcopy(data)
+        if org_override == 'omit_id':
+            unscoped['organisation'].pop('id', None)
+        else:
+            unscoped['organisation'] = {**unscoped['organisation'], **org_override}
+
+        assert cp_sat_determinism.tenant_scope(unscoped)[0] is None
+
+        monkeypatch.setattr(cp_sat, 'candidate_evidence', real_evidence)
+        first = cp_sat.generate(copy.deepcopy(unscoped), 2, workers=1, deterministic=True)
+        assert first['status'] == 'candidate_feasible'
+        assert isinstance(first.get('deterministic_build'), dict)
+        assert 'determinism_drift' not in first
+        assert len(cp_sat_determinism._DETERMINISTIC_BUILDS) == 0
+        assert len(cp_sat_determinism._DETERMINISTIC_DRIFTS) == 0
+
+        monkeypatch.setattr(cp_sat, 'candidate_evidence', spurious_refusal)
+        second = cp_sat.generate(copy.deepcopy(unscoped), 2, workers=1, deterministic=True)
+        assert second['status'] == 'candidate_feasible'
+        assert isinstance(second.get('deterministic_build'), dict)
+        assert 'determinism_drift' not in second
+        assert len(cp_sat_determinism._DETERMINISTIC_BUILDS) == 0
+        assert len(cp_sat_determinism._DETERMINISTIC_DRIFTS) == 0
+
+    with pytest.raises(ValueError):
+        cp_sat_determinism.recorded_drifts(organisation_id='')
+    with pytest.raises(ValueError):
+        cp_sat_determinism.recorded_drifts(organisation_id='   ')
+

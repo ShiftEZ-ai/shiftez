@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0189_org_policy_blueprints'
-down_revision = '0188_org_compliance_floors'
+revision = '0190_org_policy_blueprints'
+down_revision = '0189_hot_path_read_indexes'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 

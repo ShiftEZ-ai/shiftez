@@ -1020,7 +1020,6 @@ def _question_groups():
 
 def _people_table(data, explained, actor, lo, hi, *, captured=False):
     """Build the D-group table from the same server-authored explainer cells; missing children inherit."""
-    from packages.domain.rule_explainer import _scope_values
     from packages.domain.validation import exception_for
 
     workload = [row for row in explained
@@ -1097,6 +1096,7 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
 
     columns = []
     column_values = {}
+    from packages.domain.rule_lines import tier
     for rule in workload:
         policy = originals.get(rule['rule_id']) or {}
         lines = policy.get('definition', {}).get('rule', {}).get('lines') or []
@@ -1109,12 +1109,15 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
             if rule['rule_id'] not in column['rule_ids']:
                 column['rule_ids'].append(rule['rule_id'])
             scope = line_scope(line)
-            who = _scope_values(scope, {'person_ids', 'category_ids'}, positive_only=True)
-            specificity = (2 if who.get('person_ids') else 1 if who.get('category_ids') else 0,
-                           len(who.get('person_ids') or ()) + len(who.get('category_ids') or ()))
+            # Keep catalogue display precedence identical to the resolver.  The
+            # canonical tier includes every supported audience predicate, including
+            # rotations, programmes, cohorts, skills and tags.
+            specificity = (tier(line), line.get('id', ''))
             column['values'][line['id']] = (specificity, sentence, line, rule['rule_id'])
             if key not in columns:
                 columns.append(key)
+
+    scope_answers = {}
 
     def cell_for(key, person_id=None, rank_id=None):
         column = column_values[key]
@@ -1128,14 +1131,41 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
                         'exception_id': exception['id'], 'kind': 'exception',
                         'actions': actions(rule_id, None, safety_by_rule.get(rule_id, False), exception=True)}
         candidates = []
+        # Candidate eligibility must use the same complete scope resolver as the
+        # checker.  Looking only at the two flattened selectors makes a line for
+        # a programme, rotation, cohort, capability, tag or other person fact
+        # look like an everyone line when it has no person/category field.
+        def applies(scope, pid, rid, line_id):
+            cache_key = (line_id, pid, rid)
+            if cache_key in scope_answers:
+                return scope_answers[cache_key]
+            if pid is None:
+                # A rank/everyone cell is shared.  It is eligible only when the
+                # complete resolver says the line applies to every person in
+                # that row, so no person-dependent predicate can leak into it.
+                people_to_check = [candidate for candidate in people
+                                   if rid is None or any(membership.get('category_id') == rid
+                                                         for membership in by_person.get(candidate, ()))]
+                if not people_to_check:
+                    scope_answers[cache_key] = False
+                    return False
+            else:
+                people_to_check = [pid]
+            for candidate_person in people_to_check:
+                # A person-only scope can be answered without a duty.  Where
+                # predicates additionally need a duty witness, ask every duty
+                # in the displayed day so the full resolver decides.
+                if not (scope_applies(data, scope, candidate_person, None, lo, hi)
+                        or any(scope_applies(data, scope, candidate_person, shift, lo, hi)
+                               for shift in data.get('shifts') or ())):
+                    scope_answers[cache_key] = False
+                    return False
+            scope_answers[cache_key] = True
+            return True
+
         for specificity, sentence, line, rule_id in column['values'].values():
             scope = line_scope(line)
-            selected = _scope_values(scope, {'person_ids', 'category_ids'}, positive_only=True)
-            if person_id and selected.get('person_ids') and person_id in selected['person_ids']:
-                candidates.append((specificity, sentence, line, rule_id))
-            elif rank_id and selected.get('category_ids') and rank_id in selected['category_ids']:
-                candidates.append((specificity, sentence, line, rule_id))
-            elif not selected.get('person_ids') and not selected.get('category_ids'):
+            if applies(scope, person_id, rank_id, (rule_id, line['id'])):
                 candidates.append((specificity, sentence, line, rule_id))
         if not candidates:
             return None

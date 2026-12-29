@@ -8,12 +8,14 @@ from pydantic import ValidationError
 from sqlalchemy import MetaData, Table, select, text
 
 from apps.api import models as m
-from apps.api.auth import Actor, effective_roles
+from apps.api.auth import Actor, department_person, effective_roles
 from apps.api.db import transaction
+from apps.api.serialization import record
 from apps.api.services import person_properties
 from packages.contracts import schemas as s
 from tests.governance_support import add_department_people, identity
 from tests.test_data_safety import session_limits_database
+
 from . import once_a_minute
 
 pytestmark = pytest.mark.postgres
@@ -159,6 +161,38 @@ def test_self_workload_and_request_bounds(pg):
                  {'person_ids': [own], 'keys': [], 'period': {'starts_on': '2026-10-04', 'ends_on': '2026-10-01'}}):
         assert pg.client('staff').post('/api/people/properties', json=body).status_code == 422
     assert properties(pg, 'staff', [m.uid()], ['person.away']) == {}
+
+
+def test_person_properties_projection_matches_full_rows_and_selects_only_legacy_contacts(pg):
+    pid = pg.seed['people'][0]
+    person = next(p for p in pg.get('admin', '/api/catalogues?include=people')['people'] if p['id'] == pid)
+    person = pg.configure('people', {
+        'display_name': person['display_name'], 'work_phone': '5550123', 'work_extension': '42',
+        'pager': '77', 'work_email': 'projection@example.test',
+    }, pid, person['revision'])['record']
+    actor = Actor(pg.seed['identities']['admin'], pg.seed['department_id'], pg.seed['organisation_id'],
+                  'Synthetic projection reader', effective_roles({'admin'}), None, m.uid())
+    value = s.PersonPropertiesInput(person_ids=[pid], keys=[
+        'person.contact:' + next(t['id'] for t in s.DEFAULT_CONTACT_TYPES if t['legacy_field'] == 'work_phone'),
+        'person.away', 'person.workload:duties',
+    ])
+    statements = []
+    def listened(_conn, _cursor, statement, *_args, collected=statements):
+        collected.append(statement)
+    with transaction(pg.app.state.engine) as db:
+        once_a_minute.listen(pg.app.state.engine, listened)
+        try:
+            projected = person_properties.read(db, actor, value)
+        finally:
+            once_a_minute.remove(pg.app.state.engine, listened)
+        full_people = [record(row) for row in db.scalars(select(m.Person).where(
+            department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids)))]
+        expected = person_properties._read(db, actor, value, full_people)
+    assert projected == expected
+    people_select = next(statement for statement in statements if 'FROM people' in statement)
+    selected = ' '.join(people_select.split()).split(' FROM people', 1)[0]
+    assert selected == 'SELECT people.id, people.work_phone, people.work_extension, people.pager, people.work_email'
+    assert 'people.organisation_id' in people_select
 
 
 def test_150_people_properties_have_constant_query_count(pg):

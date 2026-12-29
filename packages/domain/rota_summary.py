@@ -26,6 +26,8 @@ def issue_key(finding):
                                              finding.get('person_id'), finding.get('start'))]
     if finding.get('code') == 'CATALOGUE_VALIDITY_CHANGED':
         values.extend(str((finding.get('detail') or {}).get(k) or '') for k in ('catalogue', 'record_id'))
+    if finding.get('code') == 'PLACE_CAPACITY_INCREASED':
+        values.append(str((finding.get('detail') or {}).get('resource_id') or ''))
     if transfer := (finding.get('detail') or {}).get('transfer_id'):
         values.append(transfer)
     return '|'.join(values)
@@ -698,6 +700,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         elif codes == {'BALANCE_GOAL'} and level == 'must':
             cause_sentence = (evidence[0]['message'] if len(evidence) == 1
                               else f'{people_subject} exceed{"s" if len(pids) == 1 else ""} a mandatory share cap.')
+        elif codes == {'RESOURCE_CAPACITY'} and any((row.get('detail') or {}).get('current_capacity') for row in evidence):
+            drift = list(dict.fromkeys(row['message'] for row in evidence
+                                       if (row.get('detail') or {}).get('current_capacity') and row.get('message')))
+            cause_sentence = ' '.join(drift)
         if late_rules:
             quoted_rules = ', '.join(f'“{rule}”' for rule in sorted(late_rules))
             fact_sentence = f'The draft assignment edit conflicts with {quoted_rules}. Fix the conflict or undo the edit.'

@@ -67,6 +67,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 89: team leads on leave do not count toward shared concurrent minima (#4904).
 # 90: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
 # 92: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
+# 93: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 95: both duties of an overlap count against limit excuses (#5283).
 ALGORITHM_VERSION = "bounded-greedy-95"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).

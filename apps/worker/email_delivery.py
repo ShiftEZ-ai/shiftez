@@ -17,7 +17,7 @@ from sqlalchemy import select, text, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, roles_of
-from apps.api.db import transaction
+from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.email_settings import sender_allowed
@@ -28,8 +28,14 @@ from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
+from .failure_logging import failure_code
 
 log = logging.getLogger("rota.worker.email")
+
+# This process-local marker closes the provider-accepted/row-commit window while the worker stays alive. A crash in that
+# window can still duplicate delivery because these providers offer no idempotency key, so the limit is explicit here.
+_ACCEPTED: set[str] = set()
+FAULT_ATTEMPTS = 5  # as for an inbox event (worker dispatch_batch); an email's own limit may be what cannot be read
 
 
 class DeliveryError(Exception):
@@ -460,27 +466,71 @@ def _pending_children(department_id):
 
 def dispatch_one(engine, settings, department_id):
     """Commit the timed alert send fence before SMTP or Graph can accept a message."""
-    fence, asked = [], []
+    fence, asked, taken = [], [], []
     try:
-        return _dispatch_one(engine, settings, department_id, fence, asked)
-    except Exception:
+        departments = _dispatch_one(engine, settings, department_id, fence, asked, taken)
+    except Exception as exc:
         if fence and not asked:
             organisation_id, event_id, revision = fence
             unsent.remember(engine, 'email', organisation_id, lambda db: _lift_fence(db, event_id, revision))
+        for outbox_id, organisation_id in taken:
+            _after_fault(engine, outbox_id, exc, organisation_id=organisation_id)
         raise
+    _ACCEPTED.difference_update(outbox_id for outbox_id, _ in taken)
+    return departments
 
 
-def _dispatch_one(engine, settings, department_id, fence, asked):
+def _after_fault(engine, outbox_id, exc, *, organisation_id=None):
+    """The transaction of this email was undone, and what it said with it. Say it on its own."""
+    accepted = outbox_id in _ACCEPTED
+    if not accepted and (isinstance(exc, DatabaseWriteTimeout) or failure_code(exc) == 'DATABASE_UNAVAILABLE'):
+        # The transaction rolled back before the provider was asked. Keep an immediate retry marker so a
+        # transiently unavailable database does not leave the queued email waiting for its original backoff.
+        unsent.remember(engine, 'email', organisation_id, lambda db: None)
+        return
+    try:
+        recovery_engine = organisation_engine(engine, organisation_id) if organisation_id else engine
+        with transaction(recovery_engine) as db:
+            states = ('queued', 'retry', 'failed') if accepted else ('queued', 'retry')
+            child = db.scalar(select(m.Outbox).where(m.Outbox.id == outbox_id, m.Outbox.state.in_(states))
+                              .with_for_update(skip_locked=not accepted))  # an accepted one must not be forgotten
+            if child is not None:
+                bind_organisation(db, db.get(m.Department, child.department_id).organisation_id)
+                delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == outbox_id))
+                try:
+                    max_attempts = s.EmailSettings.model_validate(
+                        db.get(m.Department, child.department_id).email_settings).max_attempts
+                except Exception:
+                    max_attempts = FAULT_ATTEMPTS
+                child.attempts += 1
+                over = child.attempts >= max_attempts
+                child.state = 'sent' if accepted else 'failed' if over else 'retry'
+                child.last_error = None if accepted else 'EMAIL_DELIVERY_ERROR'
+                child.next_attempt_at = m.now() + timedelta(seconds=min(3600, 30 * 2 ** child.attempts))
+                child.revision += 1
+                if delivery is not None:
+                    delivery.state = 'sent' if accepted else 'failed' if over else 'queued'
+                    delivery.error_code = child.last_error
+                    delivery.sent_at = m.now() if accepted else delivery.sent_at
+                    delivery.revision += 1
+    except Exception as failed:  # the caller raises the first fault; an accepted email stays remembered
+        log.warning('email_fault_not_recorded', extra={'outbox_id': outbox_id, 'error_code': type(failed).__name__})
+    else:
+        _ACCEPTED.discard(outbox_id)
+
+
+def _dispatch_one(engine, settings, department_id, fence, asked, taken):
     with transaction(engine) as db:
         child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
         if child is None:
             return set()
+        department = db.get(m.Department, child.department_id)
+        taken.append((child.id, department.organisation_id))
         if child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED:
             return dispatch(db, settings, children=[child])
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
         if delivery is None:
             return dispatch(db, settings, children=[child])
-        organisation_id = db.get(m.Department, child.department_id).organisation_id
         fenced = db.execute(update(m.Outbox).where(m.Outbox.id == child.id, m.Outbox.state.in_(('queued', 'retry')))
             .values(state='failed', last_error=TIMED_DUTY_UNCONFIRMED[child.payload['event_id']],
                     revision=m.Outbox.revision + 1).returning(m.Outbox.id, m.Outbox.revision)).one_or_none()
@@ -488,8 +538,8 @@ def _dispatch_one(engine, settings, department_id, fence, asked):
             return set()
         delivery.state, delivery.error_code = 'failed', TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
         delivery.revision += 1
-    # Only once it is stored: a fence that was not would name the next try's, and lifting that one could send twice. If the
-    # commit was applied but its reply was lost, the alert stays unconfirmed.
+        organisation_id = department.organisation_id
+    # Record the fence only after Tx 1 commits. A lost commit reply must not let a later retry lift a new fence.
     fence += organisation_id, *fenced
     with transaction(engine) as db:
         child = db.scalar(select(m.Outbox).where(m.Outbox.id == fenced.id).with_for_update())
@@ -501,7 +551,7 @@ def _dispatch_one(engine, settings, department_id, fence, asked):
 
 
 def _lift_fence(db, event_id, revision):
-    """Nothing was sent behind this fence. The try counts, so that an alert which always fails here comes to an end."""
+    """Nothing was sent behind this fence. The try counts, so an alert that always fails reaches its limit."""
     child = db.scalar(select(m.Outbox).where(m.Outbox.id == event_id, m.Outbox.revision == revision,
                                              m.Outbox.state == 'failed').with_for_update())
     if child is None:
@@ -539,7 +589,6 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
     contexts = {}
     departments = set()
     counts = {}
-    from apps.api.db import bind_organisation
     bound_org = db.info.get("rota_organisation_id")
     for child in children:
         delivery = deliveries.get(child.id)
@@ -601,8 +650,10 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 draft=False, occurrence_id=receipt.event_occurrence_id if receipt else delivery.event_occurrence_id,
                 sender_mode=delivery.sender_mode, sender_id=delivery.sender_identity_id,
                 person_id=identity.person_id if identity.id is None else None)
-            asked.append(child.id)
-            send(db, delivery, message, config, settings)
+            if child.id not in _ACCEPTED:
+                asked.append(child.id)
+                send(db, delivery, message, config, settings)
+                _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
         except Exception as exc:

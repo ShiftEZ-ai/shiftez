@@ -12,7 +12,7 @@ import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import {ABSENT_WORD,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,waitMark} from './planner_week.js';
+import {plannerPanels,weekGrid,patchWeekGrid,dayAgenda,sessionItems,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote,waitMark} from './planner_week.js';
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
 import {weekLayoutNow,weekView,dutyColour} from './week_state.js';
@@ -287,6 +287,17 @@ function listNumbers(data:WorkspaceData,fresh?:boolean):Column<Row>[]{
   const hours=(s:Row)=>Math.round((new Date(s.end).getTime()-new Date(s.start).getTime())/36e3)/100;
   return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return checked&&t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
     {key:'hours',label:'Hours',num:true,text:s=>String(hours(s)),sort:hours,cell:s=>String(hours(s))}];
+}
+
+/** Incremental in-place patch for the week/month grid view; returns false to fail closed to a full redraw. */
+export function patchScheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,filters:PlannerViewDefinition,layout:string,range:PlanRange,week:WeekHooks,fixed?:ReturnType<typeof calendarPeriod>,dryRun=false):boolean{
+  if(layout!=='week'||phoneQuery.matches&&weekLayoutNow()==='agenda')return false;
+  const zone=ctx.me.organisation.timezone,period=fixed||calendarPeriod(data.workspace,range,0,ctx.me.organisation.week_start);
+  const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
+  const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||touchesAnyDay(s,period.days,zone))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
+  const patched=patchWeekGrid(target,ctx,data,visible,week,dryRun);
+  if(patched&&!dryRun)weekView.kept=visible.map(s=>String(s.id));
+  return patched;
 }
 
 /** One view engine: a layout (calendar grid, people, coverage or list) over one range of days. Month and week are the same grid. */

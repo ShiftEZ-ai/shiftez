@@ -351,10 +351,9 @@ def test_a_maximum_counts_a_night_for_what_the_person_is_at_its_start(cause_data
     ('scheduled_hours', 8, 6, {}), ('reserved_hours', 8, 6, {}), ('weekends', 1, 0, {'weekend_start': 6, 'weekend_days': 2}),
     ('workload_credit', 4, 3, {}), ('training_credit', 4, 3, {})])
 def test_a_night_begun_before_the_period_counts_for_the_minimum_alone(cause_data, metric, least, most, settings):
-    """A night into 11 October, where both periods begin. Its time after midnight is the minimum's; the maximum counts it only
-    for whoever was in the programme when it started."""
+    """A night crossing 11 October counts after midnight for the minimum and, under #5104, for a maximum joined at midnight too."""
     frozen, pid = cause_data
-    for joined, free in (('2026-10-11', True), ('2026-10-10', False)):
+    for joined, free in (('2026-10-12', True), ('2026-10-11', False), ('2026-10-10', False)):
         data = copy.deepcopy(frozen)
         data['workspace']['ends_on'] = '2026-10-18'
         sessions(data, '2026-10-10')

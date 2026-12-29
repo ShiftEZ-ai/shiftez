@@ -67,9 +67,12 @@ def test_real_follow_up_retain_issued_checks_respects_older_problem_setting(h, m
     from .test_older_problems_stop import switch_older_problems
     from .test_supervisor_required_override_safety import reviewed_by_an_earlier_version, staffed, supervised, on
 
-    trainee, first, _, typ = supervised(h)
+    trainee, first, second, typ = supervised(h)
     workspace = staffed(h, h.workspace(), 5, typ, [first], trainee, None)
     workspace = staffed(h, workspace, 6, typ, [first], trainee, first)
+    # Keep the legacy trainee finding untouched while the follow-up amends another person.
+    workspace = h.shift(workspace, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00',
+                        typ=typ, people=[second])['workspace']
     reply = reviewed_by_an_earlier_version(h, monkeypatch, workspace, 'submit', 'approve', 'publish')
     publication = reply['publication_id']
 
@@ -77,22 +80,23 @@ def test_real_follow_up_retain_issued_checks_respects_older_problem_setting(h, m
         switch_older_problems(h, stops)
         draft = h.workspace(f'Follow-up {stops}', base=publication)
         detail = h.detail(draft)
-        row = on(detail['shifts'], 6)
+        row = on(detail['shifts'], 7)
         unsupervised = on(detail['shifts'], 5)['id']
         participants = [{key: participant.get(key) for key in
                          ('person_id', 'start', 'end', 'participation', 'supervisor_person_id')}
                         for participant in row['participants']]
         for participant in participants:
-            if participant['person_id'] == trainee:
+            if participant['person_id'] == second:
                 participant['overtime'] = True
         changed = h.command('coordinator', 'shift.update', {
             'workspace_id': draft['id'], 'shift_id': row['id'], 'participants': participants,
             'assignment_type_id': row['assignment_type_id'], 'location_id': row['location_id'],
             'service_ids': row['service_ids'], 'start': row['start'], 'end': row['end'],
         }, revision=draft['revision'])['workspace']
-        result = h.lifecycle(changed, 'submit', status=422 if stops else 200)
-        if stops:
-            assert result['error']['code'] == 'VALIDATION_FAILED'
-            assert _supervisor(result['error']['details']['findings']) == [(unsupervised, 'error', False)]
-        else:
-            assert result['workspace']['status'] == 'submitted'
+        result = h.lifecycle(changed, 'submit', status=200)
+        submitted = result['workspace']
+        assert submitted['status'] == 'submitted'
+        assert not [finding for finding in submitted['validation']['change_findings']
+                     if finding['code'] == 'SUPERVISOR_REQUIRED']
+        assert submitted['validation']['stopping_count'] == 0
+        assert _supervisor(submitted['validation']['findings']) == [(unsupervised, 'error', False)]

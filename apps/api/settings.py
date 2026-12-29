@@ -475,7 +475,6 @@ class Settings:
                             "rate_feed_per_hour", "rate_feed_address_per_hour",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
                             "bulk_resolve_max", "bulk_page_size", "bulk_chunk_size", "bulk_async_threshold",
-                            "bulk_resolve_max", "bulk_page_size", "bulk_chunk_size", "bulk_async_threshold",
                             "generation_resume_days", "push_acceptance_max_age_days", "feasibility_second_pass_seconds", "proposal_subset_search_percent",
                             "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
                             "worker_projection_retry_seconds", "worker_projection_retry_max_seconds",

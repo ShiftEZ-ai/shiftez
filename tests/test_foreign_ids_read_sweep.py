@@ -168,6 +168,8 @@ BESIDE = {
     ("/api/swaps/options", "recipient_id"): {"assignment_id": "{assignment}"},
     ("/api/conditions/catalogue", "target_id"): {"collection": "people"},
     ("/api/search/references", "q"): {"collection": "people", "kind": "people"},
+    **{("/api/policies/applies", name): {"day": START, "person_id": "{person_id}"} for name in
+       ("workspace_id", "service_id", "location_id", "assignment_type_id")},
     ("/api/workspaces/{workspace_id}/parts", "shift_id"): {"part": "edit"},
     ("/api/audit", "before_id"): {"before_at": "2026-10-05T00:00:00Z"},
     ("/api/audit", "cursor"): {"fold": "true"},

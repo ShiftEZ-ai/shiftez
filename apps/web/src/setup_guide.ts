@@ -97,13 +97,14 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
 const none=(ctx:Context,kind:string)=>!(ctx.catalogues[kind]||[]).some(r=>r.active!==false);
 const noOpeners:SetupOpeners={catalogue:()=>{},page:()=>{}};
 
+const REQUIRED_SETUP_KINDS:readonly string[]=['operating_calendars','location_types','locations','services','categories','assignment_types','people','policies'];
 let counting:{key:string;read:Promise<Record<string,number>|null>}|null=null;
 /** The setup counts without the deferred lists (S7): a required step's catalogue held since boot counts itself (services,
  *  so Opening hours still sees every service without a calendar); the rest come from one counts_only read, shared while
  *  it is in flight by the Configuration badge and Home. null when that read failed. */
 export function setupCounts(ctx:Context):Promise<Record<string,number>|null>{
   const held=(ctx.catalogues._versions||{}) as object;
-  const kinds=setupSteps(ctx,noOpeners,null).flatMap(s=>!s.optional&&s.kind&&!(s.kind in held)?[s.kind]:[]);
+  const kinds=REQUIRED_SETUP_KINDS.filter(k=>!(k in held));
   if(!kinds.length)return Promise.resolve({});
   const key='/api/catalogues?counts_only=true&'+kinds.map(k=>'include='+encodeURIComponent(k)).join('&');
   if(counting?.key===key)return counting.read;

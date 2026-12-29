@@ -176,7 +176,7 @@ def test_conversion_preservation_never_becomes_a_legacy_source_approval(h, monke
                 statements.clear()
                 policies.policy_versions(db, actor, [destination, *[
                     {**destination, 'id': str(uuid4())} for _ in range(39)]])
-                assert len(statements) == small == 4
+                assert len(statements) == small == 3
             finally:
                 sql_event.remove(h.app.state.engine, 'before_cursor_execute', count)
     h.command('approver', 'rule.catalogue.undo', {'reason': 'Synthetic representation restore'},
@@ -296,7 +296,7 @@ def test_policy_version_metadata_uses_a_fixed_query_count(h):
             statements.clear()
             versions = policies.policy_versions(db, actor, [source, *[
                 {**source, 'id': str(uuid4())} for _ in range(39)]])
-            assert len(versions) == 40 and len(statements) == small == 4
+            assert len(versions) == 40 and len(statements) == small == 2
         finally:
             sql_event.remove(h.app.state.engine, 'before_cursor_execute', count)
 

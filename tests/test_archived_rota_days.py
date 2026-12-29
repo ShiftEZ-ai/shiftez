@@ -5,10 +5,13 @@ correct the worked ones: change that rota first. The tests' today is 3 October."
 from datetime import date
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
+from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import schedule
+
 from .governance_support import identity
 
 CODE = 'ARCHIVED_ROTA_KEEPS_DAYS'
@@ -78,6 +81,45 @@ def test_the_days_beside_the_worked_ones_are_free(rotas):
         w = create(h, start, end)['workspace']
         w = h.shift(w, f'{start}T08:00:00+02:00', f'{start}T12:00:00+02:00')['workspace']
         assert h.publish(w)['publication_id']
+
+
+def test_archived_overlap_batches_workspace_reads_and_preserves_response(h, monkeypatch):
+    publications = [published(h, name=f'Archived {start}', start=start, end=end)
+                    for start, end in (('2026-09-01', '2026-09-08'), ('2026-09-09', '2026-09-16'),
+                                       ('2026-09-17', '2026-09-24'), ('2026-09-25', '2026-10-02'))]
+    for publication in publications:
+        archive(h, publication)
+    baseline_workspace_reads = 0
+
+    def read_with_counts(loader):
+        monkeypatch.setattr(schedule, '_archived_workspaces', loader)
+        statements = []
+
+        def capture(_connection, _cursor, statement, *_):
+            statements.append(statement)
+
+        event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+        try:
+            response = h.get('coordinator', '/api/schedule/overlaps?starts_on=2026-09-01&ends_on=2026-10-10')
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        workspace_selects = [statement for statement in statements
+                             if 'FROM WORKSPACES' in statement.upper() and 'JOIN' not in statement.upper()]
+        return response, len(statements), len(workspace_selects)
+
+    def per_publication(db, pubs):
+        nonlocal baseline_workspace_reads
+        baseline_workspace_reads += len(pubs)
+        return {pub.workspace_id: db.get(m.Workspace, pub.workspace_id, options=(
+            defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) for pub in pubs}
+
+    batched = schedule._archived_workspaces
+    baseline, baseline_total, _ = read_with_counts(per_publication)
+    optimized, optimized_total, optimized_workspace = read_with_counts(batched)
+    assert optimized == baseline
+    assert baseline_workspace_reads == 4
+    assert optimized_workspace == 1
+    assert (baseline_total, optimized_total) == (10, 7)
 
 
 def test_an_archived_draft_keeps_no_days(rotas):

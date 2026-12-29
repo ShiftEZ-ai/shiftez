@@ -25,7 +25,7 @@ export function shiftRenderSignature(s:Row):string{
   return JSON.stringify([
     s.start,s.end,s.assignment_type_id,s.type_revision,s.location_id,s.service_ids,
     !!s.locked,!!s.cancelled,!!s.closed,s.cancellation_reason??null,s.closure_reason??null,
-    s.uncounted_people??0,!!s.context,s.attributes??null,s.participants??[],
+    s.uncounted_people??0,!!s.context,s.attributes??null,s.participants??[],s.saving??null,
     s.double_booking_conflicts??null,s.absence_reports??null,s.usual_assignee_unavailability??null,
     s.supervisor_count??null,s.trainee_count??null,s.pairing_credit??null,s.supervisor_shortfalls??null,
     s.own_approved_leave_ids??null,s.approvedLeaveFor??null,!!s.leave_status_unknown,

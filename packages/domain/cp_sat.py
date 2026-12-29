@@ -911,9 +911,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                      '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
-    # A limit's excuse reads the duty that reports an overlap; cover reads both overlapping bookings, as the check does.
+    # Limit excuses and cover both read the same kept overlap pairs as the check.
     data['_kept_double_booked'] = DoubleBooked([s for s in protected['shifts'] if not inactive(s)])
-    data['_kept_overlap_pairs'] = {(f['shift_id'], f['person_id']) for f in kept_findings if f['code'] == 'TIME_OVERLAP'}
+    from .overlap import overlap_pair_keys
+    data['_kept_overlap_pairs'] = set().union(
+        *(overlap_pair_keys(f) for f in kept_findings if f['code'] == 'TIME_OVERLAP'))
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
                              for p in s['participants'] if not (assignment_fixed(s, p) or protects_existing(data, s, p))}
     locked_ids = {s['id'] for s in shifts if s['locked'] and s['id'] in selected}
@@ -1013,6 +1015,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['issues'] = list({issue_key(f): f for f in displayed}.values())
     control.stage('preparing')
     data['_policy_applies_cache'] = {}  # model building only; the final validation below runs without it
+    # Cache person-independent policy decisions by person as well.  Preparation
+    # asks the same scope predicate repeatedly while compiling workload,
+    # supervision, and score constraints.  This flag is cleared before the
+    # final canonical validation, so it cannot affect reported findings.
+    data['_policy_applies_people'] = True
     data['_allocation_match_cache'] = {}
     data['_workload_matches_cache'] = {}  # regular and overtime choices share the same dated scope facts
     has_overtime = any(p['definition']['rule']['kind'] == 'allocation_overtime' for p in data['policies'])
@@ -1097,12 +1104,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     mandatory_restrictions = [(policy, session_scope(policy['definition']['scope'])) for policy in data['policies']
                               if policy['definition']['rule']['kind'] == 'restriction'
                               and policy['definition']['severity'] == 'mandatory']
+    # Resolve each duty type once for the whole model build.  The effective
+    # definition is immutable while _prepare runs, and every downstream reader
+    # already treats it as a value.  Re-resolving it for every candidate and
+    # every later constraint pass was a large multiplier on department-sized
+    # snapshots.
+    effective_definitions = {shift['id']: effective_type_definition(data, shift) for shift in shifts}
     for done, shift in enumerate(shifts):
         control.stage('preparing', prepared_sessions=done, total_sessions=len(shifts))
         sid = shift['id']
         original = {p['person_id']: p for p in shift['participants']}
         a, b = aware(shift['start']), aware(shift['end'])
         definition = shift['type_snapshot']['definition']
+        effective_definition = effective_definitions[sid]
         lead = leadership.summary(data, shift)
         if lead and lead['minimum']:
             lead_demand.add(sid)
@@ -1122,7 +1136,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         or not series_placement_allowed(data, shift, pid, existing_people=original))):
                 continue
             if _for_reconciliation and (pid in fixed_people or not qualified(
-                    data, pid, shift, effective_type_definition(data, shift), a, b)):
+                    data, pid, shift, effective_definition, a, b)):
                 # These checks need no exclusion detail. Fixed work enters
                 # below as booked, and failure of qualification is decisive.
                 continue
@@ -1169,7 +1183,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 report = reports[pid]
                 if not report['eligible_and_available']:
                     continue
-                role = participation_for(data, pid, shift, a, b)
+                role = 'staff' if not effective_definition.get('supervision') else participation_for(data, pid, shift, a, b)
                 participant = {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, snapshot['fingerprint'] + sid + pid)),
                     'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
                     'participation': role, 'overtime': definition.get('extra_cover', False), 'revision': 1,
@@ -1691,7 +1705,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         """None when the group always needs its lead: only open extra cover that nobody is on may go without, as in the
         validator. Otherwise a flag that is true as soon as anybody is placed on any of its sessions."""
         for duty, _ in group['duties']:
-            if (not is_open_extra_cover(effective_type_definition(data, duty))
+            if (not is_open_extra_cover(effective_definitions[duty['id']])
                     or duty['id'] not in editable and duty['participants']):
                 return None
         return group_staffed_flag(tuple(sorted({duty['id'] for duty, _ in group['duties']} & editable)))
@@ -1870,7 +1884,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return None
         if key not in tiered_trainee_flags:
             shift = shifts_by_id[sid]
-            definition = effective_type_definition(data, shift)
+            definition = effective_definitions[sid]
             if not definition.get('supervision') or not trainee_intervals(data, shift, participants[key]):
                 tiered_trainee_flags[key] = None
             else:
@@ -1915,7 +1929,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if sid not in focus and sid not in editable:
             continue
         start, end = aware(shift['start']), aware(shift['end'])
-        definition = effective_type_definition(data, shift)
+        definition = effective_definitions[sid]
         staffed = None
         if sid in editable and is_open_extra_cover(definition):
             staffed = staffed_flag(sid)
@@ -2253,7 +2267,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     # Scoped trainees have a weekly floor across services in compile_rounds.
                     booked = {p['person_id'] for p in shift['participants']
                               if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))}
-                    for cohort in (set(available) - round_members.keys(), supervisors):
+                    for cohort in ([pid for pid in available if pid not in round_members], supervisors):
                         minimum = len(booked.intersection(cohort))
                         if minimum:
                             strict_constraints.add(model.add(sum(choices[sid, pid] for pid in cohort) >= minimum).index)
@@ -2656,7 +2670,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     place_shifts, place_pairs = {}, {}
     place_rows = []
     if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
-        place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+        place_shifts = {sid: shift_lookup[sid] for sid in sorted(focus) if sid in shift_lookup}
         place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
         # A retained breach can survive generation. Keep the pairing constraints
         # intact, but do not count ineligible links in the weekly matching.
@@ -2666,7 +2680,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if (sid, pid) in decisions and (sid, supervisor) in decisions:
                 continue
             duty = place_shifts[sid]
-            if not eligible_trainee_pair(data, duty, effective_type_definition(data, duty), pid,
+            if not eligible_trainee_pair(data, duty, effective_definitions[duty['id']], pid,
                     trainee_intervals(data, duty, participants[sid, pid]), participants[sid, supervisor],
                     presence(sid, supervisor)):
                 del credit_pairs[sid, pid, supervisor]
@@ -2875,7 +2889,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             # the first stage by that repair's value and hints its placements.
             place_bound = snapshot.get('_repair_first_stage_bound')
             if any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
-                repair_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+                repair_shifts = {sid: shift_lookup[sid] for sid in sorted(focus) if sid in shift_lookup}
                 repair_pairs = trainee_place_pairs(data, repair_shifts, {
                     key: pair if place_bound is not None else 0
                     for key, pair in pairings.items() if key[0] in repair_shifts}, editable)
@@ -2916,6 +2930,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     invalid = model.validate()
     if invalid:
         return {**result, 'status': 'model_invalid', 'message': invalid}
+    if deterministic:
+        from .cp_sat_determinism import observe_deterministic_build
+        build_summary, drift = observe_deterministic_build(
+            snapshot, options, model, evidence,
+            feasibility_only=feasibility_only,
+            diagnostic_proposal=diagnostic_proposal,
+            for_reconciliation=_for_reconciliation,
+            round_check=_round_check,
+            ranked_check=_ranked_check,
+        )
+        if build_summary is not None:
+            result['deterministic_build'] = build_summary
+        if drift is not None:
+            result['determinism_drift'] = drift
     if _on_objectives is not None:
         control.check()
         _on_objectives(model, tier_list)

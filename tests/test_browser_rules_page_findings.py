@@ -44,6 +44,40 @@ def test_lines_that_cannot_be_met_are_one_finding_with_both_numbers(browser, liv
         context.close()
 
 
+@pytest.mark.parametrize('look', ['new', 'today'])
+def test_disjoint_minimums_exceeding_a_maximum_are_one_finding_with_all_lines(browser, live_server, h, look):  # noqa: F811
+    flag(h, legacy=False)
+    rank_a = h.seed['category']
+    rank_b = h.configure('categories', {'name': 'Synthetic Rank B UI', 'starts_on': '2020-01-01'})['record']['id']
+    person_b = h.configure('people', {'display_name': 'Synthetic Rank B Person'})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': person_b, 'category_id': rank_b, 'starts_on': '2020-01-01'})
+    v2_rule(h, 'people_per_session', [
+        must('min', 2, who={'conditions': [{'field': 'category_ids', 'values': [rank_a]}]}),
+        must('min', 2, who={'conditions': [{'field': 'category_ids', 'values': [rank_b]}]}),
+        must('max', 3),
+    ])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/people_per_session') if look == 'new' else today(
+        browser, live_server, 'rules?status=attention')
+    try:
+        main = page.locator('#main')
+        expect(main).to_contain_text(
+            'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3' if look == 'today'
+            else 'Line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3'
+        )
+        for fix in ('Raise line 3 to at most 4', 'Lower line 1 to at least 1', 'Lower line 2 to at least 1'):
+            expect(main.get_by_role('button', name=fix)).to_be_visible()
+        if look == 'new':
+            card = page.locator('.wr-settle')
+            expect(card).to_have_count(1)
+            expect(main).not_to_contain_text('Lines that apply together')
+            main.get_by_role('button', name='Raise line 3 to at most 4').click()
+            expect(page.locator('.wr-settle')).to_have_count(0)
+            expect(page.locator('.topbar').get_by_role('button', name='Propose 1 change')).to_be_visible()
+        assert errors == []
+    finally:
+        context.close()
+
+
 def today(browser, live_server, route):  # noqa: F811
     from .test_browser import navigate, sign_in
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})

@@ -313,6 +313,9 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                 + (f": “{note['reason'][:300]}”" if note.get('reason') else '') + ". Open Schedule to change it, check it and submit it again.")
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         return overtaken_changes(db, event)
+    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+        from apps.api.services import published_limit_notices
+        return published_limit_notices.describe(db, event)
     if event.kind == "review":
         workspace = review_workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
@@ -519,6 +522,10 @@ def recipients_of(db, event, publication, roles, identities=None):
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
+    if event.kind == "review" and event.payload.get("action") == "published_limit_missed":
+        active = set(db.scalars(select(m.Identity.id).where(
+            m.Identity.id.in_(roles), m.Identity.disabled.is_(False)))) if identities is None else set(identities)
+        return {iid for iid, held in roles.items() if iid in active and "coordinator" in held}
 
     if event.kind == "review":
         if "step_key" not in event.payload:
@@ -3000,6 +3007,11 @@ def watch_agreed_swaps(engine):
 
 ENDED_EARLIER_SECONDS = 600  # after a worker starts: by then no process of the earlier release publishes beside it
 _ended_earlier_due = WeakKeyDictionary()  # when to look, or None once done
+PUBLISHED_LIMIT_NOTICE_SECONDS = 600  # wait until no process of an earlier release can still publish beside this worker
+PUBLISHED_LIMIT_NOTICE_BATCH = 20  # max pre-#4592 candidate publications evaluated per housekeeping tick
+PUBLISHED_LIMIT_NOTICE_PASS_SECONDS = 2  # stop scanning after this much time; resume on the next tick
+_published_limit_notices_due = WeakKeyDictionary()  # when to look, or None once done
+_published_limit_notices_progress = WeakKeyDictionary()  # engine -> [organisations_deque, after_publication_id]
 
 
 def tell_swaps_ended_earlier(engine):
@@ -3025,6 +3037,66 @@ def tell_swaps_ended_earlier(engine):
                 return published_changes.tell_ended_earlier(db, department_id, person_id, entries)
             told += retry_write(engine, tell)
     _ended_earlier_due[engine] = None
+    return told
+
+
+def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
+                                 budget_seconds=PUBLISHED_LIMIT_NOTICE_PASS_SECONDS):
+    """Once per worker start: name each still-in-force pre-#4592 published rota that broke a mandatory limit on a
+    later list change, once per publication (#4619). Never alters the rota or its stored evidence.
+
+    Bounded per housekeeping tick by `limit` candidate publications and `budget_seconds` wall time; unfinished
+    scans keep a per-engine cursor and resume on the next tick until every organisation finishes."""
+    from apps.api.services import published_limit_notices
+
+    started = time.monotonic()
+    due = _published_limit_notices_due.setdefault(engine, started + PUBLISHED_LIMIT_NOTICE_SECONDS)
+    if due is None or started < due:
+        return 0
+    _published_limit_notices_due[engine] = started + PUBLISHED_LIMIT_NOTICE_SECONDS
+    progress = _published_limit_notices_progress.get(engine)
+    if progress is None:
+        with transaction(engine) as db:
+            organisations = deque(published_limit_notices.organisations_to_check(db))
+        progress = [organisations, None]
+        _published_limit_notices_progress[engine] = progress
+    organisations, after_publication_id = progress
+    deadline = started + budget_seconds
+    remaining = max(1, limit)
+    orgs_checked = 0
+    told = 0
+    now = m.now()
+    while organisations:
+        if remaining <= 0 or (orgs_checked > 0 and time.monotonic() >= deadline):
+            break
+        organisation_id = organisations[0]
+        bound = organisation_engine(engine, organisation_id)
+        _touch_alive_file()
+        with transaction(bound) as db:
+            found, next_cursor, evaluated = published_limit_notices.missed_limits_slice(
+                db, organisation_id, now, after_publication_id=after_publication_id,
+                limit=remaining, deadline=deadline)
+        if found:
+            def tell(db, batch=found):
+                require_current_schema(db)
+                return published_limit_notices.tell_missed_batch(db, batch)
+            try:
+                told += retry_write(bound, tell)
+            except DatabaseWriteDeferred:
+                _published_limit_notices_due[engine] = 0
+                raise
+        orgs_checked += 1
+        remaining -= evaluated
+        if next_cursor is not None:
+            progress[1] = next_cursor
+            break
+        organisations.popleft()
+        progress[1] = after_publication_id = None
+    if not organisations:
+        _published_limit_notices_progress.pop(engine, None)
+        _published_limit_notices_due[engine] = None
+    else:
+        _published_limit_notices_due[engine] = 0
     return told
 
 
@@ -3453,6 +3525,12 @@ def housekeeping(engine, settings):
         raise
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("ended_swap_notice_failed", extra={"error_code": type(exc).__name__})
+    try:
+        tell_published_limit_notices(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("published_limit_notice_failed", extra={"error_code": type(exc).__name__})
     try:
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself
@@ -4020,6 +4098,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
                 if native_cp_sat:
+                    if isinstance(result, dict) and isinstance(result.get('deterministic_build'), dict):
+                        from .generation_preparation import detect_cross_process_determinism_drift
+                        result = detect_cross_process_determinism_drift(engine, claim, result)
                     result = store_evidence(result)
                 # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
                 # one is stored in one write with this proposal: an interruption leaves both or neither. When that write

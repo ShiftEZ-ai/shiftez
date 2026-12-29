@@ -60,7 +60,10 @@ def test_rule_map_reads_the_stored_check_once(h):
 def test_session_rules_index_each_rule_once(h, monkeypatch):
     department = seed_synthetic(h, 's')
     data = department.snapshot()
-    shift = data['shifts'][0]
+    # Pick a clinic session whose workload rules have outranking lines, so selector indexing runs
+    # even when non-matching sessions short-circuit before reading rule lines.
+    clinic_services = {sid for sid, svc in data['services'].items() if svc['name'] == 'Fixture clinic 1'}
+    shift = next(s for s in data['shifts'] if set(s['service_ids']) & clinic_services)
     with transaction(h.app.state.engine, write=True) as db:
         db.add_all(m.Assignment(shift_id=shift['id'], person_id=pid, start=datetime.fromisoformat(shift['start']),
                                 end=datetime.fromisoformat(shift['end'])) for pid in sorted(data['people'])[:3])

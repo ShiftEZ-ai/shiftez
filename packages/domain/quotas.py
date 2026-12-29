@@ -293,6 +293,10 @@ def mandatory_minimum(policy):
 def applicable_policies(data, *, active=None):
     """The quotas counted for this workspace's dates. `active`: its rules when `active_rules` has already read them."""
     w = data["workspace"]
+    if active is None:
+        cached = data.get('_active_policies')
+        if cached is not None and cached is data.get('policies'):
+            active = cached
     policies = workspace_quotas(w, active_rules(data.get("policies", []), context=data) if active is None else active)
     result = []
     for policy in counting_views(data, policies):
@@ -1018,7 +1022,12 @@ def _date_reader(data, conditions, cache):
     if not conditions:
         return lambda day: True
     # One report reads advice with the draft's date sets and a mandatory limit with today's: each keeps its own answers.
-    known = cache.setdefault(('counts_on', id(data.get('date_sets')), json.dumps(conditions, sort_keys=True)), {})
+    date_sets = data.get('date_sets')
+    key = ('counts_on', id(date_sets), json.dumps(conditions, sort_keys=True))
+    entry = cache.get(key)
+    if entry is None or entry[0] is not date_sets:
+        entry = cache[key] = (date_sets, {})
+    known = entry[1]
 
     def read(day):
         if day not in known:
@@ -1836,7 +1845,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     requested = None if requested is None else set(requested)
     dept = data["workspace"]["department_id"]
     subject_context_budget = [MAX_SUBJECT_CONTEXTS]
-    data = {**data, '_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}}
+    data = (data.view(_quota_subject_context_budget=subject_context_budget, _quota_witness_cache={})
+            if hasattr(data, 'view')
+            else {**data, '_quota_subject_context_budget': subject_context_budget, '_quota_witness_cache': {}})
     proration_cache = data.get('_quota_cache', {})
     if person_shifts is None:
         person_shifts = data.get('_quota_person_shifts')

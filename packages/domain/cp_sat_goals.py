@@ -480,7 +480,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                 opportunities = {pid: [] for pid in who}
                 for sid, pids in on_shift.items():
                     candidates = [participants[sid, pid] for pid in pids]
-                    for pid in eligible.intersection(pids):
+                    for pid in sorted(eligible.intersection(pids)):
                         trainee_choices = [choices[sid, trainee] for trainee in supervisable_partners(
                             context, comparison, shifts[sid], participants[sid, pid], candidates)]
                         if trainee_choices:

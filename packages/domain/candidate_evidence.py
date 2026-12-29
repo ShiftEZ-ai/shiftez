@@ -4,7 +4,7 @@ from copy import deepcopy
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
-from .validation import (_effective_type_definition_view, _qualification_key, available_for_coverage,
+from .validation import (_effective_type_definition_view, _qualification_key,
                           qualification_failures, qualified, within_dates, blocking_restrictions,
                           capabilities_for, is_trainee, person_rows, is_open_extra_cover,
                           coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people)
@@ -201,7 +201,7 @@ def candidate_eligible(data, person_id, shift):
         from .generation import allocation_overtime_allowed
         if not allocation_overtime_allowed(data, shift, person_id):
             return False
-    if not available_for_coverage(data, person_id, a, b):
+    if _absence_exclusions(data, person_id, a, b):
         return False
     return next(blocking_restrictions(data, person_id, shift, a, b), None) is None
 

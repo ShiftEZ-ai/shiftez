@@ -147,7 +147,10 @@ def _issued(db, actor, workspace, rows, *, organisation=None, live_types=None):
     each record with the type snapshot it resolves: its own issued one when it matches its type, else the live type
     as the save issues it, which a captured baseline tightens)."""
     from apps.api.snapshots import remember_baseline_hint
-    from apps.api.workspace_baselines import CAPTURED_GENERATION_STATES, _draft_catalogue_limits, baseline_rows, captured_type, latest
+    from apps.api.workspace_baselines import (
+        CAPTURED_GENERATION_STATES, _draft_catalogue_limits, baseline_metadata_rows,
+        baseline_rows, captured_type, latest_metadata,
+    )
     from packages.domain.validation import prepare_draft_type_safety
     from .common import scoped
     organisation = organisation or db.get(m.Organisation, actor.organisation_id)
@@ -158,10 +161,14 @@ def _issued(db, actor, workspace, rows, *, organisation=None, live_types=None):
         if b_key in b_memo:
             baseline = b_memo[b_key]
         else:
-            baseline = latest(db, workspace.id, include_payload=False)
-            b_memo[b_key] = baseline
-            remember_baseline_hint(db, workspace, baseline.id if baseline else None,
-                                   baseline.payload_hash if baseline else None)
+            m_memo = baseline_metadata_rows(db)
+            if b_key in m_memo:
+                baseline = m_memo[b_key]
+            else:
+                baseline = latest_metadata(db, workspace.id)
+                m_memo[b_key] = baseline
+                remember_baseline_hint(db, workspace, baseline.id if baseline else None,
+                                       baseline.payload_hash if baseline else None)
     types, records = {}, []
     for row in rows:
         type_id = row['assignment_type_id']

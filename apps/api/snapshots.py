@@ -962,7 +962,10 @@ def _verified_baseline(db, workspace):
     preparation = db.info.get('_planning_preparation') or {}
     row_key = (workspace.id, None if preparation.get('kind') == 'shift.update' else workspace.revision)
     baseline = rows.get(row_key)
-    if row_key not in rows or (baseline is not None and object_session(baseline) is not db):
+    if (row_key not in rows
+            or (baseline is not None
+                and (object_session(baseline) is not db
+                     or 'canonical_payload' in inspect(baseline).unloaded))):
         dept = db.get(m.Department, workspace.department_id)
         org_id = dept.organisation_id if dept is not None else None
         baseline = rows[row_key] = latest_for_verified(db, workspace.id, org_id)

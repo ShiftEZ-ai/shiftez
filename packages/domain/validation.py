@@ -3889,7 +3889,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     checked_sessions = (shifts if partial is None and session_focus is None
                         else [s for s in shifts if (partial is None or s['id'] in partial['shifts'])
                               and (session_focus is None or s['id'] in session_focus)])
-    setup_cache = partial.get('setup_cache') if partial is not None else None
+    setup_cache = (partial.get('setup_cache') if partial is not None else None) or data.get('_setup_cache')
     service_caps = eval_pidx['service_caps']
     service_shifts = defaultdict(list)
     if service_caps:
@@ -5658,6 +5658,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         findings = [f for f in findings if f['shift_id'] in checked or f['person_id'] in people
                     or checked.intersection((f.get('detail') or {}).get('affected_shift_ids', []))
                     or (quota_incomplete and global_quota_error(f))]
+    if (causes is not None and not quota_only and not data.get('skip_coverage')
+            and not data.get('_skip_staffing_quota') and (partial is None or complete_partial)):
+        findings = causes.annotate_open_place_limits(
+            findings,
+            raw_policies=raw_policies,
+            active_policies=policies,
+            quota_report=quota_report,
+            data_focus_set=focus,
+            has_amendment_scope='_published_session_checks' in data,
+        )
     from .generation_scope import population_info
     population = population_info(data)
     return {"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "fingerprint": data.get("fingerprint"),

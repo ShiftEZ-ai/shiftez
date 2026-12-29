@@ -215,6 +215,15 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     from .fix_list_facts import coverage_signature, presentation, ordered_fixes, improvement_group, session_words
     context = context or check.get('fix_list_context') or {}
     sources, names = context.get('sources', {}), context.get('people', {})
+    policy_names_by_id = {}
+    for source_key, src in sources.items():
+        if isinstance(src, dict) and src.get('source_kind') != 'fact' and src.get('name'):
+            try:
+                source_rid = json.loads(source_key)[0]
+            except (ValueError, TypeError, IndexError):
+                continue
+            if source_rid and source_rid not in policy_names_by_id:
+                policy_names_by_id[source_rid] = src['name']
     session_locks = {sid: row.get('locked', False) for sid, row in context.get('sessions', {}).items()}
     session_locks.update({row['shift_id']: row['locked'] for row in places.get('sessions', []) if 'locked' in row})
     findings = [f for f in check.get('change_findings', check.get('findings', [])) if f['severity'] in {'error', 'warning'}]
@@ -546,18 +555,33 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                 if observation['code'] == 'CALENDAR_CLOSED' and (observation.get('display') or {}).get('closed_days'):
                     closure_messages.append(reason)
                 if observation['code'] in COVERAGE_CODES and cause:
-                    services = ', '.join(sorted({name for session in session_evidence for name in session['service_names']})) or 'these sessions'
-                    reason = {'empty_population': f'Nobody matches this rule’s programme or group during {period}.',
-                        'no_eligible_people': (f'No eligible companion meets {source.get("name") or "the companion requirement"} for {services} during {period}.'
-                            if source.get('catalogue_id') == 'companion_cover' else
-                            f'Nobody in the required group meets {source["name"]} for {services} during {period}.'
-                            if observation['code'] == 'SCOPED_COVERAGE_GAP' and source.get('name') else
-                            f'Nobody meets the eligibility requirements for {services} during {period}.'),
-                        'person_unavailable': f'Eligible people are unavailable for {services} during {period}.',
-                        'capacity_short': f'Eligible people or session capacity cannot meet this rule’s required cover.',
-                        'unfilled': f'Eligible people can cover {services}; plan their duties.'}.get(cause.get('code'))
-                    if reason:
-                        reason = f"{cause.get('eligible_people', 0)} eligible: {reason[0].lower()}{reason[1:]}"
+                    limit_blocks = cause.get('limit_blocks') if cause.get('code') == 'unfilled' else None
+                    if isinstance(limit_blocks, dict) and limit_blocks.get('limits'):
+                        parts = []
+                        for entry in limit_blocks['limits']:
+                            count = entry['count']
+                            if entry.get('personal'):
+                                parts.append(f'{count} at a personal limit')
+                            else:
+                                rid = entry.get('rule_id')
+                                label = (policy_names_by_id.get(rid) if rid else None) or entry.get('name') or 'Mandatory limit'
+                                parts.append(f'{count} at "{label}"')
+                        eligible_count = limit_blocks.get('eligible_people', cause.get('eligible_people', 0))
+                        reason = (f"{eligible_count} eligible, all at a limit: {', '.join(parts)}. "
+                                  'Free up one of their duties, make somebody else eligible, or change the limit.')
+                    else:
+                        services = ', '.join(sorted({name for session in session_evidence for name in session['service_names']})) or 'these sessions'
+                        reason = {'empty_population': f'Nobody matches this rule’s programme or group during {period}.',
+                            'no_eligible_people': (f'No eligible companion meets {source.get("name") or "the companion requirement"} for {services} during {period}.'
+                                if source.get('catalogue_id') == 'companion_cover' else
+                                f'Nobody in the required group meets {source["name"]} for {services} during {period}.'
+                                if observation['code'] == 'SCOPED_COVERAGE_GAP' and source.get('name') else
+                                f'Nobody meets the eligibility requirements for {services} during {period}.'),
+                            'person_unavailable': f'Eligible people are unavailable for {services} during {period}.',
+                            'capacity_short': f'Eligible people or session capacity cannot meet this rule’s required cover.',
+                            'unfilled': f'Eligible people can cover {services}; plan their duties.'}.get(cause.get('code'))
+                        if reason:
+                            reason = f"{cause.get('eligible_people', 0)} eligible: {reason[0].lower()}{reason[1:]}"
                 evidence.append({**{k: observation.get(k) for k in ('code', 'severity', 'person_id', 'shift_id', 'rule_id', 'start', 'end', 'outside_rota')},
                     'rule_version': observation.get('rule_version') if observation.get('rule_version') is not None else source.get('policy_revision'),
                     'remediation_type': observation.get('remediation_type'),

@@ -1709,6 +1709,9 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     # draft baselines; keep them in the shared payload as keyed records.
     result['departments'] = {row['id']: row for row in acquired['departments']}
     result.update({name: acquired[name] for name in listed})
+    from .services.finding_privacy import seed_policy_cache
+    seed_policy_cache(db, result.get('policies'))
+    seed_policy_cache(db, result.get('scheduling_facts'))
     result['department_ids'] = [row['id'] for row in acquired['departments']]
     # Canonical mentors resolve through ORM attachment relationships, not the legacy mentor column.
     rotations = select(m.Rotation).where(m.Rotation.department_id.in_(department_ids))
@@ -2983,6 +2986,16 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
 
 def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
+    value = _domain_snapshot_cached(db, workspace, *args, edit_sources=edit_sources,
+                                    _known_own_shifts=_known_own_shifts, **kwargs)
+    from .services.finding_privacy import seed_policy_cache
+    if isinstance(value, dict):
+        seed_policy_cache(db, value.get('policies'))
+        seed_policy_cache(db, value.get('scheduling_facts'))
+    return value
+
+
+def _domain_snapshot_cached(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()

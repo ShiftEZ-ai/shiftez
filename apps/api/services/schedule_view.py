@@ -1187,6 +1187,8 @@ def _whole_day(moment, zone):
 
 def staff_rows(db, actor, raw_findings, person_id, own_shift_ids=None):
     """The stored findings a person reads about themselves, each with what staff outputs say in its place."""
+    from .finding_privacy import redact_findings
+    raw_findings = redact_findings(db, actor, list(raw_findings or ()))
     rows, turns, zone = [], set(), None
     for finding in raw_findings or ():
         message = staff_finding_message(finding, person_id, own_shift_ids)
@@ -1365,8 +1367,9 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         findings = [f if f.get('finding_key') else materialize_finding_keys([f])[0] for f in findings]
         from packages.domain.rota_summary import rota_summary
         summary = rota_summary({'coverage': coverage, 'findings': findings}, shifts)
+        from .finding_privacy import redact_findings
         from .leave_disclosure import with_leave_wording
-        findings = with_leave_wording(db, actor, findings)
+        findings = with_leave_wording(db, actor, redact_findings(db, actor, findings))
         by_session = {row['shift_id']: row for row in summary['sessions']}
         enriched = []
         for row in shifts:

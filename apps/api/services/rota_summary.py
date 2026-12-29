@@ -577,19 +577,21 @@ def _summary_with_fix_list(db, actor, workspace, *, group_version_id=None, compa
 
 def workspace_fix_list(db, actor, workspace, *, group_version_id=None):
     """The Fix list of `workspace_summary`, without the session, finding and people projections beside it."""
+    from .finding_privacy import redact_fix_list
     from .leave_disclosure import with_leave_wording
     _, _, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id, compact=True)
-    return with_leave_wording(db, actor, summary['fix_list'])
+    return with_leave_wording(db, actor, redact_fix_list(db, actor, summary['fix_list']))
 
 
 def workspace_summary(db, actor, workspace, *, group_version_id=None):
+    from .finding_privacy import redact_summary
     from .leave_disclosure import with_leave_wording
     from .operations import worker_heartbeat_max_age_seconds, worker_state
     from .people import current_people_counts
     current_fingerprint, checked_at, summary = _summary_with_fix_list(db, actor, workspace, group_version_id=group_version_id)
     people = current_people_counts(db, actor)
     liveness = worker_state(db, m.now())
-    summary = with_leave_wording(db, actor, summary)
+    summary = with_leave_wording(db, actor, redact_summary(db, actor, summary))
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
             'worker_liveness': liveness['worker_liveness'],
@@ -706,7 +708,9 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     callers. The cause panel needs only the bounded references below.
     """
     current_fingerprint, validation, _, _ = summary_check(db, workspace, include_shifts=False)
+    from .finding_privacy import redact_cause_summary
     from .leave_disclosure import with_leave_wording
-    projected = with_leave_wording(db, actor, cause_summary(validation, workspace.accepted_issues or []))
+    projected = with_leave_wording(
+        db, actor, redact_cause_summary(db, actor, cause_summary(validation, workspace.accepted_issues or [])))
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
             'fingerprint': current_fingerprint, **projected}

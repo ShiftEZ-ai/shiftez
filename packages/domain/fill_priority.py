@@ -1232,7 +1232,8 @@ def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shif
     return skipped
 
 
-def allocation_round_measurements(data, shifts, presence, coverage, staffing, cover_peers, *, original=None):
+def allocation_round_measurements(data, shifts, presence, coverage, staffing, cover_peers, *, original=None,
+                                  overlap_pairs=None):
     """Keep one worst measured round per approved line, never the full pairing graph."""
     worst = {}
 
@@ -1281,7 +1282,8 @@ def allocation_round_measurements(data, shifts, presence, coverage, staffing, co
             if (key[0], key[2]) in unreliable:
                 del worst[key]
     if any(not trainee_place_ordinal(p['definition']['rule']) for p in limited):
-        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings)
+        _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings,
+                      overlap_pairs=overlap_pairs)
     return list(worst.values())
 
 
@@ -1841,16 +1843,19 @@ def _pooled_places(peers, selected):
     return anchors
 
 
-def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings):
+def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, cover_peers, bookings, *,
+                  overlap_pairs=None):
     """Use validation's exact intervals, including relief and changes on pooled peers."""
     from .candidate_evidence import candidate_eligible
     from .generation_scope import population_allows
-    from .validation import (duty_requirements, effective_type_definition, rule_coverage_people,
+    from .validation import (DoubleBooked, duty_requirements, effective_type_definition, rule_coverage_people,
                              staffing_applies, staffing_counts, staffing_credit)
 
     check = data.get('_check_budget', lambda: None)
     minimum_cover = [p for p in staffing if p['definition']['rule']['kind'] == 'minimum_cover']
     pooled = any(p['definition']['rule'].get('aggregation') == 'service_group' for p in minimum_cover)
+    if overlap_pairs is None:
+        overlap_pairs = DoubleBooked([s for s in data['shifts'] if not inactive(s)])
 
     selected = bookings.editable & shifts.keys()
     members, sessions, windows, blocked = {}, {}, {}, set()
@@ -1880,7 +1885,7 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                 eligible, minimum, limits[sid], pools = _order_cover(data, shift, definition, a, b, (), distinct=distinct)
                 eligible = eligible.intersection(members[sid])
                 present = {p['person_id']: p for p in rule_coverage_people(
-                    data, shift, a, b, presence=presence, definition=definition)}
+                    data, shift, a, b, presence=presence, definition=definition, overlap_pairs=overlap_pairs)}
                 for p in shift['participants']:
                     pid = p['person_id']
                     # Maximum participation counts scheduled people even when they cannot cover a minimum.
@@ -1929,7 +1934,8 @@ def _order_rounds(data, shifts, rules, presence, measure, coverage, staffing, co
                     anchors = _pooled_places(peers, selected)
                     if not anchors:
                         return
-                observations = staffing_counts(data, policy, shift, a, b, peers=peers, presence=presence, include_credit=False)
+                observations = staffing_counts(data, policy, shift, a, b, peers=peers, presence=presence,
+                                               include_credit=False, overlap_pairs=overlap_pairs)
                 if not observations:
                     continue
                 owners = {duty: anchor for anchor in anchors for duty in anchor}

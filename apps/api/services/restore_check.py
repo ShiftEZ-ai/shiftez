@@ -234,9 +234,18 @@ def effect(db, actor, workspace, publication):
                 seen['ids'] |= ids
                 continue
             person = data['people'].get(finding.get('person_id')) or {}
+            from .finding_privacy import generic_message, is_other_department_rest_finding
+            policies_by_id = data.get('_policies_by_id')
+            if policies_by_id is None:
+                policies_by_id = data['_policies_by_id'] = {
+                    p['id']: p for p in data.get('policies') or () if isinstance(p, dict) and p.get('id')
+                }
+            hidden_other = is_other_department_rest_finding(finding, policies_by_id, workspace.department_id)
             found[about] = {'kind': kind, 'ids': set(ids), 'since': str(finding.get('start')), 'code': finding['code'],
-                            'what': words(finding), 'person_id': finding.get('person_id'),
-                            'person': person.get('display_name'), 'rule_id': finding.get('rule_id'),
+                            'what': generic_message(finding['code']) if hidden_other else words(finding),
+                            'person_id': finding.get('person_id'),
+                            'person': person.get('display_name'),
+                            'rule_id': None if hidden_other else finding.get('rule_id'),
                             # In a draft its reason is only taken while the person is put on the duty.
                             'put_on_again': kind == 'reason' and assignment_reason_allowed(data, finding)}
 

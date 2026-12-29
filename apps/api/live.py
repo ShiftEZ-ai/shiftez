@@ -511,6 +511,14 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
     """Queue a compact committed notification on the reader topic for its place."""
     if not department_id:
         return
+    if any(value is not None for value in (delta, validation, fix_list_delta)):
+        from types import SimpleNamespace
+        from .services.finding_privacy import redact_result
+        redacted = redact_result(
+            db, SimpleNamespace(department_id=department_id),
+            {'delta': delta, 'validation': validation, 'fix_list_delta': fix_list_delta},
+        )
+        delta, validation, fix_list_delta = redacted['delta'], redacted['validation'], redacted['fix_list_delta']
     shared = False
     if delta is not None or edit is not None:
         from .services.workspace_access import open_to_planners

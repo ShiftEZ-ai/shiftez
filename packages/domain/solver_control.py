@@ -360,11 +360,14 @@ class SolverControl:
         # The core mode speeds up a search for places. Without presolve and with one worker it can miss even a conflict of
         # 15 variables until its time is used up, which the ordinary mode proves at once.
         subsolvers = list(getattr(parameters, 'subsolvers', ()))
+        extra_subsolvers = list(getattr(parameters, 'extra_subsolvers', ()))
         interleave = getattr(parameters, 'interleave_search', False)
         try:
             parameters.cp_model_presolve = False
             if subsolvers:
                 parameters.subsolvers.clear()
+            if extra_subsolvers:
+                parameters.extra_subsolvers.clear()
             if interleave:
                 parameters.interleave_search = False
             parameters.max_time_in_seconds = remaining
@@ -380,6 +383,8 @@ class SolverControl:
             parameters.cp_model_presolve = presolve
             if subsolvers:
                 parameters.subsolvers.extend(subsolvers)
+            if extra_subsolvers:
+                parameters.extra_subsolvers.extend(extra_subsolvers)
             if interleave:
                 parameters.interleave_search = True
             parameters.max_time_in_seconds = wall_limit

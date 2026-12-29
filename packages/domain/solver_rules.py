@@ -81,7 +81,8 @@ from .rule_serialization import stored_definition
 # 121: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 123: both duties of an overlap count against limit excuses (#5283).
 # 124: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
-COMPILER_VERSION = 'cp-sat-124'
+# 125: identical adjacent duty intervals merge, microsecond workload bounds scale by GCD, and exact integer gap / multi-worker core extra_subsolvers apply (#4539).
+COMPILER_VERSION = 'cp-sat-125'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

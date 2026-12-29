@@ -5,6 +5,7 @@ from collections import defaultdict
 from functools import cache
 from datetime import timedelta
 from fractions import Fraction
+from math import gcd
 from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
@@ -409,6 +410,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 groups = defaultdict(list)
                 focused_groups = defaultdict(list)
                 context_totals = defaultdict(int)
+                hour_slices = []
+                hour_unit = 1
                 if rule['kind'] == 'max_hours':
                     matching = [row for row in nearby if not excused(row)]
                     counted_rows = matching
@@ -418,14 +421,20 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         covering = [row for row in matching if row[2] <= lo and hi <= row[3]]
                         # Work covering one stretch of time overlaps, so at most one of it is chosen (unless two
                         # rows are fixed work outside the focus): the sum is the "any" literal, without a new one.
+                        if not covering:
+                            groups[None].append(0)
+                            continue
                         if sum(row[0]['id'] not in focus for row in covering) <= 1:
                             present = sum(row[4] for row in covering)
                         else:
                             present = either([row[4] for row in covering])
-                        minutes = (hi - lo) // timedelta(microseconds=1)
-                        groups[None].append(minutes * present)
+                        duration_us = (hi - lo) // timedelta(microseconds=1)
+                        hour_slices.append((duration_us, present))
+                        groups[None].append(duration_us * present)
                         if any(fixed_context(row) for row in covering):
-                            context_totals[None] += minutes
+                            context_totals[None] += duration_us
+                    if hour_slices:
+                        hour_unit = gcd(*(duration_us for duration_us, _ in hour_slices)) or 1
                     # Integer microseconds preserve timestamps; canonical comparison allows 1e-9 hours.
                     maximum = int(Fraction(str(rule['hours'])) * 3_600_000_000 + Fraction(18, 5))
                     ceiling = (b - a) // timedelta(microseconds=1)
@@ -484,10 +493,25 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         active = enabled() + [either(focused_groups[key])]
                     if policy['definition']['severity'] == 'mandatory':
                         bound = kept_bound(maximum, context_totals.get(key, 0), active)
-                        if allowance is not None:
-                            bound += allowance(ceiling)
-                        model.add(sum(terms) <= bound).with_name(focal_name()).only_enforce_if(active)
+                        extra = allowance(ceiling) if allowance is not None else 0
+                        if rule['kind'] == 'max_hours' and hour_unit > 1 and isinstance(extra, int):
+                            # Every LHS term is a multiple of `hour_unit`, so for integer `present` and
+                            # integer RHS `B`, `hour_unit * S <= B` iff `S <= B // hour_unit`.
+                            scaled_terms = [(duration_us // hour_unit) * present for duration_us, present in hour_slices]
+                            model.add(sum(scaled_terms) <= (bound + extra) // hour_unit).with_name(focal_name()).only_enforce_if(active)
+                        else:
+                            if not isinstance(extra, int) or extra:
+                                bound = bound + extra
+                            model.add(sum(terms) <= bound).with_name(focal_name()).only_enforce_if(active)
                     else:
-                        excess = soft_excess(sum(terms), maximum, active, ceiling, 'workload_preference')
-                        # Over the limit by the limit itself (at least one duty or one hour) is fully broken.
-                        penalise(excess, policy, max(maximum, 3_600_000_000 if rule['kind'] == 'max_hours' else 1), ceiling)
+                        if rule['kind'] == 'max_hours' and hour_unit > 1:
+                            # `sum(d * present) > maximum` iff `sum((d // hour_unit) * present) > maximum // hour_unit`.
+                            scaled_terms = [(duration_us // hour_unit) * present for duration_us, present in hour_slices]
+                            scaled_max = maximum // hour_unit
+                            scaled_ceiling = max(1, ceiling // hour_unit)
+                            excess = soft_excess(sum(scaled_terms), scaled_max, active, scaled_ceiling, 'workload_preference')
+                            penalise(excess, policy, max(scaled_max, max(1, 3_600_000_000 // hour_unit)), scaled_ceiling)
+                        else:
+                            excess = soft_excess(sum(terms), maximum, active, ceiling, 'workload_preference')
+                            # Over the limit by the limit itself (at least one duty or one hour) is fully broken.
+                            penalise(excess, policy, max(maximum, 3_600_000_000 if rule['kind'] == 'max_hours' else 1), ceiling)

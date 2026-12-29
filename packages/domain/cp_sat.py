@@ -1983,17 +1983,199 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # The live score reads these variables even during mandatory-cover and quota stages.
         return len(alternatives) - score_math.maximum([0, *credits], len(alternatives))
 
+    def _staffing_credit_sig(policy, target_shift, a, b, people):
+        if not people:
+            return ()
+        credited = staffing_credit(
+            data, policy, target_shift, a, b, {pid: 1 for pid in people},
+            conditional_credit=lambda conditional, _others, _minimum: {pid: 2 for pid in conditional},
+        )
+        return tuple(sorted(credited.items()))
+
+    def _interval_signature(shift, a, b, shift_staffing, combo_policies, pair_reader_policies,
+                            has_round_members, has_local_lead):
+        sid = shift['id']
+        start, end = aware(shift['start']), aware(shift['end'])
+        definition = effective_definitions[sid]
+        is_editable = sid in editable
+        if (is_editable or combo_policies) and (
+                (b - a) < timedelta(minutes=1) or (b - a) % timedelta(minutes=1) != timedelta(0)):
+            return ('subminute', a, b)
+        present = tuple(present_at(shift, a, b))
+        available = tuple(present_at(shift, a, b, True))
+        req_indices = tuple(
+            i for i, r in enumerate(definition['requirements'])
+            if start + timedelta(minutes=r['from_minute']) <= a
+            and b <= (start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end)
+        )
+        combo_sig = ()
+        if combo_policies:
+            parts = []
+            for policy, selector in combo_policies:
+                if not within_dates(policy, a, b, zone) or not scope_matches_throughout(data, selector, None, shift, a, b):
+                    parts.append((id(policy), False))
+                    continue
+                eligible = staffing_credit(data, policy, shift, a, b, {pid: 1 for pid in available})
+                classes = membership_classes(data, policy['definition']['rule']['groups'], shift, a, b,
+                                             {pid: pid for pid in eligible})
+                parts.append((id(policy), True, tuple((mask, tuple(sorted(pids))) for mask, pids in sorted(classes.items()))))
+            combo_sig = tuple(parts)
+        if not is_editable:
+            return (present, available, req_indices, combo_sig)
+        kept_places = (tuple((i, places_to_keep(sid, definition['requirements'][i]['minimum'], a, b)) for i in req_indices)
+                       if rule_check and sid in retained_gap_sessions else ())
+        req_caps = (tuple((pid, frozenset(capabilities_for(data, pid, shift, a, b))) for pid in available)
+                    if any(definition['requirements'][i]['capabilities'] for i in req_indices) else ())
+        supervision = definition.get('supervision')
+        staffing_sig = ()
+        if shift_staffing:
+            parts = []
+            for policy, selector in shift_staffing:
+                if not within_dates(policy, a, b, zone) or not scope_matches_throughout(data, selector, None, shift, a, b):
+                    parts.append((id(policy), False))
+                    continue
+                rule, scope = policy['definition']['rule'], policy['definition']['scope']
+                if rule.get('companion_count') == 'supervisor':
+                    sups, trs = companion_population(data, rule, shift, a, b,
+                                                     {pid: participants[sid, pid] for pid in available}, supervision)
+                    credits = _staffing_credit_sig(policy, shift, a, b, sorted(trs)) if sups else ()
+                    parts.append((id(policy), True, 'companion', tuple(sorted(sups)), tuple(sorted(trs)), credits))
+                    continue
+                peers = (staffing_peers(data, policy, a, b, shifts=shifts)
+                         if rule.get('aggregation') in {'service', 'service_group'} else [shift])
+                if rule['kind'] == 'minimum_cover':
+                    peer_credits = tuple((s['id'], _staffing_credit_sig(policy, s, a, b, present_at(s, a, b, True)))
+                                         for s in peers)
+                    triggers = (tuple((s['id'], tuple(sorted(cover_trigger_ids(data, rule, s, present_at(s, a, b)))))
+                                      for s in peers)
+                                if rule.get('when_person_ids') or rule.get('when_conditions') else ())
+                    parts.append((id(policy), True, 'min_cover', peer_credits, triggers))
+                else:
+                    scope_data = safety_scope_inputs(data, rule) if rule.get('overflow_maximum', 0) else None
+                    overflow_cats = set(rule.get('overflow_category_ids', ())) if scope_data is not None else ()
+                    peer_counted = tuple(
+                        (s['id'], tuple(
+                            (pid, bool(overflow_cats & categories_for(scope_data, pid, a, b)) if scope_data is not None else False)
+                            for pid in present_at(s, a, b)
+                            if scope_matches_throughout(data, scope, pid, s, a, b)))
+                        for s in peers)
+                    parts.append((id(policy), True, 'max_part', peer_counted))
+            staffing_sig = tuple(parts)
+        supervision_sig = ()
+        if supervision:
+            trainees = tuple(pid for pid in available if is_trainee(data, supervision, participants[sid, pid], a, b))
+            supervisors = tuple(pid for pid in available if pid not in trainees and is_supervisor(sid, pid, a, b))
+            booked = (frozenset(p['person_id'] for p in shift['participants']
+                                if any(lo <= a and b <= hi for lo, hi in presence_intervals(p)))
+                      if has_round_members and not _round_check else ())
+            limits_here = [policy for policy in supervision_limits if reaches(policy, shift, a, b)]
+            limits_by_sup = defaultdict(list)
+            sup_limits_sig = []
+            for supervisor in supervisors:
+                for policy in limits_here:
+                    if not policy_applies(data, policy, supervisor, shift, a, b):
+                        continue
+                    limits_by_sup[supervisor].append(policy)
+                    rule = policy['definition']['rule']
+                    ranks = set(rule['trainee_category_ids'])
+                    scope_data = safety_scope_inputs(data, rule)
+                    ov_ranks = set(rule.get('overflow_category_ids', ())) if rule.get('overflow_maximum', 0) else ()
+                    trainee_flags = tuple(
+                        (pid, bool(ranks & categories_for(scope_data, pid, a, b)) if ranks else True,
+                         bool(ov_ranks & categories_for(scope_data, pid, a, b)) if ov_ranks else False)
+                        for pid in trainees)
+                    sup_limits_sig.append((supervisor, id(policy), trainee_flags))
+            spreads_here = [policy for policy in spreads if reaches(policy, shift, a, b)]
+            spread_sig = tuple(
+                (id(spread), tuple(members), tuple(
+                    (sup, tuple(supervision_opportunity(data, limits_by_sup[sup], pid, a, b) is not None for pid in members))
+                    for sup in supervisors))
+                for spread, members in session_spread_groups(
+                    spreads_here, lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),
+                    trainees, shift, a, b))
+            tiebreak_sig = (tuple(
+                (sup, tuple(supervision_opportunity(data, limits_by_sup[sup], pid, a, b) is not None for pid in trainees))
+                for sup in supervisors)
+                if not feasibility_only and options.supervision_spread_tiebreak and supervisors and trainees else ())
+            reader_sig = tuple(
+                (id(p), tuple(pid for pid in by_shift[sid] if policy_applies(data, p, pid, shift, a, b)))
+                for p in pair_reader_policies)
+            supervision_sig = (trainees, supervisors, booked, tuple(sup_limits_sig), spread_sig, tiebreak_sig, reader_sig)
+        lead_sig = ()
+        if has_local_lead or sid in ordered_lead_duties:
+            lead = leadership.summary(data, shift, a, b)
+            local_reqs = [r for r in (lead or {}).get('_requirements', ()) if r.get('count_scope', 'duty') == 'duty']
+            order_sig = ()
+            if sid in ordered_lead_duties:
+                pool, orders = leadership.lead_order(data, shift, a, b, (participants[sid, pid] for pid in available), lead)
+                order_sig = (tuple(sorted(pool)), tuple(
+                    (leadership.requirement_key(r), tuple(tuple(sorted(group)) for group in groups))
+                    for r, groups in orders))
+            local_sig = ()
+            if lead and local_reqs:
+                binding = max(local_reqs, key=lambda r: (r['minimum'], str((r.get('policy') or {}).get('id'))))
+                local_sig = (
+                    max(r['minimum'] for r in local_reqs),
+                    min((r['maximum'] for r in local_reqs if r['maximum'] is not None), default=None),
+                    interval_value_key(leadership.reading(binding)),
+                    tuple(pid for pid in present if lead_qualified(data, pid, shift, lead, a, b)),
+                    tuple(pid for pid in available if lead_qualified(data, pid, shift, lead, a, b)),
+                )
+            lead_sig = (order_sig, local_sig)
+        return (present, available, req_indices, combo_sig, kept_places, req_caps, staffing_sig, supervision_sig, lead_sig)
+
+    authority_bounds = set(coverage_inputs[0])
+
+    def _merge_intervals(shift, raw_intervals, shift_staffing, combo_policies, pair_reader_policies,
+                         has_round_members, has_local_lead):
+        if len(raw_intervals) <= 1:
+            return raw_intervals
+        sigs = [_interval_signature(shift, a, b, shift_staffing, combo_policies, pair_reader_policies,
+                                    has_round_members, has_local_lead)
+                for a, b in raw_intervals]
+        merged = []
+        i, n = 0, len(raw_intervals)
+        while i < n:
+            j = i + 1
+            while j < n and raw_intervals[j][0] not in authority_bounds and sigs[j] == sigs[i]:
+                j += 1
+            if j - i == 1:
+                merged.append(raw_intervals[i])
+            elif _interval_signature(shift, raw_intervals[i][0], raw_intervals[j - 1][1],
+                                     shift_staffing, combo_policies, pair_reader_policies,
+                                     has_round_members, has_local_lead) == sigs[i]:
+                merged.append((raw_intervals[i][0], raw_intervals[j - 1][1]))
+            else:
+                cur_a, cur_b = raw_intervals[i]
+                for k in range(i + 1, j):
+                    nxt_b = raw_intervals[k][1]
+                    if _interval_signature(shift, cur_a, nxt_b, shift_staffing, combo_policies,
+                                           pair_reader_policies, has_round_members, has_local_lead) == sigs[i]:
+                        cur_b = nxt_b
+                    else:
+                        merged.append((cur_a, cur_b))
+                        cur_a, cur_b = raw_intervals[k]
+                merged.append((cur_a, cur_b))
+            i = j
+        return merged
+
+    service_group_policies = [
+        policy for policy in data['policies']
+        if (policy.get('status') == 'active' and policy.get('active', True)
+            and not policy.get('_v2_source_projection_only')
+            and policy['definition']['rule'].get('kind') == 'minimum_cover'
+            and policy['definition']['rule'].get('aggregation') == 'service_group')
+    ]
+    duty_intervals_by_shift = {}
+    shift_staffing_by_shift = {}
+    sg_shifts = defaultdict(list)
     for shift in shifts:
         control.check()
         sid = shift['id']
-        interval_shortfalls.clear()
         if sid not in focus and sid not in editable:
             continue
         start, end = aware(shift['start']), aware(shift['end'])
         definition = effective_definitions[sid]
-        staffed = None
-        if sid in editable and is_open_extra_cover(definition):
-            staffed = staffed_flag(sid)
         bounds = {start, end, *(t for lo, hi, _ in leadership.segments(data, shift, start, end) for t in (lo, hi))}
         bounds.update(t for t in shared_boundaries if start < t < end)
         bounds.update(rule_boundaries(start, end))
@@ -2004,13 +2186,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 bounds.update(participation_coverage_boundaries(
                     data, shift, participant, start, end,
                     intervals=presence(sid, participant['person_id'])))
-        for policy in data['policies']:
-            rule = policy['definition']['rule']
-            if (policy.get('status') != 'active' or not policy.get('active', True)
-                    or policy.get('_v2_source_projection_only')
-                    or rule.get('kind') != 'minimum_cover'
-                    or rule.get('aggregation') != 'service_group'):
-                continue
+        for policy in service_group_policies:
             peers = staffing_peers(data, policy, start, end, shifts=shifts)
             if not any(peer['id'] == sid for peer in peers):
                 continue
@@ -2027,7 +2203,69 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             for a, b in presence(sid, pid):
                 bounds.update(t for t in (a, b) if start < t < end)
         edges = sorted(bounds)
-        duty_intervals = list(zip(edges, edges[1:]))
+        raw_intervals = list(zip(edges, edges[1:]))
+        department = data['types'][shift['assignment_type_id']]['department_id']
+        shift_staffing = [(policy, selector) for policy, selector in staffing_scopes
+                          if policy['department_id'] == department and session_matches(data, selector, shift)]
+        shift_staffing_by_shift[sid] = shift_staffing
+        combo_policies = combination_staffing.get(department, ()) if sid in focus else ()
+        supervision = definition.get('supervision')
+        has_round_members = bool(supervision and round_rules and any(
+            trainee_intervals(data, shift, participants[sid, pid]) and matching_groups(data, round_rules, shift, pid)
+            for pid in by_shift[sid]))
+        pair_reader_policies = ([
+            p for p in data['policies']
+            if (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'}
+                or reads_supervisor(p, generating) or supervised_goal(p))
+            and reaches(p, shift, start, end)
+        ] if supervision and sid in editable else ())
+        has_local_lead = sid in editable and leadership.summary(data, shift) is not None
+        duty_intervals_by_shift[sid] = _merge_intervals(
+            shift, raw_intervals, shift_staffing, combo_policies, pair_reader_policies,
+            has_round_members, has_local_lead)
+        if sid in editable:
+            for policy, selector in shift_staffing:
+                rule = policy['definition']['rule']
+                if rule['kind'] == 'minimum_cover' and rule.get('aggregation') == 'service_group':
+                    sg_shifts[staffing_keys[id(policy)]].append((shift, policy, selector))
+
+    if sg_shifts:
+        # Keep pooled service_group cells aligned across peers so `pooled_cover_cells` and
+        # `coverage_floor_rows` never split one peer differently from another on the same policy.
+        changed = True
+        while changed:
+            changed = False
+            for entries in sg_shifts.values():
+                cuts = {t for shift, _, _ in entries
+                        for a, b in duty_intervals_by_shift[shift['id']] for t in (a, b)}
+                for shift, policy, selector in entries:
+                    sid = shift['id']
+                    updated = []
+                    split = False
+                    for a, b in duty_intervals_by_shift[sid]:
+                        inner = sorted(t for t in cuts if a < t < b)
+                        if inner and within_dates(policy, a, b, zone) and scope_matches_throughout(data, selector, None, shift, a, b):
+                            pts = [a, *inner, b]
+                            updated.extend(zip(pts, pts[1:]))
+                            split = True
+                        else:
+                            updated.append((a, b))
+                    if split:
+                        duty_intervals_by_shift[sid] = updated
+                        changed = True
+
+    for shift in shifts:
+        control.check()
+        sid = shift['id']
+        interval_shortfalls.clear()
+        if sid not in focus and sid not in editable:
+            continue
+        start, end = aware(shift['start']), aware(shift['end'])
+        definition = effective_definitions[sid]
+        staffed = None
+        if sid in editable and is_open_extra_cover(definition):
+            staffed = staffed_flag(sid)
+        duty_intervals = duty_intervals_by_shift[sid]
         has_combinations = False
         if sid in focus:
             department = data['types'][shift['assignment_type_id']]['department_id']
@@ -2144,9 +2382,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if required:
                     strict_constraints.add(constraint.with_name('duty:' + sid).index)
         # Clinic, place, type and session lines are the same for every part of the duty: ask about them once.
-        shift_staffing = [(policy, selector) for policy, selector in staffing_scopes
-                          if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
-                          and session_matches(data, selector, shift)]
+        shift_staffing = shift_staffing_by_shift[sid]
         for a, b in duty_intervals:
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
@@ -3597,7 +3833,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
             ranked_eligible=(), record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None):
-    from .cp_sat_score import SCORE_SCALE
+    from .cp_sat_score import SCORE_ABSOLUTE_GAP_LIMIT, SCORE_SCALE
     from .ranked_turns import KEPT_LINKS, VOLUME_PREFIX, order_reserve, start_order, unnamed_links
     from .score import publication_baseline, saved_rota_score, selected_audience
     if not deterministic:
@@ -3648,10 +3884,16 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         solver.parameters.symmetry_level = 0
         solver.parameters.max_presolve_iterations = 1
         solver.parameters.find_big_linear_overlap = False
+        solver.parameters.absolute_gap_limit = SCORE_ABSOLUTE_GAP_LIMIT
         if deficits:
             # Coverage and rule breaches are deficits whose best is usually 0: the core-based worker reaches it
             # 5-10x sooner than the LP worker (it rarely proves a best above 0; the plateau stop ends those).
-            solver.parameters.subsolvers.append('core')
+            # With multiple workers, add `core` via `extra_subsolvers` so it runs alongside the default LP/LNS
+            # portfolio instead of replacing every worker; with 1 worker OR-Tools ignores `extra_subsolvers`.
+            if workers > 1:
+                solver.parameters.extra_subsolvers.append('core')
+            else:
+                solver.parameters.subsolvers.append('core')
         return solver
 
     def set_solve_budget(solver, budget):

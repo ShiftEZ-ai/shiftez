@@ -21,6 +21,7 @@ from .generation_scope import population_allows, protects_existing, scope_receip
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
+from .assignment_override import has_override_reason
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
@@ -1722,12 +1723,17 @@ class Recheck:
                 group[key] = list(finding_observations({'findings': findings}))
         return sessions, persons, rows
 
-    def touched(self, changed):
+    def touched(self, changed, people=()):
         """The changed sessions and every session of this rota overlapping one (pooled cover and clinic-wide limits
-        count the people on sessions at the same time)."""
+        count the people on sessions at the same time). The same for a moved person's other duty at that time when it
+        has a typed reason: the move decides whether that reason counts for cover."""
         from .validation_scope import affected_sessions
         affected = set()
-        for shift in changed:
+        changed_ids = {s['id'] for s in changed}
+        reasoned = [self.active[sid] for pid in people for sid in self.person_duties.get(pid, ()) if sid not in changed_ids
+                    and any(p['person_id'] == pid and has_override_reason(p) for p in self.active[sid]['participants'])]
+        for shift in [*changed, *(duty for duty in reasoned if any(
+                overlaps(aware(duty['start']), aware(duty['end']), aware(s['start']), aware(s['end'])) for s in changed))]:
             sid = shift['id']
             if sid not in self.peers:
                 self.peers[sid] = affected_sessions((), [shift], spans=self.spans) | ({sid} & self.live_ids)
@@ -1745,7 +1751,7 @@ class Recheck:
     def trial(self, changed, people):
         people = set(people)
         changed_ids = {s['id'] for s in changed if s['id'] in self.active}
-        result = self.result(self._check(self.touched(changed), people, changed_ids))
+        result = self.result(self._check(self.touched(changed, people), people, changed_ids))
         # The caller restores the trial's assignments before deciding whether to accept.
         result['_changed_duties'] = (changed_ids, {
             pid: {s['id'] for s in changed if s['id'] in changed_ids and any(p['person_id'] == pid for p in s['participants'])}

@@ -583,6 +583,7 @@ def test_previous_handover_checks_and_proposals_are_stale():
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 6})
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 7})
     assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 8})
+    assert _obsolete_published_check({'scope': 'published_changes', 'published_check_version': 9})
 
 
 def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):

@@ -1115,11 +1115,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             candidate_people = sorted((minimum_repair_people | original.keys()) & candidate_people.keys())
         candidate_data = None
         reports = {}
+        # Admission is invariant between the evidence pass and the variable
+        # pass below.  Keep the result so scope and recurring-series checks do
+        # not run twice for every person/duty pair.
+        admitted = set()
         for pid in candidate_people:
             control.check()
-            if generating and (not population_allows(data, shift, pid)
-                    or pid not in fixed_people and (sid not in editable
-                        or not series_placement_allowed(data, shift, pid, existing_people=original))):
+            allowed_population = (True if not generating and pid in original
+                                  else population_allows(data, shift, pid))
+            allowed_series = series_placement_allowed(data, shift, pid, existing_people=original)
+            if not allowed_series or (not allowed_population and (generating or pid not in original)):
+                continue
+            if generating and (pid not in fixed_people and sid not in editable):
                 continue
             if _for_reconciliation and (pid in fixed_people or not qualified(
                     data, pid, shift, effective_type_definition(data, shift), a, b)):
@@ -1154,11 +1161,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                           else 'FILL_GAPS')
                 report = {**report, 'fixed': True, 'fixed_reason': reason}
             reports[pid] = report
+            admitted.add(pid)
             evidence.append(report)
         for pid in candidate_people if sid in editable else original:
             control.check()
-            if (pid not in original and not population_allows(data, shift, pid)
-                    or not series_placement_allowed(data, shift, pid, existing_people=original)):
+            if sid in editable and pid not in fixed_people and pid not in admitted:
                 continue
             fixed = pid in fixed_people
             if sid in editable and not fixed:

@@ -1022,7 +1022,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             progress({**base, 'provisional_page': True, 'evaluated_count': len(rows), 'total': total,
                       'candidates': ready_rows(rows)})
 
-    rows, _ = check_people(source, shift, replaced, candidates, index=index, finding=finding,
+    rows, _ = check_people(source, shift, replaced, candidates, index=index, finding=finding, bulk=len(candidates) > 100,
                           supervisor_person_id=value.supervisor_person_id, include_reason_short=True,
                           prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled,
                           own_role=change_list, nobody=(left := {}))
@@ -1313,6 +1313,52 @@ def offered(plan, trainees, works):
     pairs = list(dict.fromkeys(tuple(named[ident] for ident in trainees) for named in works))
     return choices, None if math.prod(max(1, len(rows)) for rows in choices.values()) == len(pairs) else [[*pair] for pair in pairs]
 
+def _new_or_worse_findings(index, before, after):
+    """`compare_findings` of two whole-rota checks, read only where the placement changed something.
+
+    Its matching key always holds the code, severity, session and person, so findings of different groups never meet.
+    A group with the same rows in the same order on both sides matches row by row and adds nothing. Every other group
+    is compared whole, because which earlier row a finding is matched with depends on the rows around it."""
+    from packages.domain.feasibility import _SUPERVISION_COUNTERPART, _comparison_parts, compare_findings
+    from packages.domain.finding_identity import finding_substance
+    severities = 'error', 'warning'
+
+    def grouped(check):
+        rows, texts = [], defaultdict(list)
+        for row in finding_observations(check):
+            if row.get('severity') in severities:
+                key = row.get('code'), row['severity'], row.get('shift_id'), row.get('person_id')
+                text = repr(row)  # stricter than ==, which takes 1, 1.0 and True for the same value
+                rows.append((key, text, row))
+                texts[key].append(text)
+        return rows, texts
+
+    known = index.get('supervision_baseline_groups')
+    if known is None or known[0] is not before:
+        known = index['supervision_baseline_groups'] = before, *grouped(before)
+    _, earlier, earlier_texts = known
+    later, later_texts = grouped(after)
+    # A supervisor's cap may be cited from its other source, which is another code: those rows always stay.
+    same = {key for key, texts in later_texts.items()
+            if key[0] not in _SUPERVISION_COUNTERPART and texts == earlier_texts.get(key)}
+    unmatched = index.setdefault('supervision_unmatched_findings', {})
+    for key, text, row in later:
+        if key not in same:
+            continue
+        if text not in unmatched:
+            # Without its measure a finding is new even beside its own copy; a quota bound picks its nearest match.
+            unmatched[text] = (bool((row.get('detail') or {}).get('quota_bound'))
+                               or _comparison_parts(finding_substance(row))[3])
+        if unmatched[text]:
+            same.discard(key)
+    return compare_findings(
+        {**before, '_plain_findings': True, 'findings': [
+            row for key, _, row in earlier
+            if key[0] in _SUPERVISION_COUNTERPART or key in later_texts and key not in same]},
+        {**after, '_plain_findings': True, 'findings': [row for key, _, row in later if key not in same]},
+        severities=severities)['new_or_worse_findings']
+
+
 
 def supervision_plan(index, shift, kept, candidate, info, *, selected=None, retain=False, resolution_keys=None,
                      require_proposal=False, quota_scope=None, check_quota_baseline=None, choices_only=False, arranged=None):
@@ -1419,7 +1465,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
         base_quota, _ = split_quotas(check_quota_baseline(quota_scope['quota_subjects']))
     trial_quota, non_quota = split_quotas(result)
     changes = _with_unresolved_quotas(_new_candidate_findings(base_quota, trial_quota), trial_quota, base_quota)
-    changes += compare_findings(baseline, non_quota, severities=('error', 'warning'))['new_or_worse_findings']
+    changes += _new_or_worse_findings(index, baseline, non_quota)
     errors = [f for f in changes if f['severity'] == 'error']
     warnings = [f for f in changes if f['severity'] == 'warning']
     remaining = [f for f in finding_observations(result)
@@ -1450,7 +1496,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
 def check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
-                 progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
+                 progress=None, cancelled=None, holds=None, own_role=False, nobody=None, bulk=False):
     """Each of `candidates` (not already on the session) checked for one place on it: eligibility, then only the
     findings adding them creates (see fill_options). Returns (rows in name order, the slot they would take).
 
@@ -1561,7 +1607,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 removal_findings = _new_candidate_findings(person_findings(before), person_findings(after))
         return removal_findings
 
-    quota_subjects = frozenset(named) | outgoing
+    quota_people = named  # whose quotas the one shared baseline answers for; read once, when a candidate first needs it
     quota_dates = quota_lo, quota_hi
     quota_cache = {}
     quota_baseline = None
@@ -1582,10 +1628,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         if quota_baseline is None:
             if 'replacement_assignment_signature' not in index:
                 index['replacement_assignment_signature'] = tuple((row['id'], repr(row['participants'])) for row in live)
-            key = quota_subjects, quota_dates, index['replacement_assignment_signature']
+            audience = frozenset(quota_people) | outgoing
+            key = audience, quota_dates, index['replacement_assignment_signature']
             cache = index.setdefault('replacement_quota_baseline', {})
             if key not in cache:
-                checked = check_quotas(quota_subjects)
+                checked = check_quotas(audience)
                 report = checked['quota_report']
                 by_person, standalone = defaultdict(list), []
                 for observation in finding_observations(checked):
@@ -1650,8 +1697,12 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         return baseline
 
     from packages.domain.conditions import active_rules
-    active_policy_ids = {policy['id'] for policy in (source['_active_policies'] if '_active_policies' in source
-                                                   else active_rules(source['policies'], context=source))}
+    if index.get('active_policy_ids', (None,))[0] is not source:
+        # An index lives as long as its rules do: many places on one rota read them once.
+        index['active_policy_ids'] = source, {policy['id'] for policy in (
+            source['_active_policies'] if '_active_policies' in source
+            else active_rules(source['policies'], context=source))}
+    active_policy_ids = index['active_policy_ids'][1]
     open_type_id = shift.get('assignment_type_id')
     safety_policies = [
         (policy, rule, rule['kind'],
@@ -1665,6 +1716,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         or (rule['kind'] == 'forbidden_transition' and forbidden_transition_concerns(rule, open_type_id))
     ]
     local_zone = zone_info(source['organisation']['timezone'])
+
     # shortcut: retain the full trial when counting rules are active so their independent finding is preserved; remove
     # this fallback when a shared cheap counting precheck exists.
     counting_policies_present = any(policy['definition']['rule']['kind'] in {
@@ -2083,20 +2135,37 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         loads = {pid: load(pid) for pid in named}
         fallback = []
         ordered = sorted(named, key=lambda pid: best_order_key(loads[pid][1], loads[pid][2], pid, shift['id']))
-        eligible = [pid for pid in ordered if cheap_exclusion(pid, loads[pid][0]) is None]
-        quota_subjects = frozenset(eligible) | outgoing
-        for pid in eligible:
+        eligibility = {}
+
+        def eligible(pid):
+            if pid not in eligibility:
+                eligibility[pid] = cheap_exclusion(pid, loads[pid][0]) is None
+            return eligibility[pid]
+
+        if index['fast']['_quota_policies'] or index['balance_goals']:
+            quota_people = [pid for pid in ordered if eligible(pid)]
+        else:
+            # Without quotas and goals that baseline is the same for any audience: people after the pick are never looked at.
+            quota_people = ordered
+        for pid in (quota_people if index['fast']['_quota_policies'] or index['balance_goals'] else (pid for pid in ordered if eligible(pid))):
             row = check(pid, *loads[pid])
             if row.get('supervision') is not None and row['supervision']['proposal'] is None:
                 continue
             if row['status'] == 'ok':
                 return [row], slot
             if row['status'] == 'warn':
-                fallback.append(pid)
-        for pid in fallback:
-            row = check(pid, *loads[pid], cover=True)
-            if row.get('supervision') is not None and row['supervision']['proposal'] is None:
-                continue
+                if bulk:
+                    # Large replacement batches preserve ordered fallback semantics while avoiding a full second
+                    # pass over every advisory candidate before checking the first warning in ranking order.
+                    if row.get('supervision') is None:
+                        row = check(pid, *loads[pid], cover=True)
+                    if row['status'] != 'blocked':
+                        return [row], slot
+                else:
+                    fallback.append((pid, row))
+        for pid, row in fallback:
+            if row.get('supervision') is None:
+                row = check(pid, *loads[pid], cover=True)
             if row['status'] != 'blocked':
                 return [row], slot
         return [], slot

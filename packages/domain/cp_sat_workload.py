@@ -17,6 +17,7 @@ from .draft_assignment_rules import LIMIT_CODES
 from .time import aware, local_midnight, overlaps
 from .validation import (ancestor_ids, exception_for, named_people, pair_scope, policy_applies, week_parts,
                          counted_scope, deciding, deciding_in, its_work, own_end, workload_matches, workload_windows,
+                         workload_focal_entries,
                          person_rows, workload_gap_blockers,
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
@@ -167,17 +168,12 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             if decide and rule['kind'] in {'max_hours', 'max_duties'} and {(id(row[0]), id(row[1]), *row[2:4]) for row in entries} <= {
                     (id(row[0]), id(row[1]), *row[2:4]) for row in decide}:
                 decide = None  # nothing here is another limit's: this one holds whatever is worked
-            if decide is None:
-                applies = {}  # regular and overtime forms of a duty share one answer
-                for row in entries:
-                    key = row[0]['id'], row[2], row[3]
-                    if row[0]['id'] in focus and key not in applies:
-                        applies[key] = (reaches(policy, row[0], row[2], row[3])
-                                        and policy_applies(data, policy, pid, row[0], row[2], row[3]))
-                focal = [row for row in entries if row[0]['id'] in focus and applies[row[0]['id'], row[2], row[3]]
-                    and (rule.get('include_overtime', True) or not row[1]['overtime'])]
-            else:  # one limit replaces another: all counted work of this rota, where this one gives the number
-                focal = [row for row in entries if row[0]['id'] in focus and decide and workload_matches(data, policy, pid, row[0], row[2], row[3])
+            focal = [row for row in workload_focal_entries(data, policy, pid, entries, focus,
+                                                           matcher=policy_applies, reaches=reaches)
+                     if rule.get('include_overtime', True) or not row[1]['overtime']]
+            if decide is not None:
+                focal = [row for row in entries if row[0]['id'] in focus and decide
+                         and workload_matches(data, policy, pid, row[0], row[2], row[3])
                          and (rule.get('include_overtime', True) or not row[1]['overtime'])]
             travel = rule['kind'] == 'travel_buffer'
             # Travel binds a pair, and the duty it names can stand in the rota before or after (`pair_scope`).

@@ -717,9 +717,6 @@ class FindingCauses:
                 # exclusions below, but use the nominal session credit to avoid
                 # dropping an otherwise available session from the capacity
                 # evidence.
-                if credit is None and '_counted_scope' in policy:
-                    from .quotas import quota_opportunity
-                    credit = quota_opportunity(data, selector, None, shift, a, b, subject=pid)
                 if credit is None or rule['metric'] == 'weekends' and not credit['weekends']:
                     continue
                 exclusions = self.exclusions(pid, shift)

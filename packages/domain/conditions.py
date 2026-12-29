@@ -58,9 +58,9 @@ class EvaluationSnapshot(dict):
     the session answers below are worked out once and end with it. A copy ({**data}) is a plain dict without them."""
     __slots__ = ('fact_token', 'session_selectors', 'scope_answers', 'session_kinds', 'safety_view')
 
-    def __init__(self, facts):
+    def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
-        self.fact_token = _fact_token(self)
+        self.fact_token = _fact_token(self) if fact_token is None else fact_token
         self.forget_answers()
 
     def forget_answers(self):
@@ -75,7 +75,7 @@ class EvaluationSnapshot(dict):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
-        view = EvaluationSnapshot({**self, **private})
+        view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
         view.session_selectors, view.scope_answers, view.session_kinds = (
             self.session_selectors, self.scope_answers, self.session_kinds)
         return view
@@ -85,6 +85,18 @@ def beside_facts(data, private):
     """These inputs with other private keys: a view where one evaluation owns them, so what it knows is not worked out again."""
     owned = type(data) is EvaluationSnapshot and _FACT_KEY_SET.isdisjoint(private)
     return data.view(**private) if owned else {**data, **private}
+
+
+_EVALUATION_SNAPSHOT = EvaluationSnapshot
+_EVALUATION_SNAPSHOT_INIT = EvaluationSnapshot.__init__
+
+
+def snapshot_with_token(snapshot_cls, facts, fact_token):
+    """Build *snapshot_cls* reusing *fact_token* only on the unpatched base class, keeping 1-arg subclasses/hooks safe."""
+    if (fact_token is not None and snapshot_cls is _EVALUATION_SNAPSHOT
+            and snapshot_cls.__init__ is _EVALUATION_SNAPSHOT_INIT):
+        return snapshot_cls(facts, fact_token=fact_token)
+    return snapshot_cls(facts)
 
 
 def bound_fact_cache(cache, data):
@@ -1831,6 +1843,11 @@ def _lines_count_together(copies, changes, ranked=False):
     differ (`_changes_on_a_date`) and, `ranked`, for people whose rank, skill or programme changes. Each then knows the numbers
     beside it (`_others`), and what it counts is decided period by period (`counted_in`, `quotas._of_number`). The others keep
     the count they have alone (`_last_counts_all`). A line for a clinic, a duty type or some days counts that work beside them."""
+    # Count-each scopes are split into their buckets immediately after this read. Linking
+    # strength-specific lines before that split lets a stricter line leak into a choice
+    # that its own outranking selector excludes.
+    if any(has_each(scope_tree(copy['definition']['scope'])) for copy in copies):
+        return copies
     groups, rows = {}, {}
     for copy in copies:
         d = copy['definition']

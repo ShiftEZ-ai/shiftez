@@ -1962,7 +1962,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
             return reports
     policies = {policy['id']: policy for policy in data['policies'] + balance}
     groups = goal_groups(data, balance)
-    if data.get('person_rule_subjects') is not None:
+    if data.get('person_rule_subjects') is not None or data.get('_skip_workload_spread'):
         # Reduced candidate checks consume findings, not department workload scores.
         groups = [group for group in groups if group[0]['definition']['rule']['metric'] != 'workload']
     quota_goals = [] if mandatory_share_caps_only else quota_goal_reports(data, quota_report, include_bounds=True)

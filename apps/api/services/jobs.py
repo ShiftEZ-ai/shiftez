@@ -807,8 +807,15 @@ def cancel_job(db, actor, command):
     require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
     guard_job_control(db, actor, job)
+    # Every cancellation takes the Job row lock before inspecting state. Generation jobs use the row-first command
+    # path, while swap-audience and other jobs enter the shared writer queue first, preserving one lock order.
+    db.refresh(job, with_for_update=True)
+    lookup = db.info.get('_idempotency_receipt_lookup')
+    if lookup is not None:
+        if replay := lookup():
+            db.info['_idempotency_replay'] = replay
+            return {}
     if job.kind == 'generation':
-        db.refresh(job, with_for_update=True)
         require_frozen_input_shape(job)
         require_saved_search(job)
     if value.only_if_queued:
@@ -823,8 +830,6 @@ def cancel_job(db, actor, command):
             return {'job': job_record(job), 'cancelled': False}
     else:
         # Progress and worker claims change the revision while the confirmation is open.
-        if job.kind != 'generation':
-            db.refresh(job, with_for_update=True)
         require(job.status in {"queued", "running"}, "JOB_STATE", "This run has already finished; review its result", 409)
         completed_before_cancel = job.completed_at is not None
         expired_before_cancel = job.kind == 'generation' and resume_expired(job, generation_resume_days(db))

@@ -4,7 +4,8 @@
 import {joinFilter,splitFilter,type TableColumns} from './table_view.js';
 import {normalSearch} from './search.js';
 import {DIMENSIONS,isDim,isTime,type Dim,type TimeAxis} from './schedule_dimensions.js';
-import {RANGE_NAMES,type SchedRange} from './schedule.js';
+import {RANGE_NAMES} from './schedule_data.js';
+import type {SchedRange} from './schedule.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,PLANNER_PERSON_DISPLAY_DEFAULT,type Conditions,type PersonLabel,type PlannerTotal,type PlannerViewSettings,type SearchOptions,type TableViewDefinition,type ViewProperty} from './generated.js';
 import {isWbIcon,type WbIcon} from './wb_icons.js';
 

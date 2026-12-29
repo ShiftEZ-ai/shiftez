@@ -27,8 +27,10 @@ import {AMBIGUOUS_COUNT,ambiguousCountText,RULE_ENDING_DAYS,TERMS} from './terms
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
 import type {Context} from './forms.js';
 import {conditionsText,operands} from './conditions.js';
-import {exportDialog} from './schedule_export.js';
-import {rulesPackHost,type RuleScope} from './rules_pack.js';
+import {lazy} from './lazy.js';
+import type {RuleScope} from './rules_pack.js';
+const rulesExportCode=lazy(async()=>{const [exp,pack]=await Promise.all([import('./schedule_export.js'),import('./rules_pack.js')]);return {exportRules:(o:Parameters<typeof pack.rulesPackHost>[0])=>exp.exportDialog(pack.rulesPackHost(o))};});
+const exportRules=rulesExportCode.here('exportRules');
 import type {RuleLine,RulesViewSettings} from './generated.js';
 import type {Row} from './types.js';
 import {WAITING,isOn,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,pills,numbersNode,sourceWords,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,leaving,missingNeeds,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,unlistedRules,unlistedName,unlistedNote,type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
@@ -127,6 +129,13 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
 const wants=(number?:string)=>number==='target'?'prefers':'at least';
 /** "line 4", "lines 12, 40, 41"; past six "… and 27 more" (rule_conflicts.py says it the same way). */
 export const lineList=(lines:string[]):string=>lines.length<2?lines.join():`lines ${lines.slice(0,6).map(x=>x.replace('line ','')).join(', ')}${lines.length>6?` and ${lines.length-6} more`:''}`;
+/** "line 1 at least 3" or "line 1 at least 2 and line 2 at least 2 need 4" (rule_conflicts.py says it the same way). */
+export const impossibleNeeds=(f:Row,lineIds:string[],L:(id:string)=>string):string=>{
+  const needs=Array.isArray(f.needs)?f.needs as {number:string;need:number}[]:null;
+  if(!needs)return `${L(lineIds[0])} ${wants(f.number)} ${f.need}`;
+  const parts=[...needs.slice(0,6).map((m,i)=>`${L(lineIds[i])} ${wants(m.number)} ${m.need}`),...(needs.length>6?[`${needs.length-6} more`]:[])];
+  return `${parts.slice(0,-1).join(', ')} and ${parts[parts.length-1]} need ${f.need}`;
+};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
 const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
 /** The kind an issue is shown as: one whose last day has passed is no longer "ending soon". */
@@ -375,7 +384,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const setWrapped=(key:string,on:boolean)=>{s.wrap=s.wrap.filter(k=>k!==key);if(on)s.wrap.push(key);changed();};
   const setWrapAll=(on:boolean)=>{const keys=wrapKeys();s.wrap=s.wrap.filter(k=>!keys.includes(k));if(on)s.wrap.push(...keys);changed();};
   const simplify=captured?null:simplifyButton(ctx,refresh,o);
-  const print=(views:{id:string;name:string}[])=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views,scope,sourceLabel}));
+  const print=(views:{id:string;name:string}[])=>exportRules({ctx,data,names,byQuestion,views,scope,sourceLabel});
   // Add, Discard and Propose stay buttons; the rest is one ⋯ menu that says what waits (RUL-02). Older department rules
   // and their pending proposals keep their own panels there (legacy compatibility until a governed conversion); the
   // proposals are rows of Waiting for approval too, counted from the same list.
@@ -967,7 +976,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** "Line 1 gives way to line 3 for 12 people: they lose its min 2 → target 4" — an issue in words (one place). */
   function what(x:Issue):string{
     const L=(id:string)=>`line ${(byId.get(x.catalogue_id)?linesOf(byId.get(x.catalogue_id)!):[]).findIndex(l=>l.id===id)+1}`,f=x.facts,p=plural(x.people||0,'person','people');
-    if(x.kind==='impossible')return `Cannot be met${f.from?` from ${formatDate(f.from)}`:''}: ${L(x.line_ids[0])} ${wants(f.number)} ${f.need}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(x.line_ids.slice(1).filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;
+    if(x.kind==='impossible'){const maxIds=x.line_ids.slice(Array.isArray(f.needs)?f.needs.length:1);
+      return `Cannot be met${f.from?` from ${formatDate(f.from)}`:''}: ${impossibleNeeds(f,x.line_ids,L)}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(maxIds.filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;}
     if(x.kind==='inherits')return `${cap(L(f.line))} inherits ${Object.entries(f.inherited as Record<string,{value:number;from:string}>).map(([k,v])=>`${k} ${numberText(v)} from ${L(v.from)}`).join(' and ')}, which contradicts its own numbers`;
     if(x.kind==='both')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} both apply to ${p}: the stricter number binds`;
     if(x.kind==='weaker'){
@@ -1089,8 +1099,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const stop=checks.flatMap((c,i)=>[...c.duplicates.map(d=>`${rules[i].name}: ${said(rules[i]).same(d)}.`),...c.issues.map(x=>`${rules[i].name}: ${x.message}`)]);
     if(stop.length){notify(stop.join(' '),'error');return;}
     const total=totalChanges();
-    const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
-      (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',leaving(e,checks[rules.indexOf(e)]?.leavers,d.lines,d.settings,names)||'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
+    const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap((e,i)=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
+      (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',leaving(e,checks[i]?.leavers,d.lines,d.settings,names)||'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e),checks[i]?.applied_strengths,e.applied_strengths,checks[i]?.strength_changes)];}));
     // Kept across a retry in the same dialog: what was sent is not sent again, unless its Undo brought the change back.
     const sent=new Set<string>();
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{

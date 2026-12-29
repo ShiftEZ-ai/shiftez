@@ -298,7 +298,7 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v6'
+DIAGNOSTIC_VERSION = 'finding-causes-v7'
 
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
@@ -400,6 +400,7 @@ class FindingCauses:
         self._coverage_roles_by_pool = {}
         self.qualified_pools = {}
         self.quota_facts = {}
+        self._leave_duty_ids = {}
         self.shifts = {s['id']: s for s in data['shifts']}
 
     @cached_property
@@ -427,11 +428,23 @@ class FindingCauses:
         from .validation import QualifiedPeople
         return QualifiedPeople(self.data)
 
+    @cached_property
+    def _always_present(self):
+        """People with neither availability rows nor away rotations: always present for coverage."""
+        from .validation import person_rows
+        return frozenset(
+            pid for pid in self.data['people']
+            if not person_rows(self.data, 'availability', pid)
+            and not any(not r.get('department_available', True) for r in person_rows(self.data, 'rotations', pid))
+        )
+
     def present_people(self, a, b):
         """Everyone without a known absence, one scan per interval; `coverage_availability` keeps each absence."""
         from .validation import available_for_coverage
         if (a, b) not in self.present:
-            self.present[a, b] = [pid for pid in self.data['people'] if available_for_coverage(self.data, pid, a, b)]
+            always = self._always_present
+            self.present[a, b] = [pid for pid in self.data['people']
+                                  if pid in always or available_for_coverage(self.data, pid, a, b)]
         return self.present[a, b]
 
     @cached_property
@@ -445,7 +458,9 @@ class FindingCauses:
         return OpposingMaximum(self.data, self.duty_capacity)
 
     def leave_classification(self, person_id, shift_id=None):
-        shift_ids = approved_leave_duty_ids(self.data, person_id)
+        shift_ids = self._leave_duty_ids.get(person_id)
+        if shift_ids is None:
+            shift_ids = self._leave_duty_ids[person_id] = approved_leave_duty_ids(self.data, person_id)
         if shift_id is not None and shift_id not in shift_ids:
             return {}
         return ({'classification': DUTIES_DURING_APPROVED_LEAVE,
@@ -796,9 +811,11 @@ class FindingCauses:
 
     def coverage(self, code, sid, a, b, detail, policy=None):
         from .conditions import cover_trigger_ids
-        from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for, is_trainee, named_people,
-                                 restriction_blocks, scope_people, staffing_credit, staffing_peers, matching_size,
-                                 qualified_supervisor, trainee_cap)
+        from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for,
+                                 every_day_all_day, is_trainee, named_people, policy_session_scope,
+                                 restricted_intervals, restriction_blocks, scope_intervals, scope_people,
+                                 staffing_credit, staffing_peers, matching_size, qualified_supervisor,
+                                 trainee_cap, within_dates)
         data, shift = self.data, self.shifts[sid]
         peers = staffing_peers(data, policy, a, b) if policy and policy['definition']['rule'].get('aggregation') == 'service_group' else [shift]
         if code == 'LEAD_GAP' and detail.get('affected_shift_ids'):
@@ -829,10 +846,23 @@ class FindingCauses:
                     able = self.qualified_people(peer, peer_definition, a, b)
                     pool = {pid: 1 for pid in present if pid in able}
                     # A restriction reads the person, the duty's setup and the time, never who else is on it.
-                    named = [named_people(policy['definition']['scope']) for policy in self.restrictions(peer)]
-                    self.coverage_pools[key] = {
-                        pid: 1 for pid in pool if not any(people is None or pid in people for people in named)
-                        or not restriction_blocks(data, pid, peer, a, b)}
+                    zone = data['organisation']['timezone']
+                    active_restrictions = [
+                        r_policy for r_policy in self.restrictions(peer)
+                        if r_policy['definition']['severity'] == 'mandatory'
+                        and within_dates(r_policy, a, b, zone)
+                        and (r_policy['definition']['rule'].get('leave_buffer_days')
+                             or restricted_intervals(data, r_policy, a, b))
+                        and (every_day_all_day(r_sel := policy_session_scope(data, r_policy))
+                             or scope_intervals(data, r_sel, None, a, b))
+                    ] if pool else []
+                    if not active_restrictions:
+                        self.coverage_pools[key] = pool
+                    else:
+                        named = [named_people(r_policy['definition']['scope']) for r_policy in active_restrictions]
+                        self.coverage_pools[key] = {
+                            pid: 1 for pid in pool if not any(people is None or pid in people for people in named)
+                            or not restriction_blocks(data, pid, peer, a, b)}
             elif key in self._coverage_roles_by_pool and role_key not in self.coverage_roles:
                 self.coverage_roles[role_key] = self._coverage_roles_by_pool[key]
             candidates = self.coverage_pools[key]
@@ -845,7 +875,10 @@ class FindingCauses:
                         {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
-                candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}
+                if candidates and leadership.summary(data, peer, a, b):
+                    candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}
+                else:
+                    candidates = {}
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,
                     {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)}
@@ -881,12 +914,12 @@ class FindingCauses:
         prefill = self.prefill(policy, a, b, shifts=peers)
         if not policy:
             prefill.update(assignment_type_ids=[shift['assignment_type_id']], service_ids=shift['service_ids'], location_id=shift['location_id'])
-        absent = qualified_population and all(self.coverage_availability[pid, a, b] for pid in qualified_population)
+        absent = qualified_population and all(self.coverage_availability.get((pid, a, b)) for pid in qualified_population)
         cause = (('empty_population' if not population else 'person_unavailable' if absent else 'no_eligible_people')
                  if not eligible else 'capacity_short' if possible < required or not unbounded and places < required else 'unfilled')
         actions = ['open_eligibility'] if cause == 'capacity_short' and possible < required else None
         unavailable = {dict(row).get('code') for pid in qualified_population if absent
-                       for row in self.coverage_availability[pid, a, b]}
+                       for row in self.coverage_availability.get((pid, a, b), ())}
         result = self.explain(cause, prefill, sessions=peers, eligible=eligible,
                               places=None if unbounded else places, required=required, possible=possible,
                               unavailable=unavailable, actions=actions)

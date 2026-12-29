@@ -2,7 +2,7 @@ import {workspaceForm} from './openers.js';
 import {eventsCode} from './page_code.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
-import {needRow,factLine,nameWords,bidi,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,bidi,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,dateFormatter,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -277,17 +277,20 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     for(const [key,error] of failed)if(!hooks.shown.querySelector(`.home-${key} [data-offline]`))throw error;}
 }
 
+const hourFmt=(zone:string)=>dateFormatter('home:hour',zone,{hour:'numeric',hour12:false},'en-GB');
+const greetDateFmt=(zone:string)=>dateFormatter('home:greetDate',zone,{weekday:'long',day:'numeric',month:'long'});
+
 /** The greeting is the page title (top bar); the date and department sit beside it. */
 function greet(ctx:Context){
   const me=ctx.me,zone=me.organisation.timezone,now=new Date();
-  const hour=Number(new Intl.DateTimeFormat('en-GB',{hour:'numeric',hour12:false,timeZone:zone}).format(now));
+  const hour=Number(hourFmt(zone).format(now));
   // An account name like "rota-coordinator" is not a first name.
   const words=nameWords(String(me.display_name||'')),first=[words.given[0]||words.family].filter(n=>/^\p{Lu}\p{L}*$/u.test(n)||/^[؀-ۿ]+$/.test(n))[0]||'';
   const title=document.querySelector('.topbar .page-title');
   if(!title)return;
   title.querySelector('h1')!.replaceChildren(`Good ${hour<12?'morning':hour<18?'afternoon':'evening'}`,...(first?[', ',bidi(first)]:[]));
   title.querySelector('.page-info')?.remove();title.querySelector('.page-sub')?.remove();
-  title.append(el('span',{class:'page-sub'},new Intl.DateTimeFormat(undefined,{weekday:'long',day:'numeric',month:'long',timeZone:zone}).format(now)+' · ',bidi(me.department.name)));
+  title.append(el('span',{class:'page-sub'},greetDateFmt(zone).format(now)+' · ',bidi(me.department.name)));
 }
 
 /** Setup progress for those permitted to perform its next step (UX review H-02): each step in setupSteps carries `go`
@@ -587,9 +590,14 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
 
 // ---- Rota: the months around today ----
 
+const MONTH_FMTS={
+  short:new Intl.DateTimeFormat('en-GB',{month:'short',timeZone:'UTC'}),
+  long:new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}),
+};
+const SHORT_DAY_FMT=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'});
 // Three letters ("Sep", not en-GB's "Sept"): four months side by side on a phone.
-const monthName=(day:string,style:'short'|'long'='short')=>{const n=new Intl.DateTimeFormat('en-GB',{month:style,timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));return style==='short'?n.slice(0,3):n;};
-const shortDay=(day:string)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');
+const monthName=(day:string,style:'short'|'long'='short')=>{const n=MONTH_FMTS[style].format(new Date(day+'T12:00:00Z'));return style==='short'?n.slice(0,3):n;};
+const shortDay=(day:string)=>SHORT_DAY_FMT.format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');
 /** First day of the month `n` months from `day`'s. */
 const monthStart=(day:string,n:number)=>{const d=new Date(day.slice(0,7)+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
 

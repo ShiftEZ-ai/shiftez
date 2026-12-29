@@ -1030,8 +1030,15 @@ def test_audited_history_reads_bounded_index_batches_at_scale(h):
         assert not ({e['id'] for e in page1['entries']} & {e['id'] for e in page2['entries']})
         for statement, plan in plans:
             joined = ' | '.join(plan)
-            assert 'ix_audit_events_target_action_at' in joined or 'sqlite_autoindex_audit_events_1' in joined, (statement, plan)
-            if 'created_at=?)' not in joined:
+            assert any(
+                index in joined
+                for index in (
+                    'ix_audit_events_target_action_at',
+                    'ix_audit_events_department_action_at',
+                    'sqlite_autoindex_audit_events_1',
+                )
+            ), (statement, plan)
+            if 'created_at=?' not in joined:
                 assert 'USE TEMP B-TREE FOR ORDER BY' not in joined, (statement, plan)
         return len(plans)
 

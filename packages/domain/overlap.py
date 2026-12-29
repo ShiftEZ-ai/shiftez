@@ -60,10 +60,31 @@ def _conflict(data, pid, shift, other, a, b, code='TIME_OVERLAP', availability_i
             'availability_id': availability_id}
 
 
+def overlap_pair_keys(row):
+    """Return both duty/person keys represented by an overlap row or finding."""
+    person_id = row.get('person_id')
+    if not person_id:
+        return set()
+    detail = row.get('detail') or {}
+    overlap = detail.get('overlap') if isinstance(detail, dict) else None
+    other_shift_id = row.get('other_shift_id') or detail.get('other_shift_id')
+    if other_shift_id is None and isinstance(overlap, dict):
+        other_shift_id = overlap.get('other_shift_id')
+    shift_id = row.get('shift_id') or (overlap.get('shift_id') if isinstance(overlap, dict) else None)
+    keys = {(shift_id, person_id)} if shift_id is not None else set()
+    if other_shift_id is not None:
+        keys.add((other_shift_id, person_id))
+    if isinstance(detail, dict):
+        for derived in detail.get('derived_findings') or ():
+            if isinstance(derived, dict):
+                keys.update(overlap_pair_keys({**derived, 'person_id': derived.get('person_id') or person_id}))
+    return keys
+
+
 def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unavailability=True, commitments=None,
                       pairs_only=False):
     """One row per pair, using full reserved envelopes, never off-cover gaps.
-    `pairs_only`: just the (duty, person) that reports each overlap of two duties, for a trial that shows nothing.
+    `pairs_only`: the (duty, person) keys for both duties of each overlap, for a trial that shows nothing.
 
     An interval sweep visits only overlapping reservations/absence records; no
     database access or per-session scan of every other person or leave record.
@@ -122,7 +143,10 @@ def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unav
                 elif other['id'] != shift['id'] and (other['id'] in focus or shift['id'] in focus):
                     first, _ = stands_on(data, focus, other, shift)
                     second = shift if first is other else other
-                    result.append((first['id'], pid) if pairs_only else _conflict(data, pid, first, second, a, min(b, d)))
+                    if pairs_only:
+                        result.extend(((first['id'], pid), (second['id'], pid)))
+                    else:
+                        result.append(_conflict(data, pid, first, second, a, min(b, d)))
             if shift is not None and shift['id'] in focus:
                 for c, d, _, absence_code, absence_id in active[1].values():
                     result.append(_conflict(data, pid, shift, None, a, min(b, d), absence_code, absence_id))

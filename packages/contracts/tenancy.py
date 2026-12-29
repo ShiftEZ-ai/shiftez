@@ -352,11 +352,14 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
+    "session:_organisation_settings_cache": scoped("organisations"),
+    "session:_published_change_cache": scoped("publications"),
     "session:_archived_publications": scoped("publications"),
     "session:_schedule_archived_workspaces": scoped("publications"),
     "session:swap_steps": scoped("outbox"),
     "session:plan_growth": scoped("people"),
     "session:_finding_privacy_policies": scoped("policies"),
+    "session:_read_projection_memo": scoped("workspaces"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
@@ -376,6 +379,7 @@ CACHES = {
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
+    "web/src/dom:dateFormatterCache": platform("Locale and calendar date formatters"),
     "web/src/dom:ruleCache": scoped("departments"),
     **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
     "web/src/kept_answers:answersCache": scoped("workspaces"),
@@ -408,6 +412,7 @@ CACHES = {
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
              "_refused_offers_resumed _refused_offers_waiting _agreed_swaps_watched _ended_earlier_due "
+             "_published_limit_notices_due "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
              platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
@@ -416,7 +421,8 @@ CACHES = {
     "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
     "worker/organisation_faults:_FULL": platform("Worker retry times by organisation"),
     **_names("worker/organisation_faults", "_DATABASE_FAULTS _LOGGED", platform("Operational fault state")),
-    **_names("worker/main", "_cover_look_ended _payment_lookup_ended", platform("Worker turn among organisations")),
+    **_names("worker/main", "_cover_look_ended _payment_lookup_ended _published_limit_notices_progress",
+             platform("Worker turn among organisations")),
     "worker/unsent:_WAITING": scoped("outbox"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
@@ -432,6 +438,7 @@ CACHES = {
              "condition_field_definition", platform("Validation schema")),
     "domain/conditions:_is_date_field": platform("Field metadata"),
     **_names("domain/conditions", "_bucket_descriptor _bucket_tree _choice_scope _choice_tokens _own_bucket", scoped("departments")),
+    **_names("domain/cp_sat_determinism", "_DETERMINISTIC_BUILDS _DETERMINISTIC_DRIFTS", scoped("workspaces")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
     "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),

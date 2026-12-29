@@ -3,7 +3,7 @@
 import {el,select,field,badge,button,formatDate,departmentToday,readFailed,emptyLine,plural} from './dom.js';
 import {get,sessionChanged} from './api.js';
 import {dateValue,lastIncludedDate,shortRange} from './date_picker.js';
-import {peopleChoices} from './forms.js';
+import {peopleChoices} from './form_facts.js';
 import {locationChoices} from './location_paths.js';
 import {pills,treeText,settingsOf,linesOf,type Entry} from './rule_catalogue.js';
 import {personName} from './person_label.js';

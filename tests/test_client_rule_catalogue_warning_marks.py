@@ -97,3 +97,33 @@ def test_many_lines_are_listed_shortly_in_needs_attention(client_modules):
               "console.log(JSON.stringify([1,2,6,8].map(n=>m.lineList(Array.from({length:n},(_,i)=>`line ${i+3}`)))));")
     out = json.loads(subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15).stdout)
     assert out == ['line 3', 'lines 3, 4', 'lines 3, 4, 5, 6, 7, 8', 'lines 3, 4, 5, 6, 7, 8 and 2 more']
+
+
+def test_disjoint_minimums_exceeding_a_maximum_mark_every_line_and_format_in_needs_attention(client_modules):
+    warning = {'kind': 'impossible', 'line': 0, 'line_id': 'a', 'other_id': 'c',
+               'needs': [{'line': 0, 'line_id': 'a', 'number': 'min', 'need': 2},
+                         {'line': 1, 'line_id': 'b', 'number': 'min', 'need': 2}],
+               'others': [{'line_id': 'c', 'limit': 3}],
+               'message': 'Cannot be met: line 1 at least 2 and line 2 at least 2 need 4; line 3 at most 3'}
+    out = run(client_modules, '[m.issueMark(i.w.kind),["a","b","c","d"].map(id=>m.warnsOf(i.w,id)),'
+                              'm.otherLineOf(i.w,"a"),m.otherLineOf(i.w,"b"),m.otherLineOf(i.w,"c"),'
+                              'm.checkWords(i.entry,()=>[{id:"a",numbers:{}},{id:"b",numbers:{}},{id:"c",numbers:{}}],names).warn(i.w)]',
+              {'w': warning, 'entry': ENTRY})
+    assert out == [{'text': '⚠ Cannot be met', 'tone': 'err'}, [True, True, True, False], 'c', 'a', 'a', warning['message']]
+
+    script = (f"const m=await import({json.dumps((client_modules/'rules_tree.js').as_uri())});"
+              "const ids=['a','b','c','d','e','f','g','h'];"
+              "const L=id=>`line ${ids.indexOf(id)+1}`;"
+              "console.log(JSON.stringify(["
+              "m.impossibleNeeds({number:'min',need:3},['a','b'],L),"
+              "m.impossibleNeeds({number:'min',need:4,needs:[{number:'min',need:2},{number:'min',need:2}]},['a','b','c'],L),"
+              "m.impossibleNeeds({number:'min',need:6,needs:[{number:'min',need:2},{number:'target',need:2},{number:'min',need:2}]},['a','b','c','d'],L),"
+              "m.impossibleNeeds({number:'min',need:8,needs:Array.from({length:8},()=>({number:'min',need:1}))},[...ids,'m'],L)"
+              "]));")
+    formatted = json.loads(subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15).stdout)
+    assert formatted == [
+        'line 1 at least 3',
+        'line 1 at least 2 and line 2 at least 2 need 4',
+        'line 1 at least 2, line 2 prefers 2 and line 3 at least 2 need 6',
+        'line 1 at least 1, line 2 at least 1, line 3 at least 1, line 4 at least 1, line 5 at least 1, line 6 at least 1 and 2 more need 8',
+    ]

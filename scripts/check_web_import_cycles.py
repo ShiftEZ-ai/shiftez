@@ -38,7 +38,7 @@ KNOWN: tuple[frozenset[str], ...] = (
         planner_week schedule
     """.split()),
     frozenset("""
-        rule_catalogue rules_pack rules_tree
+        rule_catalogue rules_tree
     """.split()),
     frozenset("""
         person_facts person_profile

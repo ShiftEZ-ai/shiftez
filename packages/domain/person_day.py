@@ -74,8 +74,23 @@ def _possible_sessions(data, scope, person_id, department_id, a, b, kind=None, c
                     continue
                 for service_ids in combinations(clinics, size):
                     # Nobody is known yet as the usual person of a session that does not exist.
-                    yield {'id': 'possible-session', '_quota_subject_context': True, 'assignment_type_id': tid,
-                           'location_id': lid, 'service_ids': service_ids, 'start': a, 'end': b}
+                    session = {'id': 'possible-session', '_quota_subject_context': True, 'assignment_type_id': tid,
+                               'location_id': lid, 'service_ids': service_ids, 'start': a, 'end': b}
+                    wanted = data.get('_applies_context') or {}
+                    if wanted.get('assignment_type_id') and tid != wanted['assignment_type_id']:
+                        continue
+                    if wanted.get('service_id') and wanted['service_id'] not in service_ids:
+                        continue
+                    if wanted.get('location_id') and wanted['location_id'] not in ancestor_ids(data, lid):
+                        continue
+                    if wanted.get('time'):
+                        hour, minute = (int(value) for value in wanted['time'].split(':')[:2])
+                        local = a.astimezone(zone_info(data['organisation']['timezone']))
+                        start = datetime.combine(local.date(), time(hour, minute), zone_info(data['organisation']['timezone']))
+                        if not a <= start < b:
+                            continue
+                        session['start'], session['end'] = start, start + timedelta(hours=1)
+                    yield session
 
 
 def _sessions_to_try(data, *of):

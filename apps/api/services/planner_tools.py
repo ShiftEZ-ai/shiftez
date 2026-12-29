@@ -45,10 +45,18 @@ def clock_projected_inputs(db, workspace):
 
 
 def assignment_stamp(db, workspace, shift_id):
-    from apps.api.snapshots import _baseline_hint
+    from apps.api.snapshots import _baseline_hint, remember_verified_baseline
     from .read_projections import input_stamp
 
-    if workspace.base_publication_id or clock_projected_inputs(db, workspace):
+    prepared = db.info.get('_prepared_edit')
+    has_blockers = None
+    if prepared is not None and prepared.rota == (workspace.id, workspace.revision):
+        remember_verified_baseline(db, workspace, *prepared.sources['draft_inputs'])
+        department = db.get(m.Department, workspace.department_id)
+        org = db.get(m.Organisation, department.organisation_id) if department is not None else None
+        if org is not None and org.availability_revision == prepared.stamp.get('availability_revision'):
+            has_blockers = prepared.has_recurring_blockers
+    if workspace.base_publication_id or (clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers):
         return None
     return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, _baseline_hint(db, workspace),
                                                      input_stamp(db, workspace)])
@@ -324,6 +332,8 @@ def assert_precondition(db, actor, command):
     if command.expected_fingerprint.startswith(s.ASSIGNMENT_STAMP_PREFIX):
         require(command.kind == 'shift.update', 'UNSUPPORTED_PRECONDITION', 'Use an assignment stamp to edit a session')
         workspace = scoped(db, m.Workspace, workspace_id(command), actor)
+        if (parents := db.info.get('_request_parents')) is not None:
+            parents[m.Workspace, workspace.id] = workspace
         require(assignment_stamp(db, workspace, command.payload.get('shift_id')) == command.expected_fingerprint,
                 'STALE_PREVIEW', 'The rota or scheduling inputs changed. Check who can work the session again.', 409)
         return

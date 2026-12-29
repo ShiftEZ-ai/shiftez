@@ -13,30 +13,15 @@ from apps.api.serialization import record
 from packages.domain.time import local_midnight
 
 
-SQL_IN_READ_CHUNK_SIZE = 5_000
-
-def sql_in_read_chunk_size(db=None):
-    """Return a safe, large batch size for read-only IN queries.
-
-    Write workers keep their configured batch size. Read queries can use one
-    statement for ordinary pages while staying below SQLite/PostgreSQL bind limits.
-    """
-    return SQL_IN_READ_CHUNK_SIZE
-
-
 def chunked_ids(values, size=None, *, db=None):
-    """Yield bounded ID batches, respecting the configured write chunk size."""
+    """Yield bounded ID batches, respecting the configured chunk size and SQLite bind limits."""
     values = list(dict.fromkeys(values))
     if not values:
         return
-    explicit_size = size is not None
     if size is None:
         settings = db.get_bind().get_execution_options().get("rota_write_settings") if db is not None else None
         size = getattr(settings, "bulk_chunk_size", 500)
-    if not explicit_size and db is not None and db.get_bind().dialect.name == "sqlite":
-        # bulk_chunk_size is a write/worker setting. SQLite 3.32+ accepts up to
-        # 32,766 bound parameters, so ordinary reads use an explicit size when
-        # they need large IN lists rather than shrinking all callers here.
+    if db is not None and db.get_bind().dialect.name == "sqlite":
         size = min(size, 500)
     size = max(1, int(size))
     for index in range(0, len(values), size):

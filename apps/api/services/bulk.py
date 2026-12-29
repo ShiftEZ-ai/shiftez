@@ -200,9 +200,7 @@ def _limits(db, actor, settings):
     return limits(db, actor, settings)
 
 
-# Keep the command envelope at the established one-megabyte boundary. The
-# message below derives from this value so it cannot drift from enforcement.
-BULK_PAYLOAD_BYTES = 1024 * 1024
+BULK_PAYLOAD_BYTES = 1_048_576
 
 
 def _payload_fits(payload):
@@ -212,7 +210,7 @@ def _payload_fits(payload):
 def prepare(db, actor, payload, settings, *, fingerprint=None):
     """Resolve a selection once and preserve its exact record revisions for staging and execution."""
     require(_payload_fits(payload),
-            "BULK_PAYLOAD_LIMIT", f"Bulk changes must fit within {BULK_PAYLOAD_BYTES // (1024 * 1024)} MB", 413)
+            "BULK_PAYLOAD_LIMIT", "Bulk changes must fit within 1 MB", 413)
     validated = s.BulkApply.model_validate(payload)
     value = validated.model_dump(mode="json", exclude_none=True)
     if validated.selection is not None:
@@ -669,16 +667,11 @@ def _source_row(db, actor, item, value, checked=None):
 def _preload(db, actor, items, value):
     ids = defaultdict(set)
     reference_ids = defaultdict(set)
-    person_contact_ids = set()
-    tag_targets = defaultdict(set)
-    tag_ids_needed = set()
     for item in items:
         kind, payload, changes = _commands(item, value)
         source_model = _source_model(kind, payload, changes)
         if source_model and item.get("target_id"):
             ids[source_model].add(item["target_id"])
-            if source_model is m.Person and kind != "catalogue.undo_create":
-                person_contact_ids.add(item["target_id"])
         if (_workspace_source(item) or {}).get("collection") == "sessions":
             ids[m.Shift].add(item["target_id"])
         kinds = [kind] if kind else []
@@ -688,19 +681,6 @@ def _preload(db, actor, items, value):
             target = _target_id(name, payload, item.get("target_id"))
             if model and target:
                 ids[model].add(target)
-                if model is m.Person and name != "catalogue.undo_create":
-                    person_contact_ids.add(target)
-        for change in changes:
-            if _tag_change(change, payload) and item.get("target_id"):
-                tag_targets[payload["catalogue"]].add(item["target_id"])
-                supplied = change.get("value")
-                if supplied is None:
-                    supplied = change.get("payload", {}).get("tag_ids")
-                if isinstance(supplied, dict):
-                    supplied = supplied.get("tag_ids")
-                for tag_id in (supplied if isinstance(supplied, list) else [supplied] if isinstance(supplied, str) else ()):
-                    if isinstance(tag_id, str):
-                        tag_ids_needed.add(tag_id)
         try:
             refs = _policy_version_refs(kind, payload)
         except ValidationError:
@@ -712,11 +692,6 @@ def _preload(db, actor, items, value):
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
         for action, part in intended:
-            if action != "catalogue.undo_create":
-                action_model = _model(action, part)
-                action_target = _target_id(action, part, item.get("target_id"))
-                if action_model is m.Person and action_target:
-                    person_contact_ids.add(action_target)
             if action == 'catalogue.bulk_update' and part.get('catalogue') == 'people':
                 try:
                     people = s.CatalogueBulk.model_validate({**part, 'reason': value['reason']})
@@ -743,7 +718,7 @@ def _preload(db, actor, items, value):
         if model is m.Person:
             reference_ids[m.Person].update(targets)
             continue
-        for batch in chunked_ids(targets, size=5000, db=db):
+        for batch in chunked_ids(targets, db=db):
             query = select(model).where(model.id.in_(batch))
             if model is m.Shift:
                 query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)
@@ -755,7 +730,7 @@ def _preload(db, actor, items, value):
         references = reference_ids[cls] | {getattr(row, field) for row in loaded if getattr(row, field, None)}
         if references:
             people = []
-            for batch in chunked_ids(references, size=5000, db=db):
+            for batch in chunked_ids(references, db=db):
                 query = select(cls).where(cls.id.in_(batch))
                 if cls is m.Person:
                     from .test_classification import preload as preload_classification
@@ -767,14 +742,6 @@ def _preload(db, actor, items, value):
                 # Person writes compare each target's explicit test flag: read them all in one query.
                 preload_classification(db, m.Person, [row.id for row in people],
                                        organisation_id=actor.organisation_id)
-                people_by_id = {row.id: row for row in people}
-                db.info.setdefault('bulk_department_people', {})[actor.department_id] = people_by_id
-                contact_people = {pid: people_by_id[pid] for pid in person_contact_ids if pid in people_by_id}
-                if contact_people:
-                    from .contacts import legacy_values
-                    contacts, _ = legacy_values(db, actor, contact_people)
-                    db.info.setdefault('bulk_relationship_references', {})[
-                        ('_person_contacts', actor.identity_id, actor.department_id)] = contacts
                 loaded.extend(people)
     # SQLAlchemy's identity map is weak. Keep the preload graph alive for the
     # whole batch so scoped/reference checks do not re-read each target.
@@ -2822,31 +2789,15 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     potential = []
     captured_shifts = [{shift["id"]: shift for shift in snapshot["after"]["shifts"]} for snapshot in captured]
     warning_by_key = defaultdict(set)
-
-    def scalar_leaves(value):
-        if isinstance(value, dict):
-            for child in value.values():
-                yield from scalar_leaves(child)
-        elif isinstance(value, list):
-            for child in value:
-                yield from scalar_leaves(child)
-        else:
-            yield value
-
+    unkeyed_warnings = set()
+    entity_fields = ("workspace_id", "shift_id", "service_id", "location_id", "assignment_type_id", "person_id",
+                     "policy_id", "target_id")
     for warning_index, finding in enumerate(warnings):
-        for key in scalar_leaves(finding):
-            if key is None:
-                continue
+        keys = {finding.get(field) for field in entity_fields if finding.get(field) is not None}
+        if not keys:
+            unkeyed_warnings.add(warning_index)
+        for key in keys:
             warning_by_key[key].add(warning_index)
-        shift_id = finding.get("shift_id")
-        if shift_id is not None:
-            for shifts_by_id in captured_shifts:
-                shift = shifts_by_id.get(shift_id)
-                if not shift:
-                    continue
-                for key in (*shift.get("service_ids", ()), shift.get("location_id"), shift.get("assignment_type_id")):
-                    if key is not None:
-                        warning_by_key[key].add(warning_index)
     shift_related = defaultdict(set)
     for shifts_by_id in captured_shifts:
         for shift_id, shift in shifts_by_id.items():
@@ -2873,7 +2824,7 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
         row_keys = {target, *shift_ids}
         for shift_id in shift_ids:
             row_keys.update(shift_related.get(shift_id, ()))
-        candidate_indexes = set()
+        candidate_indexes = set(unkeyed_warnings)
         for key in row_keys:
             if key is not None:
                 candidate_indexes.update(warning_by_key.get(key, ()))
@@ -3414,9 +3365,9 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     named = {ref["id"] for item in undo for ref in _policy_version_refs(item.get("item_kind") or item.get("kind"),
                                                                          item.get("payload"))}
     versions = {}
-    for version_batch in chunked_ids(named, db=db):
+    for batch in chunked_ids(named, db=db):
         versions.update({row.id: row for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id, m.Policy.id.in_(version_batch)))})
+            m.Policy.department_id == actor.department_id, m.Policy.id.in_(batch)))})
     for item in undo:
         kind = item.get("item_kind") or item.get("kind")
         cls = _model(kind, item.get("payload", {}))

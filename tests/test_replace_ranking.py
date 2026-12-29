@@ -967,3 +967,46 @@ def test_best_replacement_parity_for_split_consecutive_run_and_supervised_traine
     assert actual == expected
     assert actual[0]['replacement_id'] == (None if trainee_blocked else trainee)
     assert actual[1]['replacement_id'] is None
+
+
+def test_allocation_preference_complete_partial_keeps_full_supervision_commitments_and_ranking_parity(h, monkeypatch):
+    """Canonical `allocation_preference` (session_priority) must trigger full supervision commitments on the
+    complete-partial reduced-supervision path and disable single-session cover shortcuts in replace ranking."""
+    from packages.domain import fill_priority
+
+    p1, p2, p3 = h.seed['people'][:3]
+    w = fast_workspace(h, start='2026-10-05', end='2026-10-07')
+    first = fast_shift(h, w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p1])
+    second = fast_shift(h, first['workspace'], start='2026-10-06T08:00:00+02:00',
+                        end='2026-10-06T12:00:00+02:00', people=[p2])
+    h.policy({'kind': 'allocation_preference', 'priority': 0, 'session_priority': 1}, {}, severity='advisory')
+    w = h.refresh_draft_baseline(second['workspace'])
+    source = h.snapshot(w)
+    shift_a = next(s for s in source['shifts'] if s['start'].startswith('2026-10-05'))
+    shift_b = next(s for s in source['shifts'] if s['start'].startswith('2026-10-06'))
+
+    previous = evaluate(source, explain_findings=False, session_parts=True)
+    seen_commitments = []
+    real_groups = fill_priority.mandatory_order_groups
+
+    def spy_groups(data, shifts, focus):
+        seen_commitments.append({pid: list(rows) for pid, rows in (data.get('_supervision_commitments') or {}).items()})
+        return real_groups(data, shifts, focus)
+
+    monkeypatch.setattr(fill_priority, 'mandatory_order_groups', spy_groups)
+    inc = evaluate(
+        source,
+        previous_scope={'complete': True, 'assignment_only': True, 'previous': previous,
+                        'shifts': {shift_a['id']}, 'people': {p1}},
+        explain_findings=False,
+    )
+    assert seen_commitments, 'mandatory_order_groups must run for active allocation_preference session_priority'
+    # p2 is only on shift_b (outside partial['shifts']); full supervision commitments must still include p2.
+    assert p2 in seen_commitments[-1] and any(sid == shift_b['id'] for sid, *_ in seen_commitments[-1][p2])
+    assert inc['findings'] == previous['findings']
+
+    # Replace ranking must also treat allocation_preference(session_priority) as a cross-session rule and match reference.
+    idx = staffing.people_index(source)
+    assert idx['cross_session_covered_rules'] is True
+    targets = {(shift_a['id'], p1): ['k-alloc']}
+    assert best_replacements(source, targets, {p1, p2, p3}) == reference_replacements(source, targets, {p1, p2, p3})

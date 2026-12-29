@@ -1362,8 +1362,10 @@ def people_index(source):
         for p in rules)
     cross_session_covered_rules = cross_session_cover or any(
         p['status'] == 'active' and (
-            p['definition']['rule']['kind'] in (SHAPE_KINDS | {'spread_evenly', 'supervision_continuity', 'handover', 'allocation_order'})
-            or p['definition']['rule']['kind'] == 'resource_limit'
+            p['definition']['rule']['kind'] in (SHAPE_KINDS | {'spread_evenly', 'supervision_continuity', 'handover_overlap'})
+            or (p['definition']['rule']['kind'] == 'allocation_preference'
+                and (p['definition']['rule'].get('session_priority')
+                     or p['definition']['rule'].get('strict_weekly_group') is not None))
             or p['definition']['rule'].get('aim') == 'least_used_lead'
         )
         for p in fast['_counted_policies']

@@ -4087,10 +4087,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                   f.get('rule_id'), str(f.get('detail')), None, None))
                         findings.append(f)
         has_sup_global = (not data.get('skip_coverage') and (
-            any(p['definition']['rule'].get('within') == 'calendar_week'
-                and p['definition']['rule']['kind'] == 'spread_evenly' for p in counted_policies)
-            or any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies)
-            or any(p['definition']['rule']['kind'] == 'allocation_order' for p in policies)))
+            eval_pidx['has_weekly_spread']
+            or eval_pidx['has_sup_continuity']
+            or eval_pidx['has_allocation_order']))
         has_sup_companion = any(p['definition']['rule'].get('companion_count') == 'supervisor' for p in counted_policies)
         needs_full_sup = not reuse_sup and ((explain_findings and (has_supervised_checked or has_sup_companion)) or has_sup_global)
         scoped_sup_only = not reuse_sup and not needs_full_sup

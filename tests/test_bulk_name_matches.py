@@ -164,7 +164,6 @@ def test_excessive_child_match_expansion_is_a_clear_api_refusal(h):
         db.add(m.Eligibility(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
             service_id=h.seed["services"][0], starts_on=date(2030, 1, 1)))
     response = h.client("coordinator").post("/api/bulk/resolve", json={
-        "collection": "eligibilities", "names": ["Staff 01(test)"] * bulk.MAX_CANDIDATES})
+        "collection": "eligibilities", "names": ["Staff 01(test)"] * (s.BULK_MAX_ITEMS + 1)})
     assert response.status_code == 422, response.text
-    assert response.json()["error"]["code"] == "BULK_SELECTION_LIMIT"
-    assert response.json()["error"]["message"] == "More than 5,000 matching record IDs; narrow the pasted list"
+    assert response.json()["error"]["code"] == "SCHEMA_INVALID"

@@ -295,6 +295,12 @@ def test_bad_columns_filters_and_parent_depth_refused(h):
 
 def test_candidate_cap_and_sample_size(h):
     with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed["department_id"]).bulk_settings = {"bulk_max_items": 5_000,
+            "bulk_resolve_max": 5_000}
+    with transaction(h.app.state.engine) as db:
+        from apps.api.services import bulk_settings
+        assert bulk_settings.limits(db, actor(db, h), h.settings)["bulk_resolve_max"] == 5_000
+    with transaction(h.app.state.engine, write=True) as db:
         db.add_all([m.Eligibility(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
                     service_id=h.seed["services"][0], starts_on=date(2030, 1, 1)) for _ in range(5001)])
     with pytest.raises(Problem) as error:
@@ -302,6 +308,32 @@ def test_candidate_cap_and_sample_size(h):
     assert error.value.code == "BULK_SELECTION_LIMIT" and "narrow the filter" in error.value.message
     selected = resolve(h, {"collection": "eligibilities", "where": {"filters": {"starts_on": ["2020-01-01"]}}})
     assert len(selected["sample"]) <= 100
+
+
+def test_large_selection_resolves_pages_searches_sorts_and_counts_in_sql(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        existing = db.scalar(select(func.count()).select_from(m.Eligibility).where(
+            m.Eligibility.department_id == h.seed["department_id"]))
+        db.add_all([m.Eligibility(department_id=h.seed["department_id"], person_id=h.seed["people"][0],
+                    service_id=h.seed["services"][0], starts_on=date(2030, 1, 1)) for _ in range(5500)])
+    selection = {"collection": "eligibilities"}
+    found = resolve(h, selection)
+    expected = existing + 5500
+    assert found["count"] == expected and len(found["sample"]) == 100
+    page = h.client("coordinator").post("/api/bulk/rows", json={
+        "selection": selection, "offset": 5000, "limit": 200, "sort_by": "starts_on", "sort_dir": "desc"})
+    assert page.status_code == 200, page.text
+    body = page.json()
+    assert body["count"] == expected and len(body["rows"]) == 200 and body["offset"] == 5000
+    assert body["has_more"] is True
+    needle = body["rows"][0]["id"][:8]
+    searched = h.client("coordinator").post("/api/bulk/rows", json={
+        "selection": selection, "q": needle, "limit": 200})
+    assert searched.status_code == 200, searched.text
+    assert searched.json()["count"] >= 1
+    with transaction(h.app.state.engine) as db:
+        counts = bulk.collections(db, actor(db, h))['collections']
+    assert counts["eligibilities"]["count"] == expected
 
 
 @pytest.fixture(scope="module")

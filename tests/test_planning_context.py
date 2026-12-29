@@ -79,6 +79,38 @@ def test_readiness_reports_ended_recurring_sessions_and_person_minima(h, monkeyp
     assert h.detail(w) == before
 
 
+def test_candidate_accepts_request_local_definition_and_population_cache(monkeypatch):
+    from apps.api.services import planning_context
+
+    calls = []
+    monkeypatch.setattr(planning_context, 'candidate_evidence',
+                        lambda source, person_id, shift, *, definition=None:
+                        calls.append((person_id, definition)) or {
+                            'person_id': person_id, 'shift_id': shift['id'],
+                            'start': shift['start'], 'end': shift['end'],
+                            'eligible_and_available': True, 'exclusions': []})
+    source = {'people': {'p1': {}}, 'policies': {}, 'organisation': {'timezone': 'UTC'}}
+    shift = {'id': 's1', 'start': '2027-01-01T08:00:00+00:00',
+             'end': '2027-01-01T12:00:00+00:00', 'participants': []}
+    definition = {'requirements': []}
+
+    row = planning_context.candidate(source, shift, 'p1', definition=definition,
+                                     population_allowed=True)
+
+    assert row['person_id'] == 'p1'
+    assert calls == [('p1', definition)]
+
+    # Retained participants skip population_allows entirely even when no cached value is supplied.
+    def fail_population(*_args, **_kwargs):
+        raise AssertionError('population_allows should not run for retained participants')
+
+    monkeypatch.setattr(planning_context, 'population_allows', fail_population)
+    retained_shift = {**shift, 'participants': [{'person_id': 'p1'}]}
+    retained_row = planning_context.candidate(source, retained_shift, 'p1', definition=definition)
+    assert retained_row['retained'] is True
+    assert retained_row['exclusions'] == []
+
+
 @pytest.mark.parametrize('minimum,eligible,possible', [(1, True, None), (1, False, 0), (2, True, 1)])
 def test_quota_shortfalls_count_distinct_weekends(h, minimum, eligible, possible):
     from packages.domain.finding_causes import quota_shortfalls

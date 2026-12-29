@@ -528,3 +528,88 @@ def test_boundary_context_session_still_enforces_mandatory_min_rest(h):
     assert first_person not in assigned
     assert second_person in assigned
     assert not any(f['code'] == 'MIN_REST' for f in finding_observations(solved['validation']))
+
+
+@pytest.mark.parametrize('mode', ['usual_assignees_fixed', 'planning_population'])
+def test_feasibility_check_preserves_complete_candidate_evidence_and_memoizes_admission(h, monkeypatch, mode):
+    """Feasibility checks keep full candidate_evidence and evaluate admission predicates at most once per (shift, pid)."""
+    from packages.domain import feasibility
+
+    p0, p1 = h.seed['people'][:2]
+    ws = h.workspace(start='2026-10-05', end='2026-10-06')
+    ws = h.shift(
+        ws,
+        start='2026-10-05T08:00:00+02:00',
+        end='2026-10-05T12:00:00+02:00',
+        people=[],
+        service=0,
+    )['workspace']
+    snap = h.snapshot(ws)
+    snap['people'] = {pid: snap['people'][pid] for pid in (p0, p1)}
+    shift = snap['shifts'][0]
+    sid = shift['id']
+    if mode == 'usual_assignees_fixed':
+        shift['series_snapshot'] = {
+            'id': 'series-fixed-1',
+            'definition': {'default_person_ids': [p0], 'usual_assignees_fixed': True},
+        }
+    else:
+        snap['planning_population'] = {sid: [p0]}
+
+    real_prepare = cp_sat._prepare
+    real_pop = cp_sat.population_allows
+    real_series = cp_sat.series_placement_allowed
+    per_prepare_counts = []
+
+    def tracked_prepare(*args, **kwargs):
+        pop_counts = Counter()
+        series_counts = Counter()
+        with monkeypatch.context() as patch:
+            def spy_pop(data, target_shift, pid, *p_args, **p_kwargs):
+                pop_counts[target_shift['id'], pid] += 1
+                return real_pop(data, target_shift, pid, *p_args, **p_kwargs)
+
+            def spy_series(data, target_shift, pid, *s_args, **s_kwargs):
+                series_counts[target_shift['id'], pid] += 1
+                return real_series(data, target_shift, pid, *s_args, **s_kwargs)
+
+            patch.setattr(cp_sat, 'population_allows', spy_pop)
+            patch.setattr(cp_sat, 'series_placement_allowed', spy_series)
+            prepared = real_prepare(*args, **kwargs)
+        per_prepare_counts.append((pop_counts, series_counts))
+        return prepared
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cp_sat, '_prepare', tracked_prepare)
+        checked = feasibility.check({
+            'baseline': deepcopy(snap),
+            'proposed': deepcopy(snap),
+            'bindings': [],
+            'fingerprint': snap['fingerprint'],
+            'check_seconds': 10,
+            'second_pass_seconds': 70,
+        })
+        assert checked['status'] == 'feasible'
+        assert checked['comparison_complete'] is True
+        assert checked['no_new_problems'] is True
+        expected_pairs = {(sid, p0), (sid, p1)}
+        for phase in ('baseline', 'proposed'):
+            actual_pairs = {
+                (row['shift_id'], row['person_id'])
+                for row in checked['checks'][phase]['candidate_evidence']
+            }
+            assert actual_pairs == expected_pairs
+
+        # Also verify generating mode memoizes both predicates across completeness, Pass 1, and Pass 2.
+        options = GenerationOptions.model_validate(snap.get('generation_options') or {})
+        generated = cp_sat._prepare(deepcopy(snap), 10, 1, SolverControl(), options, False, False)
+        assert (sid, p0) in generated['decisions']
+        assert (sid, p1) not in generated['decisions']
+
+    assert len(per_prepare_counts) == 3
+    for pop_counts, series_counts in per_prepare_counts:
+        assert pop_counts
+        assert all(count <= 1 for count in pop_counts.values()), pop_counts
+        assert all(count <= 1 for count in series_counts.values()), series_counts
+    # Both predicates were exercised across the feasibility and generating runs.
+    assert any(series_counts for _, series_counts in per_prepare_counts)

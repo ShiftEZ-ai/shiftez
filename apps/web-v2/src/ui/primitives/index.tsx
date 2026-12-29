@@ -2,7 +2,7 @@ import React, {forwardRef, useEffect, useId, useRef, useState} from 'react'
 
 export function cx(...parts: Array<string | undefined | false | null>) { return parts.filter(Boolean).join(' ') }
 
-type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; disabledWhy?: string; variant?: 'primary'|'secondary'|'ghost'|'danger' }
+type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & { busy?: boolean; disabledWhy?: string; variant?: 'primary'|'secondary'|'ghost'|'danger'|'outline' }
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({busy, disabled, disabledWhy, variant, children, className, ...props}, ref) {
   const reasonId = useId()
   const isDisabled = Boolean(disabled || busy)

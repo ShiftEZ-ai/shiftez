@@ -311,6 +311,9 @@ class PaymentProviderSettings(Record, Base):
     provider: Mapped[str] = mapped_column(String(32))
     enabled: Mapped[bool] = mapped_column(Boolean)
     secret_ciphertext: Mapped[str] = mapped_column(Text, deferred=True)
+    # Moyasar sends this write-only token with each webhook. It is separate from the API key so
+    # rotating webhook delivery does not change hosted checkout credentials.
+    webhook_secret_ciphertext: Mapped[str | None] = mapped_column(Text, deferred=True)
     key_hint: Mapped[str] = mapped_column(String(4))
     live: Mapped[bool] = mapped_column(Boolean)
     __table_args__ = (CheckConstraint("singleton", name="ck_payment_provider_settings_singleton"),)
@@ -345,6 +348,32 @@ class BillingPayment(Record, Base):
     __table_args__ = (UniqueConstraint("organisation_id", "source", "reference",
                                        name="uq_billing_payments_organisation_id_source_reference"),
                       CheckConstraint("amount_minor <> 0", name="ck_billing_payments_amount"))
+
+
+class PaymentWebhookEvent(Record, Base):
+    """A provider event received for one organisation, retained for reconciliation and replay safety."""
+    __tablename__ = "payment_webhook_events"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    provider: Mapped[str] = mapped_column(String(32))
+    provider_event_id: Mapped[str] = mapped_column(String(160))
+    event_type: Mapped[str] = mapped_column(String(80))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSON)
+    signature_result: Mapped[str] = mapped_column(String(16))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    processing_status: Mapped[str] = mapped_column(String(16), default="received", server_default="received")
+    processing_error: Mapped[str | None] = mapped_column(String(300))
+    customer_id: Mapped[str | None] = mapped_column(String(160))
+    subscription_id: Mapped[str | None] = mapped_column(String(160))
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "provider", "provider_event_id",
+                         name="uq_payment_webhook_events_org_provider_event"),
+        CheckConstraint("signature_result IN ('valid','invalid','unconfigured')",
+                        name="ck_payment_webhook_events_signature"),
+        CheckConstraint("processing_status IN ('received','processing','applied','ignored','rejected','failed')",
+                        name="ck_payment_webhook_events_status"),
+    )
 
 
 class Department(Record, Base):

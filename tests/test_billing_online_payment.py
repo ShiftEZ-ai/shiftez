@@ -1,5 +1,7 @@
 """Paying online: the provider's answer is the only proof of a payment, and it counts once."""
 import json
+import hashlib
+import hmac
 
 import httpx
 import pytest
@@ -9,6 +11,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import checkouts, payment_providers
+from apps.api.services.payment_providers import AuthoritativeStatus
 from apps.worker import main as worker
 from .api_command_cases import DATA_KEY_ATTR
 from .test_billing_invoices import REASON, account, run_worker, set_up
@@ -252,6 +255,68 @@ def test_a_key_that_can_no_longer_be_read_is_said_so(h, provider, monkeypatch):
     monkeypatch.setenv("ROTA_DATA_KEY", "18" * 32)
     object.__setattr__(h.settings, DATA_KEY_ATTR, "18" * 32)
     assert open_page(h, 409)["error"]["code"] == "PAYMENT_PROVIDER_KEY"
+
+
+def webhook(h, organisation_id, payload, secret='synthetic-webhook-secret', **headers):
+    raw = json.dumps(payload, separators=(',', ':')).encode()
+    signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    request = TestClient(h.app, base_url=h.settings.public_origin)
+    return request.post(f'/api/billing/webhooks/moyasar/{organisation_id}', content=raw,
+                        headers={'x-moyasar-signature': signature, **headers})
+
+
+def test_signed_webhook_is_durable_and_duplicate_safe(h, provider, monkeypatch):
+    owed = owing(h)
+    connect(h, webhook_secret='synthetic-webhook-secret')
+    monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status',
+                        lambda _self, _payload: AuthoritativeStatus('payment-evt-1', 'paid', owed, 'SAR'))
+    payload = {'id': 'event-evt-1', 'type': 'payment_paid', 'data': {'id': 'payment-evt-1'}}
+    first = webhook(h, h.seed['organisation_id'], payload)
+    assert first.status_code == 204 and first.headers['x-payment-webhook'] == 'accepted'
+    assert webhook(h, h.seed['organisation_id'], payload).headers['x-payment-webhook'] == 'duplicate'
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.PaymentWebhookEvent)).one()
+        assert event.signature_result == 'valid' and event.processing_status == 'applied'
+        assert event.payload_hash == hashlib.sha256(json.dumps(payload, separators=(',', ':')).encode()).hexdigest()
+    assert account(h)['balance_minor'] == 0
+
+
+def test_invalid_webhook_signature_is_rejected_and_recorded(h, provider):
+    owing(h)
+    connect(h, webhook_secret='synthetic-webhook-secret')
+    payload = {'id': 'event-bad', 'type': 'payment_paid', 'data': {'id': 'payment-bad'}}
+    response = webhook(h, h.seed['organisation_id'], payload, secret='wrong-webhook-secret')
+    assert response.status_code == 401 and response.json()['error']['code'] == 'PAYMENT_WEBHOOK_SIGNATURE'
+    with transaction(h.app.state.engine) as db:
+        event = db.scalars(select(m.PaymentWebhookEvent)).one()
+        assert event.signature_result == 'invalid' and event.processing_status == 'rejected'
+
+
+def test_webhook_provider_state_wins_for_out_of_order_refund(h, provider, monkeypatch):
+    owed = owing(h)
+    connect(h, webhook_secret='synthetic-webhook-secret')
+    states = iter((AuthoritativeStatus('payment-evt-2', 'refunded', owed, 'SAR'),))
+    monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status', lambda _self, _payload: next(states))
+    payload = {'id': 'event-evt-2', 'type': 'payment_paid', 'data': {'id': 'payment-evt-2'}}
+    assert webhook(h, h.seed['organisation_id'], payload).status_code == 204
+    assert account(h)['balance_minor'] == owed * 2
+    with transaction(h.app.state.engine) as db:
+        payment = db.scalars(select(m.BillingPayment)).one()
+        assert payment.amount_minor == -owed
+
+
+def test_webhook_event_cannot_cross_organisation_boundary(tenants, monkeypatch):  # noqa: F811
+    h, owner, other, _ = tenants
+    connect(h, webhook_secret='synthetic-webhook-secret')
+    monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status',
+                        lambda _self, _payload: AuthoritativeStatus('payment-cross', 'paid', 1, 'SAR'))
+    payload = {'id': 'event-cross', 'type': 'payment_paid', 'organisation_id': other.seed['organisation_id'],
+               'data': {'id': 'payment-cross'}}
+    response = webhook(h, other['organisation_id'], payload)
+    assert response.status_code == 403
+    with transaction(owner.app.state.engine) as db:
+        assert db.scalar(select(m.PaymentWebhookEvent).where(
+            m.PaymentWebhookEvent.organisation_id == other['organisation_id'])) is None
 
 
 def test_the_next_pass_starts_after_the_organisation_asked_about_last(tenants, monkeypatch):  # noqa: F811

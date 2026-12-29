@@ -5,6 +5,7 @@ page and never reach this server. To add a provider: write its class, add it to 
 the contract.
 """
 from dataclasses import dataclass
+from typing import Protocol
 from urllib.parse import urlsplit
 
 import httpx
@@ -36,6 +37,28 @@ class Received:
     reference: str
     amount_minor: int
     currency: str
+    customer_id: str | None = None
+    subscription_id: str | None = None
+
+
+@dataclass(frozen=True)
+class AuthoritativeStatus:
+    """Provider state fetched after an event, never inferred from the callback alone."""
+    reference: str
+    status: str
+    amount_minor: int | None = None
+    currency: str | None = None
+    customer_id: str | None = None
+    subscription_id: str | None = None
+
+
+class PaymentProviderAdapter(Protocol):
+    def authoritative_status(self, payload: dict) -> AuthoritativeStatus:
+        """Fetch and return the provider's current state for a received event."""
+
+
+# Short name for integrations that register adapters without depending on the concrete provider.
+ProviderAdapter = PaymentProviderAdapter
 
 
 @dataclass(frozen=True)
@@ -94,6 +117,24 @@ class Moyasar:
         if data.get('status') == 'paid' and not payments:  # not the whole answer yet: asked again later
             raise unavailable()
         return Outcome(payments, data.get('status') in self.CLOSED)
+
+    def authoritative_status(self, payload: dict) -> AuthoritativeStatus:
+        """Fetch a payment named by a webhook event before any local transition."""
+        body = payload.get('data') if isinstance(payload.get('data'), dict) else payload
+        reference = body.get('id') if isinstance(body, dict) else None
+        if not isinstance(reference, str) or not reference or len(reference) > 160:
+            raise unavailable()
+        data = self._call('GET', f'/payments/{reference}')
+        if data.get('id') != reference:
+            raise unavailable()
+        try:
+            amount, currency, status = int(data['amount']), str(data['currency']), str(data['status'])
+        except (KeyError, TypeError, ValueError):
+            raise unavailable() from None
+        source = data.get('source') if isinstance(data.get('source'), dict) else {}
+        return AuthoritativeStatus(reference, status, amount, currency,
+                                   data.get('customer_id') or source.get('customer_id'),
+                                   data.get('subscription_id'))
 
 
 PROVIDERS = {'moyasar': Moyasar}

@@ -5200,6 +5200,8 @@ class PaymentProviderInput(Schema):
     """How organisations pay online. The key is write-only: leave it out to keep the saved one."""
     provider: PaymentProviderName
     secret_key: str | None = Field(default=None, min_length=8, max_length=300, pattern=r'^sk_(test|live)_[!-~]+$', repr=False)
+    # Secret token configured in Moyasar's webhook dashboard. It is write-only and encrypted at rest.
+    webhook_secret: str | None = Field(default=None, min_length=8, max_length=300, repr=False)
     enabled: bool = Field(strict=True)
     reason: Reason
 

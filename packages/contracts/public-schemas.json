@@ -130343,6 +130343,20 @@
         "default": null,
         "title": "Secret Key"
       },
+      "webhook_secret": {
+        "anyOf": [
+          {
+            "maxLength": 300,
+            "minLength": 8,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Webhook Secret"
+      },
       "enabled": {
         "title": "Enabled",
         "type": "boolean"

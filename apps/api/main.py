@@ -5412,6 +5412,16 @@ def create_app(settings: Settings | None = None, engine=None):
         checkouts.notice(engine, organisation_id, token, settings)
         return Response(status_code=204)
 
+    @app.post("/api/billing/webhooks/moyasar/{organisation_id}", status_code=204, response_class=Response)
+    async def moyasar_payment_webhook(organisation_id: str, request: Request):
+        """Receive a signed Moyasar event. The path fixes the tenant before any payload is trusted."""
+        from .services import payment_webhooks
+        request.state.database.write_intent = True
+        enforce(engine, "billing-webhook-address", [peer_key(request)], 120, 60,
+                "Too many requests; wait a minute and try again")
+        result = payment_webhooks.receive(engine, organisation_id, await request.body(), request.headers, settings)
+        return Response(status_code=204, headers={"X-Payment-Webhook": result})
+
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
         from .services import organisation_settings

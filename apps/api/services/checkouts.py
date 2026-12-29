@@ -100,6 +100,8 @@ def save_provider(db, actor, command, settings):
     if value.secret_key:
         row.secret_ciphertext = encrypt_secret(value.secret_key, SECRET_CONTEXT, settings)
         row.key_hint, row.live = value.secret_key[-4:], live
+    if value.webhook_secret:
+        row.webhook_secret_ciphertext = encrypt_secret(value.webhook_secret, SECRET_CONTEXT + ':webhook', settings)
     db.flush()
     return {'record': provider_view(db)}
 

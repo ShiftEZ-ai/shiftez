@@ -4524,6 +4524,7 @@ export type PaymentInput = {
 export type PaymentProviderInput = {
   "provider": "moyasar";
   "secret_key"?: string | null;
+  "webhook_secret"?: string | null;
   "enabled": boolean;
   "reason": string;
 };

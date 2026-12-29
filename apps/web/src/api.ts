@@ -356,7 +356,8 @@ function earlyReply(path:string,signal?:AbortSignal|null):EarlyReply|null{
   early.replies.delete(path);
   // The asker's own limit or leaving ends it, as it ends a request of its own.
   const stop=()=>asked.stop.abort(signal!.reason);
-  if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
+  if(signal?.aborted)stop();
+  else if(signal){signal.addEventListener('abort',stop,{once:true});void asked.reply.finally(()=>signal.removeEventListener('abort',stop));}
   return asked;
 }
 /** What a start asks for before its first page is drawn, kept on this device for the same account at the same address:

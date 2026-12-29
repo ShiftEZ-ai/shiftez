@@ -4,7 +4,7 @@
 import {nameByShown,el,plural} from './dom.js';
 import {onSessionReset} from './api.js';
 import {collapsed,weekView,type GridLook} from './planner_week.js';
-import {benchView,choosePlace,peopleBench} from './wb_bench.js';
+import {benchView,choosePlace,patchPeopleBench,peopleBench} from './wb_bench.js';
 import {HEAD_ICON,hourIcon,iconTile,summaryNodes} from './wb_grid.js';
 import {STATUS_FILTERS,wbDim} from './wb_dims.js';
 import {PageView,type PageState} from './wb_page.js';
@@ -98,7 +98,8 @@ const gridLook=(b:Board|null):GridLook=>{
       people:b.dims.comparePeople,
     }:undefined,
     list:b?.view.layout==='list'?(columns,sessions)=>listLook(b,columns,sessions):undefined,
-    under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
+    under:host=>b?.view.bench.on==='off'?null:peopleBench(host),
+    patchUnder:(root,host,people)=>b?.view.bench.on==='off'?null:patchPeopleBench(root,host,people),fill:choosePlace,
   };
   return look;};
 /** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. `data`: a

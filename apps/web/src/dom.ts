@@ -3089,9 +3089,12 @@ export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[d
  *  come: the control pressed is disabled by then and has lost the focus, and still counts as where the form was opened from. */
 let laterPress: Event | undefined, laterFrom: Element | null = null;
 export const openedLater = () => {
-  laterPress = (globalThis as {event?: Event}).event;
-  const from = globalThis.document?.activeElement ?? null;
-  return <R>(open: () => R): R => { laterFrom = from; try { return open(); } finally { laterFrom = null; } };
+  const press = (globalThis as {event?: Event}).event;
+  laterPress = press;
+  // Release the click event (and its DOM EventPath) right after this click's synchronous dispatch finishes.
+  if (press) queueMicrotask(() => { if (laterPress === press) laterPress = undefined; });
+  let from: Element | null = globalThis.document?.activeElement ?? null;
+  return <R>(open: () => R): R => { laterFrom = from; from = null; try { return open(); } finally { laterFrom = null; } };
 };
 /** Where the form or panel now opening was opened from. */
 export const pressedFrom = () => (laterFrom?.isConnected && focusLost() ? laterFrom : document.activeElement) as HTMLElement | null;
@@ -3799,8 +3802,10 @@ function focusRegion(from:Element|null):HTMLElement|null{
 /** A redraw put a fresh #main in place of the one that held the focus: the new one holds it (WCAG 2.4.3), never the
  *  document. The person moved nothing, so a focus still on its way back to a redrawn opener (returnFocus) stays on it. */
 let mainRedrawn=false;
+let stopReturnFocus:(()=>void)|null=null;
 export function focusRedrawnMain(main:HTMLElement){mainRedrawn=true;try{main.focus({preventScroll:true});}finally{mainRedrawn=false;}}
 export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
+  stopReturnFocus?.();
   if(!o){
     if(fallbackEl&&restable(fallbackEl)){focusBack(fallbackEl);return;}
     if(focusLost())document.querySelector<HTMLElement>('#main')?.focus({preventScroll:true});
@@ -3827,13 +3832,16 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
   // Whether what holds the focus is still shown takes a layout: asked once a frame, not after every change to the page.
+  stopReturnFocus?.();
   let frame=0;const look=()=>{frame=0;if(!lost())return;const t=pick();if(!t)return;stop();focusBack(t);};
   const watch=new MutationObserver(()=>{const a=document.activeElement;
     if(!a?.isConnected||a===document.body||a===region?.deref()||typeof requestAnimationFrame!=='function')look();else if(!frame)frame=requestAnimationFrame(look);});
   watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});
-  const stop=()=>{watch.disconnect();if(frame)cancelAnimationFrame(frame);document.removeEventListener('focusin',moved);};
+  let timer=0;
+  const stop=()=>{if(stopReturnFocus===stop)stopReturnFocus=null;window.clearTimeout(timer);watch.disconnect();if(frame)cancelAnimationFrame(frame);document.removeEventListener('focusin',moved);};
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
-  document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
+  stopReturnFocus=stop;
+  document.addEventListener('focusin',moved);timer=window.setTimeout(stop,15000);
 }
 /** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
 export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,[role=separator][tabindex],[role=columnheader][tabindex],[role=rowheader][tabindex],[role=gridcell][tabindex]';

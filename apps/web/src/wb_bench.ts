@@ -55,6 +55,11 @@ let held:{key:string;result:Row}|null=null;
 onSessionReset(()=>{done=place=cover=held=null;followed=find=busy='';all=false;});
 /** How each panel draws itself again. The one on the page is asked: a grid may be drawn and never shown. */
 const redraws=new WeakMap<Element,()=>void>();
+const benchPatchers=new WeakMap<HTMLElement,(nextHost:BenchHost,affectedPeople?:Set<string>)=>HTMLElement|null>();
+export function patchPeopleBench(root:HTMLElement,nextHost:BenchHost,affectedPeople?:Set<string>):HTMLElement|null{
+  const fn=benchPatchers.get(root);
+  return fn?fn(nextHost,affectedPeople):null;
+}
 const shownPanel=()=>{const n=document.querySelector('.wg-bench');return n?redraws.get(n):undefined;};
 const redraw=()=>shownPanel()?.();
 /** Chooses the place to fill. False where no people panel is drawn: the session panel opens instead. */
@@ -99,17 +104,22 @@ const PART=24,ROW=45;
 
 /** `top`: where the panel it replaces was scrolled to. Unset, the grid is drawn first and the people after it. */
 export function peopleBench(h:BenchHost,top?:number):HTMLElement{
-  const root=el('section',{class:'wg-bench','aria-label':'People'}),w=h.data.workspace,{ctx,days,hooks}=h;
-  const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
-  const rota=(hooks.rota||hooks.unfiltered||h.data.shifts) as Row[];
-  // Each person's duties, read once for the rota: 160 rows by a month of days never scan the sessions again.
-  const byPerson=new Map<string,Row[]>();
-  for(const s of rota)if(!s.context&&!isClosed(s))for(const p of s.participants as Row[]){const l=byPerson.get(p.person_id);if(l){if(l.at(-1)!==s)l.push(s);}else byPerson.set(p.person_id,[s]);}
-  const duties=new Map<string,Duty[]>(),mine=(pid:string)=>{let d=duties.get(pid);if(!d)duties.set(pid,d=attendance(byPerson.get(pid)||[],pid));return d;};
-  const shown=new Set(days);
+  const root=el('section',{class:'wg-bench','aria-label':'People'});
+  let w=h.data.workspace,{ctx,days,hooks}=h;
+  let people=new Map<string,Row>(),services=new Map<string,Row>(),rota:Row[]=[],byPerson=new Map<string,Row[]>(),duties=new Map<string,Duty[]>(),shown=new Set(days),quotaOf=indexQuotas([],days,w);
+  const indexData=(nh:BenchHost)=>{
+    h=nh;w=h.data.workspace;ctx=h.ctx;days=h.days;hooks=h.hooks;
+    people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
+    rota=(hooks.rota||hooks.unfiltered||h.data.shifts) as Row[];
+    byPerson=new Map<string,Row[]>();
+    for(const s of rota)if(!s.context&&!isClosed(s))for(const p of s.participants as Row[]){const l=byPerson.get(p.person_id);if(l){if(l.at(-1)!==s)l.push(s);}else byPerson.set(p.person_id,[s]);}
+    duties=new Map<string,Duty[]>();
+    shown=new Set(days);
+    quotaOf=indexQuotas(w.validation?.quota_report?.rows||[],days,w);
+  };
+  indexData(h);
+  const mine=(pid:string)=>{let d=duties.get(pid);if(!d)duties.set(pid,d=attendance(byPerson.get(pid)||[],pid));return d;};
   const load=(pid:string):Load=>mine(pid).reduce((sum,d)=>shown.has(h.dayOf(d.s))?{duties:sum.duties+1,hours:sum.hours+d.parts.reduce((n,[a,b])=>n+(b-a)/36e5,0)}:sum,{duties:0,hours:0});
-  // Set against the person's own limit of duties, else of hours, where the rota's rules give one for these days.
-  const quotaOf=indexQuotas(w.validation?.quota_report?.rows||[],days,w);
   const loadNode=(pid:string,work:Load)=>{
     const all=(['duties','hours'] as const).map(k=>({k,m:quotaOf(pid,k),n:work[k]})).filter(x=>x.m&&!x.m.period),near=all.filter(x=>x.m!.row),own=near[0],over=all.some(x=>x.m!.over||quotaOver(x.m!.row,x.n));
     const say=(k:'duties'|'hours')=>{const m=near.find(x=>x.k===k);return totalText(k,work[k],m?.m!.row!.amount);};
@@ -344,7 +354,34 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   queueMicrotask(()=>{const at=main.parentElement;if(!at||gone.signal.aborted)return;let from:HTMLElement|null=null;
     const join=(a:HTMLElement,b:HTMLElement)=>a.addEventListener('scroll',()=>{if(from===a){from=null;return;}if(b.scrollLeft!==a.scrollLeft){from=b;b.scrollLeft=a.scrollLeft;}},{passive:true,signal:gone.signal});
     join(at,scroller);join(scroller,at);follow();scroller.scrollLeft=at.scrollLeft;});
-  redraws.set(root,()=>{gone.abort();unsize();h.grid.removeEventListener('click',press);const was=place||cover?0:scroller.scrollTop,fresh=peopleBench(h,was);keepFocus(root,()=>root.replaceWith(fresh));fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});});
+  const dispose=()=>{gone.abort();unsize();h.grid.removeEventListener('click',press);};
+  redraws.set(root,()=>{dispose();const was=place||cover?0:scroller.scrollTop,fresh=peopleBench(h,was);keepFocus(root,()=>root.replaceWith(fresh));fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});});
+  benchPatchers.set(root,(nextHost,affectedPeople)=>{
+    if(!root.isConnected){dispose();return null;}
+    const prevAway=away();
+    const prevDutyCounts=affectedPeople&&options.sort==='few'?new Map([...affectedPeople].map(pid=>[pid,load(pid).duties])):null;
+    indexData(nextHost);
+    const nextAway=away();
+    const sameAway=prevAway.size===nextAway.size&&[...prevAway].every(([k,v])=>nextAway.get(k)===v);
+    const sameOrder=!prevDutyCounts||[...prevDutyCounts].every(([pid,n])=>load(pid).duties===n);
+    if(root.hidden&&options.on==='auto'&&!place&&!cover)return root;
+    if(!place&&!cover&&!folded&&!done&&search===everyone&&sameAway&&sameOrder&&affectedPeople){
+      for(const pid of affectedPeople){
+        const p=people.get(pid);
+        if(!p)continue;
+        for(const oldRow of [...grid.querySelectorAll<HTMLElement>(`[data-bench-person="${CSS.escape(pid)}"]`)]){
+          const nextRow=row(pid,fullNameOf(p),{sub:hooks.code(p)});
+          keepFocus(oldRow,()=>oldRow.replaceWith(nextRow));
+        }
+      }
+      return root;
+    }
+    dispose();
+    const was=place||cover?0:scroller.scrollTop,fresh=peopleBench(nextHost,was);
+    keepFocus(root,()=>root.replaceWith(fresh));
+    fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});
+    return fresh;
+  });
   if(top!==undefined)start();
   return root;
 }

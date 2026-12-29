@@ -2,7 +2,7 @@ import {covered,uncover,onceUncovered} from './signin_cover.js';
 import {SIGNED_OUT,endRecovery,resuming,sayExpired,showLogin as showSignIn,signInFor,signingIn} from './sign_in.js';
 import {segment} from './segment.js';
 import {feedbackAhead,feedbackForm,feedbackPage,installFeedback,openFeedback,SHORTCUT as FEEDBACK_KEY} from './feedback_open.js';
-import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,whomShown,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,supportBar,supportCode,drawnPeople} from './page_code.js';
+import {publishedPaper,nameOnce,ofTeam,timelineItems,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,whomShown,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,patchScheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,supervisorFields,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode,eventsCode,closuresCode,emailCode,monitorCode,archivedHolds,archivedTaken,restoreRefused,saidWithRestore,supportBar,supportCode,drawnPeople} from './page_code.js';
 import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet,announcementReceipts,emailPanel} from './openers.js';
 import {lazy,preload,warm} from './lazy.js';
 import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCode,aiProviderCode,integrationsCode,signInConfigCode,organisationsCode} from './page_code.js';
@@ -3080,6 +3080,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   lookOf(view,routeQuery)?.ahead().catch(()=>undefined);  // its page loads it, and says so when it cannot
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   const keepScheduleCatalogues=keep&&reuseFor===serial&&plannerMemo?.id===workspaceId&&plannerMemo.offset===workspaceListOffset;
+  const patchSlot:{commit:(()=>boolean)|null}={commit:null};
   try{if(denied)throw denied;
     if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues)){await ensureCatalogues();
     }
@@ -3090,7 +3091,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
     home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openNotice,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:pageAllowed()});},
-    schedule:t=>schedulePage(t,serial),
+    schedule:t=>schedulePage(t,serial,{keep,quiet,waited,setPatch:fn=>{patchSlot.commit=fn;}}),
     // A redraw that lands after another address was set (its hashchange still to come) or read never writes over it.
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
       routeQuery=q;writeAddress(routeHash(view,routeParts,q));},
@@ -3182,7 +3183,34 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');buildingPage(null);waitToolbar();waitDrafts();heldRenderSerial=serial;redrawOwed=refreshSkipped=true;
     if(behind.size)payWhenFree();  // what a press opened puts it off: marked as out of date until the owed redraw (pressEnds)
     return;}
-  if(serial===renderSerial){if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;shownSaves=savesAtStart;for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
+  if(serial===renderSerial){
+      if(patchSlot.commit){
+        const applyPatch=patchSlot.commit;patchSlot.commit=null;
+        if(!applyPatch()){void redraw();return;}
+        if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;shownSaves=savesAtStart;
+        for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);
+        drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
+        if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
+        const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
+        passArmed();
+        syncContainedLayout(main);syncSelectionBars();syncScheduleEmptyAction(main);
+        endStalePreview();
+        buildingPage(null,homeNow);sayCheck();sayCancel();sayLateCheck?.();
+        liveCode.now()?.pageShown();
+        waitToolbar();waitDrafts();closeOrphanPopover();trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);
+        if(!windowOnScreen)main.setAttribute('data-loaded-view',view);
+        const refreshed=readsDone()>(readsBefore??readsAtStart);
+        performance.measure?.(`render:${view}:redraw`,{start:renderStarted});
+        sayFreshness(serial,changedPage,refreshed);main.setAttribute('data-loaded-tab',routeParts[0]||'');
+        lostFocus=null;lostCause=null;
+        markOpen(main);
+        refreshDetails();
+        if(fixPanelRota)latestFixPanel=drawFixPanel();
+        if(shiftLink?.ring&&shiftLink.rota===workspaceId){const link=shiftLink,ring=link.ring!;
+          requestAnimationFrame(()=>{if(serial===renderSerial&&shiftLink===link)ringOn(link.id,ring);});}
+        return;
+      }
+      if(quietRenderSerial===serial)quietRenderSerial=0;renderedSerial=serial;shownSaves=savesAtStart;for(const part of [...behind.keys()])if(!pressing(part))setBehind(part,false);drawnGuard(serial,true);pageFailed=false;keptFailed?.remove();renderedHash=location.hash;
       // The kept page's scrolls are read before anything on it changes (then nothing is laid out again to read them).
       const scroll=keep?plannerScroll():null,panelScroll=keep?autoPanelScroll():null,fixScroll=keep?fixPageScroll():null;
       if(deferredPlannerBar?.serial===serial){const apply=deferredPlannerBar.apply;deferredPlannerBar=null;apply();}
@@ -3306,7 +3334,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     else if(!given&&!givenBefore&&lost&&unsaved)notify('That page is no longer available to you. Your unsaved changes were not saved.','warning');}}
   // The page left goes with this draw: what the new page was given (its hooks above) shares this scope, and would keep it,
   // and through its own hooks every page before it (SH-01, issue 4993).
-  finally{shownBefore=previous=[];frameShown=null;}
+  finally{shownBefore=previous=[];frameShown=null;patchSlot.commit=null;}
 }
 
 /** DL-045: a page that didn't load is named by what the person chose, short: the open tab's label, else the nav label;
@@ -4937,10 +4965,23 @@ const tabsPage:{redraw:()=>void;state:import('./wb_page.js').PageState}={redraw:
   read:()=>plannerDefinition(),
   show:(d,id,first)=>{applyPlannerView(d.planner||undefined,d.conditions,first?routeQuery:undefined);setTableColumns('planner-list',{hidden:d.hidden||[],order:d.order||[],wrap:d.wrap||[],...(d.widths?{widths:d.widths}:{})});plannerViewId=id;plannerPreset='';},
   opened:id=>{if(id===plannerViewId)return;plannerViewId=id;plannerPreset='';}}};
+let scheduleDrawRev=0;
+interface SchedulePatchCtx{keep:boolean;quiet:boolean;waited:boolean;setPatch:(commit:()=>boolean)=>void}
+interface AutoPanelSlot{reload?:(onlyIfUnknown?:boolean)=>Promise<void>;pendingOpen:boolean}
+interface LiveScheduleRefs{
+  board:{view:ScheduleView;dims:ReturnType<Awaited<ReturnType<typeof dimsCode.load>>['dimensions']>;away:()=>Promise<Map<string,number>>|null}|null;
+  unfiltered:PlannerSession[];
+  visibleData:WorkspaceData;
+  seeksPeople:boolean;
+  filterActive:ReturnType<typeof filterNames>;
+}
+const autoPanelReloaders=new WeakMap<HTMLElement,AutoPanelSlot>();
+const liveScheduleRefs=new WeakMap<HTMLElement,LiveScheduleRefs>();
+const monthPanelSyncs=new WeakMap<HTMLElement,(ctx:Context,data:WorkspaceData,hooks:WeekHooks)=>void>();
 /** `mySerial`: the render drawing it (drawPage's serial). Read when drawPage began, not here: drawPage may wait for the
  *  lists first, and a newer render started meanwhile must find this one superseded at every check below (an overtaken
  *  draw that went on would take the rules panel and the planner's state over for a page that is never shown). */
-async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStart=plannerViewId;
+async function schedulePage(target:HTMLElement,mySerial:number,patchCtx?:SchedulePatchCtx){const viewAtStart=plannerViewId;
   // `?look=` is kept now: the page writes its own address next. The new look loads its own part; a phone keeps today's.
   const newLook=workbenchOn('schedule',routeQuery)&&!phoneQuery.matches&&!['issues','benchmark'].includes(routeParts[0]),wb=newLook?await scheduleLook.load():null,askedView=routeView;
   if(newLook&&mySerial!==renderSerial)return;if(!wb)weekView.look=null;
@@ -5698,6 +5739,279 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(windowDraft)onWholeUse(bar,'.planner-bar','.add-session',loadWhole);
   // A load that finishes after you have moved on must not take over the new page's top bar.
   if(mySerial!==renderSerial)return;
+  const stopNow=w&&draft&&(!fresh||serverChecking(w.validation))?checkStopFor(w):null;
+  const missingFilterNow=Object.entries({location_ids:'locations',assignment_type_ids:'assignment_types',person_ids:'people',category_ids:'categories',programme_ids:'programmes',service_ids:'services'}).some(([k,kind])=>(schedFilters[k]||[]).some(id=>!find(kind,id)&&!(kind==='people'&&(layer?.people?.[id]||staffBrowsing&&id===routeQuery.get('person')))&&!(kind==='services'&&layer?.services?.[id])&&!(kind==='locations'&&layer?.locations?.[id])));
+  const makeRuleHooks=(data:WorkspaceData)=>({editable:draft&&!!whole,canPropose:may('rule.propose'),canRequestException:draft&&permits(CAPABILITY.COORDINATOR),
+    policy:(id:string)=>rows('policies').find(p=>p.id===id),sentence:ruleSentence,rotaChanges:()=>rotaTargetsDialog(w!.id),refresh,
+    openRule:(id:string,person?:string)=>void openRuleSource(id,person).catch(reportError),
+    fix:draft?(focus?:{shift?:string})=>openIssues(w!.id,focus||{}):undefined,
+    changeForEveryone:(p:Row,amount?:number,adjustment?:string)=>p.definition?.rule?.kind!=='catalogue'?ruleChangeForm(ctx(),p,undefined,amount)
+      :adjustment?void promoteAdjustment(ctx(),p.id,w!.id,adjustment).catch(reportError):void openRuleSource(p.id).catch(reportError),
+    cover:(()=>{const c=coverOf(data);return (id:string)=>c.get(id);})(),
+    personDetails:(pid:string)=>{const p=rows('people').find(x=>x.id===pid);return p?personCard(ctx(),p):el('p',{class:'muted'},'This person is not in your lists.');},
+    ownRules:()=>rows('policies').filter(p=>p.status==='proposed'&&p.definition?.workspace_id===w!.id),
+    addRotaRule:draft&&whole?()=>policyForm(ctx(),'',{workspace_id:w!.id,title:w!.name+' · ',starts_on:w!.starts_on,ends_on:w!.ends_on}):undefined,
+    leave:leaveWeekPanel,onOpen:()=>{closeWeekPanel();closeAuto();}});
+  const makePatchKey=(opts:{board:{view:ScheduleView;dims:{asksCheck?:boolean}}|null;newLayout:string|undefined;asksCheck:boolean;leaveUnavailable:boolean;unfilteredLen:number;visibleLen:number;hasSide:boolean})=>JSON.stringify({
+    v:1,id:w?.id||'',status:w?.status||'',archived:!!w?.archived_at,urgency:w?.urgency||'',urgencyReason:w?.urgency_reason||'',
+    returnNote:w?.return_note?[w.return_note.at,w.return_note.reason]:null,
+    reviewSnap:!w?.archived_at&&!!w?.review_snapshot&&['submitted','approved'].includes(String(w?.status)),
+    draft,editing:draft&&!reading,fixedHeld:draftData?sessionsHeld(draftData):false,
+    schedView,newLayout:opts.newLayout||'',newLook:!!opts.board,phone:phoneQuery.matches,weekLayout:weekLayoutNow(),useGrid:useGrid(),
+    layerMode,plannerViewId,planDay,days:period.days,zone:zoneNow,ws:viewDays.week_start??ws,tw:viewDays.time_window||null,
+    viewKey:`${w?.id}|${plannerViewId}|${schedView}|${layerMode}`,filters:schedFilters,conditions:schedConditions,search:searchText,
+    schedSearch:schedSearch||null,personDisplay,onlyOpen:weekView.onlyOpen,onlyIssues:weekView.onlyIssues,
+    groupBy:weekView.groupBy,thenBy:schedView==='week'?gridSubgroup:'none',groupSort:weekView.groupSort,sortBy:weekView.sortBy,
+    colourBy:weekView.colourBy,colourTags:weekView.colourTags,compact:weekView.compact,teamRows:weekView.teamRows,
+    staffing:weekView.staffing,props:weekView.props,names:labelNow(),collapsed:[...collapsed].sort(),
+    tabView:tabs?tabs.view:null,stop:stopNow?[stopNow.lead,stopNow.cause||'',!!stopNow.refused]:null,
+    missingFilter:missingFilterNow,asksCheck:opts.asksCheck,liveUnavailable:!!liveUnavailable,leaveUnavailable:opts.leaveUnavailable,
+    ownOnly:scope.ownOnly,hidePlanningBadges:scope.hidePlanningBadges,mineOnly,hasSide:opts.hasSide,
+    unfilteredLen:opts.unfilteredLen,visibleLen:opts.visibleLen,
+  });
+
+  // Incremental in-place redraw fast path for targeted single-session saves on Week / Month grids.
+  // Kept in its own block scope (and cleared on fallthrough) so schedulePage's closure context never retains a
+  // previous render's DOM nodes across full redraws (SH-01 / test_browser_schedule_memory.py).
+  if(patchCtx?.keep&&!patchCtx.waited&&!weekView.forPrint&&!!draftData&&!!whole&&!windowDraft&&!reading&&!!w&&!w.archived_at&&!source&&!sideBySide&&!proposal&&!schedulingSettings.open&&!hasPendingRulePanel(w.id)&&!routeShift&&!routeShifts.length&&!routeQuery.get('replace')&&!causeFocus&&!stopNow&&!missingFilterNow&&!liveUnavailable&&!(failed&&!draftData)){
+    const liveBody=document.querySelector<HTMLElement>('#main .planner-body');
+    const liveMainCol=liveBody&&!liveBody.querySelector(':scope>.rk-panel')?liveBody.querySelector<HTMLElement>(':scope>.planner-main'):null;
+    const liveView=liveMainCol?.querySelector<HTMLElement>(':scope>#schedule-view')||null;
+    const liveSide=liveBody?.querySelector<HTMLElement>(':scope>#auto-panel')||null;
+    const liveRefs=liveView&&liveView.isConnected?liveScheduleRefs.get(liveView):undefined;
+    if(liveRefs&&liveBody&&liveMainCol&&liveView){
+    const pPhone=phoneQuery.matches;
+    const {rota:pRota,unfiltered:pUnfiltered}=plannerSessions(shown.shifts,scope.ownOnly&&me!.person_id||null,false);
+    const pCats=sctx().catalogues;
+    const pNewDims=tabs?await dimsCode.load():null;
+    if(mySerial!==renderSerial)return;
+    const pBoard=tabs&&pNewDims?{view:tabs.view,dims:pNewDims.dimensions({catalogues:pCats,data:shown,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},tabs.view),
+      away:()=>readsTeamLeave()?exportAway(period.days,shown).then(({away})=>{const n=new Map<string,number>();for(const on of away?.values()||[])for(const d of on)n.set(d,(n.get(d)||0)+1);return n;}):null}:null;
+    const pSeeksPeople=pBoard?.view.layout==='people'&&!sideBySide;
+    const pKept=searchSessions(filterSessions(pUnfiltered),pCats);
+    const pVisibleData:WorkspaceData={...shown,shifts:pBoard?wb!.keptSessions(pBoard,pKept):pKept};
+    if(pBoard)tabs!.fold(wb!.shutGroups(pBoard,pVisibleData.shifts));
+    const pMatrix=!!pBoard&&wb!.isMatrix(pBoard.view);
+    const pNewLayout=pBoard&&(pMatrix||['hours','month','year','coverage','board'].includes(pBoard.view.layout))&&!(pBoard.view.layout==='month'&&pBoard.view.monthShow==='rows')?pBoard.view.layout as OtherLayout:undefined;
+    const pAsksCheck=schedView!=='year'&&!scope.hidePlanningBadges&&neverChecked(shown.workspace)&&(weekView.onlyOpen||weekView.onlyIssues||!!pBoard?.dims.asksCheck);
+    const pPatchKey=makePatchKey({board:pBoard,newLayout:pNewLayout,asksCheck:pAsksCheck,leaveUnavailable:false,unfilteredLen:pUnfiltered.length,visibleLen:pVisibleData.shifts.length,hasSide:!!liveSide});
+    const isPatchMonth=pNewLayout==='month';
+    const isPatchGrid=!pNewLayout&&!useGrid()&&(schedView==='week'||schedView==='month')&&(!pPhone||weekLayoutNow()==='grid');
+    if(!pAsksCheck&&liveView.dataset.patchKey===pPatchKey&&(isPatchMonth||isPatchGrid)){
+      const pFilters:PlannerViewDefinition={schema_version:1,mode:'week',search:schedView==='people'||schedSearch?'':searchText,location_id:null,assignment_type_id:null,person_id:scope.ownOnly&&me!.person_id?me!.person_id:null};
+      const pPeople=Object.fromEntries(pCats.people.map(r=>[r.id,r]));
+      const pEditing=draft&&!reading;
+      const pSessionDockSig=(s:Row,hasActs:boolean)=>{
+        const validation=s.context?null:draftData.workspace.validation as Row|undefined;
+        const findings=findingsNow({id:w.id,validation}).filter(f=>f.shift_id===s.id);
+        const pub=String(s.publication_id||'');
+        return JSON.stringify({s,hasActs,roles:me!.roles,checks:true,fresh,kept:reading,hasValidation:!!validation,findings,
+          waits:outOfDate({id:w.id,validation}).has(String(s.id))&&checkWords({id:w.id,validation}),pub,changes:pub?sessionChangesSignature(pub,String(s.id)):'',
+          held:hasActs?sessionsHeld(draftData):false,leaveUnavailable:false,liveUnavailable:false});
+      };
+      const pSessionDock=(s:Row,acts?:{edit?:()=>void;more:MenuEntry[]},isRefresh=false)=>dockPanel({key:'session-details',width:384,refresh:isRefresh,
+        title:`${formatDutyDays(s.start,s.end,zone())} · ${s.type_snapshot.name}`,
+        sub:`${formatDutySpan(s.start,s.end,zone(),{weekday:true,omitSameDayDate:true})} · ${shiftPlace(sctx(),s)}${s.context?' · Published':''}`,
+        labelWithSub:true,mark:`[data-session="${CSS.escape(String(s.id))}"]`,
+        onClose:leaving=>{if(!leaving&&routeQuery.get('panel')==='session'&&routeQuery.get('shift')===String(s.id)){routeQuery.delete('shift');routeQuery.delete('panel');writeRoute();}},
+        build:dock=>{const {body,close}=dock;body.dataset.sessionDock=String(s.id);body.dataset.sessionDockSig=pSessionDockSig(s,!!acts);
+          dockedSession={body,s,pub:String(s.publication_id||'')};if(acts)body.dataset.sessionDockActs='1';
+          const dutyPerson=(id:string):Row|undefined=>{const c=layer?.colleague_people?.[id];return pPeople[id]??(c&&{...c,revision:0});};
+          const repeats=()=>{const all=detailsSource()?.shifts||[],n=sameOnOtherDays(all,s,zone()).length;
+            return n?el('details',{class:'st-other'},el('summary',{},`Other days · ${n}`),otherDays(sctx(),all,s,{name:id=>fullNameOf(dutyPerson(id))||'Someone',open:x=>{if(!openSession(x))readOnlySession(x);}})):null;};
+          const summary=(person?:(p:Row)=>Node|null)=>el('div',{class:'st-summary'},sessionSummary(sctx(),s,{rota:draftData.workspace.id,validation:s.context?null:draftData.workspace.validation as Row|undefined,checks:true,name:id=>fullNameOf(dutyPerson(id)),code:id=>displayName(dutyPerson(id)),refresh:async()=>{close();await refresh();},fresh,kept:reading,person}),repeats());
+          const pub=String(s.publication_id||''),published=!acts&&s.context&&!!pub&&changeable(s);
+          if(pubHooks&&published)publishedSession(dock,s,pub,pubHooks,summary);else body.append(summary());
+          if(acts)body.append(el('div',{class:'actions'},acts.edit?button('Edit session',acts.edit,'primary'):'',...acts.more.map(m=>button(m.label,()=>{close();m.run();},'secondary'))));
+          if(acts&&sessionsHeld(draftData))body.append(el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')));}});
+      const pReadOnly=(s:Row)=>{const opened=pSessionDock(s);if(stale&&refreshFailed)rotaMayBeOld();return opened;};
+      const pShowAll=()=>{if(tabs){const was=tabs.view;wb!.showAll(tabs.store);if(tabs.view===was)void redraw();return;}
+        schedFilters={};schedConditions=null;searchText='';schedSearch=undefined;weekView.onlyOpen=false;weekView.onlyIssues=false;void redraw();};
+      const pMine={mine:scope.ownOnly,onShowEveryone:scope.canTogglePublishedScope&&!scope.showingEveryone?()=>{staffAllDuties=true;void redraw();}:mineOnly&&team?()=>{mineOnly=false;void redraw();}:undefined,
+        nextDuty:!me!.person_id||!scope.ownOnly?undefined:async()=>{const next=(await upcoming(ctx(),1,readDutyCalendar)).duties[0];if(!next)return null;const on=toLocal(next.start,zone()).slice(0,10);
+          return {label:`Next duty: ${formatDay(on,'UTC')}`,go:()=>navigate(`schedule/week/${on}`)};}};
+      const pAbout=pickedPeople(schedSearch,schedFilters,schedConditions);
+      const pByText=!pSeeksPeople&&!pAbout.length&&searchText?fieldMatcher(searchText,normalSearch(schedSearch)):null;
+      const pHooks:WeekHooks={fixedHeld:sessionsHeld(draftData),sessionsHeld:pEditing&&sessionsHeld(draftData),open:undefined,kept:false,name:displayName,code:shortCode,
+        details:s=>{if(s.context)pReadOnly(s);else if(!openSession(s))pSessionDock(s,pHooks.sessionActions?.(s));},view:pReadOnly,dnd,proposal:null,editable:pEditing,fresh,selected,onSelect:updateSelectionBar,refresh,
+        live:()=>heldDraft(draftData),lock:pEditing?(s,on)=>setLocked(heldDraft(draftData),[s],on):undefined,
+        fill:pEditing?s=>leaveWeekPanel(()=>{queueFill(w.id,s.id);toCalendar(s);renderPage();}):undefined,
+        fixList:pEditing&&planOnDesk()?f=>{const l=fixCache.get(w.id)?.list;if(f?.shift&&l&&!causeOfShift(l,f.shift))return false;openIssues(w.id,f?.shift?{shift:f.shift}:{});return true;}:undefined,
+        onResolveMove:s=>{toCalendar(s);renderPage();},
+        autoSchedule:pEditing?sc=>{schedulingSettings.open=true;if(sc)schedulingSettings.scope=sc;renderPage();}:undefined,
+        onPanel:show=>unpin(()=>{closeAuto();show();}),
+        onPanelClose:()=>{if(routeQuery.get('panel')==='session')routeShift='';},
+        onPanelChange:id=>{if(routeShift||routeQuery.get('panel')!=='session'||routeQuery.get('edit')!==w.id)return;
+          if(id)routeQuery.set('shift',id);else{routeQuery.delete('shift');routeQuery.delete('panel');}writeRoute();},
+        menu:t=>t.shift?.context?[]:plannerShortcuts(heldDraft(draftData),t,draft),onTable:()=>{},exchange:pEditing?a=>swapDialog(heldDraft(draftData),a):undefined,move:pEditing?(a,to)=>moveAssignmentDialog(ctx(),heldDraft(draftData),a,to):undefined,
+        create:pEditing?'Add session':undefined,onCreate:pEditing?()=>{const d=heldDraft(draftData);return shiftForm(ctx(),d,undefined,shownDay(d));}:undefined,
+        onAddRecurring:pEditing&&!sessionsHeld(draftData)?withDraft(seriesMaterialise):undefined,onShowAll:pShowAll,...pMine,
+        sessionActions:s=>pEditing&&!s.locked?{edit:()=>shiftForm(ctx(),heldDraft(draftData),s),
+          more:[{label:s.cancelled?'Reopen session':'Close session',icon:'close' as IconName,run:()=>{const d=heldDraft(draftData);return sessionsHeld(d)?notify(onlyRotaCoordinator('close'),'info'):bulkImpactDialog(ctx(),d,[s.id],s.cancelled?'reopen':'cancel',()=>{});}},
+            ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),heldDraft(draftData),[s.id],'release_unavailable',()=>{})},
+              {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),heldDraft(draftData),s)}])]}:undefined,
+        why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')},
+        unfiltered:pUnfiltered,rota:pRota,personOnly:pAbout.length===1,
+        linkedDay:linkedDay===period.days[0]&&!routeShift&&!shiftLink&&!routeShifts.length?'':linkedDay,
+        windowOnly:false,checking:checkingDraft(w)&&draft&&!fresh&&!checkStalled(),
+        checkEnded:()=>checkIsOver({draft,live:!!heldCheckJob(w.id)||toCome,stopped:!!checkStopFor(w)||checkUnstarted.startsWith(`${w.id}:${w.revision}:`)||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)||checkJob?.key.startsWith(`${w.id}:${w.revision}:`)===true&&checkStalled()}),
+        edited:holdCheckSteps};
+
+      let dryOk=false,runPatch:(()=>boolean)|null=null;
+      if(isPatchMonth&&pBoard){
+        const liveHost=liveView.querySelector<HTMLElement>('.sd-host');
+        if(liveHost&&liveHost.isConnected){
+          const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;
+          const [layouts]=await Promise.all([layoutsCode.load(),loadStyle('wb_layouts.css')]);
+          if(mySerial!==renderSerial)return;
+          const leave=seesAway?await (()=>{const l=scheduleLeave(me!,period.days[0],addDays(period.days.at(-1)!,1),pVisibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});})():null;
+          if(mySerial!==renderSerial)return;
+          if(!awayFailed){
+            const awayDays=leave&&layouts.awayByDay(leave.availability,zone());
+            const pDrawnNow=applyFilters(pVisibleData.shifts,pCats);
+            const pSession=(id:string)=>pVisibleData.shifts.find(s=>String(s.id)===id);
+            const pGoTo=(day:string,to:SchedView)=>{planDay=day;pickedDay=day;switchView(to);plannerViewId='';void redraw();};
+            const pOpenDay=(day:string,siblings?:readonly string[])=>{pickedDay=day;openDetails({kind:'day',id:day},{siblings});};
+            const pMonthInput:Parameters<typeof layouts.patchLayout>[1]={ctx:sctx(),data:pVisibleData,sessions:pDrawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:false,today,zone:zone(),weekStart:ws,view:pBoard.view,legend:legend('Key'),name:displayName,
+              change:(edit:(v:ScheduleView)=>void,o?:{showing?:boolean})=>void tabs!.store.change(edit,o),fill:pHooks.fill,hooks:pHooks,dims:pBoard.dims,
+              empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(pUnfiltered,period.days,zone(),false).length>0,hooks:pHooks,published:false}),
+              open:(kind,id,siblings)=>{const s=kind==='session'&&pSession(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)pHooks.details(s);else if(p)personDetails(p);else if(kind==='person')openDetails({kind,id},{siblings});else if(kind==='day')pOpenDay(id,siblings);},
+              go:pGoTo,away:awayDays?((d:string)=>awayDays.get(d)||0):undefined};
+            dryOk=layouts.patchLayout(liveHost,pMonthInput,true);
+            if(dryOk){
+              runPatch=()=>{
+                if(!liveHost.isConnected)return false;
+                void wb!.dressSchedule(liveView,pBoard);
+                if(!layouts.patchLayout(liveHost,pMonthInput,false))return false;
+                monthPanelSyncs.get(liveView)?.(sctx(),pVisibleData,pHooks);
+                highlightFocus(liveHost,w.id);
+                return true;
+              };
+            }
+          }
+        }
+      }else if(isPatchGrid){
+        if(weekView.groupBy!=='none'&&!SESSION_GROUPS.includes(weekView.groupBy))weekView.groupBy='service';
+        weekView.thenBy=schedView==='week'?gridSubgroup:'none';
+        const pRange:PlanRange=schedView==='week'?'week':'month';
+        if(pBoard){await wb!.dressSchedule(liveView,pBoard);if(mySerial!==renderSerial)return;}
+        dryOk=patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,true);
+        if(dryOk){
+          runPatch=()=>{
+            if(!liveView.isConnected)return false;
+            if(pBoard)void wb!.dressSchedule(liveView,pBoard);
+            return patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,false);
+          };
+        }
+      }
+
+      if(dryOk&&runPatch&&mySerial===renderSerial){
+        let pSaved:SavedView<PlannerSaved>[]=outcomeData(initialViews)||[];
+        plannerMemo={id:w.id,offset:workspaceListOffset,page,views:initialViews.status==='unavailable'?undefined:pSaved,window:undefined,windowKey:undefined};
+        if(initialViews.status!=='unavailable'&&plannerViewId&&plannerViewId===viewAtStart&&!pSaved.some(x=>x.id===plannerViewId))plannerViewId='';
+        writeRoute();
+        const pActiveView=()=>pSaved.find(x=>x.id===plannerViewId);
+        exportServerState=LIVE.includes(w.status)&&may('planning.read')?{rota:{source:{kind:'draft',id:String(w.id),revision:Number(w.revision)},name:String(w.name),starts_on:String(w.starts_on),ends_on:String(w.ends_on),draft:true}}:{rota:null,unavailableReason:'You do not have permission to download this draft rota.'};
+        exportRota={starts_on:String(w.starts_on),ends_on:String(w.ends_on)};
+        dragWorkspace=draft?draftData:null;
+        readOnlySession=pReadOnly;
+        exportSessions=pUnfiltered;
+        const pLookNames=()=>pBoard?wb!.keptNames(pBoard,pUnfiltered,[...(weekView.onlyOpen?['open']:[]),...(weekView.onlyIssues?['breaks']:[])]):[];
+        const pLeftNow=()=>{
+          const names=[...liveRefs.filterActive,...(scope.ownOnly&&pUnfiltered.length<pRota.length?[{text:'Only my duties',full:'Only my duties'}]:[]),...pLookNames()];
+          const on=new Set(period.days),here=pRota.filter(s=>!s.context&&on.has(toLocal(s.start,zone()).slice(0,10))),duty=here.filter(s=>!weekView.rowPeople||!isClosed(s)).flatMap(s=>s.participants.map(p=>String(p.person_id))),drawn=weekView.rowPeople,hours=viewDays.time_window;
+          const all=drawn&&(pBoard?!pBoard.view.hideEmpty:false)?rows('people').filter(p=>p.active!==false&&!p.archived_at).map(p=>String(p.id)):[];
+          const off=askedDays(planDay,ws).filter(d=>!on.has(d)),v=pBoard?.view,axes=v?[v.rows,v.columns,v.group,v.then]:[rowsNow(),gridColumns,groupNow(),gridSubgroup];
+          const told=(v?['month','hours','people'].includes(v.layout):true)||axes.some(k=>['day','date','weekday'].includes(String(k)));
+          return {filters:names.map(n=>n.full),left:{names:names.map(n=>n.text),on:!!names.length,hours:hours&&weekView.outside?.length?{of:`${hours.start}–${hours.end}`,sessions:weekView.outside}:null,days:off.length?{told,sessions:[]}:null,sessions:here.map(s=>String(s.id)),people:shown.participantsFiltered||weekView.personView?null:[...new Set(duty)],rows:drawn&&!shown.participantsFiltered?{drawn,all:[...new Set([...duty,...all])]}:null}};
+        };
+        let pExportPrintData:ExportSource['data'];
+        const pBuildPrint=isPatchGrid?()=>{const pc=sctx();return buildPrintData(pc,{...pVisibleData,shifts:filterShifts(pVisibleData.shifts,pc.catalogues,pFilters)},{mode:period.unit==='month'?'month':'week',days:period.days,weekStart:viewDays.week_start??ws,label:labelNow(),proposal:null,tallies:pHooks.tallies,checks:pHooks.checks,marks:!scope.hidePlanningBadges,fresh:paperFresh});}:null;
+        scheduleExport=()=>({sessions:pUnfiltered,leavePartial:false,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
+          title:pActiveView()?.name||(tabs&&tabs.view.layout===tabs.store.view.layout?tabs.store.meta.name:'')||SCHED_VIEWS.find(v=>v.key===schedView)!.label,
+          period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
+          status:`${w.name} · ${stageName(w.status)}`,draft:true,by:me!.display_name,draft_name:String(w.name),check:!scope.hidePlanningBadges?checkWorth(hasCheck(draftData.workspace),paperFresh):'',
+          ...pLeftNow(),revision:w.revision,quotas:w.validation?.quota_report?{rows:w.validation.quota_report.rows as QuotaRow[],rota:w}:undefined,
+          view:document.getElementById('schedule-view')!,data:pExportPrintData??=(pBuildPrint?.()),schedule:undefined,viewLayout:undefined});
+        scheduleExport.planner=planner;
+        weekView.personView=pAbout.length&&personDisplay!=='duty'?{people:pAbout,display:personDisplay}:null;
+        weekView.matchPeople=pAbout.length?pAbout:pByText?rows('people').filter(p=>pByText(fullNameOf(p))).map(p=>String(p.id)):[];
+        setCheckEnded(id=>id===w.id&&pHooks.checkEnded?.()===true);
+        if(auto?.classList.contains('auto-button')&&liveSide){
+          const slot=autoPanelReloaders.get(liveSide);
+          footerAct(auto,'auto-schedule:'+w.id,()=>leaveWeekPanel(()=>unpin(()=>{
+            if(!liveSide.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}
+            if(pressAuto(auto!,liveSide)){closeWeekPanel();liveSide.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
+              if(matchMedia('(max-width:1180px)').matches)liveSide.scrollIntoView({block:'start'});
+              if(slot?.reload)void slot.reload().catch(e=>{reportError(e);});
+              else if(slot)slot.pendingOpen=true;}})));
+        }
+        const commitPatch=runPatch,pBody=liveBody,pMainCol=liveMainCol,pView=liveView,pRefs=liveRefs;
+        patchCtx!.setPatch(()=>{
+          if(!pView.isConnected||!pBody.isConnected||!pMainCol.isConnected)return false;
+          pRefs.board=pBoard;pRefs.unfiltered=pUnfiltered;pRefs.visibleData=pVisibleData;pRefs.seeksPeople=pSeeksPeople;
+          if(!commitPatch())return false;
+          if(pubHooks)markChanges(pView,pubHooks);
+          markDiff(pView,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
+          pView.dataset.drawRev=String(++scheduleDrawRev);
+          const pDrew=weekView.kept?new Set(weekView.kept):null,pOn=new Set(period.days),pHidden=askedDays(planDay,ws).filter(d=>!pOn.has(d));
+          exportBefore=()=>{const {names=[],rows}=pLeftNow().left||{},drawn=rows&&new Set(rows.drawn),whom=whomShown('',sctx().catalogues.people,pHooks.code,pBoard?wb!.hidesPeople(pBoard):null);
+            return {sessions:pRota.filter(s=>pOn.has(toLocal(s.start,zone()).slice(0,10))),names,hidden:pHidden,shown:pDrew?pRota.filter(s=>pDrew.has(String(s.id))&&(!drawn||!s.participants.length||s.participants.some(p=>drawn.has(String(p.person_id))))):undefined,
+              others:s=>drawnPeople(s).hidden.length>0||!!whom&&(s.participants as unknown as Row[]).some(p=>!whom(s,p))};};
+          swapPlannerBar(bar,pMainCol,w);
+          fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||[bar,...bar.querySelectorAll<HTMLElement>('.health-pills')].some(e=>e.scrollWidth>e.clientWidth+1));
+          pBody.classList.toggle('is-working',checkingDraft(w)&&draft&&!fresh);
+          mountRules(ctx(),draftData,pBody,pMainCol,makeRuleHooks(draftData));
+          const pInPeriod=new Set(period.days),pLive=applyFilters(pVisibleData.shifts,pCats).filter(s=>!isClosed(s)&&!s.context&&pInPeriod.has(toLocal(s.start,zone()).slice(0,10)));
+          const pUnitPerson=scope.ownOnly?me?.person_id:(schedFilters.person_ids?.length===1?schedFilters.person_ids[0]:null);
+          liftFooterStatus(el('div',{},footerStatus(rotaHealth,'','',
+            el('span',{class:'muted footer-total'},(scope.footerUnit==='duty'?plural(pLive.length,'duty','duties'):plural(pLive.length,'session'))+' in view'),
+            !pUnitPerson?'':sessionUnitsBadge(pLive,pUnitPerson),'','')));
+          selectionUpdate?.();
+          plannerTargets=()=>{
+            const targetsBox=el('div',{class:'targets-body'});
+            if(w.validation?.quota_report){
+              targetsBox.append(quotaPanel(w.validation.quota_report,fresh,'quotas-rota'));
+              targetsBox.append(el('div',{class:'actions'},el('a',{class:'button secondary small',href:`/api/workspaces/${encodeURIComponent(w.id)}/quotas?format=csv`,download:`rota-draft-${w.revision}-quotas.csv`},'Export commitments CSV')));
+            }
+            if(draft&&w.target_overrides?.length)targetsBox.append(el('section',{class:'panel'},el('h3',{},'Saved target adjustments'),...w.target_overrides.map((r:Row)=>el('div',{class:'actions'},el('span',{},name('people',r.person_id)+' · '+name('policies',r.policy_id)+' · '+r.amount+(r.reason?` · “${r.reason}”`:'')+(r.by_name?` · ${r.by_name}`:'')),formButton('Remove adjustment',()=>confirmAction('Remove target adjustment','Use the current rule calculation. If the rule no longer applies, its adjustment is simply removed.',async reason=>{await command('workspace.target_override',{policy_id:r.policy_id,person_id:r.person_id,amount:null,reason},w.id,w.revision);await refresh();},'Remove adjustment'),'secondary')))));
+            if(draft&&!fresh)targetsBox.append(note('Workload targets update when the rota check finishes.','info'));
+            if(draft&&fresh&&w.validation?.quota_report?.rows.some((r:Row)=>r.target_calculation))targetsBox.append(formButton('Adjust workload target',()=>formDialog('Adjust workload target','Changes apply only to this rota and require its independent approval.',form=>{
+              const entries=w.validation!.quota_report!.rows.filter((r:Row)=>r.target_calculation);
+              const selectedTarget=select('Employee and target',entries.map((r:Row,i:number)=>({value:String(i),label:r.display_name+' · '+r.policy_name})),'0');
+              const targetStep=(metric:Row['metric'])=>metric==='duties'||metric==='lead_turns'||metric==='weekends'?'0.01':'any';
+              const amount=field('Override target','number',entries[0].amount,{required:true,min:0,max:100000,step:targetStep(entries[0].metric)}),reason=area('Adjustment reason','');reason.input.required=true;reason.input.minLength=3;
+              const reset=check('Use calculated default again',false);reset.input.disabled=entries[0].target_calculation.override_amount===undefined;
+              selectedTarget.input.addEventListener('change',()=>{const r=entries[Number(selectedTarget.input.value)];amount.input.value=String(r.amount);amount.input.step=targetStep(r.metric);reset.input.checked=false;reset.input.disabled=r.target_calculation.override_amount===undefined;amount.input.disabled=false;});
+              reset.input.addEventListener('change',()=>{amount.input.disabled=reset.input.checked;});
+              form.append(selectedTarget.wrap,amount.wrap,reset.wrap,reason.wrap);
+              return async()=>{const r=entries[Number(selectedTarget.input.value)];await command('workspace.target_override',{policy_id:r.policy_id,person_id:r.person_id,amount:reset.input.checked?null:Number(amount.input.value),reason:reason.input.value},w.id,w.revision);await refresh();};
+            },'Save target adjustment'),'secondary'));
+            return targetsBox.childElementCount?targetsBox:null;};
+          const reopenTargets=()=>{if(mySerial===renderSerial&&view==='schedule'&&workspaceId===w.id)rotaTargetsDialog(w.id,true);};
+          if(document.querySelector('[data-draft-config]'))draftConfig(w,true);
+          if(document.querySelector('[data-rota-targets]')){const other=document.querySelector('dialog[open]');if(other)other.addEventListener('close',reopenTargets,{once:true});else reopenTargets();}
+          evidenceOpen?.sync();
+          const openDockBody=mySerial===renderSerial?document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'):null;
+          if(openDockBody&&alive(openDockBody)&&!dockDirty()&&!openDockBody.closest('.dock-panel')?.querySelector('.pc-step,.side-step')&&!document.querySelector('dialog[open],.popover')){
+            const openId=openDockBody.dataset.sessionDock||'';
+            const updated=pVisibleData.shifts.find(x=>String(x.id)===openId)||shown.shifts.find(x=>String(x.id)===openId);
+            if(updated){
+              const nextActs=openDockBody.dataset.sessionDockActs?pHooks.sessionActions?.(updated):undefined;
+              if(openDockBody.dataset.sessionDockSig!==pSessionDockSig(updated,!!nextActs)){
+                const held=focusIn(openDockBody);
+                pSessionDock(updated,nextActs,true);
+                held(document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'));
+              }
+            }
+          }
+          return true;
+        });
+        return;
+      }
+    }
+    }
+  }
   commitPlannerBar(mySerial,()=>{
     swapPlannerBar(bar,target,w);
     // Fit after the swap so fitRow can release the outgoing toolbar's observers.
@@ -5710,7 +6024,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
 
   // ---- Body: the view, the auto-schedule panel beside it, rules in context ----
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(checkingDraft(w)&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
-  let reloadScheduling:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined,pendingOpenReload=false;
+  const autoSlot:AutoPanelSlot={pendingOpen:false};autoPanelReloaders.set(side,autoSlot);
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
   if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule:'+w?.id,()=>{const open=!schedulingSettings.open;return loadWhole(auto,()=>repeatAutoPress(open),true);});
   else if(auto?.classList.contains('auto-button')&&!whole)auto.addEventListener('click',()=>{schedulingSettings.open=true;switchView('week');void redraw();});
@@ -5720,32 +6034,19 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}if(pressAuto(auto!,side)){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
     // Below 1180px the panel stacks under the schedule (CSS): bring it into view, or the button seems to do nothing.
     if(matchMedia('(max-width:1180px)').matches)side.scrollIntoView({block:'start'});
-    if(reloadScheduling)void reloadScheduling().catch(e=>{reportError(e);});
-    else pendingOpenReload=true;}})));
+    if(autoSlot.reload)void autoSlot.reload().catch(e=>{reportError(e);});
+    else autoSlot.pendingOpen=true;}})));
   target.append(bodyWrap);target=mainCol;
   if(w&&draftData&&(whole||windowDraft)){const data=draftData;
     // Hover uses the rule map on the visible window. Opening the rules panel reads the whole draft first.
-    mountRules(ctx(),data,bodyWrap,mainCol,{editable:draft&&!!whole,canPropose:may('rule.propose'),canRequestException:draft&&permits(CAPABILITY.COORDINATOR),
-      policy:id=>rows('policies').find(p=>p.id===id),sentence:ruleSentence,rotaChanges:()=>rotaTargetsDialog(w.id),refresh,
-      openRule:(id,person)=>void openRuleSource(id,person).catch(reportError),
-      fix:draft?focus=>openIssues(w.id,focus||{}):undefined,
-      // Make it the department default: the rule's propose form, prefilled with this rota's number; a catalogue rule's
-      // rota adjustment opens the server's seed in the line panel (promote-adjustment), else the rule's own page.
-      changeForEveryone:(p,amount,adjustment)=>p.definition?.rule?.kind!=='catalogue'?ruleChangeForm(ctx(),p,undefined,amount)
-        :adjustment?void promoteAdjustment(ctx(),p.id,w.id,adjustment).catch(reportError):void openRuleSource(p.id).catch(reportError),
-      cover:(()=>{const c=coverOf(data);return (id:string)=>c.get(id);})(),
-      // A person's details are the one person card (D67/D68): contacts with Copy and Call as each contact type allows.
-      personDetails:pid=>{const p=rows('people').find(x=>x.id===pid);return p?personCard(ctx(),p):el('p',{class:'muted'},'This person is not in your lists.');},
-      ownRules:()=>rows('policies').filter(p=>p.status==='proposed'&&p.definition?.workspace_id===w.id),
-      addRotaRule:draft&&whole?()=>policyForm(ctx(),'',{workspace_id:w.id,title:w.name+' · ',starts_on:w.starts_on,ends_on:w.ends_on}):undefined,
-      leave:leaveWeekPanel,onOpen:()=>{closeWeekPanel();closeAuto();}});}
+    mountRules(ctx(),data,bodyWrap,mainCol,makeRuleHooks(data));}
   if(w&&whole){const data=whole;
     if(permits(CAPABILITY.COORDINATOR)){
       // An already-open panel must finish its first read before a same-page redraw swaps it in; otherwise the
       // breakpoint change briefly exposes only the loading skeleton and drops the step rail.
       const panelLoad=schedulingPanel(side,data,draft,!!memo,returnFromAuto);
-      if(autoOpen)reloadScheduling=await panelLoad;
-      else void panelLoad.then(r=>{reloadScheduling=r;if(pendingOpenReload&&!side.hidden&&(mySerial===renderSerial||side.isConnected)){pendingOpenReload=false;void r(true).catch(e=>{if(!sessionChanged(e))reportError(e);});}},e=>{if(!sessionChanged(e))reportError(e);});
+      if(autoOpen)autoSlot.reload=await panelLoad;
+      else void panelLoad.then(r=>{autoSlot.reload=r;if(autoSlot.pendingOpen&&!side.hidden&&(mySerial===renderSerial||side.isConnected)){autoSlot.pendingOpen=false;void r(true).catch(e=>{if(!sessionChanged(e))reportError(e);});}},e=>{if(!sessionChanged(e))reportError(e);});
     }
     // ME-26: the review strip says what an amendment changes and the coordinator's note, where the approver decides.
     if(!w.archived_at&&w.review_snapshot&&['submitted','approved'].includes(w.status)){const strip=reviewPanel(ctx(),data);
@@ -5824,7 +6125,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(Object.entries({location_ids:'locations',assignment_type_ids:'assignment_types',person_ids:'people',category_ids:'categories',programme_ids:'programmes',service_ids:'services'}).some(([k,kind])=>(schedFilters[k]||[]).some(id=>!find(kind,id)&&!(kind==='people'&&(layer?.people?.[id]||staffBrowsing&&id===routeQuery.get('person')))&&!(kind==='services'&&layer?.services?.[id])&&!(kind==='locations'&&layer?.locations?.[id]))))target.append(note('A saved filter refers to a record no longer available to this account. Clear or replace that filter; it has not been silently dropped.','warning'));
   const sel=selectionBar({id:'selection-bar',label:'Actions for selected sessions'}),selectionBarRoot=sel.root;
   // Only the actions that change something for the sessions picked (e.g. Unlock only when one is locked).
-  selectionUpdate=()=>{autoRunSync?.();if(!selected.size||!whole){sel.show(null);return;}const data=whole;
+  selectionUpdate=()=>{autoRunSync?.();if(!selected.size||!whole){sel.show(null);return;}const data=heldDraft(whole);
     const picked=data.shifts.filter(s=>selected.has(s.id)),types=new Map(rows('assignment_types').map(t=>[t.id,t.revision]));
     const bulkRun=(action:'cancel'|'reopen'|'remove'|'refresh_types')=>()=>bulkImpactDialog(ctx(),data,[...selected],action,()=>selected.clear());
     // Held (sessionsHeld): Close, Reopen, Lock, Unlock and Remove stay in place, disabled, their tips saying why (guard_changes refuses them).
@@ -5943,13 +6244,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     onPanelChange:id=>{if(routeShift||routeQuery.get('panel')!=='session'||routeQuery.get('edit')!==w!.id)return;
       if(id)routeQuery.set('shift',id);else{routeQuery.delete('shift');routeQuery.delete('panel');}writeRoute();},
     menu:reading||w?.archived_at?undefined:t=>t.shift?.context?[]:plannerShortcuts(heldDraft(draftData),t,draft),onTable:p=>{listParts=p;},exchange:editing?a=>swapDialog(heldDraft(draftData),a):undefined,move:editing?(a,to)=>moveAssignmentDialog(ctx(),heldDraft(draftData),a,to):undefined,
-    create:editing?'Add session':undefined,onCreate:editing?()=>shiftForm(ctx(),draftData,undefined,shownDay(draftData)):undefined,
+    create:editing?'Add session':undefined,onCreate:editing?()=>{const d=heldDraft(draftData);return shiftForm(ctx(),d,undefined,shownDay(d));}:undefined,
     onAddRecurring:editing&&!sessionsHeld(draftData)?withDraft(seriesMaterialise):undefined,onShowAll:()=>showAllSessions(),...mine,
     // The session panel's footer (S-09): Edit session first, then ⋯ (close or reopen, cover, staffing).
-    sessionActions:s=>editing&&!s.locked?{edit:()=>shiftForm(ctx(),draftData,s),
-      more:[{label:s.cancelled?'Reopen session':'Close session',icon:'close' as IconName,run:()=>sessionsHeld(draftData)?notify(onlyRotaCoordinator('close'),'info'):bulkImpactDialog(ctx(),draftData,[s.id],s.cancelled?'reopen':'cancel',()=>{})},
-        ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),draftData,[s.id],'release_unavailable',()=>{})},
-          {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),draftData,s)}])]}:undefined,
+    sessionActions:s=>editing&&!s.locked?{edit:()=>shiftForm(ctx(),heldDraft(draftData),s),
+      more:[{label:s.cancelled?'Reopen session':'Close session',icon:'close' as IconName,run:()=>{const d=heldDraft(draftData);return sessionsHeld(d)?notify(onlyRotaCoordinator('close'),'info'):bulkImpactDialog(ctx(),d,[s.id],s.cancelled?'reopen':'cancel',()=>{});}},
+        ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),heldDraft(draftData),[s.id],'release_unavailable',()=>{})},
+          {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),heldDraft(draftData),s)}])]}:undefined,
     why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')}}
     :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:!weekView.forPrint||paperFresh,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,hidePlanningBadges:scope.hidePlanningBadges,
       create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
@@ -6098,7 +6399,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     comparePanel(ctx(),draftData,viewPanel,compareId,id=>{compareId=id;writeRoute();},two?{host:two,show:id=>void showTwo(id)}:undefined);
   }else if(newLayout&&!(failed&&!draftData&&schedView!=='year')){
     const host=el('div',{class:'sd-host'},skeleton('calendar','Loading the schedule…'));
-    viewPanel.append(draftData&&schedView!=='year'?plannerPanels(sctx(),visibleData,period,weekHooks,nav,el('div',{class:'wk-layout'},el('div',{class:'wk-content'},host))).root:el('div',{class:'wk'},nav,host));
+    if(draftData&&schedView!=='year'){const panels=plannerPanels(sctx(),visibleData,period,weekHooks,nav,el('div',{class:'wk-layout'},el('div',{class:'wk-content'},host)));if(panels.sync)monthPanelSyncs.set(viewPanel,panels.sync);viewPanel.append(panels.root);}
+    else viewPanel.append(el('div',{class:'wk'},nav,host));
     try{
       // People away by day, for those who plan or approve; Year reads its leave only when it shows it.
       const seesAway=permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);let awayFailed:unknown=null;const leaveRead=(from:string,to:string)=>{const l=scheduleLeave(me!,from,to,visibleData);return Promise.resolve(l.data??l.p).catch(e=>{if(sessionChanged(e))throw e;awayFailed=e;return null;});};
@@ -6403,17 +6705,21 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       opened:()=>void viewsNow<PlannerSaved>('planner').then(next=>scheduleViews?.(next),()=>{/* the list known stays */}),
       items:close=>savedViewItems<PlannerSaved>({...views,close,reset:resetView,apply:x=>{plannerPreset='';if(x)listViews(takeView(plannerSaved,x.id));applyPlannerView(x?.definition.planner,x?.definition.conditions);setTableColumns('planner-list',x?.definition);plannerViewId=x?.id||'';void redraw();}})}});
   tbar.root.classList.add('planner-toolbar','planner-options');toolbarSlot.replaceWith(tbar.root);
+  const fullLiveRefs:LiveScheduleRefs={board,unfiltered,visibleData,seeksPeople,filterActive:filterNames(filter?.active?.()||[],name=>scheduleFilterFields().find(f=>f.label===name)?.key,key=>conditionsMention(schedConditions!,key),(schedView==='people'&&!board?peopleView.find:searchText).trim())};
+  viewPanel.dataset.patchKey=makePatchKey({board,newLayout,asksCheck,leaveUnavailable:!!leaveUnavailable,unfilteredLen:unfiltered.length,visibleLen:visibleData.shifts.length,hasSide:!!side});
+  viewPanel.dataset.drawRev=String(++scheduleDrawRev);
+  liveScheduleRefs.set(viewPanel,fullLiveRefs);
   // The new look's tabs and tools stand where today's toolbar does; its settings lie over the side of the view.
   if(tabs&&board){
     const spec=settingsSpec(()=>{}),inDays=(list:readonly PlannerSession[])=>list.filter(s=>!s.context&&period.days.includes(toLocal(s.start,zone()).slice(0,10))).length;
     // Search in people rows counts people: with a filter, only those with a duty it keeps.
     const peopleFound=()=>{const q=searchText.trim().toLowerCase(),all=rows('people').filter(p=>p.active!==false&&!p.archived_at),found=all.filter(p=>findsPerson(p,q,shortCode));
-      const v=tabs.view,on=v.filter?.conditions.length||v.status.length?new Set(visibleData.shifts.flatMap(s=>s.participants.map(p=>String(p.person_id)))):null;
+      const v=tabs.view,on=v.filter?.conditions.length||v.status.length?new Set(fullLiveRefs.visibleData.shifts.flatMap(s=>s.participants.map(p=>String(p.person_id)))):null;
       return {shown:on?found.filter(p=>on.has(String(p.id))).length:found.length,of:all.length,noun:['person','people'] as [string,string]};};
-    const top=wb!.scheduleBar(tabs,{planner,dims:()=>board.dims,sessions:()=>unfiltered as never,weekStart:ws,
+    const top=wb!.scheduleBar(tabs,{planner,dims:()=>fullLiveRefs.board!.dims,sessions:()=>fullLiveRefs.unfiltered as never,weekStart:ws,
       search:{...(seeksPeople?{label:'Search people',placeholder:'Search people'}:{label:'Search sessions'}),off:()=>schedView==='year'?'Not in Year':'',options:seeksPeople?undefined:{can:{...serverCapability('sessions')!,...(planner?{}:{kinds:[]})},
         show:{label:'Show',options:Object.entries(PLANNER_PERSON_DISPLAYS).map(([key,label])=>({key,label})),value:()=>personDisplay,defaultKey:PLANNER_PERSON_DISPLAY_DEFAULT,set:k=>changeView(v=>{v.personDisplay=k as typeof personDisplay;}),when:personPicked}}},
-      fields:()=>planner?fields.map(f=>({key:f.key,label:f.label,choices:f.choices})):[],groupWords:peopleGroupWords,counts:()=>seeksPeople&&searchText.trim()?peopleFound():({shown:inDays(schedView==='people'?visibleData.shifts:applyFilters(visibleData.shifts,scheduleCatalogues)),of:inDays(unfiltered),noun:['session','sessions']}),
+      fields:()=>planner?fields.map(f=>({key:f.key,label:f.label,choices:f.choices})):[],groupWords:peopleGroupWords,counts:()=>fullLiveRefs.seeksPeople&&searchText.trim()?peopleFound():({shown:inDays(schedView==='people'?fullLiveRefs.visibleData.shifts:applyFilters(fullLiveRefs.visibleData.shifts,sctx().catalogues)),of:inDays(fullLiveRefs.unfiltered),noun:['session','sessions']}),
       label:{now:labelNow,preview:l=>sample?displayName(sample,l):'',part:(part,l)=>sample?labelPart(sample,part,l.honorific,labelFacts(sample)):''},tags:()=>rows('tags').filter(t=>((t.labels||[]) as string[]).includes('people')),
       supports:k=>spec.properties?.supports?.(k)!==false,layers:body=>{spec.layers?.build(body);},totals:spec.totals&&{choices:spec.totals.choices,name:spec.totals.name,hint:spec.totals.example},columns:()=>listParts.columns||[]},nav);
     tbar.root.replaceWith(top.bar);top.bar.after(top.strip);bodyWrap.classList.add('wb-area');bodyWrap.append(top.panel);

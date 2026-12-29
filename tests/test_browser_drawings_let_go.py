@@ -33,10 +33,10 @@ def kept(page, cdp):
 
 
 def drawn_again(page, step):
-    """Runs `step` and waits for the drawing it causes."""
-    before = page.evaluate('drawings.shown.length')
+    """Runs `step` and waits for the drawing it causes (full toolbar redraw or in-place schedule patch)."""
+    before = page.evaluate('() => [drawings.shown.length, document.querySelector("#schedule-view")?.dataset.drawRev || ""]')
     step()
-    page.wait_for_function('n => drawings.shown.length > n', arg=before)
+    page.wait_for_function('([n, rev]) => drawings.shown.length > n || (document.querySelector("#schedule-view")?.dataset.drawRev || "") !== rev', arg=before)
     reads_settled(page)
 
 

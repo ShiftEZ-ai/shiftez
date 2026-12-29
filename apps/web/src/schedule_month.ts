@@ -1,6 +1,6 @@
 /** Month: a calendar of day cards. Each day says who leads each group (or what is wrong there), only what stands out, or
  *  one mark per group, as the view chooses. A day opens its details; a line opens the session it is about. */
-import {el,formatDate,formatTime,hoverCard,nameByShown,plural,announce} from './dom.js';
+import {el,formatDate,formatTime,hoverCard,keepFocus,nameByShown,plural,announce} from './dom.js';
 import {overflowMore} from './dom.js';
 import {addDays,isWeekend,outsideWords} from './planner_logic.js';
 import {drawnPeople,markToday,markWeekend,ownDutyNotice,uncountedNote,weekRowLabel} from './planner_week.js';
@@ -12,6 +12,7 @@ import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import {factsOf,ownAway,placesQuiet,placesWords,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
 import type {Row} from './types.js';
 
 export type MonthShow='names'|'diff'|'marks'|'rows';
@@ -41,13 +42,15 @@ type Line={node:HTMLElement;urgent:boolean};
 const WRITTEN=new Set<PropKey>([...ITEM_DRAWS.pill].filter(k=>!['label','lead','overtime','supervisor','open','rule'].includes(k)));
 
 export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
-  const facts=factsOf(b),key=b.legend,byDay=facts.byDay(b.sessions),{heads,cells}=monthCells(b.days,b.weekStart),buttons=new Map<string,HTMLElement>(),shows=b.shows||(()=>true);
+  let facts=factsOf(b),byDay=facts.byDay(b.sessions),shows=b.shows||(()=>true);
+  const key=b.legend,{heads,cells}=monthCells(b.days,b.weekStart),buttons=new Map<string,HTMLElement>(),dayCards=new Map<string,HTMLElement>();
+  const weekHeads:{row:(string|null)[];node:HTMLElement}[]=[],outDays:string[]=[];
   const root=el('div',{class:`wl-month ${b.density}`,role:'group','aria-label':'Month'}),props=o.props?.length?propertiesOf(o.props,'pill'):null;
   root.style.setProperty('--cols',String(Math.max(1,heads.length)));
   root.append(el('span',{class:'wl-month-head','aria-hidden':'true'}));
   for(const d of heads)root.append(el('span',{class:'wl-month-head','aria-hidden':'true'},weekdayName(d)));
   const me=String(b.ctx.me.person_id||'');
-  const groupsAll=b.groupLabel?b.groups(b.sessions).map(g=>g.shown):[];
+  let groupsAll=b.groupLabel?b.groups(b.sessions).map(g=>g.shown):[];
   const idleOn=(list:readonly Row[])=>{const on=new Set(b.groups(list).map(g=>g.shown.key));return groupsAll.filter(g=>!on.has(g.key)).map(g=>g.name);};
   /** The reader first, then team leads. */
   const people=(list:readonly Row[])=>{const seen=new Set<string>();
@@ -130,14 +133,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     const tip=[`${number}, ${dates}`,none,idle.length?`${idle.length} without sessions: ${idle.slice(0,6).join(', ')}${idle.length>6?` and ${idle.length-6} more`:''}`:''].filter(Boolean).join(' · ');
     const n=el(o.whole?'span':'button',{...(o.whole?{}:{type:'button','data-tip':tip+' · open the week'}),class:'wl-month-week'},el('b',{},number),el('small',{},dates));  // its empty days show that nothing is planned: said in its name only
     if(!o.whole)nameByShown(n,tip+'. Open the week').addEventListener('click',()=>b.go(days[0],'week'));return n;};
-  cells.forEach((day,at)=>{
-    if(at%Math.max(1,heads.length)===0)root.append(weekHead(cells.slice(at,at+Math.max(1,heads.length))));
-    if(!day){
-      // Of the month before or after: said quietly, opens like any other day.
-      const out=o.around&&heads.length===7?addDays(b.days[0],at-cells.indexOf(b.days[0])):'';
-      if(!out){root.append(el('span',{class:'wl-blank','aria-hidden':'true'}));return;}
-      const list=o.around!(out),n=el('button',{type:'button',class:'wl-day wl-out',tabindex:-1,'data-day':out},el('b',{class:'wl-day-no'},dayNumber(out)),...keepLines(list.length?groupLines(out,list):[],MONTH_LINES[b.density],()=>false).shown.map(l=>{const line=el('span',{class:'wl-line'},...[...(l.node.matches('.wl-line')?l.node:l.node.querySelector('.wl-line')!).childNodes].filter(x=>!(x instanceof Element&&x.matches('.pchip-more,.iss-mark'))));return line;}));
-      nameByShown(n,`${formatDate(out,b.zone)}, ${list.length?plural(list.length,'session'):'another month'}`).addEventListener('click',()=>b.go(out,'month'));root.append(n);return;}
+  const buildDayCard=(day:string):HTMLElement=>{
     const list=byDay.get(day)||[],t=facts.tally(list),fix=facts.toFix(list),marks=b.data.date_set_markers?.[day],away=b.heads.away?b.away?.(day)||0:0,wish=b.heads.wish?b.wishes?.(day)||0:0,outside=outsideDraft(b,day);
     const words=[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),marks?.length?dateMarkWords(marks):'',list.length?plural(list.length,'session'):'nothing planned',placesWords(b,t,list),fix?`${fix} to fix`:'',waitWords(b,t.old),away?`${away} away`:'',wish?plural(wish,'staff wish','staff wishes'):''].filter(Boolean).join(', ');
     const head=el('button',{type:'button',class:'wl-day-head','data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{})},
@@ -146,8 +142,8 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     const card=el('div',{class:`wl-day${isWeekend(day)&&b.shadeWeekends?' weekend':''}${fix?' bad':''}${day===b.today?' today':''}`},el('div',{class:'wl-day-top'},head,b.heads.trouble?issuesMark(b,list,formatDate(day,b.zone),{words:true}):null),dateMarks(marks));
     if(b.hooks){
       if(!outside)tag(head,{kind:'day',day,days:[day],label:formatDate(day,b.zone),shifts:list.map(s=>String(s.id))},{own:true});
-      hoverCard(head,()=>dayCard(b,day,list,{away,idle:idleOn(list)}),400);
-      const entries=()=>dayEntries(b,day,list),label='Actions for '+formatDate(day,b.zone);
+      hoverCard(head,()=>{const cur=byDay.get(day)||[];return dayCard(b,day,cur,{away:b.heads.away?b.away?.(day)||0:0,idle:idleOn(cur)});},400);
+      const entries=()=>dayEntries(b,day,byDay.get(day)||[]),label='Actions for '+formatDate(day,b.zone);
       withMenu(b,head,label,entries);
       card.addEventListener('contextmenu',e=>{if(!b.hooks!.menu)return;e.preventDefault();head.dispatchEvent(new MouseEvent('contextmenu',{cancelable:true}));});
     }
@@ -168,7 +164,20 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     card.addEventListener('click',()=>b.open('day',day,b.days));
     head.addEventListener('click',e=>{e.stopPropagation();b.open('day',day,b.days);});
     head.addEventListener('dblclick',()=>b.go(day,'week'));
-    root.append(card);
+    dayCards.set(day,card);
+    return card;
+  };
+  const colsPerRow=Math.max(1,heads.length);
+  cells.forEach((day,at)=>{
+    if(at%colsPerRow===0){const row=cells.slice(at,at+colsPerRow),wh=weekHead(row);weekHeads.push({row,node:wh});root.append(wh);}
+    if(!day){
+      // Of the month before or after: said quietly, opens like any other day.
+      const out=o.around&&heads.length===7?addDays(b.days[0],at-cells.indexOf(b.days[0])):'';
+      if(!out){root.append(el('span',{class:'wl-blank','aria-hidden':'true'}));return;}
+      outDays.push(out);
+      const list=o.around!(out),n=el('button',{type:'button',class:'wl-day wl-out',tabindex:-1,'data-day':out},el('b',{class:'wl-day-no'},dayNumber(out)),...keepLines(list.length?groupLines(out,list):[],MONTH_LINES[b.density],()=>false).shown.map(l=>{const line=el('span',{class:'wl-line'},...[...(l.node.matches('.wl-line')?l.node:l.node.querySelector('.wl-line')!).childNodes].filter(x=>!(x instanceof Element&&x.matches('.pchip-more,.iss-mark'))));return line;}));
+      nameByShown(n,`${formatDate(out,b.zone)}, ${list.length?plural(list.length,'session'):'another month'}`).addEventListener('click',()=>b.go(out,'month'));root.append(n);return;}
+    root.append(buildDayCard(day));
   });
   dayKeys(root,buttons,b.weekStart,b.days.includes(b.today)?b.today:b.days[0],day=>{announce(formatDate(day,b.zone));b.go(day,'month');});
   // Tab goes on from the day in focus to its own lines, and past them to what follows the month.
@@ -177,4 +186,63 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     for(const [c,at] of [[near,-1],[card,0]] as const)for(const n of c?.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark')||[])n.tabIndex=at;near=card;});
   for(const n of root.querySelectorAll<HTMLElement>('.wl-day :is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
   host.replaceChildren(root);
+  registerSchedulePatcher(host,(raw)=>{
+    const next=raw as {board:LayoutBoard;options:MonthOptions;dryRun?:boolean}|null|undefined;
+    if(!next||!root.isConnected||o.whole||next.options.whole)return false;
+    const nb=next.board,no=next.options;
+    if(b.density!==nb.density||b.shadeWeekends!==nb.shadeWeekends||b.weekStart!==nb.weekStart||b.today!==nb.today||b.zone!==nb.zone||b.groupLabel!==nb.groupLabel)return false;
+    if(o.show!==no.show||o.cells!==no.cells||!!b.hooks!==!!nb.hooks||b.hooks?.proposal!==nb.hooks?.proposal)return false;
+    if(b.days.length!==nb.days.length||b.days.some((d,i)=>d!==nb.days[i]))return false;
+    if(JSON.stringify(b.heads)!==JSON.stringify(nb.heads)||JSON.stringify(o.props||null)!==JSON.stringify(no.props||null))return false;
+    if(!nb.sessions.length)return false;
+    const diff=diffScheduleData(b.data,nb.data,b.days,b.zone);
+    if(diff.structural)return false;
+    const nextFacts=factsOf(nb),nextByDay=nextFacts.byDay(nb.sessions);
+    const nextGroupsAll=nb.groupLabel?nb.groups(nb.sessions).map(g=>g.shown):[];
+    if(groupsAll.length!==nextGroupsAll.length||groupsAll.some((g,i)=>g.key!==nextGroupsAll[i].key||g.name!==nextGroupsAll[i].name))return false;
+    if(outDays.length){
+      for(const od of outDays){
+        const a=o.around?.(od)||[],c=no.around?.(od)||[];
+        if(a.length!==c.length||a.some((s,i)=>s.id!==c[i].id||diff.changedShiftIds.has(String(s.id))))return false;
+      }
+    }
+    const affectedDays=new Set<string>(diff.changedDays);
+    for(const d of b.days){
+      const prevIds=(byDay.get(d)||[]).map(s=>String(s.id)),nextIds=(nextByDay.get(d)||[]).map(s=>String(s.id));
+      if(prevIds.length!==nextIds.length||prevIds.some((id,i)=>id!==nextIds[i]))affectedDays.add(d);
+      if(b.heads.away&&(b.away?.(d)||0)!==(nb.away?.(d)||0))affectedDays.add(d);
+    }
+    if(affectedDays.size>Math.max(7,Math.floor(b.days.length*0.4)))return false;
+    const peopleMap=new Map((nb.ctx.catalogues.people||[]).map(p=>[String(p.id),p]));
+    if(!sameDisplayedNames(b.sessions,nb.sessions,peopleMap,false,diff.changedShiftIds))return false;
+    const affectedWeeks:number[]=[];
+    for(let i=0;i<weekHeads.length;i++){
+      if(weekHeads[i].row.some(d=>d!==null&&affectedDays.has(d))){
+        if(!weekHeads[i].node.isConnected)return false;
+        affectedWeeks.push(i);
+      }
+    }
+    for(const d of affectedDays)if(!dayCards.get(d)?.isConnected)return false;
+    if(next.dryRun)return true;
+    // Commit state with the existing live legend so newly added marks update it in place.
+    b={...nb,legend:key};o=no;facts=nextFacts;byDay=nextByDay;shows=b.shows||(()=>true);groupsAll=nextGroupsAll;
+    for(const d of affectedDays){
+      const oldCard=dayCards.get(d)!,oldHead=buttons.get(d),tab=oldHead?.tabIndex??-1,wasNear=near===oldCard;
+      const newCard=buildDayCard(d),newHead=buttons.get(d);
+      if(newHead)newHead.tabIndex=tab;
+      if(wasNear){
+        near=newCard;
+        for(const n of newCard.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark'))n.tabIndex=0;
+      }else{
+        for(const n of newCard.querySelectorAll<HTMLElement>(':is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
+      }
+      keepFocus(oldCard,()=>oldCard.replaceWith(newCard));
+    }
+    for(const idx of affectedWeeks){
+      const entry=weekHeads[idx],oldWh=entry.node,newWh=weekHead(entry.row);
+      entry.node=newWh;
+      keepFocus(oldWh,()=>oldWh.replaceWith(newWh));
+    }
+    return true;
+  });
 }

@@ -16,6 +16,7 @@ from .conditions import counting_views, has_session_lines, safety_scope_inputs, 
 from .draft_assignment_rules import LIMIT_CODES
 from .time import aware, local_midnight, overlaps
 from .validation import (ancestor_ids, exception_for, named_people, pair_scope, policy_applies, week_parts,
+                         workload_focal_entries,
                          workload_matches, workload_windows, person_rows, workload_gap_blockers,
                          workload_day_groups, workload_weekend_groups, consecutive_day_count)
 
@@ -148,14 +149,9 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             if named is not None and pid not in named:
                 continue  # the rule names other people (policy_applies would say no to every duty)
             entries = week_parts(data, policy, entries)
-            applies = {}  # regular and overtime forms of a duty share one answer
-            for row in entries:
-                key = row[0]['id'], row[2], row[3]
-                if row[0]['id'] in focus and key not in applies:
-                    applies[key] = (reaches(policy, row[0], row[2], row[3])
-                                    and policy_applies(data, policy, pid, row[0], row[2], row[3]))
-            focal = [row for row in entries if row[0]['id'] in focus and applies[row[0]['id'], row[2], row[3]]
-                and (rule.get('include_overtime', True) or not row[1]['overtime'])]
+            focal = [row for row in workload_focal_entries(data, policy, pid, entries, focus,
+                                                           matcher=policy_applies, reaches=reaches)
+                     if rule.get('include_overtime', True) or not row[1]['overtime']]
             travel = rule['kind'] == 'travel_buffer'
             # Travel binds a pair, and the duty it names can stand in the rota before or after (`pair_scope`).
             if not focal and not (travel and any(row[0]['id'] in focus for row in entries)):

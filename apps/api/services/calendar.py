@@ -57,7 +57,11 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                                                         department_person(actor.organisation_id, actor.department_id)))):
             ids.add(person_id)
     require(len(ids) <= 2000, "CALENDAR_LIMIT", "Filter the calendar to at most 2,000 people", 409)
-    people = [{"id": p.id, "display_name": p.display_name} for p in db.scalars(select(m.Person).where(m.Person.id.in_(ids)).order_by(m.Person.display_name, m.Person.id))]
+    people = [{"id": person_id, "display_name": display_name} for person_id, display_name in db.execute(
+        select(m.Person.id, m.Person.display_name).where(
+            m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(ids)
+        ).order_by(m.Person.display_name, m.Person.id)
+    )]
     events, sessions = [], []
 
     def append(event):

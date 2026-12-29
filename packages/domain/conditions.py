@@ -58,9 +58,9 @@ class EvaluationSnapshot(dict):
     the session answers below are worked out once and end with it. A copy ({**data}) is a plain dict without them."""
     __slots__ = ('fact_token', 'session_selectors', 'scope_answers', 'session_kinds', 'safety_view')
 
-    def __init__(self, facts):
+    def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
-        self.fact_token = _fact_token(self)
+        self.fact_token = _fact_token(self) if fact_token is None else fact_token
         self.forget_answers()
 
     def forget_answers(self):
@@ -75,10 +75,22 @@ class EvaluationSnapshot(dict):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
-        view = EvaluationSnapshot({**self, **private})
+        view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
         view.session_selectors, view.scope_answers, view.session_kinds = (
             self.session_selectors, self.scope_answers, self.session_kinds)
         return view
+
+
+_EVALUATION_SNAPSHOT = EvaluationSnapshot
+_EVALUATION_SNAPSHOT_INIT = EvaluationSnapshot.__init__
+
+
+def snapshot_with_token(snapshot_cls, facts, fact_token):
+    """Build *snapshot_cls* reusing *fact_token* only on the unpatched base class, keeping 1-arg subclasses/hooks safe."""
+    if (fact_token is not None and snapshot_cls is _EVALUATION_SNAPSHOT
+            and snapshot_cls.__init__ is _EVALUATION_SNAPSHOT_INIT):
+        return snapshot_cls(facts, fact_token=fact_token)
+    return snapshot_cls(facts)
 
 
 def bound_fact_cache(cache, data):
@@ -833,13 +845,15 @@ def bucket_keys(tree, holds, line='Condition line'):
     AND combines keys; OR joins paths; an each group selects a child after its all/any gate has matched."""
     cache = getattr(holds, 'bucket_cache', None)
     if cache is not None:
-        person, shift, a, b = holds.bucket_context
+        context = holds.bucket_context
+        person, shift, a, b = context[:4]
+        duty_bounds = context[4] if len(context) > 4 else None
         entry = cache.get(id(tree))
         if entry is None or entry[0] is not tree:
             # Trees stay immutable within a check/run; validate before caching, not on every bucket lookup.
             check_count_bucket_budget(tree, line)
             entry = cache[id(tree)] = (tree, has_person_lines(tree), {})
-        cache_key = (person if entry[1] else None, id(shift), a, b)
+        cache_key = (person if entry[1] else None, id(shift), a, b, duty_bounds)
         cached = entry[2].get(cache_key)
         if cached is not None and cached[0] is shift:
             return cached[1]
@@ -1171,7 +1185,8 @@ def _val():
 NOTHING, LINES, PERSON = range(3)  # what a quota reads at a duty's start besides placement; the rest holds for the whole duty
 
 
-def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, role_bindings=None):
+def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, role_bindings=None,
+               duty_bounds=None):
     """Values throughout [a, b). A quota names the duty's start (`rotation_at`), at which the person's placement is always read.
     `at_start`: what else is read there. LINES: which narrower line has the duty, with the strength it has then. PERSON: the
     person's ranks, groups and skills too. NOTHING: a day of a share, which must hold for the whole duty."""
@@ -1209,7 +1224,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
         virtual = bool(shift and shift.get('_quota_subject_context'))
         if not unconditional or '_override_target_scope' not in data or (not projection and not virtual):
             return {o['id'] for o in selector_policies(data, values) if valid_dates(o, a, b, zone)
-                    and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)}
+                    and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, a, b,
+                                                 rotation_at=rotation_at, duty_bounds=duty_bounds)}
         target_scope = data['_override_target_scope']
         target_clock = data.get('_override_clock')
         out = set()
@@ -1220,7 +1236,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             if not _override_covers_duty(data, o_scope, a, b, shift, target_scope, target_clock):
                 continue
             inner = {**data, '_override_target_scope': o_scope, '_override_clock': _scope_clock(o_scope)}
-            if scope_matches_throughout(inner, o_scope, person_id, shift, a, b, rotation_at=rotation_at):
+            if scope_matches_throughout(inner, o_scope, person_id, shift, a, b,
+                                        rotation_at=rotation_at, duty_bounds=duty_bounds):
                 out.add(o['id'])
         return out
 
@@ -1259,8 +1276,14 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, line_a, line_b, zone)}
         if field == OUTRANKED:
             by_person, others = _winners(data, values)
-            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, line_a, line_b, zone)
-                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at, at_start=PERSON if at_start else NOTHING)
+            outrank_window = shift.get('_outrank_window') if shift is not None else None
+            date_a, date_b = outrank_window or (line_a, line_b)
+            scope_a, scope_b = outrank_window or (a, b)
+            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, date_a, date_b, zone)
+                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, scope_a, scope_b,
+                                                 rotation_at=None if outrank_window else rotation_at,
+                                                 at_start=NOTHING if outrank_window else PERSON if at_start else NOTHING,
+                                                 duty_bounds=None if outrank_window else duty_bounds)
                     and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if at_start else None)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
@@ -1296,7 +1319,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
     holds.date_sets = date_sets
     holds.overridden = overridden
     holds.bucket_cache = data.get('_bucket_keys_cache')
-    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b)
+    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b,
+                           duty_bounds) if rotation_at is not None else (person_id, shift, a, b)
     holds.relative_context = (data, shift, a)
     return holds
 
@@ -2442,7 +2466,8 @@ def setup_excludes(data, policy, shift):
     return entry[4] and entry[5].get(kind[1]) is False  # Not a clock that misses this duty's own time.
 
 
-def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING):
+def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING,
+                             duty_bounds=None):
     """Counting, qualification and relaxation require the scope throughout the window.
 
     Quota contributions alone read the duty's start: placement always, the rest by `at_start` (`rule_holds`).
@@ -2474,11 +2499,13 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
         _, _, _, _, dated_scope, _, pure_person = _scope_meta(scope, True, line_cache)
         if pure_person and safety_scope_inputs(data, scope) is data:
             if not dated_scope:
-                pkey = ('pure_static', id(scope), person_id)
+                pkey = ('pure_static', id(scope), person_id, at_start)
                 hit = cache.get(pkey)
                 if hit is not None and hit[0] is scope:
                     return hit[1]
-                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start))
+                result = all(matched for _, _, matched in scope_segments(
+                    data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start,
+                    duty_bounds=duty_bounds))
                 if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
@@ -2490,27 +2517,32 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
                     cache[dkey] = points
             idx_a = bisect_right(points, a)
             if idx_a == bisect_left(points, b):
-                pkey = ('pure_interval', id(scope), person_id, idx_a)
+                pkey = ('pure_interval', id(scope), person_id, idx_a, at_start)
                 hit = cache.get(pkey)
                 if hit is not None and hit[0] is scope:
                     return hit[1]
-                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start))
+                result = all(matched for _, _, matched in scope_segments(
+                    data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start,
+                    duty_bounds=duty_bounds))
                 if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
     ancestors = (tuple(_val().ancestor_ids(data, shift['location_id']))
                  if shift is not None and shift.get('location_id') and data.get('locations') else ())
-    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at, at_start
+    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at, at_start, duty_bounds
     if cache is not None and key in cache:
         return cache[key][2]
-    result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start))
+    result = all(matched for _, _, matched in scope_segments(
+        data, scope, person_id, shift, a, b, rotation_at=rotation_at, at_start=at_start,
+        duty_bounds=duty_bounds))
     if cache is not None and len(cache) < _SCOPE_CACHE_LIMIT:
         # Keep identity-keyed inputs alive; this cache belongs to one immutable evaluation only.
         cache[key] = scope, shift, result
     return result
 
 
-def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, extra_points=()):
+def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, extra_points=(),
+                   duty_bounds=None):
     """Yield (start, end, matched) using the one complete scope evaluator on each dated segment.
 
     Reach readers may add transitive rule boundaries without preparing the same scope again per segment.
@@ -2528,14 +2560,23 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
         return
     if rotation_at is not None and shift is not None:
         # Quota clock filters select the assignment once; dated qualification is checked on every segment below.
-        if clock_filtered and not scope_intervals(data, clocks, person_id, a, b):
+        clock_a, clock_b = duty_bounds or (a, b)
+        if clock_filtered and not scope_intervals(data, clocks, person_id, clock_a, clock_b):
             yield a, b, False
             return
 
     def matches(lo, hi):
+        sub_bounds = (
+            (duty_bounds[0] if lo == a else lo, duty_bounds[1] if hi == b else hi)
+            if duty_bounds is not None else None
+        )
+        if sub_bounds == (lo, hi):
+            sub_bounds = None
         if rotation_at is not None:
             # One full tree for quota credit, including flat fields and placement-aware precedence/buckets.
-            return not tree['conditions'] or evaluate(tree, rule_holds(data, person_id, shift, lo, hi, rotation_at=rotation_at, at_start=at_start))
+            return not tree['conditions'] or evaluate(tree, rule_holds(
+                data, person_id, shift, lo, hi, rotation_at=rotation_at, at_start=at_start,
+                duty_bounds=sub_bounds))
         if (person_scope_ids(scope) and person_id not in person_scope_ids(scope)
                 or category_scope_ids(scope) and not set(category_scope_ids(scope)) & categories_for(data, person_id, lo, hi)
                 or not conditions_match(data, tree, person_id, shift, lo, hi)):

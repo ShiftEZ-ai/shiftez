@@ -4328,11 +4328,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if claim['kind'] == 'validation' and result is not None and not error:
                 try:  # large checks are walked and encoded here once, not twice while every other save waits
                     result = PreparedJson(result)
-                except Problem as exc:
-                    # A newly refused supervision format is an admission refusal, so let the caller retry the running
-                    # lease. The ranked-turn compatibility path retains the worker's result-storage handling below.
-                    if exc.code != 'RANKED_TURNS_READ_ONLY':
-                        raise
+                except Problem:
+                    pass
             delay = .1
             while time.monotonic() < lease_deadline:
                 show_alive()

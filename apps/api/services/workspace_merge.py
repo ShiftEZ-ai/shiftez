@@ -201,12 +201,12 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
     workspace = db.get(m.Workspace, data['workspace']['id'])
     original = workspace.rule_adjustments, workspace.target_overrides
     try:
-        workspace.rule_adjustments = candidate['workspace'].get('rule_adjustments', [])
-        workspace.target_overrides = candidate['workspace'].get('target_overrides', [])
-        after_data = domain_snapshot(db, workspace, own_shifts=candidate['shifts'])
+        with db.no_autoflush:
+            workspace.rule_adjustments = candidate['workspace'].get('rule_adjustments', [])
+            workspace.target_overrides = candidate['workspace'].get('target_overrides', [])
+            after_data = domain_snapshot(db, workspace, own_shifts=candidate['shifts'])
     finally:
         workspace.rule_adjustments, workspace.target_overrides = original
-        db.flush()
     from .planning import complete_check
     defaults = data['department'].get('generation_defaults')
     baseline = workspace.validation if complete_check(workspace.validation, data, defaults) else None

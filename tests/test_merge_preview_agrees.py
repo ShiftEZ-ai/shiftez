@@ -172,3 +172,62 @@ process.exit(0);
     assert got['before'] == 'Merge 1 change' and got['after'] == 'Merge 2 changes'
     assert got['notice'] == 'The draft or the rota changed meanwhile. Nothing was merged. This is how it stands now.'
     assert got['sent'] == ['workspace.merge.preview', 'workspace.merge.apply', 'workspace.merge.preview']
+
+
+class _FakeSerializationFailure(Exception):
+    sqlstate = '40001'
+
+
+def test_merge_apply_does_not_hit_500_on_projection_or_snapshot_serialization_failure(h, monkeypatch):  # noqa: F811
+    """Issue #5682: rolled-back merge preparation must neither write workspace_read_projections nor mask 40001 with PendingRollbackError."""
+    from sqlalchemy import event
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import object_session
+    from apps.api.services import workspace_merge, workspace_reads
+
+    workspace, drafts, people = two_planners(h)
+    proposal = preview(h, drafts['coordinator'], workspace)
+    engine = h.app.state.engine
+
+    # 1) A SerializationFailure on workspace_read_projections during preparation must never occur or poison the session.
+    projection_writes_in_prep = []
+
+    def fail_projection_write(conn, cursor, statement, parameters, context, executemany):
+        sql = statement.lstrip().upper()
+        if 'WORKSPACE_READ_PROJECTIONS' in sql and sql.startswith(('INSERT', 'UPDATE', 'DELETE')):
+            projection_writes_in_prep.append(statement)
+            raise OperationalError(statement, parameters, _FakeSerializationFailure('could not serialize access due to concurrent update'))
+
+    original_store_check = workspace_reads.store_check
+
+    def guarded_store_check(mapper, connection, ws):
+        db = object_session(ws)
+        prep = db.info.get('_planning_preparation') if db is not None else None
+        if prep and not prep.get('replay'):
+            event.listen(engine, 'before_cursor_execute', fail_projection_write)
+            try:
+                return original_store_check(mapper, connection, ws)
+            finally:
+                event.remove(engine, 'before_cursor_execute', fail_projection_write)
+        return original_store_check(mapper, connection, ws)
+
+    # 2) Even if a real 40001 SerializationFailure fires inside checked()'s domain_snapshot (e.g. concurrent update),
+    # finally must not call db.flush() and turn it into a 500 PendingRollbackError; prepare_then_replay must retry cleanly.
+    real_snapshot = workspace_merge.domain_snapshot
+    injected = {'fired': False}
+
+    def flaky_snapshot(db, ws, *args, **kwargs):
+        prep = db.info.get('_planning_preparation')
+        if prep and not prep.get('replay') and kwargs.get('own_shifts') is not None and not injected['fired']:
+            injected['fired'] = True
+            raise OperationalError('SELECT', {}, _FakeSerializationFailure('could not serialize access due to concurrent update'))
+        return real_snapshot(db, ws, *args, **kwargs)
+
+    monkeypatch.setattr(workspace_reads, 'store_check', guarded_store_check)
+    monkeypatch.setattr(workspace_merge, 'domain_snapshot', flaky_snapshot)
+
+    reply = apply(h, workspace, proposal, status=200)
+    assert 'error' not in reply
+    assert injected['fired'] is True
+    assert projection_writes_in_prep == []
+    assert on_the_rota(h, workspace) == {people['coordinator']}

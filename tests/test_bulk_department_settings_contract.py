@@ -17,8 +17,8 @@ def test_department_settings_writes_all_four_bulk_limits_and_undoes_them(h):
               'rate_bulk_preview_per_minute': 17}
     department, organisation, payload = settings_command(h, values)
     result = h.command('admin', 'department.settings', payload, department['id'], organisation['revision'])
-    assert result['department']['bulk_settings'] == values
-    assert h.get('admin', '/api/bulk/settings')['settings'] == values
+    assert result['department']['bulk_settings'] == {**original, **values}
+    assert h.get('admin', '/api/bulk/settings')['settings'] == {**original, **values}
     assert result['previous']['bulk_settings'] == original
     h.command('admin', 'department.settings', {**result['previous'], 'reason': 'Undo all four bulk controls'},
               department['id'], result['organisation']['revision'])

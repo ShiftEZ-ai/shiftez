@@ -44,6 +44,22 @@ def test_recheck_preserves_unkeyed_session_findings():
     assert [(f['code'], f['shift_id']) for f in findings] == [('ROTATION_LEAVE_NEEDS_APPROVAL', None)]
 
 
+def test_recheck_trial_and_accept_preserve_full_rota_unkeyed_findings():
+    data = _recheck_fixture()
+    recheck = generation.Recheck(data)
+    whole = evaluate(data)
+    trial = recheck.trial([], {'person'})
+    assert decisions(trial) == decisions(whole)
+    recheck.accept(trial)
+    assert decisions(recheck.result()) == decisions(whole)
+
+
+def test_generate_completes_with_unkeyed_rotation_leave_finding():
+    data = _recheck_fixture('not_allowed')
+    result = generation.generate(data, time_budget_seconds=0.1)
+    assert result['status']
+
+
 @pytest.mark.parametrize('policy', ['needs_approval', 'not_allowed'])
 def test_recheck_incremental_unkeyed_findings_match_full_check(policy):
     data = _recheck_fixture(policy)

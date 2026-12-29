@@ -1531,7 +1531,8 @@ def cross_department_workload_policy(data, policy):
     rule, scope = definition.get('rule') or {}, definition.get('scope') or {}
     if definition.get('severity') != 'mandatory' or rule.get('kind') not in CROSS_DEPARTMENT_WORKLOAD_KINDS:
         return False
-    if any(scope.get(key) for key in ('service_id', 'service_ids', 'location_id', 'assignment_type_id', 'capability_ids')):
+    if (any(scope.get(key) for key in ('service_id', 'service_ids', 'location_id', 'assignment_type_id', 'capability_ids'))
+            or any(rule.get(key) for key in ('assignment_type_id', 'assignment_type_ids'))):
         return False
     if has_session_lines(scope_tree(scope)):
         return False

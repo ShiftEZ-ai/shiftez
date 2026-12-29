@@ -1478,7 +1478,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
                      require_proposal=False, quota_scope=None, check_quota_baseline=None, choices_only=False, arranged=None):
     """One named association, checked in the complete roster; never move any other seat. `arranged`: the possible
     supervisors, each with the other seats as `pairings` found them to work together."""
-    from packages.domain.conditions import EvaluationSnapshot
+    from packages.domain.conditions import EvaluationSnapshot, snapshot_with_token
     from packages.domain.feasibility import compare_findings
     from packages.domain.validation import coverage_boundary_inputs, trainee_intervals, policy_applies, PERSON_ROWS
     from packages.domain.validation_scope import affected_sessions
@@ -1496,7 +1496,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
         if any(key in data for key in saved_scope):
             cleaned = {key: value for key, value in data.items() if key not in saved_scope}
             cleaned.update(_trial_boundary_inputs=index['supervision_boundary_inputs'], _skip_workload_spread=True)
-            data = EvaluationSnapshot(cleaned, fact_token=data.fact_token) if type(data) is EvaluationSnapshot else cleaned
+            data = snapshot_with_token(EvaluationSnapshot, cleaned, data.fact_token) if type(data) is EvaluationSnapshot else cleaned
         elif type(data) is EvaluationSnapshot:
             data = data.view(_trial_boundary_inputs=index['supervision_boundary_inputs'], _skip_workload_spread=True)
         else:

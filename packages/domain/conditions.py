@@ -75,10 +75,22 @@ class EvaluationSnapshot(dict):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
-        view = EvaluationSnapshot({**self, **private}, fact_token=self.fact_token)
+        view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
         view.session_selectors, view.scope_answers, view.session_kinds = (
             self.session_selectors, self.scope_answers, self.session_kinds)
         return view
+
+
+_EVALUATION_SNAPSHOT = EvaluationSnapshot
+_EVALUATION_SNAPSHOT_INIT = EvaluationSnapshot.__init__
+
+
+def snapshot_with_token(snapshot_cls, facts, fact_token):
+    """Build *snapshot_cls* reusing *fact_token* only on the unpatched base class, keeping 1-arg subclasses/hooks safe."""
+    if (fact_token is not None and snapshot_cls is _EVALUATION_SNAPSHOT
+            and snapshot_cls.__init__ is _EVALUATION_SNAPSHOT_INIT):
+        return snapshot_cls(facts, fact_token=fact_token)
+    return snapshot_cls(facts)
 
 
 def bound_fact_cache(cache, data):

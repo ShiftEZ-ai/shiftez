@@ -23,6 +23,7 @@ from packages.contracts.schemas import (
 )
 from .input_manifest import digest
 from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
+                         snapshot_with_token,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources, setup_excludes,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout, without_level)
@@ -3498,7 +3499,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     _scope_matches = bound_fact_cache(data.get("_scope_matches_cache"), cache_source) if has_active_policies else None
     _categories = bound_fact_cache(data.get("_categories_cache"), cache_source) if has_active_policies else None
     _capabilities = bound_fact_cache(data.get("_capabilities_cache"), cache_source) if has_active_policies else None
-    from .conditions import EvaluationSnapshot as _RealEvaluationSnapshot
     data_payload = {**data, "policies": policies,
             "_person_rows": data["_person_rows"] if "_series_state_cache" in data or has_active_policies else index_person_rows(data),
             "_policy_applies_cache": data.get("_policy_applies_cache", {}),
@@ -3528,9 +3528,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_capabilities_cache": {} if _capabilities is None else _capabilities,
             "_eval_location_authorities": {},
             "_supervision_commitments": sup_commitments}
-    data = (EvaluationSnapshot(data_payload, fact_token=incoming_token)
-            if incoming_token is not None and EvaluationSnapshot is _RealEvaluationSnapshot
-            else EvaluationSnapshot(data_payload))
+    data = snapshot_with_token(EvaluationSnapshot, data_payload, incoming_token)
     if '_date_set_cache' not in data:
         from .date_sets import prepare_date_sets
         data['_date_set_cache'] = prepare_date_sets(data)

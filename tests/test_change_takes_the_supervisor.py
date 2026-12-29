@@ -4,6 +4,7 @@ from datetime import timedelta
 import pytest
 
 from apps.api import models as m
+from apps.api.services import swaps
 from .governance_support import identity, swap_automation, transition
 from .test_older_problems_stop import before_the_duties, store, switch_older_problems  # noqa: F401
 from .test_published_replace_hands_over import colleague
@@ -82,12 +83,17 @@ def test_a_duty_given_away_between_colleagues(away, may):
     newcomer = colleague(h, 'Fictional newcomer', supervises=may)
     identity(h, 'newcomer', ['staff'], newcomer)
     swap_automation(h, prepare=False, publish=False)
-    offered = h.command('staff', 'swap.offer', {'publication_id': away.publication, 'assignment_id': seat(away.duty, away.supervisor),
-        'recipient_person_id': newcomer, 'kind': 'give', 'reason': 'Synthetic hand-over',
-        'expires_at': (m.now() + timedelta(days=1)).isoformat()}, status=OK)
+    payload = {'publication_id': away.publication, 'assignment_id': seat(away.duty, away.supervisor),
+               'recipient_person_id': newcomer, 'kind': 'give', 'reason': 'Synthetic hand-over',
+               'expires_at': (m.now() + timedelta(days=1)).isoformat()}
+    offered = h.command('staff', 'swap.offer', payload, status=OK)
     if not may:
+        assert offered['error']['message'] == swaps.COLLEAGUE_NOT_FREE_MESSAGE and offered['error']['details'] == {
+            'findings': [{'code': swaps.COLLEAGUE_NOT_FREE, 'message': swaps.COLLEAGUE_NOT_FREE_MESSAGE}]}
+        identity(h, 'coordinator_staff', ['staff', 'coordinator'], away.supervisor)
+        exact = h.command('coordinator_staff', 'swap.offer', payload, status=OK)
         sentence = 'This swap would leave a duty without the required supervision.'
-        assert offered['error']['message'] == sentence and offered['error']['details'] == {
+        assert exact['error']['message'] == sentence and exact['error']['details'] == {
             'findings': [{'code': 'SUPERVISION_PAIRING', 'message': sentence}]}
         return
     row = transition(h, transition(h, offered['swap'], 'accept', 'newcomer')['swap'], 'confirm')['swap']

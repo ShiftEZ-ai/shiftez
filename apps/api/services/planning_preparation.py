@@ -22,7 +22,7 @@ KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'work
 SINGLE_TRIAL_KINDS = frozenset({'shift.create', 'shift.update', 'shift.action', 'shift.copy', 'series.expand',
                                 'series.reconcile', 'workspace.undo', 'workspace.redo'})
 # Prepared checks for these commands are restored outside the writer so replay avoids deep-copying under the lock.
-RESTORED_REPLAY_KINDS = SINGLE_TRIAL_KINDS | {'workspace.create'}
+RESTORED_REPLAY_KINDS = SINGLE_TRIAL_KINDS | {'workspace.create', 'publication.change', 'publication.change.undo'}
 
 
 @dataclass

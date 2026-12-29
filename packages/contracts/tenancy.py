@@ -115,7 +115,7 @@ TABLES = {
     "approvals": Table(WORKSPACE),
     "assignment_types": Table(DEPARTMENT, "definition"),
     "assignments": Table(via("shift_id", "shifts"), "segments"),
-    "audit_events": Table(DEPARTMENT, "detail"),
+    "audit_events": Table(DEPARTMENT, "detail before_summary after_summary"),
     "auth_configuration": Table(platform("Installation sign-in settings"), "data previous"),
     "auth_login_events": Table(platform("Sign-in audit")),
     "availability": Table(DEPARTMENT),

@@ -2354,9 +2354,21 @@ class AuditRow(Schema):
     revision: int
     created_at: datetime
     department_id: ID
+    organisation_id: ID | None = None
     actor_id: ID
+    impersonator_id: ID | None = None
+    support_grant_id: ID | None = None
     action: str
+    target_type: str | None = None
     target_id: ID | None
+    outcome: Literal["success", "denied", "failure"] | None = None
+    ip_address: str | None = None
+    user_agent: str | None = None
+    request_id: str | None = None
+    trace_id: str | None = None
+    schema_version: int | None = None
+    before_summary: dict[str, Any] | None = None
+    after_summary: dict[str, Any] | None = None
     reason: str
     detail: dict[str, Any]
     correlation_id: str

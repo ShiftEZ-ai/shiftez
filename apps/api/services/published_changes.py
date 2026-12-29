@@ -661,13 +661,16 @@ def pending(db, actor, publication_id, *, settings=None):
     from .common import visible_rota_name
     from .rota_summary import live_amendment, workspace_validation
     validation, workspace_record = None, None
+    cache = {}
     if row:
         validation = (workspace_validation(db, workspace) if live_amendment(workspace)
                       else former_staff.checked(db, workspace.validation))
         validation = with_older_problems_setting(workspace, validation)
+        from .finding_privacy import redact_validation
+        validation = redact_validation(db, actor, validation, cache=cache)
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
-    changes = public_changes(projected, validation, db=db, actor=actor)
+    changes = public_changes(projected, validation, db=db, actor=actor, cache=cache)
     if settings is not None and row and publication.current and workspace.archived_at is None and actor.permits('coordinator'):
         access = access_record(db, workspace)
         if (access['visibility'] == 'shared' and access['purpose'] != 'sandbox') or workspace.created_by == actor.identity_id:
@@ -675,8 +678,9 @@ def pending(db, actor, publication_id, *, settings=None):
             for change in changes:
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
-    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes, 'stopping': stopping(db, workspace, validation),
-                                           'urgent_route': urgent_route(db, workspace)})
+    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
+                                          'stopping': stopping(db, workspace, validation, actor=actor, cache=cache),
+                                          'urgent_route': urgent_route(db, workspace)})
 
 
 def _reach_change_sets(pending):
@@ -821,8 +825,11 @@ def out_of_date(db, workspace, approved, now):
     return f"{what} {'Withdraw' if listed else 'Reopen as draft'}, check and send again."
 
 
-def stopping(db, workspace, check, *, own_shifts=None, publication=None):
+def stopping(db, workspace, check, *, own_shifts=None, publication=None, actor=None, cache=None):
     """Every problem that stops these changes, also one of somebody they leave alone, at the published session the page can open."""
+    if check and db is not None and actor is not None:
+        from .finding_privacy import redact_validation
+        check = redact_validation(db, actor, check, cache=cache)
     found = stopping_problems(workspace, check) if check else []
     own, issued = {}, {}
     if any(f.get('shift_id') for f in found):
@@ -833,10 +840,13 @@ def stopping(db, workspace, check, *, own_shifts=None, publication=None):
     return [{**described(check, f, own.get(f.get('shift_id'), {})), 'shift_id': issued.get(f.get('shift_id'))} for f in found]
 
 
-def public_changes(row, validation=None, *, db=None, actor=None):
+def public_changes(row, validation=None, *, db=None, actor=None, cache=None):
     from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
     validation = validation or {}
+    if db is not None and actor is not None and validation:
+        from .finding_privacy import redact_validation
+        validation = redact_validation(db, actor, validation, cache=cache)
     places = {r['shift_id']: r['places_open'] for r in rota_summary(validation)['sessions']} if validation else {}
     quota_report = validation.get('quota_report') or {}
     scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
@@ -1266,9 +1276,11 @@ def command(db, actor, command, settings):
     result = planning.changed(db, actor, workspace, before, value.reason,
                               edit_sources=cold_edit_sources, session_count=len(after_rows),
                               known_own_shifts=after_rows, projected_shifts_out=projected_shifts)
-    projected_changes = public_changes(row, result['validation'], db=db, actor=actor)
+    cache = {}
+    projected_changes = public_changes(row, result['validation'], db=db, actor=actor, cache=cache)
     return {**result, 'change': projected_changes[-1], 'changes': projected_changes,
-            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows, publication=publication),
+            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows,
+                                 publication=publication, actor=actor, cache=cache),
             **review_payload(db, workspace, actor, projected_shifts=projected_shifts,
                              publication=publication, change_list_row=row, issued_shifts=issued_shifts)}
 
@@ -1308,8 +1320,9 @@ def undo(db, actor, row, workspace, command, undone):
     history(db, actor, 'publication_change_lists', row, value.reason)
     result = planning.changed(db, actor, workspace, before, value.reason,
                               session_count=len(after_rows), known_own_shifts=after_rows)
-    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor),
-            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows)}
+    cache = {}
+    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor, cache=cache),
+            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows, actor=actor, cache=cache)}
 
 
 def submit(db, actor, row, workspace, command, undone):
@@ -1376,8 +1389,11 @@ def submit(db, actor, row, workspace, command, undone):
             for ident, revision, catalogue in dirty['department_revisions']]
     if dirty != hint:
         candidate.validation = {**check, 'input_manifest': {**manifest, 'dirty_hint': dirty}}
-    return {**result, 'validation': candidate.validation,
-            'changes': public_changes(row, candidate.validation, db=db, actor=actor)}
+    from .finding_privacy import redact_validation
+    cache = {}
+    projected_validation = redact_validation(db, actor, candidate.validation, cache=cache)
+    return {**result, 'validation': projected_validation,
+            'changes': public_changes(row, projected_validation, db=db, actor=actor, cache=cache)}
 
 
 def carried_reasons(db, workspace):

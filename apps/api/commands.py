@@ -960,6 +960,9 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
         result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
+        if actor is not None:
+            from .services.finding_privacy import redact_result
+            result = redact_result(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -1021,9 +1024,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         current = (actor.identity_id, actor.department_id, workspace.content_revision,
                    workspace.status, workspace.archived_at, current_data['fingerprint'])
         if current != workspace_check[0]:
+            from .services.finding_privacy import redact_validation
             raise Problem(409, 'STALE_INPUTS',
                 'The rota or its scheduling inputs changed during the check; the completed check is retained here.',
-                {'current_revision': workspace.revision, 'validation': without_round_evidence(workspace_check[1]),
+                {'current_revision': workspace.revision, 'validation': redact_validation(
+                    db, actor, without_round_evidence(workspace_check[1])),
                  'recoverable': True, 'current_fingerprint': current[-1],
                  'changed_facts': input_changes.changed_facts(db, workspace_check[2], current_data,
                      actor.department_id, workspace_check[3])})
@@ -1319,9 +1324,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             expected(workspace, command.expected_revision)
             check_context(db, actor, workspace, workspace_check[2])
             # Recorded approval evidence: a step that recorded decisions during the check is never overwritten.
+            from .services.finding_privacy import redact_validation
             require((workspace.validation or {}).get('review_item_decisions') == checked_decisions, 'STALE_INPUTS',
                     'Review decisions were recorded during the check; the completed check is retained here.', 409,
-                    {'current_revision': workspace.revision, 'validation': without_round_evidence(workspace_check[1]), 'recoverable': True})
+                    {'current_revision': workspace.revision, 'validation': redact_validation(
+                        db, actor, without_round_evidence(workspace_check[1])), 'recoverable': True})
             reply = planning.lifecycle(db, actor, command, validation=(workspace_check[1]
                 if command.kind == 'workspace.validate' else (workspace_check[1], workspace_check[2])))
         else:
@@ -1587,8 +1594,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     current_data = planning.domain_snapshot(db, workspace,
                                                             current_mandatory=command.kind == 'workspace.submit')
                     check_context(db, actor, workspace, current_data)
+                    from .services.finding_privacy import redact_validation
                     require(attempt < 2, 'STALE_INPUTS', 'Scheduling inputs are changing; check the rota again', 409,
-                            {'recoverable': True, 'validation': without_round_evidence(workspace_check[1])})
+                            {'recoverable': True, 'validation': redact_validation(
+                                db, actor, without_round_evidence(workspace_check[1]))})
                     checked = workspace_check[1]
                     if command.kind == 'workspace.validate':
                         command = command.model_copy(update={'expected_revision': workspace.revision})

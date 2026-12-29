@@ -825,6 +825,8 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
             'advisory_findings_remaining': result['warning_count'],
             'person_blockers': sum(f['severity'] == 'error' and f['person_id'] == person_id for f in result['findings']),
             'findings': relevant[:MAX_FINDINGS], 'findings_total': len(relevant), 'findings_partial': len(relevant) > MAX_FINDINGS})
+    from .finding_privacy import redact_candidates
+    rows = redact_candidates(db, actor, rows)
     return {'workspace_id': workspace.id, 'workspace_revision': workspace.revision, 'shift_id': shift['id'],
         'replace_assignment_id': value.replace_assignment_id, 'slot': slot.model_dump(mode='json'),
         'source_fingerprint': source['fingerprint'], 'request_fingerprint': snapshot_hash(value.model_dump(mode='json')),
@@ -1001,18 +1003,30 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             return False
         return True
 
+    privacy_cache = {}
+
     def ready_rows(rows):
-        for row in rows:
-            if id(row) in finalized:
-                continue
-            finalized.add(id(row))
-            found = row['findings']
-            refusal = next((f for f in found if prohibits_override(row['person_id'], f)), None)
-            row['override_allowed'] = refusal is None
-            row.update(candidate_reasons(found, refusal))
-            if refusal is not None and refusal is not found[0]:
-                row['reason_short'] = candidate_reason_short(row,
-                    timezone=source['organisation']['timezone'], types=source.get('types'))
+        unfinalized = [row for row in rows if id(row) not in finalized]
+        if unfinalized:
+            from .finding_privacy import redact_candidates
+            refusal_indices = []
+            for row in unfinalized:
+                finalized.add(id(row))
+                raw_found = row['findings']
+                refusal_idx = next((idx for idx, f in enumerate(raw_found) if prohibits_override(row['person_id'], f)), None)
+                row['override_allowed'] = refusal_idx is None
+                refusal_indices.append(refusal_idx)
+            projected = redact_candidates(db, actor, unfinalized, cache=privacy_cache)
+            for row, red_row, refusal_idx in zip(unfinalized, projected, refusal_indices):
+                raw_found = row['findings']
+                found = red_row['findings']
+                row['findings'] = found
+                redacted = found is not raw_found
+                refusal = found[refusal_idx] if refusal_idx is not None else None
+                row.update(candidate_reasons(found, refusal))
+                if redacted or (refusal is not None and refusal is not found[0]):
+                    row['reason_short'] = candidate_reason_short(row,
+                        timezone=source['organisation']['timezone'], types=source.get('types'))
         # Every page uses the final row facts and the same best-fit ordering.
         return sorted(rows, key=lambda r: (order[r['status']], any(f['kind'] == 'NOT ELIGIBLE' for f in r['findings']),
                                           *best_order_key(r['week_hours'], r['rota_hours'], r['person_id'], shift['id'])))

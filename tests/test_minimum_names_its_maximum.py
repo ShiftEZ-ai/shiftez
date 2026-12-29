@@ -252,12 +252,12 @@ def test_a_kept_booking_with_a_typed_reason_does_not_use_up_the_maximum(cause_da
 
 
 @pytest.mark.parametrize('start, end, typed, excused', [
-    (13, 17, 'earlier', True), (13, 17, 'later', True), (11, 15, 'earlier', False), (11, 15, 'later', None)])
+    (13, 17, 'earlier', True), (13, 17, 'later', True), (11, 15, 'earlier', False), (11, 15, 'later', False)])
 @pytest.mark.parametrize('kind', ['day', 'week', 'duties', 'scheduled_hours'])
 def test_a_typed_reason_counts_in_the_proof_as_in_the_check(cause_data, kind, start, end, typed, excused):
     """Two locked duties of 4 hours, one with a reason, and an open one. A reason does not excuse a duty that overlaps other work.
 
-    None: whatever the check says, the explanation, readiness and Auto-schedule say the same."""
+    The check, explanation, readiness and Auto-schedule must agree on whether the reason excuses a kept duty."""
     data, pid = cause_data
     sessions(data, *DAYS[:3])
     first, second, third = data['shifts']
@@ -351,10 +351,9 @@ def test_a_maximum_counts_a_night_for_what_the_person_is_at_its_start(cause_data
     ('scheduled_hours', 8, 6, {}), ('reserved_hours', 8, 6, {}), ('weekends', 1, 0, {'weekend_start': 6, 'weekend_days': 2}),
     ('workload_credit', 4, 3, {}), ('training_credit', 4, 3, {})])
 def test_a_night_begun_before_the_period_counts_for_the_minimum_alone(cause_data, metric, least, most, settings):
-    """A night into 11 October, where both periods begin. Its time after midnight is the minimum's; the maximum counts it only
-    for whoever was in the programme when it started."""
+    """A night crossing 11 October counts after midnight for the minimum and, under #5104, for a maximum joined at midnight too."""
     frozen, pid = cause_data
-    for joined, free in (('2026-10-11', True), ('2026-10-10', False)):
+    for joined, free in (('2026-10-12', True), ('2026-10-11', False), ('2026-10-10', False)):
         data = copy.deepcopy(frozen)
         data['workspace']['ends_on'] = '2026-10-18'
         sessions(data, '2026-10-10')
@@ -666,3 +665,19 @@ def test_two_different_roles_solvable_rota_has_no_false_shortfall_in_readiness_o
     assert all(row == (False, 'unfilled', len(plain)) for row in shared[1] if not row[0]), shared[1]
     assert shared[2] == []
     assert shared[3] == ('candidate_feasible', 'FEASIBLE')
+
+
+def test_grouped_three_way_overlap_keeps_every_pair(cause_data):
+    data, pid = cause_data
+    sessions(data, '2026-10-05', '2026-10-06', '2026-10-07')
+    first, second, third = data['shifts']
+    first.update(start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')
+    second.update(start='2026-10-05T10:00:00+02:00', end='2026-10-05T14:00:00+02:00')
+    third.update(start='2026-10-05T10:00:00+02:00', end='2026-10-05T15:00:00+02:00')
+    for shift in (first, second, third):
+        booked(data, pid, shift, locked=True)
+    third['participants'][0]['override_reason'] = 'Synthetic typed reason'
+    checked = evaluate(data)
+    overlap = next(f for f in checked['findings'] if f['code'] == 'TIME_OVERLAP')
+    from packages.domain.overlap import overlap_pair_keys
+    assert {(first['id'], pid), (second['id'], pid), (third['id'], pid)} <= overlap_pair_keys(overlap)

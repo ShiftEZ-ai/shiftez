@@ -6,7 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, organisation_engine, transaction
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy, organisation_engine, transaction
 from apps.api.settings import Settings
 from apps.api.snapshots import _baseline_hint, current_toolchain_digest
 from apps.api.workspace_baselines import latest_baseline_id
@@ -192,7 +192,7 @@ def _warm_organisation(engine, organisation_id, *, timezone=None, cursor_key='wo
                 stage = 'summary_check'
                 full = tokens[workspace.id][0] if under_review else tokens[workspace.id]
                 summary_check(db, workspace, current_fingerprint=full)
-        except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout):
+        except (SQLAlchemyError, DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy):
             raise  # Connection/transaction failures belong to the worker's database retry policy.
         except Exception as exc:
             stamp = digest(revisions)

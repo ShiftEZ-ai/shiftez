@@ -124,7 +124,7 @@ def stored_errors(h, workspace):
 
 def relinked(before, after, supervisor):
     assert before['supervisor_person_id'] != after['supervisor_person_id'] == supervisor
-    assert after['id'] != before['id'] and after['source'] == 'auto_schedule' and after['source_run_id']
+    assert after['id'] != before['id'] and after['source'] == 'manual' and after['source_run_id']
     assert after['override_reason'] == before['override_reason'] == REASON
 
 

@@ -3087,11 +3087,12 @@ const guarded = new WeakMap<HTMLElement,() => boolean>();
 export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
 /** The press now handled opens a form whose code is still coming (lazy.ts). What it returns opens the form when that has
  *  come: the control pressed is disabled by then and has lost the focus, and still counts as where the form was opened from. */
-let laterPress: Event | undefined, laterFrom: Element | null = null;
+let laterPress: WeakRef<Event> | undefined, laterFrom: Element | null = null;
 export const openedLater = () => {
-  laterPress = (globalThis as {event?: Event}).event;
-  const from = globalThis.document?.activeElement ?? null;
-  return <R>(open: () => R): R => { laterFrom = from; try { return open(); } finally { laterFrom = null; } };
+  const press = (globalThis as {event?: Event}).event;
+  laterPress = press ? new WeakRef(press) : undefined;
+  let from: Element | null = globalThis.document?.activeElement ?? null;
+  return <R>(open: () => R): R => { laterFrom = from; from = null; try { return open(); } finally { laterFrom = null; } };
 };
 /** Where the form or panel now opening was opened from. */
 export const pressedFrom = () => (laterFrom?.isConnected && focusLost() ? laterFrom : document.activeElement) as HTMLElement | null;
@@ -3120,7 +3121,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     const b = (e.target as Element).closest('button');
     // Opening a separate form (e.g. Add rank from a person's panel) is not an edit to this panel.
     const opened=document.activeElement?.closest('dialog[open],.dock-panel');
-    if(e===laterPress||opened&&!root.contains(document.activeElement))return;
+    if(e===laterPress?.deref()||opened&&!root.contains(document.activeElement))return;
     // A form's submit button ("Add location type") saves; pressing it, even when the browser refuses an empty form, is no edit.
     if (b && root.contains(b) && counts(b) && b.type !== 'submit' && (b.hasAttribute('aria-pressed') || /^(add|remove|move)\b/i.test(b.getAttribute('aria-label') || b.textContent?.trim() || ''))) touched.add(b);
   });
@@ -3611,7 +3612,7 @@ const guards=new WeakMap<HTMLDialogElement,ReturnType<typeof guard>>();
  *  click on the backdrop go through the unsaved-changes guard (`tryClose`). `onClose` runs once, as it closes by any
  *  way (Cancel, Escape, the browser, leaving the page): the native `close` event comes a task later, after the next
  *  page may already own the state a dialog puts back. */
-export function showDialog(title: string, description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
+export function showDialog(title: Child | Child[], description: string, build: (body:HTMLElement, close:()=>void, tryClose:()=>void, onClose:(run:()=>void)=>void) => void) {
   const opener=openerOf(document.activeElement as HTMLElement|null);
   const titleId=`dialog-title-${++fieldSequence}`;
   const dialog=el('dialog',{class:'dialog','aria-labelledby':titleId});
@@ -3799,8 +3800,10 @@ function focusRegion(from:Element|null):HTMLElement|null{
 /** A redraw put a fresh #main in place of the one that held the focus: the new one holds it (WCAG 2.4.3), never the
  *  document. The person moved nothing, so a focus still on its way back to a redrawn opener (returnFocus) stays on it. */
 let mainRedrawn=false;
+let stopReturnFocus:(()=>void)|null=null;
 export function focusRedrawnMain(main:HTMLElement){mainRedrawn=true;try{main.focus({preventScroll:true});}finally{mainRedrawn=false;}}
 export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
+  stopReturnFocus?.();
   if(!o){
     if(fallbackEl&&restable(fallbackEl)){focusBack(fallbackEl);return;}
     if(focusLost())document.querySelector<HTMLElement>('#main')?.focus({preventScroll:true});
@@ -3827,13 +3830,16 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
   // Whether what holds the focus is still shown takes a layout: asked once a frame, not after every change to the page.
+  stopReturnFocus?.();
   let frame=0;const look=()=>{frame=0;if(!lost())return;const t=pick();if(!t)return;stop();focusBack(t);};
   const watch=new MutationObserver(()=>{const a=document.activeElement;
     if(!a?.isConnected||a===document.body||a===region?.deref()||typeof requestAnimationFrame!=='function')look();else if(!frame)frame=requestAnimationFrame(look);});
   watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});
-  const stop=()=>{watch.disconnect();if(frame)cancelAnimationFrame(frame);document.removeEventListener('focusin',moved);};
+  let timer=0;
+  const stop=()=>{if(stopReturnFocus===stop)stopReturnFocus=null;window.clearTimeout(timer);watch.disconnect();if(frame)cancelAnimationFrame(frame);document.removeEventListener('focusin',moved);};
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
-  document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
+  stopReturnFocus=stop;
+  document.addEventListener('focusin',moved);timer=window.setTimeout(stop,15000);
 }
 /** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
 export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,[role=separator][tabindex],[role=columnheader][tabindex],[role=rowheader][tabindex],[role=gridcell][tabindex]';
@@ -3917,7 +3923,7 @@ export function historyDialog(title:string,valueLabel:string,read:(offset:number
     body.append(out,problem,more);void page().catch(failed);});
 }
 type RefusalAction=(error:unknown,close:()=>void)=>HTMLButtonElement|undefined;
-export function formDialog(title: string, description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
+export function formDialog(title: Child | Child[], description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {
   return showDialog(title,description,(body,close,tryClose)=>formInto(body,close,tryClose,build,submitLabel,refusalAction));
 }
 /** A refusal in the server's own words. A schema refusal ("Review the highlighted fields") names no field this form can
@@ -4155,7 +4161,7 @@ function addStepRail(form:HTMLFormElement,body:HTMLElement){
 }
 /** Confirm an action. Governed decisions need a typed reason; routine ones (`routine`) take an optional note.
  *  `final` (irreversible, e.g. publish) also makes the last button a two-step armed() confirm. */
-export function confirmAction(title: string, description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
+export function confirmAction(title: Child | Child[], description: string, run:(reason:string)=>Promise<void>, label='Confirm', intro?: Node, routine=false, final=false, reasonLabel='Reason', preserveNote=false) {
   const d=formDialog(title,description,form=>{if(intro)form.append(intro);const reason=area(reasonLabel,'',routine?2:3);reason.input.maxLength=500;
     // An optional note says so once: markFields' cue when the intro has required fields, else its placeholder.
     if(!routine){reason.input.required=true;reason.input.minLength=3;}else if(!form.querySelector('[required]'))reason.input.placeholder='Optional note, recorded in the history';
@@ -4166,8 +4172,14 @@ export function confirmAction(title: string, description: string, run:(reason:st
 export const routineReason=(text:string,routine=true)=>routine&&text.trim().length<3?'Routine update':text.trim();
 // Date formatting is hot on big rotas (tens of thousands of calls): formatters are built once per zone and
 // results are remembered, bounded so memory stays small.
-const formatters=new Map<string,Intl.DateTimeFormat>();
-const formatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale:string)=>{const key=kind+'|'+zone;let f=formatters.get(key);if(!f){f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});formatters.set(key,f);}return f;};
+const dateFormatterCache=new Map<string,Intl.DateTimeFormat>();
+export const dateFormatter=(kind:string,zone:string,options:Intl.DateTimeFormatOptions,locale?:string)=>{
+  const entries=Object.entries(options).filter(([,v])=>v!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0);
+  const key=JSON.stringify([kind,locale||'',zone,entries]);
+  let f=dateFormatterCache.get(key);
+  if(!f){if(dateFormatterCache.size>=500)dateFormatterCache.clear();f=new Intl.DateTimeFormat(locale,{...options,timeZone:zone});dateFormatterCache.set(key,f);}
+  return f;
+};
 const results=new Map<string,string>();
 const remember=(key:string,make:()=>string)=>{let v=results.get(key);if(v===undefined){if(results.size>50000)results.clear();v=make();results.set(key,v);}return v;};
 /** "Sun 4 Oct" (or "Sun 4 Oct 2026" with `year`), built from parts so it reads the same in every browser: some ICU
@@ -4176,14 +4188,14 @@ const remember=(key:string,make:()=>string)=>{let v=results.get(key);if(v===unde
 export function formatDay(value: string, zone=departmentTimeZone(), year=false): string {
   if(value.length===10)zone='UTC';  // a plain day is a calendar day: zones apply to instants only (UTC+14 would show the next day)
   return remember('w|'+zone+'|'+year+'|'+value,()=>{
-    const parts=formatter(year?'dayYear':'day',zone,{weekday:'short',day:'numeric',month:'short',...(year?{year:'numeric'}:{})},'en-GB')
+    const parts=dateFormatter(year?'dayYear':'day',zone,{weekday:'short',day:'numeric',month:'short',...(year?{year:'numeric'}:{})},'en-GB')
       .formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
     return [part('weekday'),part('day'),part('month').slice(0,3),year?part('year'):''].filter(Boolean).join(' ');});
 }
 export function formatDate(value: string, zone=departmentTimeZone()): string {
   if(value.length===10)zone='UTC';  // a plain day keeps its calendar day in every zone
   return remember('d|'+zone+'|'+value,()=>{  // "4 Sep 2026": three-letter months, as formatDay (some ICU versions say "Sept")
-    const parts=formatter('date',zone,{day:'numeric',month:'short',year:'numeric'},'en-GB').formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
+    const parts=dateFormatter('date',zone,{day:'numeric',month:'short',year:'numeric'},'en-GB').formatToParts(new Date(value.length===10?value+'T12:00:00Z':value)),part=(t:string)=>parts.find(p=>p.type===t)?.value||'';
     return `${part('day')} ${part('month').slice(0,3)} ${part('year')}`;});
 }
 /** Calendar days, both included: "4 Oct 2026", "4–10 Oct 2026", "28 Dec 2026 – 3 Jan 2027". */
@@ -4245,10 +4257,10 @@ export const dateUnits=(parts:string[],className=''):HTMLElement=>el('span',{cla
   ...parts.flatMap((part,i)=>[i?' ':'',el('span',{},part)]));
 /** A stored instant as the department reads it: "1 Nov 2026 00:30" in its own timezone (never UTC). */
 export const departmentDateTime=(value:string)=>{const zone=departmentTimeZone();return formatDate(value,zone)+' '+formatTime(value,zone);};
-export function formatTime(value: string, zone:string): string {return remember('t|'+zone+'|'+value,()=>formatter('time',zone,{hour:'2-digit',minute:'2-digit',hour12:false},'en-GB').format(new Date(value)));}
+export function formatTime(value: string, zone:string): string {return remember('t|'+zone+'|'+value,()=>dateFormatter('time',zone,{hour:'2-digit',minute:'2-digit',hour12:false},'en-GB').format(new Date(value)));}
 export function toLocal(value:string,zone:string):string {
   return remember('l|'+zone+'|'+value,()=>{
-    const parts=formatter('local',zone,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'},'en-CA').formatToParts(new Date(value));
+    const parts=dateFormatter('local',zone,{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'},'en-CA').formatToParts(new Date(value));
     const get=(key:string)=>parts.find(p=>p.type===key)!.value;return `${get('year')}-${get('month')}-${get('day')}T${get('hour')}:${get('minute')}`;});
 }
 

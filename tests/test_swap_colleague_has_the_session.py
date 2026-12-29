@@ -12,7 +12,7 @@ RECORDS = ['one hour', 'a reported absence', 'a weekly pattern', 'a rotation els
 KINDS = ['give', 'exchange']
 SETTINGS = pytest.mark.parametrize('stops', [False, True], ids=['older problems pass', 'older problems stop'])
 ALONE = 'This swap fails a required scheduling check. Ask the coordinator to arrange cover.'
-NOT_FREE = {'code': 'COLLEAGUE_NOT_FREE', 'message': 'This colleague is not free at that time.'}
+NOT_FREE = {'code': 'COLLEAGUE_NOT_FREE', 'message': "Can't take this duty."}
 
 
 def hours(day, start='08', end='12'):
@@ -70,6 +70,10 @@ class Session:
             'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Synthetic hand-over'}, status=status)
 
 
+def refused_colleague(row):
+    return row['eligible'] is False and row['findings'] == [NOT_FREE] and row['message'] == NOT_FREE['message']
+
+
 def refused_alone(row):
     return row['eligible'] is False and row['findings'] == [{'code': 'DUPLICATE_PARTICIPATION', 'message': ALONE}] and row['message'] == ALONE
 
@@ -85,12 +89,12 @@ def test_a_colleague_already_on_the_session_is_refused_for_that_reason_alone(sto
                            if row['person_id'] == session.third and row['service_id'] == store.seed['services'][0])
         store.command('credentialer', 'eligibility.end', {'ends_on': '2026-10-01', 'reason': 'Synthetic end'}, eligibility['id'], eligibility['revision'])
     before = session.options(kind)
-    assert refused_alone(session.row(before, session.colleague))
+    assert refused_colleague(session.row(before, session.colleague))
     assert session.row(before, session.third)['eligible'] is not nobody and bool(before['no_eligible_recipients_reason']) is nobody
     session.record(record, session.colleague)
     assert session.options(kind) == before
     refused = session.offer(session.colleague, kind, status=422)['error']
-    assert refused['message'] == ALONE and refused['details']['findings'] == [{'code': 'DUPLICATE_PARTICIPATION', 'message': ALONE}]
+    assert refused['message'] == NOT_FREE['message'] and refused['details']['findings'] == [NOT_FREE]
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -99,7 +103,7 @@ def test_the_reason_stays_the_same_where_older_problems_stop_a_change(store, rec
     session = Session(store)
     switch_older_problems(store, True)
     session.record(record, session.colleague)
-    assert refused_alone(session.row(session.options(kind), session.colleague))
+    assert refused_colleague(session.row(session.options(kind), session.colleague))
 
 
 @pytest.mark.parametrize('record', RECORDS)
@@ -163,16 +167,18 @@ def test_a_problem_that_the_swap_makes_stops_it_at_every_step(store, step, older
         assert session.row(session.options('give'), session.colleague)['eligible'] is True
         duty.ends()
         row = session.row(session.options('give'), session.colleague)
-        assert row['eligible'] is False and [f['message'] for f in row['findings']] == [gap]
+        assert refused_colleague(row)
         return
     if step == 'offer':
         duty.ends()
-        assert names_the_gap(session.offer(session.colleague, status=422))
+        refused = session.offer(session.colleague, status=422)['error']
+        assert refused['message'] == NOT_FREE['message'] and refused['details']['findings'] == [NOT_FREE]
         return
     row = transition(h, session.offer(session.colleague)['swap'], 'accept', 'colleague')['swap']
     if step == 'confirm':
         duty.ends()
-        assert names_the_gap(transition(h, row, 'confirm', status=422))
+        refused = transition(h, row, 'confirm', status=422)['error']
+        assert refused['message'] == NOT_FREE['message'] and refused['details']['findings'] == [NOT_FREE]
         return
     row = transition(h, row, 'confirm')['swap']
     if step == 'prepare':

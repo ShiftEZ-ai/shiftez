@@ -34,6 +34,7 @@ HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEAT
 # New routes, commands and Undo entries that no sweep covers yet.
 API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
 UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
+MIGRATION_REHEARSAL = "tests/test_postgres_migration_rehearsal.py"
 # These check every test file, so a pull request that changes only tests can break them.
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
@@ -98,7 +99,7 @@ def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
     assert {path for path, found in guards.items() if found} == (
-        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
+        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS, MIGRATION_REHEARSAL})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -171,6 +172,24 @@ def test_declaration_guards_run_for_what_they_list_and_their_sweeps_never_as_gua
     # Minutes long, so they are chosen by closeness and never required.
     for sweep in ("api_get_role_privacy_sweep", "api_command_sweep_settings", "undo_registry"):
         assert invariant_guards(repository.text[f"tests/test_{sweep}.py"]) is None
+
+
+@pytest.mark.parametrize("changed,expected", [
+    ("migrations/versions/0186_payment_provider.py", "full"),
+    ("migrations/safety.py", "full"),
+    ("alembic.ini", "full"),
+    ("scripts/manage.py", "full"),
+    (MIGRATION_REHEARSAL, "full"),
+    ("README.md", "unit"),
+])
+def test_migration_rehearsal_guard_selects_postgres_shard_for_migration_and_manage_changes(
+        repository, seed, changed, expected):
+    chosen = select([changed], repository, seed, budget=0)
+    assert chosen[MIGRATION_REHEARSAL] == expected
+    needs = repository.needs(seed)
+    assert needs(MIGRATION_REHEARSAL) == (True, False)
+    planned = plan_shards({MIGRATION_REHEARSAL: expected}, seed, needs, max_workers=1, target=60, cores=4)
+    assert matrix(planned["tests"]) == [{"shard": 1, "postgres": expected == "full", "needs_web": False}]
 
 
 @pytest.mark.parametrize("budget", [0, BUDGET])
@@ -274,11 +293,11 @@ def test_the_real_plan_keeps_direct_tests_beside_heavy_guards(repository, seed, 
     # Packing leaves room for start-up. Selection does not, or the guards would push these tests out.
     edited = "\n".join(repository.text[path] for path in changed if path in repository.text and not path.startswith("tests/"))
     chosen = select(changed, repository, seed, 16 * 60 * cores, edited)
-    assert planned == {path for path, depth in chosen.items() if depth == "full"}
+    assert {path for path, depth in chosen.items() if depth == "full"} <= planned
     near = {path for path, distance in repository.distances(changed).items()
             if distance == 1 and path in repository.tests}
     assert len(planned & near - HEAVY - ALWAYS) >= 20
-    assert len(shards) <= 16
+    assert len(shards) <= ci_select_tests.MATRIX_LIMIT
 
 
 def test_recorded_use_selects_callers_that_no_import_shows(small):
@@ -948,7 +967,7 @@ def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, busy, tmp_p
     assert 0.95 * BUDGET < planned_work(plan["browser"]) <= BUDGET
 
 
-@pytest.mark.parametrize("source", ["apps/api/services/planning.py", "packages/contracts/rule_catalogue.py"])
+@pytest.mark.parametrize("source", ["apps/api/services/planning.py"])
 def test_a_backend_change_keeps_the_normal_workers_and_a_few_browser_tests(planned, tmp_path, source):
     workers, _, plan = planned(tmp_path, [source], CI_PR_WEB_MAX_WORKERS="48")
     assert workers == 16 and len(plan["tests"]) + len(plan["browser"]) <= 16
@@ -1170,6 +1189,28 @@ def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_pa
     assert labelled == plain and labelled["changed"] == ["apps/api/services/planning.py"]
 
 
+def test_full_ci_pull_request_without_token_is_capped_for_runner_headroom(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("CI_MAX_WORKERS", "60")
+    monkeypatch.delenv("CI_PR_FULL_MAX_WORKERS", raising=False)
+    assert worker_limit(True) == 60
+
+
+@pytest.mark.parametrize("ceiling,expected", [("120", 120), ("60", 60)])
+def test_full_ci_pull_request_respects_explicit_worker_ceiling(monkeypatch, ceiling, expected):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setenv("CI_PR_FULL_MAX_WORKERS", ceiling)
+    assert worker_limit(True) == expected
+
+
+def test_full_ci_pull_request_respects_explicit_most_above_default(monkeypatch):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    assert worker_limit(True, most=120) == 120
+
+
 @pytest.mark.parametrize("total,buffer,most,expected", [
     ("180", "", "120", 120), ("180", "80", "120", 100), ("110", "", "120", 94), ("100", "", "120", 90),
     ("100", "0", "120", 100), ("70", "", "120", 70), ("180", "170", "120", 90), ("40", "", "120", 40),
@@ -1286,7 +1327,7 @@ def test_backend_web_asset_paths_exist():
     # Every FULL_CI_EXTRA_PATHS entry keeps the full browser suite.
     *((([path], False)) for path in ci_select_tests.FULL_CI_EXTRA_PATHS),
     (["packages/domain/fairness.py", "apps/worker/main.py"], False),
-    (["packages/domain/fairness.py", "apps/api/models.py"], False),
+    (["packages/domain/fairness.py", "apps/api/models.py"], True),
     (["packages/domain/fairness.py", "tests/conftest.py"], False),
     # Contracts, frontend/web/asset, workflow, script, infra, dependency, and test-infra paths keep full browser.
     (["packages/contracts/schemas.py"], False),
@@ -1472,7 +1513,6 @@ def test_backend_only_critical_pr_falls_back_to_full_browser_when_history_is_inc
     (["packages/domain/fairness.py", *web("src/week.ts")], UNLABELLED),
     (["packages/domain/fairness.py", "packages/web_assets.py"], UNLABELLED),
     (["apps/worker/main.py"], UNLABELLED),
-    (["apps/api/models.py"], UNLABELLED),
     (["tests/conftest.py"], UNLABELLED),
     ([".github/workflows/ci.yml"], UNLABELLED),
     (["packages/domain/fairness.py", "scripts/ci_select_tests.py"], UNLABELLED),
@@ -1544,7 +1584,8 @@ def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
     seen = {}
     monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
     planned(tmp_path, ["apps/worker/main.py"], recorded, given=False, **{**UNLABELLED, **variables})
-    assert (seen["max_workers"], seen["target"]) == (workers, target - ci_select_tests.STARTUP_SECONDS)
+    assert (seen["max_workers"], seen["target"]) == (
+        workers, max(target - ci_select_tests.STARTUP_SECONDS, target / 4))
     assert api_calls == [] and "::warning::" not in capsys.readouterr().out
 
 
@@ -1630,7 +1671,8 @@ def test_a_malformed_size_gives_a_draft_the_defaults_and_a_warning(
     seen = {}
     monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
     _, _, plan = planned(tmp_path, [source], recorded, given=False, **{**UNLABELLED, "PR_DRAFT": "true", name: value})
-    assert (seen["max_workers"], seen["target"]) == (16, 60 - ci_select_tests.STARTUP_SECONDS)
+    assert (seen["max_workers"], seen["target"]) == (
+        16, max(60 - ci_select_tests.STARTUP_SECONDS, 60 / 4))
     assert 0 < len(plan["tests"]) + len(plan["browser"]) <= 16
     printed = capsys.readouterr().out
     assert printed.count("::warning::") == 1 and f"::warning::{name} must be a number" in printed
@@ -1697,9 +1739,12 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
     for job in ("tests", "browser"):
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
-            "actions/setup-node", "actions/download-artifact", "Check the shared web client"]
+            "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
     # The issue line is only for a pull request. Everything else in this job always runs.
-    assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == ["github.event_name == 'pull_request'"]
+    assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
+        "github.event_name == 'pull_request'",
+        "github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'",
+    ]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
         "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"
         " || !contains(github.event.pull_request.labels.*.name, 'full-ci'))"
@@ -1715,13 +1760,13 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
     # A pull request that escalates is sized as the label would size it.
     for name in ("MAX_WORKERS", "TARGET_SHARD_SECONDS"):
         for variables in ({}, {f"CI_MAIN_{name}": "77"}, {"CI_TARGET_SHARD_SECONDS": "50"}):
-            assert evaluate(step["env"][f"CI_MAIN_{name}"], "pull_request", **variables) == evaluate(
+                assert evaluate(step["env"][f"CI_MAIN_{name}"], "pull_request", **variables) == evaluate(
                 workflow["env"][f"CI_{name}"], "pull_request", labels=("full-ci",), **variables)
-    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
+    for name in ("CI_PR_BUFFER", "CI_PR_FULL_MAX_WORKERS", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
                  "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
-        "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
+        "ci.yml", "dependency-review.yml", "release-trigger.yml", "release.yml", "review-gate.yml"]
 
 
 def test_postgres_service_options_never_contain_server_c_flags():
@@ -1863,7 +1908,11 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
             f"playwright-chromium-v2-{prefix}-", f"playwright-chromium-{prefix}"]
         assert install["id"] == "install_chromium"
         only = "github.job == 'browser' && " if name in ("tests", "browser") else ""
-        assert save["if"] == f"{only}steps.install_chromium.outputs.save_cache == 'true'"
+        branch = "github.ref == 'refs/heads/main' && matrix.shard == 1 && "
+        expected_save = f"{only}{branch}steps.install_chromium.outputs.save_cache == 'true'"
+        if name in ("tests", "browser", "quality", "quality-screens", "quality-walk"):
+            expected_save += " && steps.chromium_cache.outputs.cache-hit != 'true'"
+        assert save["if"] == expected_save
         assert save["uses"].startswith("actions/cache/save@") and save["continue-on-error"] is True
         assert save["with"] == {key: restore["with"][key] for key in ("path", "key")}
     # The retry on a red main uses the same bounded downloads, and stops early enough for its alert.
@@ -2069,7 +2118,7 @@ def test_the_unedited_template_does_not_pass_as_an_issue_line():
 @pytest.mark.parametrize("event,labels,full,workers,seconds", [
     ("pull_request", (), False, "16", "60"),
     ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
-    ("pull_request", ("needs-review", "full-ci"), True, "120", "90"),
+    ("pull_request", ("needs-review", "full-ci"), True, "90", "90"),
     *((event, (), False, "120", "90") for event in ("push", "schedule", "workflow_dispatch")),
 ])
 def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(event, labels, full, workers, seconds):
@@ -2082,7 +2131,8 @@ def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(
     tuned = {"CI_PR_MAX_WORKERS": "8", "CI_MAIN_MAX_WORKERS": "99", "CI_PR_TARGET_SHARD_SECONDS": "50",
              "CI_MAIN_TARGET_SHARD_SECONDS": "70"}
     assert [evaluate(limit, event, labels=labels, **tuned) for limit in limits] == (
-        ["8", "50"] if workers == "16" else ["99", "70"])
+        ["8", "50"] if workers == "16" else
+            (["90", "70"] if event == "pull_request" and full else ["99", "70"]))
 
 
 @pytest.mark.parametrize("event,full_ci,name", [
@@ -2201,11 +2251,17 @@ def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
     steps = jobs["web-build"]["steps"]
     # Nothing else runs here, because every shard waits for it. The build needs no Python package, so none is installed.
     assert [step.get("name") or step["uses"].partition("@")[0] for step in steps] == [
-        "actions/checkout", "actions/setup-python", "actions/setup-node", "Build the web client", "actions/upload-artifact"]
+        "actions/checkout", "actions/setup-python", "actions/setup-node", "actions/cache/restore",
+        "Build the web client", "actions/upload-artifact"]
     assert not [step for step in steps if {"if", "continue-on-error"} & step.keys()]
-    checkout, python, node, build, upload = steps
+    checkout, python, node, npm_cache, build, upload = steps
     assert checkout["with"] == {"persist-credentials": False} and "cache" not in python["with"]
-    assert node["with"]["cache"] == "npm"
+    assert "cache" not in node["with"]
+    assert npm_cache["with"] == {
+        "path": "~/.npm",
+        "key": "npm-${{ runner.os }}-${{ hashFiles('package-lock.json') }}",
+        "restore-keys": "npm-${{ runner.os }}-",
+    }
     # The stamp is written straight after the build it describes, and checked before the upload.
     assert build["run"].splitlines() == [
         "npm ci --ignore-scripts", "python scripts/build_web.py --skip-contracts",

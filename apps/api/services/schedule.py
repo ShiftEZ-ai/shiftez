@@ -299,6 +299,7 @@ def know_archived(db, department_id, some):
 def forget_archived(db):
     """After a rota was archived, restored or published, and before a decision that must not rest on an earlier read."""
     db.info.pop('_archived_publications', None)
+    db.info.pop('_schedule_archived_workspaces', None)
 
 
 def _kept(db, department_id, start=None, end=None):
@@ -321,9 +322,9 @@ def counted_publications(db, department_ids, start=None, end=None, light=False, 
     return [pub for pub, _ in _counted(db, department_ids, start, end, light, defer_validation=defer_validation)]
 
 
-def counted_with_archived(db, department_ids, start=None, end=None):
+def counted_with_archived(db, department_ids, start=None, end=None, *, light=False):
     """`counted_publications` as (publication, whether its rota is archived)."""
-    return list(_counted(db, department_ids, start, end, False))
+    return list(_counted(db, department_ids, start, end, light))
 
 
 def worked_publications(db, department_id):
@@ -485,6 +486,21 @@ def overlaps(db, department_id, workspace):
             "conflict": conflict, "options": [] if workspace.base_publication_id else options(workspace, pubs)}
 
 
+def _archived_workspaces(db, publications):
+    """Load the workspaces for archived publications once, preserving publication order in the lookup."""
+    workspace_ids = list(dict.fromkeys(pub.workspace_id for pub in publications))
+    if not workspace_ids:
+        return {}
+    cached = db.info.setdefault('_schedule_archived_workspaces', {})
+    missing = [workspace_id for workspace_id in workspace_ids if workspace_id not in cached]
+    if missing:
+        rows = db.scalars(select(m.Workspace).options(
+            defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)
+        ).where(m.Workspace.id.in_(missing))).all()
+        cached.update({row.id: row for row in rows})
+    return {workspace_id: cached[workspace_id] for workspace_id in workspace_ids}
+
+
 def archived_holds(db, actor, workspace):
     """Archived published rotas that keep days of this one (a saved rota, or a `candidate`), oldest first.
 
@@ -495,15 +511,18 @@ def archived_holds(db, actor, workspace):
     from .common import neutral_rota_name
     from .workspace_access import access_record
     start, end = window(db, workspace)
-    rows = []
+    eligible = []
     for pub, kept in _kept(db, workspace.department_id, start, end):
         if takes_over(db, workspace, pub):
             continue
         from_it = pub.id in (workspace.base_publication_id, workspace.replaces_publication_id)
         stop = until(pub) if from_it else kept
-        if stop <= max(start, pub.starts_on):
-            continue
-        held = db.get(m.Workspace, pub.workspace_id, options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+        if stop > max(start, pub.starts_on):
+            eligible.append((pub, kept, from_it, stop))
+    held_workspaces = _archived_workspaces(db, [pub for pub, _, _, _ in eligible])
+    rows = []
+    for pub, kept, from_it, stop in eligible:
+        held = held_workspaces[pub.workspace_id]
         rows.append({"id": pub.id, "sequence": pub.sequence, "name": neutral_rota_name(held.name), "workspace_id": held.id,
                      "revision": held.revision, "starts_on": pub.starts_on.isoformat(), "ends_on": pub.ends_on.isoformat(),
                      "effective_until": pub.effective_until.isoformat() if pub.effective_until else None,
@@ -545,12 +564,16 @@ def archived_taken(db, workspace):
     could still bring back afterwards, `left` None when there are none (`free_archived_days`, `takes_over`)."""
     from .common import neutral_rota_name
     start, end = window(db, workspace)
-    rows = []
+    eligible = []
     for pub, kept in _kept(db, workspace.department_id, start, end):
         first = max(start, pub.starts_on)
         if kept > first and not takes_over(db, workspace, pub):
             continue  # Refused instead: archived_holds.
-        rows.append({"id": pub.id, "name": neutral_rota_name(db.get(m.Workspace, pub.workspace_id).name),
+        eligible.append((pub, first))
+    held_workspaces = _archived_workspaces(db, [pub for pub, _ in eligible])
+    rows = []
+    for pub, first in eligible:
+        rows.append({"id": pub.id, "name": neutral_rota_name(held_workspaces[pub.workspace_id].name),
                      "left": None if first == pub.starts_on else {"starts_on": pub.starts_on.isoformat(), "ends_on": first.isoformat()}})
     return rows
 
@@ -564,12 +587,14 @@ def free_archived_days(db, workspace):
     start, end = window(db, workspace)
     freed = []
     forget_archived(db)
-    for pub, kept in _kept(db, workspace.department_id, start, end):
+    eligible = _kept(db, workspace.department_id, start, end)
+    held_workspaces = _archived_workspaces(db, [pub for pub, _ in eligible])
+    for pub, kept in eligible:
         if takes_over(db, workspace, pub):
             continue  # make_room supersedes it
         require(kept <= max(start, pub.starts_on), "ARCHIVED_ROTA_KEEPS_DAYS",
                 "An archived rota was worked on some of these days; open the rota again to see which", 409)
-        held = db.get(m.Workspace, pub.workspace_id)
+        held = held_workspaces[pub.workspace_id]
         first = max(start, pub.starts_on)
         state = {**(held.archive_state or {}), "taken": {"name": neutral_rota_name(workspace.name), "from": first.isoformat()}}
         if first == pub.starts_on:

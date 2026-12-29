@@ -28,9 +28,16 @@ export type DetailsOptions={
   /** The ids of the list it was opened from, in the order the screen shows them: ↑ ↓ follow it. */siblings?:readonly string[];
   /** Drawn again with fresh data, not opened. */refresh?:boolean};
 
+const peopleIndex=new WeakMap<Row[],Map<string,Row>>();
+function personIn(ctx:Context,id:string):Row|undefined{
+  const list=(ctx.catalogues.people||[]) as Row[];
+  let byId=peopleIndex.get(list);
+  if(!byId){byId=new Map<string,Row>();for(const p of list)byId.set(String(p.id),p);peopleIndex.set(list,byId);}
+  return byId.get(id);
+}
 /** A person's name in a panel: from this reader's lists, else the name that came with the sessions it is about (staff hold
  *  no lists); nobody the page itself does not name. */
-export const nameIn=(ctx:Context,id:string)=>personName(id,((ctx.catalogues.people||[]) as Row[]).find(p=>p.id===id)?.display_name);
+export const nameIn=(ctx:Context,id:string)=>personName(id,personIn(ctx,id)?.display_name);
 
 /** The sessions a screen shows, registered once per draw: the panel's counts and lists are about these days. `ctx` also
  *  names people and places a reader without lists only knows from the schedule itself. */

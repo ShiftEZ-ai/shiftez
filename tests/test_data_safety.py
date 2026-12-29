@@ -153,7 +153,7 @@ OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("PERMISSIVE", "RESTRICTIVE")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace(", true)", ")")!r})\n'), 'destructive'),
     (postgres_upgrade(f'op.execute({OWNER_POLICY.replace("SELECT 1", "SELECT nextval(1)")!r})\n'), 'destructive'),
-    (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'destructive'),
+    (postgres_upgrade("op.execute('ALTER TABLE items ENABLE ROW LEVEL SECURITY')\n"), 'additive'),
     (postgres_upgrade(OWNER_POLICY_SQL + "op.add_column('items', sa.Column('note', sa.Text(), nullable=True))\n"),
      'destructive'),
     (postgres_upgrade(OWNER_POLICY_SQL) + "else:\n    op.execute('SELECT 1')\n", 'destructive'),
@@ -165,8 +165,9 @@ OWNER_KEY = "op.create_foreign_key('fk_items_group', 'items', 'groups', ['group_
         'enables-row-security', 'branch-changes-columns', 'sqlite-branch', 'schema-named-setting-reader',
         'catalog-named-setting-reader'])
 def test_postgres_only_permissive_policies_alone_are_additive(tmp_path, body, expected):
-    # Permissive policies only widen what row security admits; enabling or narrowing it, or a key that validates
-    # stored rows, stays a reviewed step.
+    # Permissive policies only widen what row security admits. Enabling it is
+    # additive when the table is created in this same migration. Narrowing it
+    # or adding a key that validates stored rows stays a reviewed step.
     path = check_revision(tmp_path, 'current', None, CHECK_TABLE + body, kind=expected)
     assert safety.analyze(path)['class'] == expected
     assert not safety.declaration_errors(path)
@@ -2270,6 +2271,7 @@ def test_pre_deploy_backup_survives_later_backups_for_keep_all_days(tmp_path):
 # Evidence (publications, audit_events, review_decisions, definition_history, command_receipts, swap_events, source
 # evidence) is additionally protected by database triggers (migrations 0002/0004/0005/0019) and never deleted in code.
 ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 'RateLimit', 'OIDCFlow',  # draft-workspace rows (triggers block published), expired counters and expired one-time sign-in flows
+                'JobFeasibilityResult',  # discard only the failed attempt's staged proof; another attempt or job remains
                 'WishLedger',  # derived wish points per publication, rebuilt when an amendment supersedes it (wishes and outcomes stay)
                 'FairnessLedger',  # derived fairness counts, rebuilt from the immutable publications they are computed from
                 'MailboxConnection', 'MailboxOAuthFlow',  # owner-approved M4: revoke encrypted mailbox credentials; expire single-use consent flows, never email or receipt evidence

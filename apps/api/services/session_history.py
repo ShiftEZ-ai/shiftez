@@ -3,7 +3,7 @@ from datetime import date, datetime, time
 from functools import cache
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import JSON, column, func, select, true
+from sqlalchemy import JSON, case, column, func, literal, select, true
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import defer
 
@@ -12,6 +12,13 @@ from packages.domain.time import UTC, aware
 from packages.domain.validation import said_role
 
 from .. import models as m
+from ..change_snapshots import (
+    ADDED_SHIFT_IDS_KEY,
+    DELTA_FORMAT,
+    SNAPSHOT_FORMAT_KEY,
+    validate_snapshot_format,
+)
+from ..errors import require
 from ..snapshots import workspace_shifts
 from .access import department_person, require_role, scoped
 
@@ -67,15 +74,34 @@ def words(before, after, people):
 def whole_copies(db, change_ids):
     """(edit id, session) for every session of the rota copies these edits keep for Undo, one copy in memory at a time."""
     for change_id in change_ids:
-        for row in db.scalar(select(m.ChangeSet.before_snapshot).where(m.ChangeSet.id == change_id)).get("shifts", []):
+        snap = db.scalar(select(m.ChangeSet.before_snapshot).where(m.ChangeSet.id == change_id)) or {}
+        validate_snapshot_format(snap.get(SNAPSHOT_FORMAT_KEY))
+        for row in snap.get("shifts", []):
             yield change_id, row
+
+
+def _walk_edit_copies(db, change_ids, ids):
+    """Stream matching sessions and snapshot modes one ChangeSet at a time when SQL JSON extraction cannot run."""
+    for change_id in change_ids:
+        snap = db.scalar(select(m.ChangeSet.before_snapshot).where(m.ChangeSet.id == change_id)) or {}
+        fmt = snap.get(SNAPSHOT_FORMAT_KEY)
+        validate_snapshot_format(fmt)
+        added = snap.get(ADDED_SHIFT_IDS_KEY)
+        matched = [row for row in snap.get("shifts", []) if row["id"] in ids]
+        if matched:
+            for row in matched:
+                yield change_id, row, fmt, added
+        else:
+            yield change_id, None, fmt, added
 
 
 def kept_sessions(db):
     """The sessions inside the kept copies as rows, so the database picks out the few that are asked for."""
     kept = m.ChangeSet.before_snapshot
     if db.get_bind().dialect.name == "postgresql":
-        return func.json_array_elements(kept["shifts"]).table_valued(column("value", JSON)).render_derived(name="kept_session")
+        shifts = kept["shifts"]
+        listed = case((func.json_typeof(shifts) == "array", shifts), else_=literal([], JSON))
+        return func.json_array_elements(listed).table_valued(column("value", JSON)).render_derived(name="kept_session")
     return func.json_each(kept, "$.shifts").table_valued(column("value", JSON)).alias("kept_session")
 
 
@@ -122,17 +148,39 @@ def edits(db, actor, workspace_id, wanted):
         row = db.get(m.Identity, identity_id)
         return row.display_name if row else "Unknown"
 
-    copies, after = {change.id: {} for change in sets}, {}
+    copies, modes, after = {change.id: {} for change in sets}, {}, {}
     if ids := wanted(workspace.id, list(copies)):
         kept = kept_sessions(db)
-        query = (select(C.id, kept.c.value).select_from(C).join(kept, true())
-                 .where(C.id.in_(copies), kept.c.value["id"].as_string().in_(ids)))
-        for change_id, row in read(db, query, lambda: (x for x in whole_copies(db, copies) if x[1]["id"] in ids)):
-            copies[change_id][row["id"]] = row
+        query = (
+            select(
+                C.id,
+                kept.c.value,
+                C.before_snapshot[SNAPSHOT_FORMAT_KEY].as_string(),
+                C.before_snapshot[ADDED_SHIFT_IDS_KEY],
+            )
+            .select_from(C)
+            .outerjoin(kept, kept.c.value["id"].as_string().in_(ids))
+            .where(C.id.in_(copies))
+        )
+        for change_id, row, fmt, added in read(db, query, lambda: _walk_edit_copies(db, copies, ids)):
+            validate_snapshot_format(fmt)
+            if fmt == DELTA_FORMAT and added is not None:
+                require(isinstance(added, list) and all(isinstance(sid, str) for sid in added),
+                        "UNDO_SNAPSHOT_INVALID",
+                        "This edit history snapshot is malformed and cannot be read safely", 409)
+            if change_id not in modes:
+                modes[change_id] = (fmt, frozenset(added) if isinstance(added, list) else frozenset())
+            if row is not None:
+                copies[change_id][row["id"]] = row
         after = {row["id"]: row for row in workspace_shifts(db, workspace.id, shift_ids=ids)}
     steps = []
     for change in sets:
-        before = copies[change.id]
+        fmt, added_ids = modes.get(change.id, (None, frozenset()))
+        if fmt == DELTA_FORMAT:
+            before = {sid: row for sid, row in after.items() if sid not in added_ids}
+            before.update(copies[change.id])
+        else:
+            before = copies[change.id]
         steps.append((change, before, after))
         after = before
 

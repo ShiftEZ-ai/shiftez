@@ -43,6 +43,9 @@ def _wait_step_redrawn(submit):
 def _assert_step_held_and_blocked(page, step_btn, commands, *, blocked_kind='workspace.submit', expect_tip=None, expect_way_out=False):
     expect(step_btn).to_have_attribute('aria-disabled', 'true', timeout=15000)
     expect(step_btn).to_have_attribute('data-save-hold', re.compile(r'.*'), timeout=15000)
+    # Offline/reconnect and route changes redraw the decision bar asynchronously.  Do not press
+    # a still-detached replacement from the old bar while checking its keyboard and pointer guard.
+    expect(step_btn).to_be_visible(timeout=15000)
     if expect_tip is not None:
         expect(step_btn).to_have_attribute('data-tip', expect_tip, timeout=15000)
     if expect_way_out:

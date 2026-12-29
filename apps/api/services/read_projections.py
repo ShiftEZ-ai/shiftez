@@ -22,9 +22,8 @@ log = logging.getLogger('rota.read_projections')
 def source_identity(db):
     held = db.info.setdefault('read_projection_inputs', {})
     if 'source' not in held:
-        from .catalogue_proof_identity import identity
-        source = identity()
-        held['source'] = source['source_digest'] if source else None
+        from . import catalogue_proof_identity
+        held['source'] = catalogue_proof_identity._STARTUP_SOURCE
     return held['source']
 
 
@@ -251,6 +250,6 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     if reuse:
         stale.update((wid, rows[wid][1]) for wid in missing if wid in rows)
     values = acquire(missing) if missing else {}
-    if values:
+    if values and not db.info.get('_planner_preview') and not db.info.get('_planning_preparation'):
         _store(db, audience, kind, values, stamps, {wid: rows[wid][0] for wid in values if wid in rows})
     return {wid: (values[wid] if wid in values else rows[wid][1]) for wid in workspaces}

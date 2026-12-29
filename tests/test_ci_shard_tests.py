@@ -290,6 +290,24 @@ def test_a_group_that_cannot_be_divided_leaves_unused_workers_to_others():
     assert sorted(shard["full"] for shard in shards) == sorted([path] for path in needs)
 
 
+def test_service_group_merge_only_uses_a_measured_same_postgres_peak_win():
+    def unit(name, seconds, postgres, web):
+        return {"args": [name], "seconds": seconds, "longest": seconds, "depth": "full",
+                "postgres": postgres, "web": web}
+
+    units = [
+        unit("clean-a", 12, False, False), unit("clean-b", 12, False, False),
+        unit("web-a", 10, False, True), unit("web-b", 10, False, True),
+        unit("pg-a", 9, True, False), unit("pg-b", 9, True, False),
+        unit("pg-web-a", 8, True, True), unit("pg-web-b", 8, True, True),
+    ]
+    shards = shard_bucket(units, 4)
+    assert max(loads(shards)) == 22
+    assert all(not ("clean-a" in shard["full"] or "clean-b" in shard["full"]) or shard["web"] for shard in shards)
+    assert all(not ("pg-a" in shard["full"] or "pg-b" in shard["full"]) or shard["postgres"] for shard in shards)
+    assert sorted(argument for shard in shards for argument in shard["full"]) == sorted(unit["args"][0] for unit in units)
+
+
 def test_workers_are_shared_by_total_time_within_the_matrix_limit():
     assert allocate([300, 100], 8) == [6, 2]
     assert allocate([1000, 1], 4) == [3, 1]

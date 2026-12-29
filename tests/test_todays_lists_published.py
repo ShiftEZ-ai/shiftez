@@ -141,10 +141,9 @@ def test_a_published_rota_answers_with_the_lists_it_was_checked_on(h, about, lim
     # The entry comes back after the publication: that is for later rotas.
     join()
     after = read_everywhere(h, made, rules)
-    if about == 'area':  # a published rota follows its booked rooms into other areas, whenever its draft was made (#4843)
-        assert {name for name, found in after.items() if found} == NOTHING.keys() - {'stored check'}, after
-    else:
-        assert {**after, 'operational check': [], 'coverage page': []} == NOTHING  # these two read today's ranks and skills
+    assert {**after, 'operational check': [], 'coverage page': []} == NOTHING  # these two read today's ranks, skills and rooms
+    if about == 'area':
+        assert after['operational check'] and after['coverage page'] == after['operational check']
     assert publication(h, made)[1] == snapshot
 
 
@@ -423,6 +422,7 @@ def test_a_follow_up_published_by_an_older_build_and_the_earlier_publication_eac
 def taken_over(h, ident, way):
     """The first person takes one duty more from the second on the published rota: by a swap, or as a replacement."""
     from datetime import timedelta
+    from apps.api.services import swaps
     from .governance_support import identity
     person, other = h.seed['people'][:2]
     duty = next(row for row in h.get('coordinator', f'/api/publications/{ident}')['snapshot']['shifts'] if row['participants'][0]['person_id'] == other)
@@ -441,10 +441,14 @@ def taken_over(h, ident, way):
         pending = h.get('coordinator', f'/api/publications/{ident}/pending-changes')['workspace']
         return said(h.command('coordinator', 'publication.changes.submit', {'reason': 'Synthetic'}, ident, pending['revision'], status=(200, 409, 422)))
     identity(h, 'staff_two', ['staff'], other)
-    offer = h.command('staff_two', 'swap.offer', {'publication_id': ident, 'assignment_id': seat, 'recipient_person_id': person, 'kind': 'give',
-                                                  'reason': 'Synthetic', 'expires_at': (m.now() + timedelta(days=1)).isoformat()}, status=(200, 409, 422))
+    payload = {'publication_id': ident, 'assignment_id': seat, 'recipient_person_id': person, 'kind': 'give',
+               'reason': 'Synthetic', 'expires_at': (m.now() + timedelta(days=1)).isoformat()}
+    offer = h.command('staff_two', 'swap.offer', payload, status=(200, 409, 422))
     if 'error' in offer:
-        return said(offer)
+        # Staff read the one answer about a colleague; a coordinator reads the exact limit that bound.
+        assert said(offer) == [swaps.COLLEAGUE_NOT_FREE]
+        identity(h, 'coordinator_staff_two', ['staff', 'coordinator'], other)
+        return said(h.command('coordinator_staff_two', 'swap.offer', payload, status=(200, 409, 422)))
     return said(h.command('staff', 'swap.accept', {'reason': 'Synthetic'}, offer['swap']['id'], offer['swap']['revision'], status=(200, 409, 422)))
 
 

@@ -1020,7 +1020,6 @@ def _question_groups():
 
 def _people_table(data, explained, actor, lo, hi, *, captured=False):
     """Build the D-group table from the same server-authored explainer cells; missing children inherit."""
-    from packages.domain.rule_explainer import _scope_values
     from packages.domain.validation import exception_for
 
     workload = [row for row in explained
@@ -1097,6 +1096,7 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
 
     columns = []
     column_values = {}
+    from packages.domain.rule_lines import specificity_rank
     for rule in workload:
         policy = originals.get(rule['rule_id']) or {}
         lines = policy.get('definition', {}).get('rule', {}).get('lines') or []
@@ -1109,12 +1109,15 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
             if rule['rule_id'] not in column['rule_ids']:
                 column['rule_ids'].append(rule['rule_id'])
             scope = line_scope(line)
-            who = _scope_values(scope, {'person_ids', 'category_ids'}, positive_only=True)
-            specificity = (2 if who.get('person_ids') else 1 if who.get('category_ids') else 0,
-                           len(who.get('person_ids') or ()) + len(who.get('category_ids') or ()))
+            # Keep catalogue display precedence identical to the resolver.  The
+            # canonical specificity rank includes every supported audience predicate
+            # and strict same-tier logical subsets (e.g. Rank ∧ Rotation > Rank).
+            specificity = (specificity_rank(line), line.get('id', ''))
             column['values'][line['id']] = (specificity, sentence, line, rule['rule_id'])
             if key not in columns:
                 columns.append(key)
+
+    scope_answers = {}
 
     def cell_for(key, person_id=None, rank_id=None):
         column = column_values[key]
@@ -1128,14 +1131,41 @@ def _people_table(data, explained, actor, lo, hi, *, captured=False):
                         'exception_id': exception['id'], 'kind': 'exception',
                         'actions': actions(rule_id, None, safety_by_rule.get(rule_id, False), exception=True)}
         candidates = []
+        # Candidate eligibility must use the same complete scope resolver as the
+        # checker.  Looking only at the two flattened selectors makes a line for
+        # a programme, rotation, cohort, capability, tag or other person fact
+        # look like an everyone line when it has no person/category field.
+        def applies(scope, pid, rid, line_id):
+            cache_key = (line_id, pid, rid)
+            if cache_key in scope_answers:
+                return scope_answers[cache_key]
+            if pid is None:
+                # A rank/everyone cell is shared.  It is eligible only when the
+                # complete resolver says the line applies to every person in
+                # that row, so no person-dependent predicate can leak into it.
+                people_to_check = [candidate for candidate in people
+                                   if rid is None or any(membership.get('category_id') == rid
+                                                         for membership in by_person.get(candidate, ()))]
+                if not people_to_check:
+                    scope_answers[cache_key] = False
+                    return False
+            else:
+                people_to_check = [pid]
+            for candidate_person in people_to_check:
+                # A person-only scope can be answered without a duty.  Where
+                # predicates additionally need a duty witness, ask every duty
+                # in the displayed day so the full resolver decides.
+                if not (scope_applies(data, scope, candidate_person, None, lo, hi)
+                        or any(scope_applies(data, scope, candidate_person, shift, lo, hi)
+                               for shift in data.get('shifts') or ())):
+                    scope_answers[cache_key] = False
+                    return False
+            scope_answers[cache_key] = True
+            return True
+
         for specificity, sentence, line, rule_id in column['values'].values():
             scope = line_scope(line)
-            selected = _scope_values(scope, {'person_ids', 'category_ids'}, positive_only=True)
-            if person_id and selected.get('person_ids') and person_id in selected['person_ids']:
-                candidates.append((specificity, sentence, line, rule_id))
-            elif rank_id and selected.get('category_ids') and rank_id in selected['category_ids']:
-                candidates.append((specificity, sentence, line, rule_id))
-            elif not selected.get('person_ids') and not selected.get('category_ids'):
+            if applies(scope, person_id, rank_id, (rule_id, line['id'])):
                 candidates.append((specificity, sentence, line, rule_id))
         if not candidates:
             return None
@@ -1392,15 +1422,16 @@ def _gives_way(line_overlaps):
     return sum(any(o["winner"] not in (line, None) for o in items) for line, items in line_overlaps.items())
 
 
-def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None):
+def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None, *, block_starts=None):
     """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates. `block_start`:
     where a line counted over one block begins, when that is not `start`."""
     from datetime import date, timedelta
     from packages.contracts.rule_catalogue import catalogue_entry
     from packages.domain.rule_lines import BLOCK_YEAR, _settings, undated_quota
     rule, out = {"id": catalogue_id, "settings": settings or {}, "catalogue_version": catalogue_version}, []
-    for line in lines or []:
+    for n, line in enumerate(lines or []):
         try:
+            own_block_start = block_starts[n] if block_starts is not None else block_start
             if catalogue_version == 2 and line.get("measure") is not None:
                 # A typed Workload line (measure × period) is read as the settings it stands for, as validation reads it.
                 line = s.RuleLine.model_validate(line).model_dump(mode="json", exclude_unset=True)
@@ -1418,7 +1449,7 @@ def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block
                     line = {**line, 'starts_on': first, 'ends_on': line.get('ends_on'),
                             'settings': {**(line.get('settings') or {}), 'block_quota': own}}
                 elif not repeating:
-                    first = line.get("starts_on") or str(block_start or start)
+                    first = line.get("starts_on") or str(own_block_start or start)
                     line = {**line, "starts_on": first, "ends_on": line.get("ends_on") or (date.fromisoformat(str(first)) + timedelta(days=BLOCK_YEAR)).isoformat()}
         except (KeyError, TypeError, ValueError, AttributeError):
             pass
@@ -2361,16 +2392,19 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     """(the lines with the dates the app gives those without, the refusals of new ones that would already be over). The check
     and the proposal both ask here, so the dates the check names are the dates that are saved. `start`: where a line begins
     that is no limit counted over one block (`_block_start`)."""
+    given = list(given)
     rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': version}
-    out, ended = [], []
+    starts, is_new, ended = [], [], []
     stored = _by_id(current.definition['rule'].get('lines')) if current else {}
     for n, line in enumerate(given):
         try:
             first, new = _block_start(current, rule, line, today, stored=stored)
         except (KeyError, TypeError, ValueError, AttributeError):
             first, new = None, False  # one that cannot be read is for the validation to name
-        [dated] = with_blocks(catalogue_id, settings, [line], start, version, first)
-        out.append(dated)
+        starts.append(first)
+        is_new.append(new)
+    out = with_blocks(catalogue_id, settings, given, start, version, block_starts=starts)
+    for n, (line, dated, new) in enumerate(zip(given, out, is_new)):
         if new and (refusal := already_ended(line, dated, today)):
             ended.append({'field': f'definition.rule.lines.{n}', 'code': 'LIMIT_ALREADY_ENDED', 'message': refusal})
     return out, ended
@@ -2428,23 +2462,64 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         preview = conversion_plan(db, actor, s.LegacyLeadCheckInput.model_validate(
             {'legacy_effective_on': body['legacy_effective_on']}).legacy_effective_on)
         body = {**body, 'lines': preview['lines']}
+    incremental = body.get('reply') == 'incremental'
+    # Incremental editor replies still run the complete checker. The only
+    # focused work is the heavy reach detail projection, which is independent
+    # per line. A client base is accepted only when it names the same ordered
+    # line ids and differs in exactly the requested line ids. Anything else
+    # fails closed to a normal compact reply.
+    incremental_base = body.get('incremental_base') if incremental else None
+    given_lines = body.get('lines') if isinstance(body.get('lines'), list) else []
+    # The check route accepts a raw JSON object. Reject malformed line arrays
+    # before any helper assumes a mapping and would otherwise raise HTTP 500.
+    if not isinstance(body.get('lines'), list) or not all(isinstance(line, dict) for line in given_lines):
+        raise Problem(422, 'INVALID_RULE_LINES', 'Each rule line must be an object')
+    base_lines = incremental_base.get('lines') if isinstance(incremental_base, dict) else None
+    changed_ids = incremental_base.get('changed_line_ids') if isinstance(incremental_base, dict) else None
+    valid_incremental = (isinstance(base_lines, list) and isinstance(changed_ids, list) and changed_ids
+                         and all(isinstance(x, str) for x in changed_ids)
+                         and all(isinstance(x, dict) for x in base_lines)
+                         and len(base_lines) == len(given_lines)
+                         and [x.get('id') for x in base_lines] == [x.get('id') for x in given_lines]
+                         and len({x.get('id') for x in base_lines}) == len(base_lines)
+                         and len({x.get('id') for x in given_lines}) == len(given_lines)
+                         and len(changed_ids) == 1
+                         and changed_ids[0] in [x.get('id') for x in given_lines]
+                         and all(x.get('id') for x in base_lines)
+                         and sum(a != b for a, b in zip(base_lines, given_lines)) == 1
+                         and given_lines[[x.get('id') for x in given_lines].index(changed_ids[0])] !=
+                         base_lines[[x.get('id') for x in base_lines].index(changed_ids[0])])
+    if incremental and not valid_incremental:
+        incremental = False
     want_reach = reach_preview and (preview is not None or bool(body.get('reach_preview', True)))
+    # A focused reach projection is allowed only with the server-issued base
+    # metadata. Missing or stale metadata must receive the complete compact
+    # reach response, while reach_preview=false still omits reach entirely.
+    # Incremental requests compute the complete compact reach projection first.
+    # Revision and fingerprint validation happens after that computation, before
+    # the response is projected into changed and cleared rows.
     reach_line_id = (body.get('reach_line_id')
                      if want_reach and isinstance(body.get('reach_line_id'), str) and body.get('reach_line_id') else None)
     result = _check(db, actor, entry, body, reach_preview=want_reach, reach_refusals=not want_reach,
                     strength_context=context, reach_line_id=reach_line_id)
-    if context is not None and context.reply == 'compact' and 'reach_details' in result:
+    if context is not None and context.reply in ('compact', 'incremental') and 'reach_details' in result:
         result['reach_details'] = _compact_reach(result['reach_details'])
     if preview is not None:
         return {**result, **preview}
-    if reach_preview:  # asked while somebody edits, not again at the save
+    if reach_preview or body.get('reply') == 'incremental':  # incremental still needs the complete safety leaver finding
         current = catalogue_version(db, actor, catalogue_id, 'active')
         _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
             'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
             'settings': body.get('settings') or {}}}, current and current.ends_on)
+    from apps.api.errors import incompatible_supervision
+    result['issues'] = [*result['issues'], *(
+        {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
+         'message': f'Line {n + 1}: weekly rounds and individual spread settings are read-only in this version, '
+                    'so this rule cannot be changed here. Keep the existing rule as it is'}
+        for n, line in enumerate(body.get('lines') or []) if incompatible_supervision(line))]
+    current = catalogue_version(db, actor, catalogue_id, 'active')
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
-        current = catalogue_version(db, actor, catalogue_id, 'active')
         candidate = m.Policy(id=m.uid(), department_id=actor.department_id, kind='catalogue', status='proposed', active=True,
             starts_on=current.starts_on if current else independence.today(db, actor.department_id),
             ends_on=current.ends_on if current else None, definition={
@@ -2456,12 +2531,72 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         result['affected_drafts'] = [{'workspace_id': w.id, 'name': w.name, 'revision': w.revision,
             'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(
                 db, actor, [candidate], options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))]
-    from apps.api.errors import incompatible_supervision
-    result['issues'] = [*result['issues'], *(
-        {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
-         'message': f'Line {n + 1}: weekly rounds and individual spread settings are read-only in this version, '
-                    'so this rule cannot be changed here. Keep the existing rule as it is'}
-        for n, line in enumerate(body.get('lines') or []) if incompatible_supervision(line))]
+    if context is not None and context.reply in ('compact', 'incremental'):
+        department = db.get(m.Department, actor.department_id)
+        organisation = db.get(m.Organisation, department.organisation_id) if department else None
+        revision = {
+            'department_revision': department.revision if department else None,
+            'catalogue_revision': department.catalogue_revision if department else None,
+            'organisation_revision': organisation.revision if organisation else None,
+            'input_revision': organisation.input_revision if organisation else None,
+            'availability_revision': organisation.availability_revision if organisation else None,
+            'policy_id': current.id if current else None,
+            'policy_revision': current.revision if current else None,
+        }
+        inputs = {'catalogue_version': body.get('catalogue_version', 1), 'day': body.get('day'),
+                  'on': body.get('on', True), 'settings': body.get('settings') or {},
+                  'balance_between_people': body.get('balance_between_people', True),
+                  'legacy_effective_on': body.get('legacy_effective_on'),
+                  'reach_preview': bool(want_reach)}
+        fingerprint = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+        result['check_revision'] = revision
+        result['check_fingerprint'] = fingerprint
+        result['check_inputs'] = inputs
+    if body.get('reply') == 'incremental':
+        # Evaluate the complete rule first. Only this final projection is
+        # incremental, so global findings and cross-line cascades cannot be
+        # lost when a focused line is edited.
+        base_revision = incremental_base.get('check_revision') if isinstance(incremental_base, dict) else None
+        base_fingerprint = incremental_base.get('check_fingerprint') if isinstance(incremental_base, dict) else None
+        applied = bool(valid_incremental and base_revision == revision and base_fingerprint == fingerprint)
+        if applied:
+            base = incremental_base or {}
+            patch = {'maps': {}, 'lines': {'changed': [], 'cleared': []}}
+            fresh_lines = {line.get('id'): line for line in result.get('lines', [])
+                           if isinstance(line, dict) and line.get('id')}
+            old_lines = {line.get('id'): line for line in base.get('checked_lines', base.get('lines', []))
+                         if isinstance(line, dict) and line.get('id')}
+            patch['lines'] = {'changed': [line for ident, line in fresh_lines.items()
+                                         if old_lines.get(ident) != line],
+                              'cleared': sorted(set(old_lines) - set(fresh_lines))}
+            result['lines'] = patch['lines']['changed']
+            for key in ('reach', 'reach_details', 'applied_strengths', 'inherited',
+                        'relations', 'line_replaces', 'dated', 'line_specificity'):
+                if key == 'reach_details':
+                    if key not in result:
+                        continue
+                    old_rows = {row.get('line_id'): row for row in (base.get(key) or {}).get('lines', [])
+                                if isinstance(row, dict) and row.get('line_id')}
+                    fresh_rows = {row.get('line_id'): row for row in (result.get(key) or {}).get('lines', [])
+                                  if isinstance(row, dict) and row.get('line_id')}
+                    detail_patch = {'changed': [row for ident, row in fresh_rows.items()
+                                                if old_rows.get(ident) != row],
+                                    'cleared': sorted(set(old_rows) - set(fresh_rows)),
+                                    'ids': (result.get(key) or {}).get('ids', [])}
+                    patch['maps'][key] = detail_patch
+                    result[key] = {'ids': detail_patch['ids'], 'lines': detail_patch['changed']}
+                    continue
+                old_map = base.get(key) if isinstance(base.get(key), dict) else {}
+                fresh_map = result.get(key) if isinstance(result.get(key), dict) else {}
+                changed = {ident: value for ident, value in fresh_map.items()
+                           if old_map.get(ident) != value}
+                patch['maps'][key] = {'changed': changed,
+                                      'cleared': sorted(set(old_map) - set(fresh_map))}
+                result[key] = changed
+            result['incremental_patch'] = patch
+        result['incremental'] = {'applied': applied,
+                                 'changed_line_ids': changed_ids if applied else [],
+                                 'reason': None if applied else 'base_mismatch'}
     return result
 
 
@@ -2909,7 +3044,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
         # That a line is there twice is said of both; not how each stands besides.
         twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}
-        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
+        relations = {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would, _include_subsumption=True).items()
                      if line not in twice} if not issues else {}
         if relations_only:
             return {'relations': relations}

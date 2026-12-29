@@ -133,6 +133,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/ai-providers": GetSpec(OPERATOR),
     "/api/ai-providers/calls": GetSpec(OPERATOR),
     "/api/audit": GetSpec(AUDIT_READ),
+    "/api/audit/{event_id}": GetSpec(AUDIT_READ, path_id_map={"event_id": "audit_event_id"}, object_scoped=True),
     "/api/audit.csv": GetSpec(AUDIT_READ),
     "/api/audit.jsonl": GetSpec(AUDIT_READ),
     "/api/availability": GetSpec(TEAM_STAFF, params=PERIOD),
@@ -216,6 +217,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
     "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
+    "/api/organisation/compliance-floors": GetSpec(RULE_READ),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
     "/api/platform/organisations": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),

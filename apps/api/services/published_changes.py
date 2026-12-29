@@ -29,11 +29,11 @@ from packages.domain.validation import STAFFING_RULE_KINDS, finding_observations
 from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
-from .planning_preparation import command_id
+from .planning_preparation import command_id, command_time
 from .leave_disclosure import leave_wording, with_leave_wording
 
 
-PUBLISHED_CHECK_VERSION = 9
+PUBLISHED_CHECK_VERSION = 10
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement', 'handover_overlap'}
 
 
@@ -49,6 +49,8 @@ def pairs(before, after):
                    (lambda r: (r['series_id'], r.get('occurrence_on')) if r.get('series_id') else None, False),
                    (lambda r: snapshot_hash([swaps.semantic_content([r]), r.get('series_snapshot')]), True),
                    (slot, False)):
+        if not old or not new:
+            break
         a, b = defaultdict(list), defaultdict(list)
         for row in old:
             key = key_of(row)
@@ -75,7 +77,7 @@ def pairs(before, after):
 
 
 def _duty_changed(a, b):
-    return (a is None or b is None or swaps.semantic_content([a]) != swaps.semantic_content([b])
+    return (a is None or b is None or not swaps.same_semantic_shift(a, b)
             or a.get('series_snapshot') != b.get('series_snapshot') or a.get('closed', False) != b.get('closed', False))
 
 
@@ -128,6 +130,8 @@ def only_absences(db, workspace, data):
     # A reason given for a problem of this change (it names its cause) is how a gap is sent; an advice waved through is an edit.
     if any(not row.get('cause_id') for row in workspace.accepted_issues or []):
         return set()
+    if not data.get('_staged_absences'):
+        return set()
     own = {row['id']: row for row in data['shifts'] if row.get('workspace_id') == data['workspace']['id']}
     published, left = data['_published_sessions'], set()
     if own.keys() != {row['id'] for row in published}:
@@ -147,7 +151,7 @@ def only_absences(db, workspace, data):
                 for p in row['participants'] if p['person_id'] in people]
         if (not all(any(start <= aware(p['start']) and aware(p['end']) <= end for start, end in away.get(p['person_id'], ()))
                     for p in row['participants'] if p['person_id'] not in people)
-                or swaps.semantic_content([{**row, 'participants': stay}]) != swaps.semantic_content([now])
+                or not swaps.same_semantic_shift({**row, 'participants': stay} if gone else row, now)
                 or row.get('series_snapshot') != now.get('series_snapshot')):
             return set()
         left |= gone
@@ -431,10 +435,10 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     affected = [sh for pair in changes for sh in pair if sh]
     people = {p['person_id'] for sh in affected for p in sh['participants']}
     from packages.domain.conditions import active_rules
-    from packages.domain.leadership import ordered_group_memberships
+    from packages.domain.leadership import ordered_group_memberships, _policies as _lead_policies
     from packages.domain.recurrence import inactive
     from packages.domain.validation import (coverage_eligible, cover_role_changed, cover_role_context,
-                                            effective_type_definition, on_its_date)
+                                            _effective_type_definition_view, on_its_date)
     unchanged = [(a, b) for a, b in matched if b and b['id'] not in changed and not inactive(b)]
     drift = any(issued_snapshot.get(key) != data['organisation'].get(key)
                 for key in ('input_revision', 'availability_revision'))
@@ -443,25 +447,33 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
             policies = data.get('_active_policies')
             evidence['policies'] = active_rules(data) if policies is None else policies
         inputs = cover_role_context(data, evidence['policies'])
+        inputs.setdefault('_line_index_cache', {})
         if drift and 'previous' not in evidence:
             previous = _issued_cover_context(db, workspace, publication, issued_snapshot, inputs)
             evidence['previous'] = previous
             evidence['lines'] = (_changed_cover_lines(inputs, previous, workspace.department_id, shifts=before)
                                  if previous else [])
         previous = evidence.get('previous')
+        if previous is not None:
+            previous.setdefault('_line_index_cache', {})
         has_cover = 'cover' in (issued_snapshot.get('fairness_qualification') or {})
         frozen = has_cover and previous is not None
         incomplete_cover = drift and has_cover and previous is None
         transfer_changes = _handover_changes(inputs, previous if frozen else None, own) if drift else set()
         line_reach = evidence.setdefault('line_reach', {})
         lines = evidence.get('lines', ())
+        inputs_lead_policies = _lead_policies(inputs)
+        inputs['_leadership_policies'] = inputs_lead_policies
+        prev_lead_policies = _lead_policies(previous) if frozen else ()
+        if frozen:
+            previous['_leadership_policies'] = prev_lead_policies
         for old, sh in unchanged:
-            definition = effective_type_definition(inputs, sh)
+            definition = _effective_type_definition_view(inputs, sh)
             issued_definition = on_its_date(inputs, old, issued_type_definition(old))
             legacy_role_duty = (drift and not has_cover and (
                 definition.get('supervision') or any(r.get('capabilities') for r in definition['requirements'])
                 or any(p.get('team_lead') for p in sh['participants'])
-                or _lead_demand(inputs, sh)))
+                or ((definition.get('lead') or inputs_lead_policies) and _lead_demand(inputs, sh))))
             affected_people = set()
             for p in sh['participants']:
                 pid, start, end = p['person_id'], aware(p['start']), aware(p['end'])
@@ -472,12 +484,16 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
                     affected_people.add(pid)
             if lines and sh['id'] not in line_reach:
                 line_reach[sh['id']] = _duty_rule_changed(sh, definition, lines)
+            lead_changed = False
+            if drift and frozen and (definition.get('lead') or issued_definition.get('lead')
+                                     or inputs_lead_policies or prev_lead_policies):
+                lead_changed = _lead_demand(inputs, sh) != _lead_demand(previous, old)
             if (affected_people or legacy_role_duty or incomplete_cover or sh['id'] in transfer_changes
                     or line_reach.get(sh['id'])
                     or any(definition.get(key) != issued_definition.get(key, default)
                            for key, default in (('requirements', []), ('supervision', None)))
                     or (drift and frozen and (
-                        _lead_demand(inputs, sh) != _lead_demand(previous, old)
+                        lead_changed
                         or ordered_group_memberships(inputs, sh) != ordered_group_memberships(previous, old)))):
                 affected.append(sh)
                 people.update(affected_people)
@@ -491,8 +507,8 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
                    if f.get('shift_id') in other_duties and f.get('person_id') in people}
         affected.extend(other_duties[sid] for sid in sorted(flagged))
     # Pooled cover and supervision also depend on sessions concurrent with an affected duty.
-    from packages.domain.validation_scope import affected_sessions
-    checks = changed | affected_sessions(own, affected)
+    from packages.domain.validation_scope import affected_sessions, reason_peers
+    checks = changed | affected_sessions(own, [*affected, *reason_peers(own, affected)])
     focus = checks | {row['id'] for row in data['shifts'] if any(p['person_id'] in people for p in row['participants'])}
     # The published duties under this amendment's session ids: the check compares the two (published_problems.py).
     data.update(focus_ids=sorted(focus), person_rule_subjects=people, quota_subjects=people,
@@ -510,18 +526,22 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
 
 
 def retain_issued_checks(db, workspace, data, result):
-    """Carry the unchanged issued checks forward; never re-evaluate them under today's configuration."""
+    """Carry unchanged issued checks forward, refreshing legacy missing-supervisor findings under today's safety rules."""
     publication = db.get(m.Publication, workspace.base_publication_id)
     # The next publication records its people by their current labels, so words carried forward have to name them alike.
     issued = former_staff.checked(db, publication.validation, publication.snapshot.get('people'))
     own = [r for r in data['shifts'] if r.get('workspace_id') == workspace.id]
     checks, people = data['_published_session_checks'], data['person_rule_subjects']
     mapping = {a['id']: b['id'] for a, b in pairs(publication.snapshot['shifts'], own)
-               if a and b and b['id'] not in checks and swaps.semantic_content([a]) == swaps.semantic_content([b])
+               if a and b and b['id'] not in checks and swaps.same_semantic_shift(a, b)
                and a.get('series_snapshot') == b.get('series_snapshot')}
     retained = [{**f, 'shift_id': mapping.get(f.get('shift_id'))} for f in issued.get('findings', [])
                 if (f.get('shift_id') is None or f['shift_id'] in mapping) and f.get('person_id') not in people
                 and f['code'] != 'TYPE_VERSION_CHANGED']
+    # A legacy publication may have recorded a missing supervisor as an excused warning because a reason on another
+    # duty was allowed to stand in for it.  Recheck only those retained findings against the current snapshot.  This
+    # keeps unrelated amendments unblocked while making the carried problem obey the canonical #4719 rule today.
+    retained = _refresh_retained_supervisor_findings(data, retained, mapping)
     findings = retained + result['findings']
     covered = {r['shift_id'] for r in result['coverage']}
     coverage = [{**r, 'shift_id': mapping[r['shift_id']]} for r in issued.get('coverage', [])
@@ -537,15 +557,53 @@ def retain_issued_checks(db, workspace, data, result):
                           and (quota_identity(r), r['person_id']) not in fresh] + (new_report or {}).get('rows', [])
         result = {**result, 'quota_report': report}
     from packages.domain.fairness import goal_reports, quota_goal_reports
-    return {**result, 'findings': findings, 'coverage': coverage,
+    balance_goals = result.get('_amendment_balance_goals')
+    if balance_goals is None:
+        balance_goals = goal_reports({**data, 'focus_ids': [sh['id'] for sh in own]})
+    base = {k: v for k, v in result.items() if k != '_amendment_balance_goals'} if '_amendment_balance_goals' in result else result
+    return {**base, 'findings': findings, 'coverage': coverage,
             'published_check_version': PUBLISHED_CHECK_VERSION,
             # Inherited publication evidence stays intact, but it is not a new
             # amendment cause. The Fix list/toast describes only current checks.
             'change_findings': result['findings'],
-            'goals': goal_reports({**data, 'focus_ids': [sh['id'] for sh in own]}) + quota_goal_reports(data, report or {}),
+            'goals': balance_goals + quota_goal_reports(data, report or {}),
             'error_count': sum(f['severity'] == 'error' for f in findings),
             'warning_count': sum(f['severity'] == 'warning' for f in findings),
             'retained_checks': {'publication_id': publication.id, 'session_count': len(mapping)}}
+
+
+def _refresh_retained_supervisor_findings(data, retained, mapping):
+    """Recheck legacy carried missing-supervisor findings without expanding the amendment's blocking scope."""
+    retained_supervisors = [finding for finding in retained if finding.get('code') == 'SUPERVISOR_REQUIRED'
+                            and finding.get('shift_id')]
+    if not retained_supervisors:
+        return retained
+    from packages.domain.validation import evaluate
+
+    affected_pairs = {(finding.get('person_id'), finding.get('rule_id')) for finding in retained_supervisors}
+    affected_people = {person_id for person_id, _ in affected_pairs if person_id}
+    retained_shift_ids = {shift_id for shift_id in mapping.values()}
+    focus_ids = {shift['id'] for shift in data['shifts']
+                 if shift['id'] in retained_shift_ids
+                 and any(attendee.get('person_id') in affected_people for attendee in shift.get('participants', []))}
+    refreshed = {key: value for key, value in data.items()
+                 if key not in {'_published_session_checks', 'person_rule_subjects', 'quota_subjects'}}
+    refreshed['focus_ids'] = sorted(focus_ids)
+    refreshed['person_rule_subjects'] = affected_people
+    refreshed['quota_subjects'] = affected_people
+    current = evaluate(refreshed, explain_findings=False, _skip_rounds=True)
+    refreshed_findings = [finding for finding in current['findings']
+                          if finding.get('code') == 'SUPERVISOR_REQUIRED'
+                          and finding.get('shift_id') in retained_shift_ids
+                          and (finding.get('person_id'), finding.get('rule_id')) in affected_pairs]
+    output = []
+    for finding in retained:
+        if finding.get('code') == 'SUPERVISOR_REQUIRED' \
+                and (finding.get('person_id'), finding.get('rule_id')) in affected_pairs:
+            continue
+        output.append(finding)
+    output.extend(refreshed_findings)
+    return output
 
 
 def urgent_route(db, workspace):
@@ -579,14 +637,16 @@ def _disclosed_change(change, db, actor):
         {'absence_reason': wording['absence_reason']} if wording.get('absence_reason') else {})
 
 
-def review_payload(db, workspace, actor=None, *, projected_shifts=None):
-    publication = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+def review_payload(db, workspace, actor=None, *, projected_shifts=None, publication=None, change_list_row=None,
+                   issued_shifts=None):
+    if publication is None:
+        publication = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
     # An archived rota changed before it comes back is reviewed like any change of a published one.
     archived = schedule.takes_over(db, workspace) if publication is None else None
     publication = publication or archived
     sessions = []
     if publication:
-        before = schedule.in_force_snapshot(db, publication)['shifts']
+        before = issued_shifts if issued_shifts is not None else schedule.in_force_snapshot(db, publication)['shifts']
         after = (projected_shifts if projected_shifts is not None
                  else project_series_shifts(db, workspace, workspace_shifts(db, workspace.id)))
         sessions = delta(before, after)
@@ -599,7 +659,7 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None):
     week = first - timedelta(days=(first.weekday() - org.week_start) % 7) if first else None
     # ME-26: each changed session names the change(s) behind it (kind and the coordinator's reason, e.g. Sick), so the
     # approver reads why beside was/now. A submitted change's sessions are the candidate's (submitted_session_ids).
-    row = change_list(db, publication.id) if publication else None
+    row = change_list_row if change_list_row is not None else (change_list(db, publication.id) if publication else None)
     why = {}
     for c in row.changes if row else []:
         if c.get('workspace_id') == workspace.id and active_change(c):
@@ -638,14 +698,16 @@ def pending(db, actor, publication_id, *, settings=None):
             if notes.get(c['workspace_id']) and c['status'] in {'submitted', 'approved'} else c for c in row.changes])
     from .common import visible_rota_name
     from .rota_summary import live_amendment, workspace_validation
+    from .series_conflicts import finding_actions
     validation, workspace_record = None, None
+    cache = {}
     if row:
         validation = (workspace_validation(db, workspace) if live_amendment(workspace)
                       else former_staff.checked(db, workspace.validation))
-        validation = with_older_problems_setting(workspace, validation)
+        validation = finding_actions(db, actor, with_older_problems_setting(workspace, validation))
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
-    changes = public_changes(projected, validation, db=db, actor=actor)
+    changes = public_changes(projected, validation, db=db, actor=actor, cache=cache)
     if settings is not None and row and publication.current and workspace.archived_at is None and actor.permits('coordinator'):
         access = access_record(db, workspace)
         if (access['visibility'] == 'shared' and access['purpose'] != 'sandbox') or workspace.created_by == actor.identity_id:
@@ -653,8 +715,9 @@ def pending(db, actor, publication_id, *, settings=None):
             for change in changes:
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
-    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes, 'stopping': stopping(db, workspace, validation),
-                                           'urgent_route': urgent_route(db, workspace)})
+    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
+                                          'stopping': stopping(db, workspace, validation, actor=actor, cache=cache),
+                                          'urgent_route': urgent_route(db, workspace)})
 
 
 def _reach_change_sets(pending):
@@ -799,21 +862,28 @@ def out_of_date(db, workspace, approved, now):
     return f"{what} {'Withdraw' if listed else 'Reopen as draft'}, check and send again."
 
 
-def stopping(db, workspace, check):
+def stopping(db, workspace, check, *, own_shifts=None, publication=None, actor=None, cache=None):
     """Every problem that stops these changes, also one of somebody they leave alone, at the published session the page can open."""
+    if check and db is not None and actor is not None:
+        from .finding_privacy import redact_validation
+        check = redact_validation(db, actor, check, cache=cache)
     found = stopping_problems(workspace, check) if check else []
     own, issued = {}, {}
     if any(f.get('shift_id') for f in found):
-        own = {row['id']: row for row in workspace_shifts(db, workspace.id)}
-        published = db.get(m.Publication, workspace.base_publication_id).snapshot['shifts']
+        own = {row['id']: row for row in (own_shifts if own_shifts is not None else workspace_shifts(db, workspace.id))}
+        pub = publication if publication is not None else db.get(m.Publication, workspace.base_publication_id)
+        published = pub.snapshot['shifts']
         issued = {new['id']: old['id'] for old, new in pairs(published, own.values()) if old and new}
     return [{**described(check, f, own.get(f.get('shift_id'), {})), 'shift_id': issued.get(f.get('shift_id'))} for f in found]
 
 
-def public_changes(row, validation=None, *, db=None, actor=None):
+def public_changes(row, validation=None, *, db=None, actor=None, cache=None):
     from packages.domain.quotas import global_quota_error
     from packages.domain.rota_summary import rota_summary
     validation = validation or {}
+    if db is not None and actor is not None and validation:
+        from .finding_privacy import redact_validation
+        validation = redact_validation(db, actor, validation, cache=cache)
     places = {r['shift_id']: r['places_open'] for r in rota_summary(validation)['sessions']} if validation else {}
     quota_report = validation.get('quota_report') or {}
     scope_errors = ([f for f in validation.get('change_findings', []) if global_quota_error(f)]
@@ -873,19 +943,58 @@ def public_changes(row, validation=None, *, db=None, actor=None):
     return rows
 
 
-def new_workspace(db, actor, publication):
+def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=None):
     from .rota_adjustments import inherited_adjustments
-    workspace = m.Workspace(department_id=actor.department_id, created_by=actor.identity_id,
+    workspace = m.Workspace(created_at=command_time(db), department_id=actor.department_id, created_by=actor.identity_id,
         last_edited_by=actor.identity_id, name=db.get(m.Workspace, publication.workspace_id).name,
         starts_on=publication.starts_on, ends_on=publication.ends_on, base_publication_id=publication.id,
         target_overrides=inherited_adjustments(publication, 'target_overrides'),
         rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'))
     db.add(workspace)
     db.flush()
-    from apps.api.workspace_baselines import capture_draft_baseline
-    capture_draft_baseline(db, workspace, actor.identity_id,
-                           reason="Captured draft baseline for published-change workspace")
-    planning.copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, publication))
+    from apps.api.workspace_baselines import BASELINE_WRITE_SCHEMA_VERSION, capture_draft_baseline
+    baseline_reason = "Captured draft baseline for published-change workspace"
+    preparation = db.info.get('_planning_preparation')
+    prepared_baseline = None
+    prepared_baseline_out = None
+    if preparation is not None:
+        organisation = db.get(m.Organisation, actor.organisation_id)
+        department_revisions = tuple(db.execute(select(
+            m.Department.id, m.Department.revision, m.Department.catalogue_revision
+        ).where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)).all())
+        baseline_stamp = (
+            organisation.id,
+            organisation.revision,
+            organisation.input_revision,
+            organisation.availability_revision,
+            department_revisions,
+            workspace.id,
+            workspace.department_id,
+            workspace.revision,
+            workspace.starts_on,
+            workspace.ends_on,
+            actor.identity_id,
+            None,
+            BASELINE_WRITE_SCHEMA_VERSION,
+            baseline_reason,
+            json_value(workspace.rule_adjustments),
+            json_value(workspace.target_overrides),
+            json_value(workspace.input_entries),
+        )
+        if preparation['replay']:
+            cached_baseline = preparation['inputs'].get('prepared_baseline')
+            if cached_baseline is not None and cached_baseline.get('stamp') == baseline_stamp:
+                prepared_baseline = cached_baseline
+        else:
+            prepared_baseline_out = {'stamp': baseline_stamp}
+    baseline = capture_draft_baseline(db, workspace, actor.identity_id,
+                                      reason=baseline_reason,
+                                      prepared=prepared_baseline, prepared_out=prepared_baseline_out)
+    if prepared_baseline_out is not None and 'manifest' in prepared_baseline_out:
+        preparation['inputs']['prepared_baseline'] = prepared_baseline_out
+    if edit_sources_out is not None and not baseline.omitted_sources:
+        edit_sources_out['shared_inputs'] = baseline.canonical_payload
+    planning.copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, publication), saved_rows=saved_rows)
     return workspace
 
 
@@ -894,7 +1003,7 @@ def mapped_shift(rows, issued):
     if not matches and issued.get('series_id'):
         matches = [row for row in rows if row.get('series_id') == issued['series_id'] and row.get('occurrence_on') == issued.get('occurrence_on')]
     if not matches:
-        matches = [row for row in rows if swaps.semantic_content([row]) == swaps.semantic_content([issued])]
+        matches = [row for row in rows if swaps.same_semantic_shift(row, issued)]
     if not matches:
         matches = [row for row in rows if slot(row) == slot(issued)]
     require(len(matches) == 1, 'CHANGE_SESSION_AMBIGUOUS', 'This session changed; reload the current rota', 409)
@@ -962,7 +1071,7 @@ def changed_sessions(db, change, kept, seats, data, origin):
         else:
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': change.person_id, 'revision': 1,
-                'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
+                'created_at': command_time(db).isoformat(), 'start': source['start'], 'end': source['end'],
                 'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
         seat = next(p for p in source['participants'] if p['person_id'] == change.person_id)
         seat.update(**joining, supervisor_person_id=change.supervisor_person_id)
@@ -1057,11 +1166,17 @@ def command(db, actor, command, settings):
     publication = scoped(db, m.Publication, command.target_id, actor)
     require(publication.current, 'SUPERSEDED_BASE', 'Open the current published rota', 409)
     row = change_list(db, publication.id)
+    cold_rows = None
+    cold_edit_sources = None
     if row is None:
         require(command.kind in {'publication.change', 'publication.changes.prepare'}, 'NOT_FOUND', 'No changes have been started', 404)
         schedule.require_free_days(db, actor, schedule.candidate(
             publication.department_id, publication.starts_on, publication.ends_on, publication.id))
-        workspace = new_workspace(db, actor, publication)
+        db.info['_cold_publication_workspace'] = True
+        cold_rows = []
+        cold_edit_sources = {}
+        workspace = new_workspace(db, actor, publication, saved_rows=cold_rows, edit_sources_out=cold_edit_sources)
+        cold_rows.sort(key=lambda r: (aware(r['start']), r['id']))
         row = m.PublicationChangeList(department_id=actor.department_id, publication_id=publication.id,
                                      workspace_id=workspace.id, changes=[])
         db.add(row)
@@ -1074,7 +1189,8 @@ def command(db, actor, command, settings):
         leave_out(row, {ident for ident, where in undone.items() if where == row.id})
     if command.kind == 'publication.changes.prepare':
         s.Decision.model_validate(command.payload)
-        return {**pending(db, actor, publication.id), 'shifts': workspace_shifts(db, workspace.id)}
+        return {**pending(db, actor, publication.id),
+                'shifts': cold_rows if cold_rows is not None else workspace_shifts(db, workspace.id)}
     if command.kind == 'publication.changes.withdraw':
         value = s.Decision.model_validate(command.payload)
         submitted = {c['workspace_id'] for c in row.changes if c['status'] in {'submitted', 'approved'}}
@@ -1099,9 +1215,10 @@ def command(db, actor, command, settings):
     if command.kind == 'publication.change.undo':
         return undo(db, actor, row, workspace, command, undone)
     value = s.PublicationChangeInput.model_validate(command.payload)
-    issued = next((r for r in schedule.in_force_snapshot(db, publication)['shifts'] if r['id'] == value.shift_id), None)
+    issued_shifts = schedule.in_force_snapshot(db, publication)['shifts']
+    issued = next((r for r in issued_shifts if r['id'] == value.shift_id), None)
     require(issued is not None and aware(issued['end']) > m.now(), 'NOT_FOUND', 'Choose a current published session', 404)
-    rows = workspace_shifts(db, workspace.id)
+    rows = cold_rows if cold_rows is not None else workspace_shifts(db, workspace.id)
     source = mapped_shift(rows, issued)
     require(not source['locked'] and not source['cancelled'], 'ASSIGNMENT_LOCKED', 'This session cannot be changed', 409)
     target = None
@@ -1114,7 +1231,7 @@ def command(db, actor, command, settings):
     ids = {source['id']} | ({target['id']} if target else set())
     require(not any(c['status'] in {'submitted', 'approved'} and ids & {r['id'] for r in c['after']} for c in row.changes),
             'CHANGE_IN_REVIEW', 'Withdraw the submitted change before editing its sessions', 409)
-    before = workspace_content(db, workspace)
+    before = workspace_content(db, workspace, shifts=rows)
     kept = copy.deepcopy([source, *([target] if target else [])])
     seats, data = [], None
     require(value.supervisor_person_id is None or value.kind in {'replace', 'add', 'supervise'}, 'SUPERVISOR_SELECTION_INVALID',
@@ -1152,8 +1269,10 @@ def command(db, actor, command, settings):
         require(other is not None and other.shift_id == destination['id'], 'NOT_FOUND', 'Choose a target assignment', 404)
         seats.append(participant(target['participants'], other)['id'])
     if value.kind in {'replace', 'add', 'move', 'swap'} or value.handover is not None:
-        data = domain_snapshot(db, workspace)
-    origin = planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual')
+        data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
+                               include_manifest=False, _known_own_shifts=rows, edit_sources=cold_edit_sources)
+    at = command_time(db)
+    origin = planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual', at=at)
     changed = changed_sessions(db, value, kept, seats, data, {**origin, 'source_at': origin['source_at'].isoformat()})
     if value.kind in {'replace', 'add', 'move', 'swap'}:
         blockers = change_assignment_blockers(data, kept, changed)
@@ -1166,9 +1285,9 @@ def command(db, actor, command, settings):
         name_supervisors(db, actor, workspace, {**before, 'shifts': [now.get(sh['id'], sh) for sh in before['shifts']]},
                          comers(kept, changed), value.supervisors)
     restore_rows(db, actor, workspace, changed)
+    saved_changed = workspace_shifts(db, workspace.id, shift_ids=ids)
     if value.supervisor_person_id or value.kind in {'move', 'swap', 'supervise'} or value.handover and value.handover.supervisors:
-        planning.require_pairing_authority(db, actor, workspace, [
-            row for row in workspace_shifts(db, workspace.id) if row['id'] in ids], planning.saved_sessions(before))
+        planning.require_pairing_authority(db, actor, workspace, saved_changed, planning.saved_sessions(before))
     absences = []
     if value.kind == 'absence' or value.kind == 'replace' and value.absence_reason:
         old = db.get(m.Assignment, value.assignment_id)
@@ -1176,20 +1295,31 @@ def command(db, actor, command, settings):
                          'end': aware(old.end).isoformat(), 'kind': 'actual_absence',
                          'private_reason': value.absence_reason or value.reason})
     change = {'id': command_id(db), **value.model_dump(mode='json'), 'status': 'draft', 'workspace_id': workspace.id,
-              'created_at': m.now().isoformat(), 'actor_id': actor.identity_id, 'before': kept, 'after': workspace_shifts(db, workspace.id),
+              'created_at': at.isoformat(), 'actor_id': actor.identity_id, 'before': kept, 'after': saved_changed,
               'availability_ids': [], 'absences': absences, 'roles': came_as(changed)}
-    change['after'] = [r for r in change['after'] if r['id'] in ids]
     row.changes = [*row.changes, change]
-    states = {sh['id']: sh for sh in project_series_shifts(db, workspace, workspace_shifts(db, workspace.id))}
-    change['after'] = [states[sh['id']] for sh in change['after']]
+    saved_by_id = {r['id']: r for r in saved_changed}
+    after_rows = [saved_by_id.get(r['id'], r) for r in rows]
+    intervals = [(aware(sh['start']), aware(sh['end'])) for sh in saved_changed]
+    lo_edit, hi_edit = min(a for a, _ in intervals), max(b for _, b in intervals)
+    window_shifts = [sh for sh in after_rows if any(aware(sh['start']) < b and aware(sh['end']) > a for a, b in intervals)]
+    states = {sh['id']: sh for sh in project_series_shifts(db, workspace, window_shifts, window=(lo_edit, hi_edit))}
+    change['after'] = [states[sh['id']] for sh in saved_changed]
     row.changes = [*row.changes[:-1], change]
     row.revision += 1
     # Record the final change-list revision before the check captures catalogue currency.
     history(db, actor, 'publication_change_lists', row, value.reason)
-    result = planning.changed(db, actor, workspace, before, value.reason)
-    return {**result, 'change': public_changes(SimpleNamespace(changes=[change]), result['validation'], db=db, actor=actor)[0],
-            'changes': public_changes(row, result['validation'], db=db, actor=actor), 'stopping': stopping(db, workspace, result['validation']),
-            'urgent_route': urgent_route(db, workspace), **review_payload(db, workspace, actor)}
+    projected_shifts = []
+    result = planning.changed(db, actor, workspace, before, value.reason,
+                              edit_sources=cold_edit_sources, session_count=len(after_rows),
+                              known_own_shifts=after_rows, projected_shifts_out=projected_shifts)
+    cache = {}
+    projected_changes = public_changes(row, result['validation'], db=db, actor=actor, cache=cache)
+    return {**result, 'change': projected_changes[-1], 'changes': projected_changes,
+            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows,
+                                 publication=publication, actor=actor, cache=cache),
+            **review_payload(db, workspace, actor, projected_shifts=projected_shifts,
+                             publication=publication, change_list_row=row, issued_shifts=issued_shifts)}
 
 
 def undo(db, actor, row, workspace, command, undone):
@@ -1205,13 +1335,17 @@ def undo(db, actor, row, workspace, command, undone):
     # `command` has already taken it off the list; what it replaced may hold another change that was taken back since.
     left_out = undone.get(value.change_id) == row.id
     require(left_out or change is not None and change['status'] == 'draft', 'CHANGE_IN_REVIEW', 'Only an unsent change can be undone', 409)
-    before = workspace_content(db, workspace)
+    rows = workspace_shifts(db, workspace.id)
+    before = workspace_content(db, workspace, shifts=rows)
+    after_rows = rows
     if not left_out:
         ids = {r['id'] for r in change['after']}
         index = changes.index(change)
         require(not any(active_change(c) and ids & {r['id'] for r in c['after']} for c in changes[index + 1:]),
                 'CHANGE_HAS_DEPENDENTS', 'Undo the later change to this session first', 409)
         restore_rows(db, actor, workspace, change['before'])
+        saved_by_id = {r['id']: r for r in workspace_shifts(db, workspace.id, shift_ids=ids)}
+        after_rows = [saved_by_id.get(r['id'], r) for r in rows]
         for aid in change['availability_ids']:
             absence = db.get(m.Availability, aid)
             absence.retracted, absence.revision = True, absence.revision + 1
@@ -1221,9 +1355,11 @@ def undo(db, actor, row, workspace, command, undone):
     change.pop('return_note', None)
     row.changes, row.revision = changes, row.revision + 1
     history(db, actor, 'publication_change_lists', row, value.reason)
-    result = planning.changed(db, actor, workspace, before, value.reason)
-    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor),
-            'stopping': stopping(db, workspace, result['validation'])}
+    result = planning.changed(db, actor, workspace, before, value.reason,
+                              session_count=len(after_rows), known_own_shifts=after_rows)
+    cache = {}
+    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor, cache=cache),
+            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows, actor=actor, cache=cache)}
 
 
 def submit(db, actor, row, workspace, command, undone):
@@ -1260,8 +1396,11 @@ def submit(db, actor, row, workspace, command, undone):
         aliases[sh['id']] = target['id']
         edits.append({**sh, 'id': target['id'], 'participants': [{**p, 'id': command_id(db), 'shift_id': target['id']} for p in sh['participants']]})
     restore_rows(db, actor, candidate, edits)
+    from apps.api.change_snapshots import metadata_only_before_snapshot
+    from apps.api.snapshots import workspace_snapshot_record
+    candidate_snapshot = metadata_only_before_snapshot(workspace_snapshot_record(candidate), shift_count=len(rows))
     for author_id in {c['actor_id'] for c in selected}:
-        db.add(m.ChangeSet(workspace_id=candidate.id, before_snapshot=workspace_content(db, candidate),
+        db.add(m.ChangeSet(workspace_id=candidate.id, before_snapshot=dict(candidate_snapshot),
             resulting_content_revision=candidate.content_revision, actor_id=author_id, reason=value.reason, undone=True))
     selected_ids = {c['id'] for c in selected}
     row.changes = [{**c, 'workspace_id': candidate.id,
@@ -1290,8 +1429,11 @@ def submit(db, actor, row, workspace, command, undone):
             for ident, revision, catalogue in dirty['department_revisions']]
     if dirty != hint:
         candidate.validation = {**check, 'input_manifest': {**manifest, 'dirty_hint': dirty}}
-    return {**result, 'validation': candidate.validation,
-            'changes': public_changes(row, candidate.validation, db=db, actor=actor)}
+    from .finding_privacy import redact_validation
+    cache = {}
+    projected_validation = redact_validation(db, actor, candidate.validation, cache=cache)
+    return {**result, 'validation': projected_validation,
+            'changes': public_changes(row, projected_validation, db=db, actor=actor, cache=cache)}
 
 
 def carried_reasons(db, workspace):
@@ -1473,7 +1615,7 @@ def back_in_draft(db, row, undone):
             later = [c for c in row.changes[index + 1:] if active_change(c) and c['id'] not in undone]
             for ident in (sh['id'] for sh in change['after']):
                 held = next((sh for c in later for sh in c['before'] if sh['id'] == ident), now[ident])
-                if swaps.semantic_content([held]) != swaps.semantic_content([left[ident]]):
+                if not swaps.same_semantic_shift(held, left[ident]):
                     found.add(change['id'])
         if active_change(change) and (change['id'] not in undone or change['id'] in found):
             left.update((sh['id'], sh) for sh in change['after'])
@@ -1905,37 +2047,154 @@ def ended_earlier(db, organisation_id):
     """(department, person) -> the swaps an earlier release ended without a word when another change was published, where
     offering them again makes sense: every duty is still ahead on the current rota and still its person's, both people may
     take part, and none of the duties was offered or swapped since. Reads only: no stored swap changes."""
-    S, A = m.SwapRequest, m.Assignment
+    S, A, P = m.SwapRequest, m.Assignment, m.Publication
     found, by_version = defaultdict(list), defaultdict(list)
-    for row in db.scalars(_ended_earlier().where(m.Department.organisation_id == organisation_id).order_by(S.created_at, S.seq)):
+    candidates = list(db.scalars(_ended_earlier().where(m.Department.organisation_id == organisation_id,
+                                                       P.department_id == S.department_id)
+                                 .order_by(S.created_at, S.seq)))
+    if not candidates:
+        return {}
+
+    department_ids = {row.department_id for row in candidates}
+    departments = {row.id: row for row in db.scalars(select(m.Department).where(
+        m.Department.id.in_(department_ids), m.Department.organisation_id == organisation_id))}
+    organisations = {row.id: row for row in db.scalars(select(m.Organisation).where(
+        m.Organisation.id.in_({department.organisation_id for department in departments.values()})))}
+    # Identity and role checks retain the command path's date, disabled, inactive, and administrator semantics,
+    # while keeping the cache local to this transaction and department.
+    identity_ids = {identity_id for row in candidates for identity_id in (row.proposer_id, row.recipient_id) if identity_id}
+    person_ids = {person_id for row in candidates for person_id in (row.proposer_person_id, row.recipient_person_id) if person_id}
+    identity_people = list(db.execute(select(m.Identity, m.Person).outerjoin(
+        m.Person, m.Person.id == m.Identity.person_id).where(
+            m.Identity.id.in_(identity_ids), or_(m.Person.id.in_(person_ids), m.Person.id.is_(None)))))
+    identities = {identity.id: identity for identity, _ in identity_people}
+    people = {person.id: person for _, person in identity_people if person is not None}
+    authority = {}
+    for department_id, department in departments.items():
+        authority[department_id] = {
+            m.Department: {department_id: department},
+            m.Identity: identities,
+            m.Person: people,
+            'roles': department_roles(db, department_id),
+            'today': swaps._local_today(db, department_id),
+            'organisation': organisations.get(department.organisation_id),
+        }
+    identity_results = {}
+    for row in candidates:
+        cache = authority.get(row.department_id)
+        for identity_id, person_id in ((row.proposer_id, row.proposer_person_id),
+                                       (row.recipient_id, row.recipient_person_id)):
+            key = (row.department_id, identity_id, person_id)
+            if key not in identity_results:
+                identity_results[key] = bool(cache and swaps.staff_identity(
+                    db, identity_id, person_id, row.department_id, cache))
+
+    for row in candidates:
         by_version[row.publication_id].append(row)
+    old_publications = {row.id: row for row in db.scalars(select(P).where(P.id.in_(by_version),
+        P.department_id.in_(department_ids)))}
+    current_by_version = {}
     for publication_id, rows in by_version.items():
-        current = _current_version(db, publication_id)
-        if current is None:
+        previous = old_publications.get(publication_id)
+        current = _current_version(db, publication_id) if previous is not None else None
+        if current is not None and current.department_id == previous.department_id \
+                and current.department_id in departments \
+                and current.workspace_id and organisations.get(departments[current.department_id].organisation_id):
+            current_by_version[publication_id] = current
+
+    wanted_by_version = {
+        publication_id: {assignment_id for row in rows for assignment_id in
+                         (row.first_assignment_id, row.second_assignment_id) if assignment_id}
+        for publication_id, rows in by_version.items() if publication_id in current_by_version}
+    same_by_version = {}
+    successor_ids = set()
+    for publication_id, wanted in wanted_by_version.items():
+        same, _ = followed_duties(old_publications[publication_id], current_by_version[publication_id], wanted)
+        same_by_version[publication_id] = same
+        successor_ids.update(same.values())
+
+    # The old and successor assignment maps are each one tenant/department-scoped IN read.  Keeping the publication
+    # alongside the row rejects an assignment reference that happens to exist in another rota or department.
+    old_ids = {assignment_id for wanted in wanted_by_version.values() for assignment_id in wanted}
+    old_rows = db.execute(select(A, P.id.label('publication_id'), P.department_id.label('department_id'))
+        .join(m.Shift, m.Shift.id == A.shift_id).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
+        .join(P, P.workspace_id == m.Workspace.id)
+        .where(A.id.in_(old_ids), P.id.in_(wanted_by_version), P.department_id.in_(department_ids),
+               m.Workspace.department_id == P.department_id)).all() if old_ids else []
+    old_by_key = {(department_id, publication_id, assignment.id): assignment
+                  for assignment, publication_id, department_id in old_rows}
+    successor_publication_ids = {current.id for current in current_by_version.values()}
+    successor_rows = db.execute(select(A, P.id.label('publication_id'), P.department_id.label('department_id'))
+        .join(m.Shift, m.Shift.id == A.shift_id).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
+        .join(P, P.workspace_id == m.Workspace.id)
+        .where(A.id.in_(successor_ids), P.id.in_(successor_publication_ids), P.department_id.in_(department_ids),
+               m.Workspace.department_id == P.department_id)) \
+        .all() if successor_ids else []
+    successor_by_key = {(department_id, publication_id, assignment.id): assignment
+                        for assignment, publication_id, department_id in successor_rows}
+
+    # Duplicate detection intentionally reads every swap in these departments, regardless of status or publication.
+    duplicate_rows = db.execute(select(S.id, S.department_id, S.created_at, A.person_id, A.start)
+        .join(A, or_(A.id == S.first_assignment_id, A.id == S.second_assignment_id))
+        .join(m.Shift, m.Shift.id == A.shift_id).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id)
+        .join(P, P.workspace_id == m.Workspace.id)
+        .where(S.department_id.in_(department_ids), P.department_id == S.department_id,
+               m.Workspace.department_id == P.department_id)).all()
+    duplicate_by_swap = defaultdict(list)
+    for swap_id, department_id, created_at, person_id, start in duplicate_rows:
+        duplicate_by_swap[swap_id].append((department_id, aware(created_at), person_id, aware(start)))
+    duplicates = [(swap_id, department_id, created_at, person_id, start)
+                  for swap_id, entries in duplicate_by_swap.items()
+                  for department_id, created_at, person_id, start in entries]
+
+    for publication_id, rows in by_version.items():
+        current = current_by_version.get(publication_id)
+        same = same_by_version.get(publication_id, {})
+        previous = old_publications.get(publication_id)
+        if current is None or previous is None:
             continue
-        same, _ = followed_duties(db.get(m.Publication, publication_id), current,
-                                  {a for row in rows for a in (row.first_assignment_id, row.second_assignment_id) if a})
         for row in rows:
-            old = [db.get(A, a) for a in (row.first_assignment_id, row.second_assignment_id) if a]
-            if not all(a.id in same and swaps.in_force(db, current, db.get(A, same[a.id])) for a in old):
+            if previous.department_id != row.department_id or current.department_id != row.department_id:
                 continue
-            if not (swaps.staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
-                    and swaps.staff_identity(db, row.recipient_id, row.recipient_person_id, row.department_id)):
+            old = [old_by_key.get((row.department_id, publication_id, assignment_id)) for assignment_id in
+                   (row.first_assignment_id, row.second_assignment_id) if assignment_id]
+            if len(old) != len([assignment_id for assignment_id in (row.first_assignment_id, row.second_assignment_id) if assignment_id]) \
+                    or not all(assignment is not None and assignment.id in same for assignment in old):
                 continue
-            # By person and start, as each version of the rota has its own assignments.
-            if db.scalar(select(S.id).join(A, or_(A.id == S.first_assignment_id, A.id == S.second_assignment_id)).where(
-                    S.department_id == row.department_id, S.id != row.id, S.created_at >= row.created_at,
-                    or_(*(and_(A.person_id == a.person_id, A.start == a.start) for a in old))).limit(1)):
+            successors = [successor_by_key.get((row.department_id, current.id, same[assignment.id])) for assignment in old]
+            if not all(successor is not None and swaps.in_force(db, current, successor) for successor in successors):
                 continue
+            if not (identity_results.get((row.department_id, row.proposer_id, row.proposer_person_id), False)
+                    and identity_results.get((row.department_id, row.recipient_id, row.recipient_person_id), False)):
+                continue
+            # By person and start, as each version of the rota has its own assignments.  The index includes withdrawn,
+            # published, and equal-timestamp swaps, matching the original correlated query exactly.
+            row_created_at = aware(row.created_at)
+            old_duties = {(assignment.person_id, aware(assignment.start)) for assignment in old}
+            if any(other_id != row.id and department_id == row.department_id and created_at >= row_created_at
+                   and (person_id, start) in old_duties
+                   for other_id, department_id, created_at, person_id, start in duplicates):
+                continue
+            duties = []
+            begins = min(aware(assignment.start) for assignment in old).isoformat()
             for person_id in (row.proposer_person_id, row.recipient_person_id):
                 # Each reader's own duty; whoever was to take a give-away has none in it.
-                duty = swaps.summary(current, same[next((a for a in old if a.person_id == person_id), old[0]).id])
+                assignment = next((assignment for assignment in old if assignment.person_id == person_id), old[0])
+                duty = swaps.summary(current, same[assignment.id])
+                successor = successor_by_key.get((row.department_id, current.id, duty['assignment_id'])) if duty else None
+                duties.append((person_id, duty, successor))
+            if not all(duty is not None and successor is not None for _, duty, successor in duties):
+                continue
+            for person_id, duty, successor in duties:
                 found[row.department_id, person_id].append({
-                    'publication_id': current.id, 'shift_id': db.get(A, duty['assignment_id']).shift_id,
-                    'begins': min(aware(a.start) for a in old).isoformat(),
+                    'publication_id': current.id, 'shift_id': successor.shift_id,
+                    'begins': begins,
                     'duty': {key: duty[key] for key in ('type', 'location', 'start', 'end')}})
+    keys = set(found)
+    existing = set(db.scalars(select(m.Outbox.event_key).where(
+        m.Outbox.event_key.in_({_ended_earlier_key(*key) for key in keys})))) if keys else set()
     return {key: sorted(entries, key=lambda entry: entry['duty']['start']) for key, entries in found.items()
-            if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == _ended_earlier_key(*key))) is None}
+            if _ended_earlier_key(*key) not in existing}
 
 
 def tell_ended_earlier(db, department_id, person_id, entries):

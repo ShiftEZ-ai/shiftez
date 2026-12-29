@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, inputs_moved, retry_write, transaction
+from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 ACCOUNT_ROLES = list(s.ROLE_NAMES)  # every account ends its own sessions
 DEPARTMENT_ROLES = list(s.DEPARTMENT_MEMBER_ROLES)
 NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
+# Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
+# state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
@@ -960,6 +962,9 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
         result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
+        if actor is not None:
+            from .services.finding_privacy import redact_result
+            result = redact_result(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -996,7 +1001,8 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
+             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None,
+             row_first_cancel=False):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1004,7 +1010,6 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     activation_command = (command.kind in {'policy.activate', 'policy.activate_many'}
                           and not duty_staffing.handles(command.kind, command.payload))
     fresh_activation = False
-
     def existing_receipt(db, actor):
         existing = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == actor.identity_id,
                                                             m.CommandReceipt.key == idempotency_key))
@@ -1021,9 +1026,12 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         current = (actor.identity_id, actor.department_id, workspace.content_revision,
                    workspace.status, workspace.archived_at, current_data['fingerprint'])
         if current != workspace_check[0]:
+            from .services.finding_privacy import redact_validation
             raise Problem(409, 'STALE_INPUTS',
                 'The rota or its scheduling inputs changed during the check; the completed check is retained here.',
-                {'current_revision': workspace.revision, 'validation': without_round_evidence(workspace_check[1]),
+                {'current_revision': workspace.revision, 'validation': redact_validation(
+                    db, actor, without_round_evidence(workspace_check[1]),
+                    policies=current_data.get('policies')),
                  'recoverable': True, 'current_fingerprint': current[-1],
                  'changed_facts': input_changes.changed_facts(db, workspace_check[2], current_data,
                      actor.department_id, workspace_check[3])})
@@ -1066,6 +1074,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                         captured = []
                         checked = planning.revalidate(db, workspace, store=False, data_out=captured,
                             reuse=command.kind != 'workspace.validate' or command.payload.get('automatic') is True,
+                            current_place_capacity=command.kind == 'workspace.approve',
                             include_internal=True)
                         data = captured[0]
                     context = (actor.identity_id, actor.department_id, workspace.content_revision,
@@ -1299,6 +1308,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         existing = existing_receipt(db, actor)
         if existing:
             return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
+        if command.kind == "job.cancel":
+            db.info['_idempotency_receipt_lookup'] = lambda: existing_receipt(db, actor)
         if activation_command:
             db.info['_activation_timing'] = True
             policies.activation_phase_timings(db)
@@ -1310,6 +1321,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         receipt_id = m.uid()
         db.info["receipt_id"] = receipt_id
         if workspace_check is not None:
+            from .services.finding_privacy import seed_policy_cache
+            seed_policy_cache(db, workspace_check[2].get('policies'))
             require_workspace_command(db, actor, command)
             workspace = scoped(db, m.Workspace, command.target_id, actor)
             if not planning.read_stamp_holds(db, workspace, workspace_check[4]):
@@ -1319,13 +1332,20 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             expected(workspace, command.expected_revision)
             check_context(db, actor, workspace, workspace_check[2])
             # Recorded approval evidence: a step that recorded decisions during the check is never overwritten.
-            require((workspace.validation or {}).get('review_item_decisions') == checked_decisions, 'STALE_INPUTS',
-                    'Review decisions were recorded during the check; the completed check is retained here.', 409,
-                    {'current_revision': workspace.revision, 'validation': without_round_evidence(workspace_check[1]), 'recoverable': True})
+            if (workspace.validation or {}).get('review_item_decisions') != checked_decisions:
+                from .services.finding_privacy import redact_validation
+                raise Problem(409, 'STALE_INPUTS',
+                    'Review decisions were recorded during the check; the completed check is retained here.',
+                    {'current_revision': workspace.revision, 'validation': redact_validation(
+                        db, actor, without_round_evidence(workspace_check[1])), 'recoverable': True})
             reply = planning.lifecycle(db, actor, command, validation=(workspace_check[1]
                 if command.kind == 'workspace.validate' else (workspace_check[1], workspace_check[2])))
         else:
             reply = dispatch(db, actor, command, settings, github_check=github_check, github_export=github_export)
+        replay = db.info.pop('_idempotency_replay', None)
+        if replay is not None:
+            return receipt_result(replay.command_kind, replay.result, db=db, actor=actor, settings=settings,
+                                  receipt=replay)
         if planning_plan is not None:
             require(db.info['_planning_preparation']['next_check'] == len(planning_plan['checks']), 'STALE_INPUTS',
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
@@ -1360,7 +1380,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.flush()
             mailboxes.prune_organisation(db, actor, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
-        changes = (None if conditional_cancel_missed else
+        already_checked = command.kind == 'job.create' and result.get('validation_current') is True
+        changes = (None if conditional_cancel_missed or already_checked else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
         # The job wake is scoped to authorised readers. The workspace delta goes to the department.
         if (generation_step is not None and command.target_id in db.info.get('private_workspace_ids', ())
@@ -1555,7 +1576,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             try:
                 result = retry_write(engine, operation, attempts=1 if external_export or command.kind.startswith("integration.github.") else 3,
                                      context={"correlation_id": correlation_id, "command_kind": logged_command_kind(command.kind)},
-                                     deadline=deadline, serialize=command.kind not in NON_SERIALIZED_COMMANDS)
+                                     deadline=deadline,
+                                     serialize=command.kind not in NON_SERIALIZED_COMMANDS
+                                     and not (command.kind == "job.cancel" and row_first_cancel))
                 break
             except planning_groups.GenerationAdmissionChanged:
                 require(attempt < 2, 'STALE_INPUTS',
@@ -1585,10 +1608,15 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                     workspace = scoped(db, m.Workspace, command.target_id, actor)
                     since = m.now()
                     current_data = planning.domain_snapshot(db, workspace,
-                                                            current_mandatory=command.kind == 'workspace.submit')
+                                                            current_mandatory=command.kind == 'workspace.submit',
+                                                            current_place_capacity=command.kind in {'workspace.submit', 'workspace.approve'})
                     check_context(db, actor, workspace, current_data)
-                    require(attempt < 2, 'STALE_INPUTS', 'Scheduling inputs are changing; check the rota again', 409,
-                            {'recoverable': True, 'validation': without_round_evidence(workspace_check[1])})
+                    if attempt >= 2:
+                        from .services.finding_privacy import redact_validation
+                        raise Problem(409, 'STALE_INPUTS', 'Scheduling inputs are changing; check the rota again',
+                                      {'recoverable': True, 'validation': redact_validation(
+                                          db, actor, without_round_evidence(workspace_check[1]),
+                                          policies=current_data.get('policies'))})
                     checked = workspace_check[1]
                     if command.kind == 'workspace.validate':
                         command = command.model_copy(update={'expected_revision': workspace.revision})
@@ -1612,7 +1640,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             if existing := existing_receipt(db, actor):
                 return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
         raise
-    except (OperationalError, DatabaseWriteTimeout):
+    except (OperationalError, DatabaseWriteTimeout, DatabaseWriterBusy):
         if external_export:
             from .services.feedback import GITHUB_UNCERTAIN_MESSAGE
             raise Problem(502, "FEEDBACK_GITHUB_UNCERTAIN", GITHUB_UNCERTAIN_MESSAGE) from None
@@ -1632,6 +1660,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
     from .services import planning_preparation
     actor = None
+    row_first_cancel = False
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
@@ -1644,6 +1673,11 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
+            if command.kind == "job.cancel":
+                row_first_cancel = (db.scalar(select(m.Job.kind).where(
+                    m.Job.id == command.target_id,
+                    m.Job.department_id == actor.department_id,
+                )) == "generation")
             if command.kind == 'workspace.baseline.refresh.preview':
                 from .workspace_baselines import refresh_preview
                 return refresh_preview(db, actor, command)
@@ -1679,7 +1713,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
                         assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
-                        deadline=deadline)
+                        deadline=deadline, row_first_cancel=row_first_cancel)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

@@ -28,10 +28,10 @@ WINDOW = {"starts_on": START, "ends_on": END}
 NO_ID = set("""action active_only archived archived_only as_of at background boot bucket context context_before
     copy_starts_on counts_only current_only day days decided details diagnostic_index duty_day effective end ends_on entry_name events
     field fingerprint fold for_me format from full group group_by grouping hide hide_leave_types include include_archived
-    include_colleagues include_evidence include_hidden include_history include_inactive include_unresolved kind known layers layout
+    include_colleagues include_evidence include_hidden include_history include_inactive include_trace include_unresolved kind known layers layout
     level limit limits lines local metric mine mode month offset on once open_limit open_offset outcome page page_size pairing part partial
     people people_scope phase proof q remediation_type revision search search_options section self_approved sort sort_by
-    sort_direction source source_family start starts_on state status table table_key to tool trainees_only type undo_revision unread
+    sort_direction source source_family start starts_on state status table table_key time to tool trainees_only type undo_revision unread
     upcoming version view whole_day within before_at choice collection history code error evidence_hash cause_id identity""".split())
 
 
@@ -78,6 +78,10 @@ QUERY = {
     ("/api/people/{person_id}/timeline", "filter"): ("category_id", filtered("category_ids")),
     ("/api/planning-groups", "group_id"): "group",
     ("/api/policies/applies", "person_id"): "person_id",
+    ("/api/policies/applies", "workspace_id"): "workspace_id",
+    ("/api/policies/applies", "service_id"): "service_id",
+    ("/api/policies/applies", "location_id"): "location_id",
+    ("/api/policies/applies", "assignment_type_id"): "assignment_type_id",
     ("/api/policies/reach", "workspace_id"): "workspace_id",
     ("/api/policies/reach", "policy_id"): "policy_id",
     ("/api/policies/reach", "line_id"): "rule_line",
@@ -164,6 +168,8 @@ BESIDE = {
     ("/api/swaps/options", "recipient_id"): {"assignment_id": "{assignment}"},
     ("/api/conditions/catalogue", "target_id"): {"collection": "people"},
     ("/api/search/references", "q"): {"collection": "people", "kind": "people"},
+    **{("/api/policies/applies", name): {"day": START, "person_id": "{person_id}"} for name in
+       ("workspace_id", "service_id", "location_id", "assignment_type_id")},
     ("/api/workspaces/{workspace_id}/parts", "shift_id"): {"part": "edit"},
     ("/api/audit", "before_id"): {"before_at": "2026-10-05T00:00:00Z"},
     ("/api/audit", "cursor"): {"fold": "true"},

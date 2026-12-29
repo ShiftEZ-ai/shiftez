@@ -626,6 +626,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "catalogue_id": "people_per_session",
             "sequence_id": sequence_id,
             "consent_id": MISSING_ID,
+            "floor_id": MISSING_ID,
             "image_id": MISSING_ID,
             "observation_id": MISSING_ID,
             "token": MISSING_TOKEN,
@@ -634,6 +635,11 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "version": "0.0.1",
             "object_id": service_id,
         }
+        ids["audit_event_id"] = db.scalar(
+            select(m.AuditEvent.id).where(m.AuditEvent.department_id == dept_id,
+                                          m.AuditEvent.actor_id == h.seed["identities"]["operator"])
+            .order_by(m.AuditEvent.seq)
+        )
 
     staged_row = h.command("coordinator", "bulk.stage", {
         "reason": "Synthetic staged bulk absence",

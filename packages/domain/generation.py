@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import time
 import uuid
 from packages.contracts.rule_catalogue import GREEDY_NOT_APPLIED
-from packages.contracts.schemas import GENERATION_SCOPE_CAPABILITY, STAFFING_COMBINATION_KIND
+from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, GENERATION_SCOPE_CAPABILITY, STAFFING_COMBINATION_KIND
 from . import leadership
 from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
@@ -21,7 +21,8 @@ from .generation_scope import population_allows, protects_existing, scope_receip
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
-from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .assignment_override import has_override_reason
+from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
@@ -60,7 +61,15 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
 # 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
-ALGORITHM_VERSION = "bounded-greedy-83"
+# 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
+# 86: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+# 88: cross-rota travel limits apply when naming either duty (#4866).
+# 89: team leads on leave do not count toward shared concurrent minima (#4904).
+# 90: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
+# 92: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
+# 93: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
+# 95: both duties of an overlap count against limit excuses (#5283).
+ALGORITHM_VERSION = "bounded-greedy-95"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -1031,7 +1040,42 @@ def overtime_role_depends_on_lead(data, shift, pid, participant, *, launch=None)
     return False
 
 
-def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='priority', history=None, *, candidate_overtime=False):
+def _policy_location_ids(policy):
+    scope = policy.get('definition', {}).get('scope') or {}
+    return tuple(scope.get('location_ids') or ((scope.get('location_id'),) if scope.get('location_id') else ()))
+
+
+def allocation_priority_contributions(data, shift, pid, supervisor_id=None, priority_field='priority'):
+    """Trace each matching allocation preference term that contributes to a priority sum."""
+    a, b = aware(shift['start']), aware(shift['end'])
+    zone = data['organisation']['timezone']
+    first = a.astimezone(ZoneInfo(zone)).date()
+    last = (b - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
+    strengths = data.get('_allocation_strengths') or allocation_strengths(data)
+    rows = []
+    for policy in allocation_index(data, first, last)['rules']:
+        rule = policy['definition']['rule']
+        if rule['kind'] != 'allocation_preference' or not allocation_policy_matches(data, policy, shift, pid):
+            continue
+        present = {p['person_id'] for p in shift['participants'] if allocation_supervisor_present(data, shift, p, a, b)}
+        eligible = preferred_supervisors(data, rule, shift, pid, present & {supervisor_id} if supervisor_id else present)
+        if has_supervisor_preference(rule) and not eligible:
+            continue
+        weight = allocation_weight(policy, strengths)
+        value = rule.get(priority_field, 0)
+        rows.append({
+            'policy_id': policy.get('id'),
+            'policy_name': policy.get('name') or 'Allocation preference',
+            'priority': value,
+            'weight': weight,
+            'contribution': weight * value,
+            'location_ids': _policy_location_ids(policy),
+            'combining_operator': COMBINING_OPERATOR_BY_KIND['allocation_preference'],
+        })
+    return rows
+
+
+def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='priority', history=None, *, candidate_overtime=False, trace=None):
     """Reuse rule scopes; permissions must cover the entire reserved duty."""
     a, b = aware(shift['start']), aware(shift['end'])
     priority, overtime = 0, False
@@ -1041,6 +1085,7 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
     first, last = a.astimezone(ZoneInfo(zone)).date(), (b - timedelta(microseconds=1)).astimezone(ZoneInfo(zone)).date() + timedelta(days=1)
     index = allocation_index(data, first, last)
     offers = []
+    priority_contributions = []
     for policy in index['rules']:
         rule = policy['definition']['rule']
         if not allocation_policy_matches(data, policy, shift, pid):
@@ -1052,7 +1097,17 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
                 continue
             weight = allocation_weight(policy, strengths)
             if priority_field != 'session_priority':
-                priority += weight * rule.get(priority_field, 0)
+                contribution = weight * rule.get(priority_field, 0)
+                priority += contribution
+                priority_contributions.append({
+                    'policy_id': policy.get('id'),
+                    'policy_name': policy.get('name') or 'Allocation preference',
+                    'priority': rule.get(priority_field, 0),
+                    'weight': weight,
+                    'contribution': contribution,
+                    'location_ids': _policy_location_ids(policy),
+                    'combining_operator': COMBINING_OPERATOR_BY_KIND['allocation_preference'],
+                })
             overtime_priority += weight * rule.get('overtime_priority', 0)
             if priority_field == 'priority' and rule.get('balance_by', 'none') != 'none':
                 priority -= float(weight) * rule.get('balance_weight', 1) * preference_load(data, policy, shift, pid, eligible, history)
@@ -1066,6 +1121,8 @@ def allocation_settings(data, shift, pid, supervisor_id=None, priority_field='pr
         priority += marginal_priority(data, shift, {
             'person_id': pid, 'start': shift['start'], 'end': shift['end'],
             'overtime': candidate_overtime, 'supervisor_person_id': supervisor_id}, history or [])
+    if trace is not None:
+        trace.extend(priority_contributions)
     return priority, overtime, overtime_priority
 
 
@@ -1421,6 +1478,7 @@ def _failed_handover(snapshot, findings, repair):
 
 
 def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancelled=None, deterministic=False) -> dict:
+    snapshot = with_older_limits(snapshot)
     if effective_engine(snapshot, 'legacy') == 'cp_sat':
         # Greedy placements cannot certify a global round optimum.
         from .cp_sat import generate as solve
@@ -1695,9 +1753,9 @@ class Recheck:
             for sid in sessions:
                 self.order_peers[sid].append(live)
         people = set(data['people']) | {p['person_id'] for s in data['shifts'] for p in s['participants']}
-        self.parts = self._check(self.live_ids, people)
+        self.parts = self._check(self.live_ids, people, include_unkeyed=True)
 
-    def _check(self, shift_ids, people, changed=frozenset()):
+    def _check(self, shift_ids, people, changed=frozenset(), *, include_unkeyed=False):
         def person_shifts(pid):
             ids = self.person_duties.get(pid, set()) | changed
             return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
@@ -1705,9 +1763,12 @@ class Recheck:
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
                      'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
                      'mandatory_order_groups': self.order_groups}}, explain_findings=False)
-        sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
+        sessions = {i: [] for i in [*shift_ids, None] if include_unkeyed or i is not None}
+        persons, rows = {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
-            sessions[f['shift_id']].append(f)
+            shift_id = f.get('shift_id')
+            if shift_id is not None or include_unkeyed:
+                sessions.setdefault(shift_id, []).append(f)
         for f in r['person_findings']:
             persons.setdefault(f['person_id'], []).append(f)
         for row in (r['quota_report'] or {}).get('rows', []):
@@ -1717,12 +1778,17 @@ class Recheck:
                 group[key] = list(finding_observations({'findings': findings}))
         return sessions, persons, rows
 
-    def touched(self, changed):
+    def touched(self, changed, people=()):
         """The changed sessions and every session of this rota overlapping one (pooled cover and clinic-wide limits
-        count the people on sessions at the same time)."""
+        count the people on sessions at the same time). The same for a moved person's other duty at that time when it
+        has a typed reason: the move decides whether that reason counts for cover."""
         from .validation_scope import affected_sessions
         affected = set()
-        for shift in changed:
+        changed_ids = {s['id'] for s in changed}
+        reasoned = [self.active[sid] for pid in people for sid in self.person_duties.get(pid, ()) if sid not in changed_ids
+                    and any(p['person_id'] == pid and has_override_reason(p) for p in self.active[sid]['participants'])]
+        for shift in [*changed, *(duty for duty in reasoned if any(
+                overlaps(aware(duty['start']), aware(duty['end']), aware(s['start']), aware(s['end'])) for s in changed))]:
             sid = shift['id']
             if sid not in self.peers:
                 self.peers[sid] = affected_sessions((), [shift], spans=self.spans) | ({sid} & self.live_ids)
@@ -1740,7 +1806,7 @@ class Recheck:
     def trial(self, changed, people):
         people = set(people)
         changed_ids = {s['id'] for s in changed if s['id'] in self.active}
-        result = self.result(self._check(self.touched(changed), people, changed_ids))
+        result = self.result(self._check(self.touched(changed, people), people, changed_ids))
         # The caller restores the trial's assignments before deciding whether to accept.
         result['_changed_duties'] = (changed_ids, {
             pid: {s['id'] for s in changed if s['id'] in changed_ids and any(p['person_id'] == pid for p in s['participants'])}
@@ -2085,8 +2151,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         if policy['status'] == 'active' and policy['definition']['rule']['kind'] == 'maximum_participants':
             scope = policy['definition']['scope']
             participant_limits[policy['department_id']].append((scope, session_scope(scope), policy['definition']['rule']))
-    def retain_cover_policy(finding, policy, _):
-        finding['_scoped_cover_policy'] = policy
+    def retain_cover_policy(finding, policy, key, _):
+        if key:
+            finding['_scoped_cover_policy'] = policy
 
     recheck = Recheck(data, on_scoped_cover_gap=retain_cover_policy)
     baseline = recheck.result()

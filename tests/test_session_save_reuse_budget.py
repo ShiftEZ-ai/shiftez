@@ -175,7 +175,7 @@ def test_worker_removal_reuses_the_department_preimage(scale_harness, monkeypatc
     assert saved['validation']['scope'] == 'command_changes'
     assert fingerprints == [saved['delta']['current_fingerprint']]
     record_property('worker_removal_own_session_acquisitions', acquisitions)
-    assert acquisitions == [len(detail['shifts']), 1]
+    assert acquisitions == [len(detail['shifts'])]
     actual_before, actual_after, fresh_before, fresh_after = admission_caches
     assert actual_before is not None and actual_before is actual_after
     # The unshared reference passes never see the saved check's shared cache, nor one of their own.

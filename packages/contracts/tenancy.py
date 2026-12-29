@@ -184,6 +184,7 @@ TABLES = {
     "oidc_flows": Table(platform("Pending sign-in state")),
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
+    "organisation_compliance_floors": Table(DIRECT, "definition"),
     "organisation_settings": Table(DIRECT, "values"),
     "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
@@ -290,6 +291,9 @@ JOB_PAYLOADS = dict.fromkeys((
 # The key before ':' identifies the writer module or storage mechanism.
 FORMATS_BY_WRITER = {
     "api/baseline_manifest:MANIFEST_FORMAT": scoped("workspace_baseline_manifests"),
+    "api/change_snapshots:DELTA_FORMAT": scoped("change_sets"),
+    "api/change_snapshots:FULL_FORMAT": scoped("change_sets"),
+    "api/change_snapshots:SUPPORTED_FORMATS": scoped("change_sets"),
     "api/serialization:CANDIDATE_EVIDENCE_VERSION": scoped("job_candidate_evidence"),
     "api/publication_rules:FORMAT": scoped("publication_rules"),
     "api/snapshots:COVER_EVIDENCE_FORMAT": scoped("publications"),
@@ -348,9 +352,12 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
+    "session:_organisation_settings_cache": scoped("organisations"),
     "session:_archived_publications": scoped("publications"),
+    "session:_schedule_archived_workspaces": scoped("publications"),
     "session:swap_steps": scoped("outbox"),
     "session:plan_growth": scoped("people"),
+    "session:_finding_privacy_policies": scoped("policies"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
@@ -370,6 +377,7 @@ CACHES = {
     """, scoped("departments")),
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
+    "web/src/dom:dateFormatterCache": platform("Locale and calendar date formatters"),
     "web/src/dom:ruleCache": scoped("departments"),
     **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
     "web/src/kept_answers:answersCache": scoped("workspaces"),
@@ -396,6 +404,8 @@ CACHES = {
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
+    "api/services/workspace_reads:_fast_etag_metadata_query": platform("Query structure"),
+    "api/snapshots:_PREVIEW_EDIT_BASE_CACHE": scoped("workspaces"),
     "api/services/publication_facts:_publication_facts": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned _invoices_issued "
@@ -413,6 +423,7 @@ CACHES = {
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
+    "api/db:_writer_queues": platform("Per-engine waiting-writer admission counts"),
     "api/db:_deadline_connection": platform("Database deadline state"),
     **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),

@@ -122,7 +122,7 @@ const tabInPath=(path:string,search:string)=>{const tab=path==='configuration/de
 export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,publication:''}):Route{
   let address=hash.replace(/^#/,'');
   for(let hop=0;hop<4;hop++){
-    const [asked,search='']=splitQuery(address),steps=tabInPath(asked,search).split('/').map(decodeURIComponent);
+    const [asked,search='']=splitQuery(address),steps=tabInPath(asked,search).split('/').map(safeDecodeRoutePart);
     // The most specific old address wins: a whole section and tab first, then the page alone.
     const depth=steps.length>2&&ROUTE_ALIASES[steps.slice(0,3).join('/')]?3:1,alias=ROUTE_ALIASES[steps.slice(0,depth).join('/')],rest=steps.slice(depth);
     if(!alias)break;
@@ -133,7 +133,7 @@ export function parseRoute(hash:string,c:AliasContext={today:'',planner:false,pu
     new URLSearchParams(search).forEach((v,k)=>{if(depth===1||k!=='tab')merged.set(k,v);});
     address=[toPath,...keep].join('/')+(merged.toString()?'?'+merged:'');
   }
-  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(decodeURIComponent);
+  const [path,search='']=splitQuery(address),[page='',...parts]=path.split('/').map(safeDecodeRoutePart);
   return {page,parts:parts.filter(Boolean),query:new URLSearchParams(search)};
 }
 
@@ -153,3 +153,11 @@ export function ruleNotice(policyId:string|undefined,policy:(id:string)=>{name?:
 }
 
 function splitQuery(address:string):[string,string]{const i=address.indexOf('?');return i<0?[address,'']:[address.slice(0,i),address.slice(i+1)];}
+
+/** Malformed percent-encoding is an untrusted bookmark value. Keep it opaque so routing can fail closed. */
+function safeDecodeRoutePart(value:string):string{
+  try{return decodeURIComponent(value);}catch(error){
+    if(error instanceof URIError)return value;
+    throw error;
+  }
+}

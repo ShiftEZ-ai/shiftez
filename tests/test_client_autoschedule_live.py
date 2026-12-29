@@ -131,13 +131,14 @@ def test_a_step_awaited_for_a_view_that_has_gone_never_resumes_it(client_modules
     out = node(client_modules, 'generation_options.js', (
         "let resolveA,resolveB,shown='A';const ran=[];"
         "const forA=m.whileFresh(()=>shown==='A'),forB=m.whileFresh(()=>shown==='B');"
-        "forA(new Promise(r=>{resolveA=r;})).then(v=>ran.push('A:'+v));"
+        "let stale='';"
+        "const staleStep=forA(new Promise(r=>{resolveA=r;})).catch(e=>{stale=e.name;});"
         "shown='B';forB(new Promise(r=>{resolveB=r;})).then(v=>ran.push('B:'+v));"
-        "resolveA('job');resolveB('job');await new Promise(r=>setTimeout(r,10));"
+        "resolveA('job');resolveB('job');await staleStep;await new Promise(r=>setTimeout(r,10));"
         # A failed read still reaches its handler (the panel's own checks decide what to say).
         "let caught='';await forA(Promise.reject(new Error('down'))).catch(e=>{caught=e.message;});"
-        "console.log(JSON.stringify({ran,caught}));"))
-    assert out == {'ran': ['B:job'], 'caught': 'down'}
+        "console.log(JSON.stringify({ran,caught,stale}));"))
+    assert out == {'ran': ['B:job'], 'caught': 'down', 'stale': 'StaleViewError'}
 
 
 def test_a_chip_the_preview_changes_is_a_copy_without_its_saved_actions(client_modules):

@@ -16,19 +16,35 @@ LEAD_CONTINUITY_MESSAGE = 'This team lead must cover every required interval of 
 LEAD_ORDER_MESSAGE = 'This team lead is outside the first eligible group on this duty'
 
 
+def _double_booked(data):
+    """Return the two-sided typed-reason booking set used by minimum-cover paths."""
+    overlap_pairs = data.get('_kept_double_booked')
+    if overlap_pairs is not None:
+        return overlap_pairs
+    from .validation import DoubleBooked
+    return DoubleBooked([shift for shift in data.get('shifts', ()) if not inactive(shift)])
+
+
 def department_id(data, shift):
     return (shift.get('department_id') or data.get('types', {}).get(shift['assignment_type_id'], {}).get('department_id')
             or data.get('department', {}).get('id'))
 
 
 def source(requirement):
+    """The rule line behind a requirement, by the id that people can look up."""
     policy = requirement.get('policy')
     if policy:
         line = policy.get('template_line') or {}
-        return {'policy_id': policy['id'], 'revision': policy.get('revision', 1),
+        return {'policy_id': reported_rule_id(policy), 'revision': policy.get('revision', 1),
                 'line_id': line.get('id'), 'line_index': line.get('line'), 'slot': line.get('slot'),
                 **requirement.get('origin', {})}
     return requirement['origin']
+
+
+def reading(requirement):
+    """`source`, but apart for each reading of a rule: on the draft's lists and on today's it can count different people."""
+    policy = requirement.get('policy')
+    return {**source(requirement), **({'policy_id': policy['id']} if policy else {})}
 
 
 def requirement_key(requirement):
@@ -217,8 +233,13 @@ def requirements(data, shift, a, b):
     if key not in cache:
         # The snapshot stays alive with its address.
         cache[key] = shift['type_snapshot'], _requirements(data, shift, start, end)
-    return [{**r, 'start': max(a, r['start']), 'end': min(b, r['end'])}
-            for r in cache[key][1] if a < r['end'] and r['start'] < b]
+    rows = cache[key][1]
+    if not rows:
+        return []
+    if a <= start and end <= b:
+        return list(rows)
+    return [r if a <= r['start'] and r['end'] <= b else {**r, 'start': max(a, r['start']), 'end': min(b, r['end'])}
+            for r in rows if a < r['end'] and r['start'] < b]
 
 
 def _requirements(data, shift, a, b):
@@ -375,17 +396,26 @@ def matches(data, pid, shift, requirement, a, b):
 
 
 def qualified(data, pid, shift, a, b):
-    rows = segments(data, shift, a, b, people=[pid])
-    return any(rules for _, _, rules in rows) and all(
-        matches(data, pid, shift, r, lo, hi) for lo, hi, rules in rows for r in rules)
+    rules = requirements(data, shift, a, b)
+    if not rules:
+        return False
+    if any('legacy' in r for r in rules):
+        rows = segments(data, shift, a, b, people=[pid])
+        return any(rs for _, _, rs in rows) and all(
+            matches(data, pid, shift, r, lo, hi) for lo, hi, rs in rows for r in rs)
+    return all(scope_matches_throughout(data, r['policy']['definition']['scope'], pid, shift, r['start'], r['end'])
+               for r in rules)
 
 
 def coverage_qualified(data, pid, shift, a, b):
     """Whole-duty cover requires Who across the duty, even for one observed interval."""
     lead = summary(data, shift, a, b)
-    return bool(lead and qualified(data, pid, shift, a, b)
-                and (lead['continuity'] != 'whole_duty'
-                     or qualified(data, pid, shift, aware(shift['start']), aware(shift['end']))))
+    if not lead or not qualified(data, pid, shift, a, b):
+        return False
+    if lead['continuity'] != 'whole_duty':
+        return True
+    start, end = aware(shift['start']), aware(shift['end'])
+    return (aware(a) == start and aware(b) == end) or qualified(data, pid, shift, start, end)
 
 
 def summary(data, shift, a=None, b=None):
@@ -409,27 +439,63 @@ def covers_required(data, participant, shift):
                if r['continuity'] == 'whole_duty')
 
 
-def fills_lead_place(data, shift, participant):
-    return (coverage_qualified(data, participant['person_id'], shift, aware(participant['start']), aware(participant['end']))
+def fills_lead_place(data, shift, participant, *, overlap_pairs=None):
+    a, b = aware(participant['start']), aware(participant['end'])
+    overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
+    return (available_lead(data, shift, participant, a, b, overlap_pairs=overlap_pairs)
+            and coverage_qualified(data, participant['person_id'], shift, a, b)
             and covers_required(data, participant, shift))
 
 
-def _candidate_groups(data, shift, requirement, candidates, a, b):
+def available_lead(data, duty, participant, a, b, *, overlap_pairs=None):
+    """Apply the canonical available-coverage population to one named attendee."""
+    from .validation import coverage_eligible, effective_type_definition
+    reason = participant.get('override_reason')
+    if overlap_pairs is not None and (duty.get('id'), participant.get('person_id')) in overlap_pairs:
+        reason = None
+    return coverage_eligible(data, duty, effective_type_definition(data, duty), participant['person_id'], a, b,
+                             override_reason=reason)
+
+
+def shared_lead_countable(data, duty, participant, requirement, a, b, *, overlap_pairs=None):
+    """Whether a flagged attendee can satisfy a shared line's minimum on an interval.
+
+    Availability follows ``rule_coverage_people`` so approved leave is excluded unless the
+    kept assignment carries a valid typed override. This predicate is deliberately pure and
+    leaves factual named-lead counting for maximum limits to its callers.
+    """
+    a, b = aware(a), aware(b)
+    try:
+        present = any(lo <= a and b <= hi for lo, hi in presence_intervals(participant))
+    except ValueError:
+        return False
+    if not present:
+        return False
+    if not available_lead(data, duty, participant, a, b, overlap_pairs=overlap_pairs):
+        return False
+    if not matches(data, participant['person_id'], duty, requirement, a, b):
+        return False
+    return requirement.get('continuity') != 'whole_duty' or covers_required(data, participant, duty)
+
+
+def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pairs=None):
     """Partition qualified candidates by their first matching group, in rule order."""
     order = requirement.get('selection_order', ())
     if not order:
         return []
     windows = [(a, b)]
+    overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
     if requirement['continuity'] == 'whole_duty':
-        from .validation import coverage_eligible, effective_type_definition
         key = requirement_key(requirement)
         windows = [(r['start'], r['end']) for r in requirements(data, shift, shift['start'], shift['end'])
                    if requirement_key(r) == key]
         if not windows:
             return [set() for _ in order]
-        definition = effective_type_definition(data, shift)
+        participants = {p['person_id']: p for p in shift.get('participants', ())}
         candidates = [pid for pid in candidates if all(
-            coverage_eligible(data, shift, definition, pid, lo, hi) for lo, hi in windows)]
+            available_lead(data, shift, participants.get(pid) or {'person_id': pid}, lo, hi,
+                           overlap_pairs=overlap_pairs)
+            for lo, hi in windows)]
     scope_data = safety_scope_inputs(data, requirement)
     scopes = [{'conditions': conditions} for conditions in order]
     groups = [set() for _ in scopes]
@@ -452,13 +518,13 @@ def _eligible_leads(data, shift, available, a, b, *, whole):
             and (not whole or covers_required(data, p, shift))}
 
 
-def lead_order(data, shift, a, b, available, lead):
+def lead_order(data, shift, a, b, available, lead, *, overlap_pairs=None):
     """Use the duty's combined continuity to group eligible attendees for every ordered line."""
     ordered = [r for r in (lead or {}).get('_requirements', ()) if r.get('selection_order')]
     if not ordered:
         return set(), []
     pool = _eligible_leads(data, shift, available, a, b, whole=lead['continuity'] == 'whole_duty')
-    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b)) for r in ordered]
+    return pool, [(r, _candidate_groups(data, shift, r, pool, a, b, overlap_pairs=overlap_pairs)) for r in ordered]
 
 
 def lead_order_boundaries(data, shift, *, boundary_inputs=None):
@@ -473,7 +539,10 @@ def _duty_lead_order(data, shift, boundaries):
     from .validation import rule_coverage_people
     for a, b in zip(boundaries, boundaries[1:]):
         lead = summary(data, shift, a, b)
-        pool, orders = lead_order(data, shift, a, b, rule_coverage_people(data, shift, a, b), lead)
+        overlap_pairs = _double_booked(data)
+        pool, orders = lead_order(data, shift, a, b,
+                                  rule_coverage_people(data, shift, a, b, overlap_pairs=overlap_pairs), lead,
+                                  overlap_pairs=overlap_pairs)
         for requirement, groups in orders:
             yield a, b, requirement, pool, groups
 
@@ -727,18 +796,20 @@ def enough_leads(data, shift, before=None):
     return True
 
 
-def counts(data, shift, a, b, *, available=None, scheduled=None):
+def counts(data, shift, a, b, *, available=None, scheduled=None, overlap_pairs=None):
     """The shared numeric population: qualified available minima, all factual flags for maxima."""
     from .validation import rule_coverage_people
     a, b = aware(a), aware(b)
     lead = summary(data, shift, a, b)
     if not lead:
         return None
-    available = rule_coverage_people(data, shift, a, b) if available is None else available
+    overlap_pairs = _double_booked(data) if overlap_pairs is None else overlap_pairs
+    available = (rule_coverage_people(data, shift, a, b, overlap_pairs=overlap_pairs)
+                if available is None else available)
     scheduled = [p for p in shift['participants'] if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))] if scheduled is None else scheduled
     start, end = aware(shift['start']), aware(shift['end'])
     whole = lead['continuity'] == 'whole_duty'
-    pool, orders = lead_order(data, shift, a, b, available, lead)
+    pool, orders = lead_order(data, shift, a, b, available, lead, overlap_pairs=overlap_pairs)
     flagged_available = [p for p in available if p.get('team_lead')]
     named = (pool & {p['person_id'] for p in flagged_available} if orders else
              _eligible_leads(data, shift, flagged_available, a, b, whole=whole))
@@ -764,7 +835,9 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
                 eligible = None
                 if duty_req.get('selection_order'):
                     duty_lead = summary(data, duty, lo, hi)
-                    _, orders = lead_order(data, duty, lo, hi, rule_coverage_people(data, duty, lo, hi), duty_lead)
+                    _, orders = lead_order(data, duty, lo, hi,
+                                           rule_coverage_people(data, duty, lo, hi, overlap_pairs=overlap_pairs), duty_lead,
+                                           overlap_pairs=overlap_pairs)
                     eligible = next((first_eligible_group(tiers) for r, tiers in orders
                                      if requirement_key(r) == group['key']), set())
                 for person in duty.get('participants', ()):
@@ -775,8 +848,8 @@ def counts(data, shift, a, b, *, available=None, scheduled=None):
                     named_people.add(pid)
                     if eligible is not None and pid not in eligible:
                         continue
-                    if matches(data, pid, duty, duty_req, group['start'], group['end']) \
-                            and (req['continuity'] != 'whole_duty' or covers_required(data, person, duty)):
+                    if shared_lead_countable(data, duty, person, duty_req, group['start'], group['end'],
+                                             overlap_pairs=overlap_pairs):
                         qualified_named.add(pid)
             group['available'] = len(qualified_named)
             group['scheduled'] = len(named_people)
@@ -836,8 +909,9 @@ def lead_decision_rationale(data, shifts=None, focus=None):
         lead = summary(work, shift, start, end)
         if not lead:
             continue
-        available = rule_coverage_people(work, shift, start, end)
-        pool, orders = lead_order(work, shift, start, end, available, lead)
+        overlap_pairs = _double_booked(work)
+        available = rule_coverage_people(work, shift, start, end, overlap_pairs=overlap_pairs)
+        pool, orders = lead_order(work, shift, start, end, available, lead, overlap_pairs=overlap_pairs)
         attendees = {p['person_id']: p for p in shift.get('participants', ())}
         selected_leads = [p for p in shift.get('participants', ()) if p.get('team_lead')]
         selected_ids = {p['person_id'] for p in selected_leads}

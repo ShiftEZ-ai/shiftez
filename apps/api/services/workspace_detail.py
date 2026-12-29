@@ -1,13 +1,14 @@
 """Small first read and windowed detail, using the existing review/check owners."""
-from sqlalchemy import or_, select
-from sqlalchemy.orm import load_only
+from sqlalchemy import or_, select, true
+from sqlalchemy.orm import aliased, object_session
 
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.snapshots import fingerprints, full_shifts, project_draft_type_labels, project_series_shifts, shift_records
+from apps.api.snapshots import (fingerprints, full_shifts, project_draft_type_labels, project_series_shifts,
+                                shift_records, shift_select_columns)
 from packages.domain.time import aware
-from .common import local_date_span, visible_rota_name
+from .common import local_date_span, neutral_rota_name, visible_rota_name
 from .former_staff import published_check
 from . import approved_rules, reviews
 from .planning import allowed_actions, edit_availability
@@ -81,10 +82,11 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
     return {**result, 'approval_detail': projection_json_value(detail)}
 
 
-def compact(db, actor, workspace, *, current=None, review_progress=None):
-    from apps.api.workspace_baselines import attach as attach_baseline
+def compact(db, actor, workspace, *, current=None, review_progress=None, etag_meta=None):
+    from apps.api.snapshots import _baseline_hint
+    from apps.api.workspace_baselines import attach as attach_baseline, baseline_rows, latest as latest_baseline
     from .published_changes import older_problems_stop
-    from .rota_summary import current_check, live_amendment, summary_check
+    from .rota_summary import current_check_from_stored, live_amendment, summary_check
     if live_amendment(workspace):
         current, validation, _, _ = summary_check(db, workspace, include_shifts=False, current_fingerprint=current)
         check = check_projection(workspace, validation, stops=older_problems_stop(workspace))
@@ -99,33 +101,85 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
     elif current is None:
         current = fingerprints(db, [workspace], checks={workspace.id: check}, reload=False)[workspace.id]
     org = db.get(m.Organisation, actor.organisation_id)
-    metadata = attach_baseline(db, workspace, record(workspace, exclude=('validation', 'review_snapshot')))
+    base_record = record(workspace, exclude=('validation', 'review_snapshot'))
+    baseline = None
+    if _baseline_hint(db, workspace)[0] is not None:
+        held = baseline_rows(db).get((workspace.id, workspace.revision))
+        baseline = (held if held is not None and object_session(held) is db
+                    else latest_baseline(db, workspace.id, include_payload=False))
+    metadata = attach_baseline(db, workspace, base_record, baseline=baseline) if baseline is not None else base_record
     from .people import with_adjustment_names
     metadata = with_adjustment_names(db, actor, metadata)
-    publication_id = db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == workspace.id))
-    historical = db.scalar(select(m.AuditEvent.id).where(
-        m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
-        m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
+    want_pub = etag_meta is None or etag_meta.get('publications', True)
+    want_hist = etag_meta is None or etag_meta.get('audit_events', True)
+    has_swaps = etag_meta is None or etag_meta.get('swaps', True)
+    want_fork = etag_meta is None or etag_meta.get('fork_base', True)
+    publication_id, historical, swap_id, fork_info = None, False, None, None
+    cols = []
+    if want_pub:
+        cols.append(select(m.Publication.id).where(m.Publication.workspace_id == workspace.id).limit(1).scalar_subquery().label('pub_id'))
+    if want_hist:
+        cols.append(select(m.AuditEvent.id).where(
+            m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
+            m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1).scalar_subquery().label('hist_id'))
+    if has_swaps:
+        cols.append(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id).limit(1).scalar_subquery().label('swap_id'))
+    fork_sub = None
+    if want_fork:
+        FB, ParentW = m.WorkspaceForkBase, aliased(m.Workspace)
+        fork_sub = (
+            select(
+                FB.id.label('fork_id'),
+                FB.source_workspace_id.label('fork_source_id'),
+                FB.source_revision.label('fork_source_rev'),
+                FB.source_content_revision.label('fork_source_crev'),
+                ParentW.revision.label('fork_parent_rev'),
+            )
+            .outerjoin(ParentW, ParentW.id == FB.source_workspace_id)
+            .where(FB.workspace_id == workspace.id)
+            .limit(1)
+            .subquery()
+        )
+        cols.extend((fork_sub.c.fork_id, fork_sub.c.fork_source_id, fork_sub.c.fork_source_rev,
+                     fork_sub.c.fork_source_crev, fork_sub.c.fork_parent_rev))
+    if cols:
+        stmt = select(*cols)
+        if fork_sub is not None:
+            stmt = stmt.select_from(select(true().label('_one')).subquery().outerjoin(fork_sub, true()))
+        row = db.execute(stmt).one()._mapping
+        if want_pub:
+            publication_id = row['pub_id']
+        if want_hist:
+            historical = row['hist_id'] is not None
+        if has_swaps:
+            swap_id = row['swap_id']
+        if want_fork and row['fork_id'] is not None:
+            src_rev = row['fork_source_rev']
+            fork_info = {
+                'id': row['fork_id'], 'source_workspace_id': row['fork_source_id'],
+                'source_revision': src_rev, 'source_content_revision': row['fork_source_crev'],
+                'parent_changed_since': max(0, (row['fork_parent_rev'] or src_rev) - src_rev),
+            }
     validation = check['validation'] or None  # an empty check is none: the page would count it as one that found nothing
     if validation and validation.get('stale_shift_ids'):
         from packages.domain.coverage import counted_sessions
         validation = {**validation, 'counted_shift_ids': counted_sessions(check, org.input_revision, org.availability_revision)}
-    metadata.update(name=visible_rota_name(db, actor, workspace.id, workspace.name),
+    rota_name = (visible_rota_name(db, actor, workspace.id, workspace.name)
+                 if has_swaps else neutral_rota_name(workspace.name))
+    delete_refused = ((workspace.archived_at is not None)
+                      if baseline is not None and baseline.department_id == workspace.department_id else None)
+    metadata.update(name=rota_name,
         publication_id=publication_id, validation=validation,
         allowed_actions=allowed_actions(db, actor, workspace, historical=historical,
-                                        published=publication_id is not None))
-    undo, can_redo = edit_availability(db, actor, workspace)
+                                        published=publication_id is not None, delete_refused=delete_refused))
+    undo, can_redo = (({'can_undo': False, 'undo_edit': None}, False)
+                      if etag_meta is not None and not etag_meta.get('change_sets', True)
+                      else edit_availability(db, actor, workspace))
     metadata.update(undo)
-    fork = db.scalar(select(m.WorkspaceForkBase).options(load_only(m.WorkspaceForkBase.id,
-        m.WorkspaceForkBase.source_workspace_id, m.WorkspaceForkBase.source_revision,
-        m.WorkspaceForkBase.source_content_revision)).where(m.WorkspaceForkBase.workspace_id == workspace.id))
-    if fork:
-        parent_revision = db.scalar(select(m.Workspace.revision).where(m.Workspace.id == fork.source_workspace_id))
-        metadata['fork_base'] = {'id': fork.id, 'source_workspace_id': fork.source_workspace_id,
-            'source_revision': fork.source_revision, 'source_content_revision': fork.source_content_revision,
-            'parent_changed_since': max(0, (parent_revision or fork.source_revision) - fork.source_revision)}
+    if fork_info is not None:
+        metadata['fork_base'] = fork_info
     health = {**check['health'], 'fresh': bool(check['checked'] and check['fingerprint'] == current)}
-    metadata['validation_current'] = health['fresh'] and current_check(db, workspace, current)
+    metadata['validation_current'] = health['fresh'] and current_check_from_stored(db, workspace, check, current)
     review_items, extra = check['review_items'], {}
     if metadata.get('purpose') == 'integrated':
         from .rota_summary import workspace_fix_list
@@ -141,8 +195,9 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
         'review_items': review_items, 'reviewer_involved': reviews.contributed(db, workspace, actor.identity_id),
         'can_change_fixed': actor.permits('coordinator') and unrestricted(db, actor, access_record(db, workspace)),
         'can_redo': can_redo,
-        'swap_id': db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id)),
-        'approvals': [record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]}
+        'swap_id': swap_id,
+        'approvals': ([record(row) for row in db.scalars(select(m.Approval).where(m.Approval.workspace_id == workspace.id))]
+                      if etag_meta is None or etag_meta.get('approvals', True) else [])}
 
 
 def _window(db, actor, workspace, query, settings):
@@ -155,15 +210,17 @@ def _window(db, actor, workspace, query, settings):
 
 
 def _sessions(db, workspace, shifts, lo, hi):
-    selected = list(db.scalars(shifts.order_by(m.Shift.start, m.Shift.id)))
-    focus = {row.id for row in selected}
+    columns = shift_select_columns(db)
+    selected = list(db.execute(shifts.with_only_columns(*columns).order_by(m.Shift.start, m.Shift.id)).mappings())
+    focus = {row['id'] for row in selected}
     peers = []
     if selected:
-        first, last = min(aware(row.start) for row in selected), max(aware(row.end) for row in selected)
+        first = min(aware(row['start']) for row in selected)
+        last = max(aware(row['end']) for row in selected)
         if first < lo or last > hi:
             # Overnight tails can meet an own session outside the displayed day, just as external ones can.
-            peers = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
-                m.Shift.start < last, m.Shift.end > first, or_(m.Shift.start >= hi, m.Shift.end <= lo))))
+            peers = list(db.execute(select(*columns).where(m.Shift.workspace_id == workspace.id,
+                m.Shift.start < last, m.Shift.end > first, or_(m.Shift.start >= hi, m.Shift.end <= lo))).mappings())
     # Project all overlapping sessions before paging so a page edge cannot hide a conflict.
     projected = project_series_shifts(db, workspace, shift_records(db, [*selected, *peers]), window=(lo, hi))
     return [row for row in projected if row['id'] in focus]
@@ -238,7 +295,7 @@ def part(db, actor, workspace, query, settings):
         items = _disclosed(db, actor, rows[page], own)
     total = len(rows)
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
-        'start': query.start, 'end': query.end, 'items': items, 'total': total, 'offset': query.offset,
+        'start': query.start.isoformat(), 'end': query.end.isoformat(), 'items': items, 'total': total, 'offset': query.offset,
         'limit': limit, 'has_more': query.offset + len(items) < total,
         'coverage': coverage[page], 'coverage_total': len(coverage),
         'coverage_has_more': query.offset + limit < len(coverage), 'wishes': wishes}
@@ -260,7 +317,7 @@ def edited(db, actor, workspace, query, settings, shift_ids):
     findings = [row for row in findings if any(not related or related & named for _, related in _related(row))]
     coverage = [row for row in coverage if row['shift_id'] in named]
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
-        'start': query.start, 'end': query.end, 'items': items, 'total': len(items), 'offset': 0, 'limit': len(items),
+        'start': query.start.isoformat(), 'end': query.end.isoformat(), 'items': items, 'total': len(items), 'offset': 0, 'limit': len(items),
         'has_more': False, 'coverage': coverage, 'coverage_total': len(coverage), 'coverage_has_more': False,
         'wishes': wishes, 'shift_ids': sorted(named), 'findings': _disclosed(db, actor, findings, own),
         'detail': detail}

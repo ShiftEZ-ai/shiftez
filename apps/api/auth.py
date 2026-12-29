@@ -419,12 +419,19 @@ def _response_authority(db, token, csrf, write, settings, *, paused_too=False):
             with DatabaseSession(bind=connection) as check:
                 _authorize_session(check, token, csrf, write, settings, paused_too=paused_too)
 
+        keep_parents = '_request_parents' in db.info
         between_read_snapshots(db, confirm)
         db.expire_all()
+        if keep_parents:
+            db.info['_request_parents'] = {}
         try:
-            return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
+            authority = _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
         except _IdleExpired:
             raise DatabaseWriteTimeout() from None
+        if keep_parents:
+            department = authority[1]
+            db.info['_request_parents'][(type(department), department.id)] = department
+        return authority
 
 
 def _admit_activity(connection, expected, token, csrf, write, settings, arrived):
@@ -472,11 +479,16 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
         arrived = request_db.activity_at
         request_db.activity_at = None
         if _activity_values(state, arrived, limits):
+            keep_parents = '_request_parents' in db.info
             fold = between_read_snapshots(db, lambda connection: _admit_activity(
                 connection, actor, token, csrf, write, settings, arrived))
             db.expire_all()
+            if keep_parents:
+                db.info['_request_parents'] = {}
             # Bind handler permissions to the snapshot that supplies its response.
-            actor, _, _, _ = _response_authority(db, token, csrf, write, settings)
+            actor, department, _, _ = _response_authority(db, token, csrf, write, settings)
+            if keep_parents:
+                db.info['_request_parents'][(type(department), department.id)] = department
             if fold is not None:
                 db.info['_session_activity'] = fold
     from .services import workspace_access  # registers the shared graph visibility policy

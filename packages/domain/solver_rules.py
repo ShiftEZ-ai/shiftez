@@ -69,10 +69,19 @@ from .rule_serialization import stored_definition
 # 101: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
 # 103: counted supervision uses the duty role for hand-placed participants, keeping fixed/protected seats exact (#5576).
 # 104: Allocation-order fill credits are aggregated per eligible tier where source credit is whole and unambiguous (#4828).
-# 105: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
 # 105: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
-# 106: compiler version advances after merging the shared interval and supervision updates.
-COMPILER_VERSION = 'cp-sat-106'
+# 107: CP-SAT counts shared team-lead bounds and open extra-cover triggers exactly as the validator (#5052).
+# 108: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
+# 110: a typed reason counts on neither of two overlapping bookings for minimum cover (#5128).
+# 113: CP-SAT aligns workload cuts with the validator for cross-midnight and shared boundaries (#5650).
+# 115: CP-SAT cuts duty intervals at kept participants' partial absences and pooled service-group peer absences (#5129).
+# 117: team leads on leave do not count toward shared concurrent minima (#4904).
+# 118: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
+# 120: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
+# 121: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
+# 123: both duties of an overlap count against limit excuses (#5283).
+# 124: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
+COMPILER_VERSION = 'cp-sat-124'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -231,7 +240,10 @@ def _fact_problem(fact):
 def compatibility_issues(data):
     from packages.contracts.schemas import has_quota_policy
     from .conditions import active_rules
-    from .rule_lines import RuleBindingError, bound_policies, check_policy_envelope
+    from .rule_lines import (RuleBindingError, bound_policies, check_policy_envelope, is_provably_non_safety_policy,
+                             redacted_other_department_issue, without_other_department_unreadable)
+
+    dept = (data.get('workspace') or {}).get('department_id')
 
     def issues(policy, defer_goals):
         data.get('_check_budget', lambda: None)()
@@ -261,10 +273,20 @@ def compatibility_issues(data):
                      'message': 'Invalid resolved source lines.'}]
 
     def check(policies, *, defer_goals=False):
-        return [{**issue, **identity(policy)}
-                for policy in policies
-                if policy['status'] == 'active' and policy.get('active', True)
-                for issue in issues(policy, defer_goals)]
+        found, other_dept_damaged = [], False
+        for policy in policies:
+            if not (policy['status'] == 'active' and policy.get('active', True)):
+                continue
+            row_issues = issues(policy, defer_goals)
+            if not row_issues:
+                continue
+            if dept is None or policy.get('department_id') in (None, dept):
+                found.extend({**issue, **identity(policy)} for issue in row_issues)
+            elif not is_provably_non_safety_policy(policy):
+                other_dept_damaged = True
+        if other_dept_damaged:
+            found.append(redacted_other_department_issue())
+        return found
 
     def identity(source):
         ident, revision = source.get('id'), source.get('revision')
@@ -275,7 +297,10 @@ def compatibility_issues(data):
         return {'field': field, 'code': 'INVALID_RULE_DEFINITION', 'message': message,
                 'source_kind': kind, **identity(source)}
 
-    policies = data['policies']
+    try:
+        policies = without_other_department_unreadable(data['policies'], dept)
+    except ValidationError:
+        return [redacted_other_department_issue()]
     try:
         for policy in policies:
             check_policy_envelope(policy)
@@ -284,6 +309,7 @@ def compatibility_issues(data):
     defer_goals = bool(data.get('source_bindings') and not data.get('_catalogue_v2_materialized'))
     found = check(policies, defer_goals=defer_goals)
     # Native and source-bound facts both inspect the line before a policy exists to validate.
+    other_dept_fact_damaged = False
     for fact in data.get('scheduling_facts') or ():
         data.get('_check_budget', lambda: None)()
         if not isinstance(fact, dict):
@@ -291,7 +317,12 @@ def compatibility_issues(data):
         if fact.get('status', 'active') != 'active' or not fact.get('on', True):
             continue
         if problem := _fact_problem(fact):
-            found.append(source_issue(fact, *problem))
+            if dept is None or fact.get('department_id') in (None, dept):
+                found.append(source_issue(fact, *problem))
+            elif fact.get('kind') not in ('workload', 'target', 'overtime_offer'):
+                other_dept_fact_damaged = True
+    if other_dept_fact_damaged and not any(issue.get('field') == 'rules.other_department' for issue in found):
+        found.append(redacted_other_department_issue())
     if found:
         return found
     # Proof inputs have raw destinations; API snapshots already contain these source partitions.

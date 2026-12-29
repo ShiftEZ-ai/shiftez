@@ -27,6 +27,7 @@ import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 import {untilLoaded} from './needed_read.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
+import {beginPlannerSessionEditor} from './planner_read_order.js';
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -48,7 +49,7 @@ import {issueList,findingIssue} from './issue_marker.js';
 import {leadContext,leadFailureText,leadState,leadNeed,type LeadState} from './planner_teams.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';
-import {programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,safetyRule,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,sessionsHeld,colourSwatches,peopleChoices,options,activeOn,all,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,spread,settingLabel,lineWho,lineLabel,lineField,part,RULE_TOPICS,RULE_KINDS,type ChoiceRow} from './form_facts.js';
+import {programmePeople,REQUEST_FORM_KINDS,staffNeeded,allowsException,safetyRule,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,sessionsHeld,colourSwatches,peopleChoices,options,locationOptions,activeOn,all,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,spread,settingLabel,lineWho,lineLabel,lineField,part,RULE_TOPICS,RULE_KINDS,type ChoiceRow} from './form_facts.js';
 import {lookup} from './leave_forms.js';
 export {leaveTypePicker,availabilityEditForm,availabilityForm,availabilityFields,overlappingPublishedDuties,calendarWindows} from './leave_forms.js';
 export {programmePeople,REQUEST_FORM_KINDS,SETTING_LABELS,placesOf,staffNeeded,allowsException,safetyRule,catalogueEntryOf,quotaNumberLabel,quotaLimits,LEAVE_RECORD_KINDS,unrestrictedEdits,sessionsHeld,colourSwatches,peopleChoices,activeOn,storedOrder,displayOrder,ruleConditionFields,lineHasNumber,lineSetting,MODE_LABELS,settingOptions,settingLabel,isOrder,lineWho,lineLabel,RULE_NUMBER_FIELD,lineField,ruleTopic,RULE_TOPICS,RULE_KINDS} from './form_facts.js';  // the one search box in a panel (UX › controls S10)
@@ -483,7 +484,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       }else if(kind==='locations'){
         const type=select('Location type',options(all(ctx,'location_types')),row?.location_type_id||'');
         attachEmptySetup(ctx,type,'location_types');
-        const parent=select('Parent location or shared resource',options(all(ctx,'locations').filter(r=>r.id!==row?.id)),row?.parent_id||'',false);
+        const parent=select('Parent location or shared resource',locationOptions(all(ctx,'locations').filter(r=>r.id!==row?.id)),row?.parent_id||'',false);
         const capacity=field('Concurrent session capacity','number',row?.capacity??1,{min:1,max:1000,required:true});
         const capacityTip='Capacity counts simultaneous sessions consuming this resource, including sessions in child locations. It does not count people.';
         const capacityDesc=el('small',{class:'sr-only',id:capacity.input.id+'-help'},capacityTip);
@@ -499,7 +500,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       }
       if(kind==='resource_pools'){
         const capacity=field('Pool capacity · units','number',row?.capacity??1,{min:1,max:1000,required:true});
-        const location=select('Limit pool to location subtree',options(all(ctx,'locations')),row?.location_id||'',false);
+        const location=select('Limit pool to location subtree',locationOptions(all(ctx,'locations')),row?.location_id||'',false);
         const calendar=openingHours(ctx,row);
         location.wrap.classList.add('span-2');form.append(capacity.wrap,calendar.wrap,location.wrap,note('A pool represents interchangeable equipment or capacity. It does not track individual assets, maintenance or consumable stock.'));
         const base=value;value=()=>({...base(),capacity:Number(capacity.input.value),location_id:location.input.value||null,calendar_id:calendar.input.value||null});
@@ -580,7 +581,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       }
       if(kind==='recurring_series'){
         const d=row?.definition||preset?.definition||{},seriesZone=row?.definition?.timezone||ctx.me.organisation.timezone,types=all(ctx,'assignment_types');
-        const typ=select('Duty type',options(types),row?.assignment_type_id||preset?.assignment_type_id||''),location=select('Location',options(all(ctx,'locations')),row?.location_id||preset?.location_id||'');
+        const typ=select('Duty type',options(types),row?.assignment_type_id||preset?.assignment_type_id||''),location=select('Location',locationOptions(all(ctx,'locations')),row?.location_id||preset?.location_id||'');
         const assignees=multi('Usual assignees',peopleChoices(ctx),d.default_person_ids||[],'Assign in the draft');
         // A new series keeps its usual assignees by default (the contract's default); a stored series keeps its own value.
         // Both need usual assignees to mean anything: without any, Keep is off and cannot be chosen.
@@ -1061,11 +1062,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   const ws=data.workspace;
   let dispose:()=>void;
   dockPanel({key:'session-edit',onClose:()=>dispose?.(),rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
+    const closeReadOrder=beginPlannerSessionEditor(form,ws.id);
     const base=typed||shift||like?.shift,filled=typed||shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
     const typ=select('Duty type',options(all(ctx,'assignment_types')),base?.assignment_type_id||'');
-    const location=select('Location',options(all(ctx,'locations')),base?.location_id||'');
+    const location=select('Location',locationOptions(all(ctx,'locations')),base?.location_id||'');
     // A staffed duty needs a service (the server says so too): with only one service it is chosen already, otherwise
     // the form asks before anything is calculated or saved.
     const serviceChoices=options(all(ctx,'services'));
@@ -1169,7 +1171,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         const from=dateValue(start.input),to=dateValue(end.input),type=typ.input.value,place=location.input.value;
         return !from||!to||!type||!place?null:{from,to,same:s=>!known.has(String(s.id))&&s.assignment_type_id===type&&s.location_id===place&&toLocal(s.start,zone)===from&&toLocal(s.end,zone)===to};
       }});
-    dispose=reads.dispose;
+    dispose=()=>{reads.dispose();closeReadOrder();};
     let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
       service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
@@ -1307,7 +1309,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         }
         return true;
       },async()=>{
-        if(!previewReady())return null;
+        // The check needs only the people chosen here, not the whole list: it does not wait for that read.
+        if(!previewReady(false))return null;
         const duty=await shiftValues();
         return {workspace_id:ws.id,expected_revision:reads.revision(),trainee_person_id:person.input.value,
           ...(shift?{shift_id:shift.id}:{}),shift:duty};
@@ -1373,9 +1376,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const loadPeople=()=>void people.load(sessionDay());
     start.input.addEventListener('change',loadPeople);
     loadPeople();
-    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
+    const previewReady=(requirePeopleReady=true)=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
       &&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0)
-      &&(!rows.length||(people.ready(sessionDay())&&rows.every(row=>row.person()))));};
+      &&(!rows.length||(rows.every(row=>row.person())&&(!requirePeopleReady||people.ready(sessionDay())))));};
     // The choice between repeated clock times.
     const clockPicks=()=>[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value));
     // One proposed shift and one decision at a time, independent of roster size.
@@ -2305,7 +2308,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         config.append(from.wrap,to.wrap,overtime.wrap,note('Uses duty start dates in the department timezone. Applies even when minimum rest hours are met.'));
         readRule=()=>({kind:value,from_type_ids:from.values(),to_type_ids:to.values(),overtime_only:overtime.input.checked});
       }else if(value==='travel_buffer'){
-        const from=select('Travel from location',options(all(ctx,'locations'))),to=select('Travel to location',options(all(ctx,'locations'))),minutes=field('Required transition minutes','number',30,{min:1,max:1440,required:true});
+        const from=select('Travel from location',locationOptions(all(ctx,'locations'))),to=select('Travel to location',locationOptions(all(ctx,'locations'))),minutes=field('Required transition minutes','number',30,{min:1,max:1440,required:true});
         attachEmptySetup(ctx,from,'locations','',false);attachEmptySetup(ctx,to,'locations','',false);
         minutes.wrap.classList.add('span-2');config.append(el('div',{class:'form-grid'},from.wrap,to.wrap,minutes.wrap));readRule=()=>({kind:value,from_location_id:from.input.value,to_location_id:to.input.value,minutes:Number(minutes.input.value)});
       }else if(value===spread.id){

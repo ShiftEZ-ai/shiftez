@@ -5,13 +5,16 @@ from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import JSON, Text, case, cast, func, literal, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
-from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
+from apps.api.snapshots import (
+    domain_snapshot, holds_escaped_nul, inactive_series_shift_ids, project_series_shifts, scheduling_rule_inputs,
+    shift_records, workspace_shifts,
+)
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
 from packages.domain.fairness import local_day, offered_amounts, offered_context
@@ -21,8 +24,8 @@ from packages.domain.reports import workload
 from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
 from packages.domain.weekends import participant_weekends, weekend_shape
 from packages.domain.validation import (
-    _policy_scope_key, ancestor_ids, evaluate, exception_for, index_person_rows, person_scope_ids,
-    within_dates, workload_day_runs, workload_predecessors, workload_selected, workload_windows,
+    _policy_scope_key, ancestor_ids, evaluate, exception_for, index_person_rows, pair_scope, person_scope_ids,
+    within_dates, workload_day_runs, workload_gaps, workload_predecessors, workload_selected, workload_windows,
 )
 from .common import local_date_span, scoped
 from .fairness import READERS, department_data, period_records, viewer
@@ -37,32 +40,74 @@ TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
 TURNAROUND_CONTEXT_DAYS = 31
 
 
-def tight_turnaround_threshold(min_rest_hours: float | None = None) -> float:
-    """Legal rest gaps at or below this threshold read as tight turnarounds without relaxing any rule."""
-    if min_rest_hours is None:
-        return TIGHT_TURNAROUND_DEFAULT_HOURS
-    return max(TIGHT_TURNAROUND_DEFAULT_HOURS, float(min_rest_hours) + TIGHT_TURNAROUND_MARGIN_HOURS)
-
-
-def department_min_rest_hours(db, department_id: str) -> float | None:
-    """Strictest active minimum-rest rule in this department, across direct and catalogue rules."""
+def longest_min_rest_hours(db, department_id: str) -> float | None:
+    """The most rest that any active rule or rule line of this department asks for, whoever it is about."""
     hours = []
     for definition in db.scalars(select(m.Policy.definition).where(
             m.Policy.department_id == department_id, m.Policy.status == 'active')):
-        rule = (definition or {}).get('rule') or {}
-        if rule.get('kind') == 'min_rest' and isinstance(rule.get('hours'), (int, float)):
-            hours.append(float(rule['hours']))
+        definition = definition or {}
+        rule, lines = definition.get('rule') or {}, []
+        if rule.get('kind') == 'min_rest':
+            lines = [rule.get('hours'), *(value for line in definition.get('lines') or ()
+                                          for value in (line.get('amount'), (line.get('settings') or {}).get('hours')))]
         elif rule.get('kind') == 'catalogue' and rule.get('id') in {'duty_spacing', 'rest_between_duties'}:
-            for line in rule.get('lines') or ():
-                val = ((line.get('numbers') or {}).get('min') or {}).get('value')
-                if isinstance(val, (int, float)):
-                    hours.append(float(val))
+            lines = [((line.get('numbers') or {}).get('min') or {}).get('value') for line in rule.get('lines') or ()]
+        hours.extend(float(value) for value in lines if isinstance(value, (int, float)))
     return max(hours) if hours else None
 
 
 def department_tight_turnaround(db, department_id: str) -> float:
     """The rest, in hours, up to which every screen calls this department's turnaround tight."""
-    return tight_turnaround_threshold(department_min_rest_hours(db, department_id))
+    hours = longest_min_rest_hours(db, department_id)
+    return TIGHT_TURNAROUND_DEFAULT_HOURS if hours is None else max(TIGHT_TURNAROUND_DEFAULT_HOURS, hours + TIGHT_TURNAROUND_MARGIN_HOURS)
+
+
+def short_rest(db, actor, person_id, assignment_ids):
+    """A reader of rests that are allowed but short for this person: given duties in start order, the ids of those beside one.
+
+    A rest rule counts when the check would apply it to the person and one of the two duties (`workload_gaps`), so a rule
+    about somebody else never does. `assignment_ids`: every duty that will be asked about. What the rules need to know is
+    read once for all of them, and only when a rest is within reach of the department's longest."""
+    longest = longest_min_rest_hours(db, actor.department_id)
+    known = None
+
+    def read(selected):
+        nonlocal known
+        if longest is None or not any(
+                TIGHT_TURNAROUND_DEFAULT_HOURS < duration_hours(previous[3], current[2]) <= longest + TIGHT_TURNAROUND_MARGIN_HOURS
+                for previous, current in workload_predecessors(selected)):
+            return set()
+        known = known or _rest_rules(db, actor, assignment_ids)
+        data, shifts = known
+        rows = [(shifts[row[0]['id']], *row[1:]) for row in selected if row[0]['id'] in shifts]
+        focus, short = {shift['id'] for shift, *_ in rows}, set()
+        for policy in data['policies']:
+            rota, names = policy['definition'].get('workspace_id'), pair_scope(data, policy, person_id)
+            for gap in workload_gaps(data, policy['definition']['rule'], rows, focus,
+                                     lambda row: rota in (None, row[0]['workspace_id']) and names(row)):
+                if gap['actual_hours'] <= gap['required_hours'] + TIGHT_TURNAROUND_MARGIN_HOURS:
+                    short |= {gap['previous']['id'], gap['current']['id']}
+        return {row[0]['id'] for row in selected if row[0]['id'] in shifts and shifts[row[0]['id']]['id'] in short}
+    return read
+
+
+def _rest_rules(db, actor, assignment_ids):
+    """The active rest rules with the facts their conditions read, and the sessions by assignment."""
+    found = db.execute(select(m.Assignment.id, m.Shift).join(m.Shift, m.Shift.id == m.Assignment.shift_id)
+                       .where(m.Assignment.id.in_(set(assignment_ids)))).all()
+    if not found:
+        return {'policies': []}, {}
+    sessions = {row['id']: row for row in shift_records(db, {shift.id: shift for _, shift in found}.values(),
+                                                        include_participants=False)}
+    shifts = {ident: sessions[shift.id] for ident, shift in found}
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    # Whole months, so that people who look at the same weeks share one read.
+    first = local_day(min(shift.start for _, shift in found), zone).replace(day=1)
+    last = (local_day(max(shift.end for _, shift in found), zone).replace(day=28) + timedelta(days=4)).replace(day=1)
+    data = {**department_data(db, actor, first, last), **scheduling_rule_inputs(db, [actor.department_id])}
+    data['policies'] = [policy for policy in active_rules(data['policies'], context=data)
+                        if policy['definition']['rule']['kind'] == 'min_rest']
+    return data, shifts
 
 
 def own_published_duties(db, department_id: str, person_id: str, start: date, end: date, zone: str) -> list[dict]:
@@ -108,10 +153,10 @@ def own_published_duties(db, department_id: str, person_id: str, start: date, en
     return duties
 
 
-def duty_turnarounds(duties, zone: str, *, tight_threshold_hours: float = TIGHT_TURNAROUND_DEFAULT_HOURS) -> dict[str, dict]:
-    """Exact adjacent rest-hour gaps and consecutive-duty streak lengths using shared domain helpers.
+def duty_turnarounds(duties, zone: str, *, short=None) -> dict[str, dict]:
+    """Exact adjacent rest-hour gaps and consecutive-duty streak lengths using shared domain helpers. `short`: see `short_rest`.
 
-    Pure function: never mutates caller duty records.
+    Never mutates caller duty records.
     """
     selected = sorted(
         (
@@ -135,13 +180,14 @@ def duty_turnarounds(duties, zone: str, *, tight_threshold_hours: float = TIGHT_
         for day in run:
             day_streak[day] = length
     tz = ZoneInfo(zone)
+    below = short(selected) if short else ()
     result: dict[str, dict] = {}
     for shift_stub, _, start_dt, _ in selected:
         did = shift_stub['id']
         rest_before = before_hours.get(did)
         rest_after = after_hours.get(did)
         streak = day_streak.get(start_dt.astimezone(tz).date(), 1)
-        tight = any(gap is not None and gap <= tight_threshold_hours for gap in (rest_before, rest_after))
+        tight = did in below or any(gap is not None and gap <= TIGHT_TURNAROUND_DEFAULT_HOURS for gap in (rest_before, rest_after))
         result[did] = {
             'rest_before_hours': rest_before,
             'rest_after_hours': rest_after,
@@ -159,17 +205,74 @@ def turnaround_for_candidate(
     *,
     exclude_ids=(),
     candidate_id: str = '__candidate__',
-    tight_threshold_hours: float = TIGHT_TURNAROUND_DEFAULT_HOURS,
+    short=None,
 ) -> dict:
     """Compute a viewer's resulting rest gaps and streak if they take a candidate duty (dropping any excluded duties)."""
     excluded = set(exclude_ids)
     combined = [d for d in own_duties if str(d['id']) not in excluded]
     combined.append({'id': candidate_id, 'start': aware(start), 'end': aware(end), 'overtime': False})
-    return duty_turnarounds(combined, zone, tight_threshold_hours=tight_threshold_hours)[candidate_id]
+    return duty_turnarounds(combined, zone, short=short)[candidate_id]
 
 
 def _period_data(data, first, last):
     return {**data, 'workspace': {**data['workspace'], 'starts_on': first.isoformat(), 'ends_on': last.isoformat()}}
+
+
+def _publication_snapshot_projection(db):
+    """Project the two issued snapshot fields this read needs without opening the stored blob.
+
+    PostgreSQL JSON operators cannot inspect a document containing an escaped NUL.  The CASE expressions keep those
+    operators away from such rows so they can be reopened in Python in the small fallback query below.  SQLite uses its
+    JSON functions directly, which keeps the projection and result values identical across both dialects.
+    """
+    publication = m.Publication
+    escaped = holds_escaped_nul(db, publication.snapshot)
+    listed = publication.snapshot['shifts']
+    if db.get_bind().dialect.name == 'postgresql':
+        shifts = case(
+            (~escaped, case((func.json_typeof(listed) == 'array', listed), else_=literal([], JSON))),
+            else_=cast(None, JSON),
+        )
+        metric_version = case((~escaped, publication.snapshot['metric_version'].as_string()), else_=cast(None, Text))
+    else:
+        shifts = case(
+            (func.json_type(publication.snapshot, '$.shifts') == 'array', listed),
+            else_=literal([], JSON),
+        )
+        metric_version = publication.snapshot['metric_version'].as_string()
+    return escaped, shifts, metric_version
+
+
+def _issued_publication_parts(db, counted, department_id, organisation_id):
+    """Read issued sessions and metric versions, falling back only for PostgreSQL's escaped-NUL rows."""
+    publication = m.Publication
+    publications = [pub for pub, _ in counted]
+    if not publications:
+        return []
+    escaped, shifts, metric_version = _publication_snapshot_projection(db)
+    # `counted_with_archived` also returns archived publications retained through their worked day.  This direct
+    # projection intentionally keeps that schedule decision while repeating the tenant and department scopes.
+    rows = db.execute(select(publication).join(m.Department, m.Department.id == publication.department_id).where(
+        publication.id.in_([pub.id for pub in publications]), publication.department_id == department_id,
+        m.Department.organisation_id == organisation_id,
+    ).options(defer(publication.snapshot), defer(publication.validation)).add_columns(
+        escaped, shifts, metric_version,
+    )).all()
+    fallback_ids = [pub.id for pub, has_escaped_nul, _, _ in rows if has_escaped_nul]
+    fallback = {}
+    if fallback_ids:
+        # The projection query is department scoped and RLS scoped.  Repeat both scopes here so the exceptional
+        # full-blob read cannot widen its tenant boundary if a row changed between the two statements.
+        fallback = {pub.id: pub for pub in db.scalars(
+            select(publication).join(m.Department, m.Department.id == publication.department_id).where(
+                publication.id.in_(fallback_ids), publication.department_id == department_id,
+                m.Department.organisation_id == organisation_id,
+            ).options(defer(publication.validation))
+        )}
+    parts = {pub.id: (fallback.get(pub.id, pub), projected_shifts, projected_metric, bool(has_escaped_nul))
+             for pub, has_escaped_nul, projected_shifts, projected_metric in rows}
+    return [(pub, parts[pub.id][1], parts[pub.id][2], parts[pub.id][3], archived)
+            for pub, archived in counted if pub.id in parts]
 
 
 def _applies_during(data, policy, person_id, a, b):
@@ -401,9 +504,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
     shifts, planned_intervals = [], []
-    counted = counted_with_archived(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
-    publications = [pub for pub, _ in counted]
-    for pub, archived in counted:
+    counted = counted_with_archived(
+        db, [actor.department_id], *overlap_dates(start, end, organisation.timezone), light=True,
+    )
+    issued = _issued_publication_parts(db, counted, actor.department_id, organisation.id)
+    publications = [pub for pub, _, _, _, _ in issued]
+    for pub, projected_shifts, projected_metric, has_escaped_nul, archived in issued:
         if chosen and pub.id == chosen.base_publication_id:
             continue
         if chosen and not archived and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
@@ -411,10 +517,18 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                     'Resolve this draft\'s overlap with the published schedule before comparing workload', 409)
         before = chosen.starts_on if chosen and pub.id == chosen.replaces_publication_id else None
         planned_intervals.append(planned_publication_interval(pub, before))
-        rows = in_force_shifts(pub, pub.snapshot['shifts'], organisation.timezone, before)
+        if has_escaped_nul:
+            snapshot = pub.snapshot if isinstance(pub.snapshot, dict) else {}
+            issued_shifts = snapshot.get('shifts')
+            metric_version = snapshot.get('metric_version')
+        else:
+            issued_shifts, metric_version = projected_shifts, projected_metric
+        rows = in_force_shifts(
+            pub, issued_shifts if isinstance(issued_shifts, list) else [], organisation.timezone, before,
+        )
         for shift in rows:
             # issued-v1 hours counted the envelope even if later source records gain segments.
-            if pub.snapshot.get('metric_version', 'scheduled-v1') == 'scheduled-v1':
+            if (metric_version or 'scheduled-v1') == 'scheduled-v1':
                 shift = {**shift, 'participants': [{k: v for k, v in p.items() if k != 'segments'} for p in shift['participants']]}
             shifts.append(shift)
     if chosen:
@@ -439,6 +553,10 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                                      for pub in publications if not chosen or pub.id != chosen.base_publication_id]})
     data.update(_person_rows=index_person_rows(data), _person_dates_cache={},
                 _scope_interval_cache={}, _line_index_cache={})
+    # Totals, weekends and limits only inspect this person's duties.  Quotas below deliberately keep the full list,
+    # because session size and countable department days depend on peers too.
+    own_sessions = [s for s in shifts if not inactive(s)
+                    and any(p['person_id'] == person_id for p in s['participants'])]
     # Resolving reads facts and bindings, never a period's dates: once for the department's rules, once for the rota's.
     resolved = {}
     for name, policies in (('department', current_policies), ('rota', data['policies'])):
@@ -461,11 +579,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         else:
             period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
             quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
+        own_period_data = {**period_data, 'shifts': own_sessions}
         result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
-                       'totals': _totals(period_data, person_id, first, last, offers),
-                       'weekends': _weekends(period_data, person_id, first, last),
+                       'totals': _totals(own_period_data, person_id, first, last, offers),
+                       'weekends': _weekends(own_period_data, person_id, first, last),
                        'quotas': project_report(quota, person_id)['rows'] if quota else [],
-                       'limits': _limits(period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
+                       'limits': _limits(own_period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
                      'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '

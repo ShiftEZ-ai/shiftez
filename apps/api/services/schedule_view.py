@@ -58,13 +58,13 @@ def _revision_stamp_query():
     """The stamp's one statement, built once: only its bound values differ between readers."""
     organisation_id, department_id = bindparam('organisation_id'), bindparam('department_id')
     org_depts = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
-    W, P, A, AP, Rot, Req, RS, DS, Ev, EvO, Per, PP, PC, CT, Mem = (
+    W, P, A, AP, Rot, Req, RS, DS, Ev, EvO, Per, PP, PC, CT, Mem, Sw = (
         m.Workspace, m.Publication, m.Availability, m.AvailabilityPattern,
         m.Rotation, m.RequestRecord, m.RecurringSeries, m.DateSet,
         m.Event, m.EventOccurrence, m.Person, m.PublicationPerson,
-        m.PersonContact, m.ContactType, m.Membership,
+        m.PersonContact, m.ContactType, m.Membership, m.SwapRequest,
     )
-    pub_ids = select(P.id).where(P.department_id == department_id, P.current.is_(True))
+    pub_ids = select(P.id).where(P.department_id == department_id)
     ws_sig = (
         cast(W.id, String) + '|' + cast(W.status, String)
         + '|' + func.coalesce(cast(W.archived_at, String), '')
@@ -81,12 +81,10 @@ def _revision_stamp_query():
         .where(W.department_id == department_id),
         select(literal(1).label('k'), func.count(P.id).label('c'),
                func.coalesce(func.sum(P.revision), 0).label('r'),
-               func.coalesce(func.max(P.revision), 0).label('m'),
+               func.coalesce(func.sum(cast(P.current, Integer)), 0).label('m'),
                func.coalesce(func.sum(P.sequence), 0).label('cr'),
                cast(func.max(P.effective_until), String).label('t'))
-        .where(P.department_id == department_id, P.current.is_(True),
-               P.starts_on < bindparam('last_day'),
-               or_(P.effective_until.is_(None), P.effective_until > bindparam('first_day'))),
+        .where(P.department_id == department_id),
         select(literal(2).label('k'), func.count(A.id).label('c'),
                func.coalesce(func.sum(A.revision), 0).label('r'),
                func.coalesce(func.max(A.revision), 0).label('m'),
@@ -167,21 +165,36 @@ def _revision_stamp_query():
                func.coalesce(func.sum(cast(Mem.withdrawn, Integer)), 0).label('cr'),
                cast(func.max(Mem.created_at), String).label('t'))
         .where(Mem.department_id == department_id),
+        select(literal(15).label('k'), func.count(Sw.id).label('c'),
+               func.coalesce(func.sum(Sw.revision), 0).label('r'),
+               func.coalesce(func.max(Sw.revision), 0).label('m'),
+               literal(0).label('cr'),
+               cast(func.max(Sw.created_at), String).label('t'))
+        .where(Sw.department_id == department_id),
     )
 
 
-def _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows):
+def _etag_matches(header_value, tag):
+    if not header_value:
+        return False
+    if header_value.strip() == '*':
+        return True
+    target = tag.removeprefix('W/')
+    return any(part.strip().removeprefix('W/') == target for part in header_value.split(','))
+
+
+def _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows=None):
     """Compact revision stamp of every DB input that schedule days/sessions depend on."""
     first_day, last_day = start - timedelta(days=1), end + timedelta(days=1)
     found = db.execute(_revision_stamp_query(), {
         'organisation_id': actor.organisation_id, 'department_id': actor.department_id,
-        'first_day': first_day, 'last_day': last_day,
         'lo': local_midnight(first_day, zone), 'hi': local_midnight(last_day, zone)})
     agg = tuple(sorted(
         ((k, c, r, mx, cr, t) for k, c, r, mx, cr, t in found),
         key=lambda row: (row[0], row[5] or '', row[1], row[2], row[3], row[4]),
     ))
-    source_sig = tuple((s['id'], s.get('kind'), s.get('name'), s.get('status'), v) for s, _, v in rows)
+    source_sig = (tuple((s['id'], s.get('kind'), s.get('name'), s.get('status'), v) for s, _, v in rows)
+                  if rows is not None else None)
     return (organisation.revision, organisation.input_revision, organisation.availability_revision,
             organisation.timezone, department.revision, department.catalogue_revision,
             leave_setting(department, actor), source_sig, agg)
@@ -1174,6 +1187,8 @@ def _whole_day(moment, zone):
 
 def staff_rows(db, actor, raw_findings, person_id, own_shift_ids=None):
     """The stored findings a person reads about themselves, each with what staff outputs say in its place."""
+    from .finding_privacy import redact_findings
+    raw_findings = redact_findings(db, actor, list(raw_findings or ()))
     rows, turns, zone = [], set(), None
     for finding in raw_findings or ():
         message = staff_finding_message(finding, person_id, own_shift_ids)
@@ -1235,26 +1250,24 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     from packages.domain.validation import materialize_finding_keys
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
-    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues,
-                         running=True)
-    markers = date_markers(db, actor.department_id, start, end)
-    events = schedule_occurrences(db, actor, start, end)
     # Published duties are frozen, while names, pager numbers and places are read from current catalogues.
     organisation = db.get(m.Organisation, actor.organisation_id)
     department = db.get(m.Department, actor.department_id)
+    zone = organisation.timezone
     filtering = _collection_context(db, actor, collection_filter, zone)
     now = m.now()
     today = now.astimezone(ZoneInfo(zone)).date().isoformat()
     writing = bool(db.new or db.dirty or db.deleted)
+    counted_archived = schedule._counted_archived.get()
     engine_ref = ref(db.get_bind().engine)
     actor_scope = (actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
-                   tuple(sorted(actor.roles)), actor.is_test)
-    rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows)
-    extra_sig = hashlib.sha256(json.dumps([events, markers, filtering['signature']], default=str,
-                                          sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+                   tuple(sorted(actor.roles)), actor.is_test, actor.support_grant_id is not None)
     representation = _sessions_representation(planner)
+    rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department)
+    filter_sig = hashlib.sha256(json.dumps(filtering['signature'], default=str,
+                                           sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     etag_key = (engine_ref, 'sessions', representation, actor_scope, planner, include_colleagues, zone, start, end,
-                tuple(sorted(exclude)), session_id, today, rev_stamp, extra_sig)
+                tuple(sorted(exclude)), session_id, today, counted_archived, rev_stamp, filter_sig)
     if if_none_match and not writing:
         with _SCHEDULE_CACHE_LOCK:
             entry = _schedule_etags.get(etag_key)
@@ -1262,8 +1275,12 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 cached_tag, created_at_now, next_expiry = entry
                 if created_at_now <= now and (next_expiry is None or now < next_expiry):
                     _schedule_etags.move_to_end(etag_key)
-                    if if_none_match == cached_tag:
+                    if _etag_matches(if_none_match, cached_tag):
                         return cached_tag, None
+    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues,
+                         running=True)
+    markers = date_markers(db, actor.department_id, start, end)
+    events = schedule_occurrences(db, actor, start, end)
     hydrated = {}
     shifts = viewer_published_shifts(db, actor, [row for _, row, _ in rows], zone, start, end,
                                      team=planner, hydrated=hydrated, include_colleagues=include_colleagues)
@@ -1303,9 +1320,10 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                organisation.availability_revision, department.catalogue_revision, leave_setting(department, actor),
                today,
                [(shift['id'], shift['absence_reports']) for shift in shifts if shift.get('absence_reports')],
-               sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
+               sorted(exclude), [(s["id"], s.get("name"), v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
                events, markers, filtering['signature'], *([session_id] if session_id is not None else []))
-    if not writing:
+    has_running_archived = any(isinstance(row, schedule.Running) for _, row, _ in rows)
+    if not writing and not has_running_archived:
         next_expiry = _operational_expiry(rows)
         with _SCHEDULE_CACHE_LOCK:
             _prune_dead_engines(_schedule_etags)
@@ -1313,7 +1331,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             _schedule_etags.move_to_end(etag_key)
             while len(_schedule_etags) > 256:
                 _schedule_etags.popitem(last=False)
-    if if_none_match == tag:
+    if _etag_matches(if_none_match, tag):
         return tag, None
     if include_colleagues:
         shifts = staff_department_shifts(db, actor, shifts, scheduled_participants)
@@ -1349,8 +1367,9 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         findings = [f if f.get('finding_key') else materialize_finding_keys([f])[0] for f in findings]
         from packages.domain.rota_summary import rota_summary
         summary = rota_summary({'coverage': coverage, 'findings': findings}, shifts)
+        from .finding_privacy import redact_findings
         from .leave_disclosure import with_leave_wording
-        findings = with_leave_wording(db, actor, findings)
+        findings = with_leave_wording(db, actor, redact_findings(db, actor, findings))
         by_session = {row['shift_id']: row for row in summary['sessions']}
         enriched = []
         for row in shifts:

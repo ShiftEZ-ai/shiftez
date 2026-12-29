@@ -522,20 +522,21 @@ form:has([data-not-loaded]) [data-list-failed]{display:none}
 @media(max-width:600px){.empty-state{flex-wrap:wrap}.empty-state>.button,.empty-state>.actions{margin-left:0;max-width:100%}.empty-state>.button{white-space:normal;text-align:left}}
 /* Loading (loading.ts): skeletons in the page's own layout, invisible for their first 300 ms; the
    2 px bar under the top bar; busy buttons; content fading in. Reduced motion keeps every state, without movement. */
-@keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+@keyframes shimmer{0%,100%{opacity:.55}50%{opacity:1}}
 /* Keep fixed action bars viewport-relative when the reveal animation retains its final state. */
 /* No entrance starts invisible: a browser may go on painting its first frame, and that must still be read. Content in
    its place starts pale; what floats over other content only moves, or both would show (tests/test_web_design.py). */
 @keyframes fade-in{from{opacity:.4}}
-@keyframes top-progress{0%{left:-35%}60%,100%{left:100%}}
+@keyframes top-progress{0%{transform:translateX(0)}60%,100%{transform:translateX(386%)}}
 .loading{display:block;position:relative;padding:var(--space-2) 0;transition:opacity .15s var(--ease)}
 /* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never overflowing past it. */
 .loading.sk-fill{height:var(--sk-room,calc(100dvh - var(--top-h) - var(--status-footer-height,var(--space-9)) - var(--space-16)));overflow:hidden}
 .page:not(.page-planner):has(.page-sk){padding-bottom:var(--space-4)}
 .loading.sk-wait{opacity:0}
+.loading.sk-wait .sk,.loading.sk-wait .sk::after{animation:none}
 .sk-grid{display:flex;flex-direction:column;gap:var(--space-2-5)}
 .sk-item{display:flex;align-items:center;gap:var(--space-4);min-width:0}
-.sk{display:block;height:12px;border-radius:var(--r-sm);background:linear-gradient(100deg,color-mix(in srgb,var(--ink) 6%,transparent) 30%,color-mix(in srgb,var(--ink) 11%,transparent) 50%,color-mix(in srgb,var(--ink) 6%,transparent) 70%);background-size:200% 100%;animation:shimmer 1.6s linear infinite}
+.sk{display:block;height:12px;border-radius:var(--r-sm);background:color-mix(in srgb,var(--ink) 11%,transparent);animation:shimmer 1.6s ease-in-out infinite}
 .sk-table .sk-tools{height:30px;width:min(420px,60%);border-radius:var(--r);margin-bottom:var(--space-1-5)}
 .sk-table .sk-grid{gap:0}
 .sk-table .sk-item{padding:var(--space-3) 0;border-top:1px solid var(--line-soft)}
@@ -587,7 +588,7 @@ form:has([data-not-loaded]) [data-list-failed]{display:none}
 .sk-boot .sk::after{content:'';position:absolute;top:0;bottom:0;left:-35%;width:35%;border-radius:inherit;background:var(--accent);animation:top-progress 1.4s ease-in-out infinite}
 /* Under the bar, it gives back its own height: the emblem and name never move when it appears. */
 .loading.sk-boot>.sk-slow{justify-content:center;flex-wrap:nowrap;white-space:nowrap;height:24px;margin:var(--space-3-5) 0 calc(-1 * var(--space-9) - var(--space-0-5))}
-@media (prefers-reduced-motion:reduce){.sk-boot .sk::after{left:0;width:100%;opacity:.7}}
+@media (prefers-reduced-motion:reduce){.sk-boot .sk::after{transform:none;left:0;width:100%;opacity:.7}}
 .fade-in{animation:fade-in .2s var(--ease)}
 .top-progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;pointer-events:none;opacity:0;transition:opacity .15s var(--ease)}
 .top-progress.on{opacity:1}
@@ -599,7 +600,7 @@ button[aria-busy=true]:disabled{cursor:progress}
 .button.is-busy .spinner{width:14px;height:14px;border-color:color-mix(in srgb,currentColor 30%,transparent);border-top-color:currentColor}
 @keyframes fade-out{to{opacity:0}}
 .fade-out{position:fixed;inset:0;z-index:3000;animation:fade-out .15s var(--ease) forwards;pointer-events:none}
-@media (prefers-reduced-motion:reduce){.top-progress::after{left:0;width:100%;opacity:.7}.fade-out{display:none}}
+@media (prefers-reduced-motion:reduce){.top-progress::after{transform:none;left:0;width:100%;opacity:.7}.fade-out{display:none}}
 #toast-tray{position:fixed;right:20px;bottom:max(20px,calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px) + 8px));width:min(420px,calc(100% - 40px));z-index:2600;display:flex;flex-direction:column;gap:var(--space-2)}
 dialog #toast-tray{bottom:20px}
 /* On a phone what scrolls under the messages ends with room for them (dom.ts makeRoom). */
@@ -1496,7 +1497,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
    full width (D78). planner_week.ts marks the first line `wk-first`; a team clears with its head row. */
 .wk-cell{--wk-clear:0px}
 .wk-cell:has(>.wk-check-hit){--wk-clear:calc(var(--pill-h) - 5px)}
-.wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:var(--pill-h)}
+.wk-cell>.wk-check-hit~.wk-cell-mark,.wk-cell>.wk-cell-mark:has(~.wk-check-hit){right:var(--pill-h)}
 .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) * 2 - 5px)}
 .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--pill-h) - 5px)}
 .wk-cell>.wk-first:not(.team-box),.wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:var(--wk-clear)}
@@ -5385,8 +5386,8 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 /* Side panels (side_panel.ts): docked beside the content, no coloured edge, a resize grip on the left edge. */
 .side-panel.resizing{user-select:none}
 /* The edge handle (one for every side panel): a small grip at rest; on hover, focus or drag a thin accent line. */
-.panel-grip{position:absolute;left:0;top:0;bottom:0;width:8px;cursor:col-resize;z-index:5;touch-action:none}
-.panel-grip::after{content:"";position:absolute;left:1px;top:50%;width:6px;height:28px;margin-top:calc(-1 * var(--space-3-5));box-sizing:border-box;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);transition:border-color .12s}
+.panel-grip{position:absolute;inset-inline-start:0;top:0;bottom:0;width:8px;cursor:col-resize;z-index:5;touch-action:none}
+.panel-grip::after{content:"";position:absolute;inset-inline-start:1px;top:50%;width:6px;height:28px;margin-top:calc(-1 * var(--space-3-5));box-sizing:border-box;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--surface);transition:border-color .12s}
 .panel-grip:hover::after,.panel-grip:focus-visible::after,.side-panel.resizing>.panel-grip::after{border-color:var(--accent);background:var(--accent-soft)}
 .panel-grip:focus-visible{outline:none}.panel-grip:focus-visible::after{outline:2px solid var(--accent);outline-offset:1px}
 .side-head{display:flex;align-items:flex-start;gap:var(--space-2-5);padding:var(--space-3) var(--space-3) var(--space-3) var(--space-4);border-bottom:1px solid var(--line)}
@@ -7825,6 +7826,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .g-quiet .home-count{background:var(--sub);color:var(--muted)}
 .merge-panel section{margin-top:var(--space-4)}
 .merge-panel h3{margin:0 0 var(--space-1-5);font-size:calc((var(--text-sm) + var(--text-base)) / 2);font-weight:600}
+.merge-fits .left-out .home-need-text{color:var(--muted);text-decoration:line-through}
 .merge-foot{position:sticky;bottom:0;background:var(--surface);margin-top:var(--space-4)}
 @media (max-width:720px){
   .fix-row .segmented,.fix-row>.g-reject{order:6;margin-left:calc(var(--space-12) + var(--space-0-5))}

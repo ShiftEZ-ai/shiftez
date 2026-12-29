@@ -26,9 +26,30 @@ def issue_key(finding):
                                              finding.get('person_id'), finding.get('start'))]
     if finding.get('code') == 'CATALOGUE_VALIDITY_CHANGED':
         values.extend(str((finding.get('detail') or {}).get(k) or '') for k in ('catalogue', 'record_id'))
+    if finding.get('code') == 'PLACE_CAPACITY_INCREASED':
+        values.append(str((finding.get('detail') or {}).get('resource_id') or ''))
     if transfer := (finding.get('detail') or {}).get('transfer_id'):
         values.append(transfer)
     return '|'.join(values)
+
+
+def before_turn(finding):
+    """The finding as it was before engine 116 where it stood on the duty of the other rota (#4891), else None."""
+    detail = dict(finding.get('detail') or {})
+    stood_on = detail.pop('stood_on', None)
+    return stood_on and {**finding, 'shift_id': stood_on, 'detail': detail}
+
+
+def acceptance(accepted, finding):
+    """The stored acceptance of an issue. `accepted`: the rows by their key. One stored before the finding turned holds
+    under the key it had then; new ones are stored under `issue_key`. Every reader of accepted issues asks here, or
+    `fix_list`, which also compares the evidence of a gap that was accepted with a reason."""
+    earlier = before_turn(finding)
+    return accepted.get(issue_key(finding)) or (accepted.get(issue_key(earlier)) if earlier else None)
+
+
+def accepted_by_key(accepted_issues):
+    return {a['key'] if isinstance(a, dict) else a: a for a in accepted_issues or ()}
 
 
 def submission_prerequisite(session_count):
@@ -174,6 +195,9 @@ def cause_reconciliation(causes):
             'merged_finding_count': raw - unique, 'deduplicated': raw > len(causes) or raw > unique}
 
 
+CHANGED_RULE_SENTENCE = 'The department has changed this rule'
+
+
 def fix_list(check, places, accepted_issues=(), *, context=None):
     """The single cause-counting projection. Findings and strict validation remain immutable evidence.
 
@@ -218,6 +242,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         return (row.get('classification') or
                 (row.get('cause') or {}).get('classification') or
                 (row.get('detail') or {}).get('classification'))
+    def older(row):
+        """A limit the department has replaced since this draft was made (`conditions.active_rules`)."""
+        return row['severity'] == 'warning' and (row.get('detail') or {}).get('older_version')
     def is_safety(row):
         kind = source_for(row).get('kind')
         # Advisory targets may use a safety primitive; only a mandatory breach is a safety finding.
@@ -244,7 +271,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             continue
         reason, signature = diagnosis(rows), coverage_signature(rows, source_for, COVERAGE_CODES, who_key)
         for row in rows:
-            if row['code'] not in COVERAGE_CODES:
+            if row['code'] not in COVERAGE_CODES or older(finding):
                 continue
             coverage.add(i)
             for sid in (row.get('detail') or {}).get('affected_shift_ids') or [row.get('shift_id')]:
@@ -272,7 +299,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     groups = {}
     for i, finding in enumerate(findings):
         level = 'must' if (finding['severity'] == 'error' or safety[i]) and not passes[i] else 'could'
-        if finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and level != 'must':
+        if older(finding) and level != 'must':
+            identity = ('changed_rule', level, None, finding.get('rule_id'), False, None, None)
+        elif finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and level != 'must':
             identity = ('fairness', 'could')
         elif finding['severity'] == 'warning' and finding['code'] in NOT_BREACHES:
             continue
@@ -333,6 +362,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                   else 'autoschedule_scoped' if family == 'quota' else 'open_line')
         if family == 'structural_shortfall':
             action = 'open_line'
+        if family == 'changed_rule':
+            action = 'review_changes'
         if any(row['code'] == 'TYPE_VERSION_CHANGED' for i in indices for row in observations[i]):
             action = 'refresh_sessions'
         if family == 'coverage' and action == 'autoschedule_scoped' and any(
@@ -343,7 +374,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         if family == 'coverage' and identity[2] == 'capacity_short' and any(
                 row.get('rule_id') for i in indices for row in observations[i]):
             action = 'open_line'
-        signature = (family if family in {'coverage', 'fairness', 'leave_conflict'} else 'rules', level,
+        signature = (family if family in {'coverage', 'fairness', 'leave_conflict', 'changed_rule'} else 'rules', level,
                      identity[2] if family in {'coverage', 'leave_conflict'} else None, action, safe,
                      identity[4] if family == 'coverage' else None,
                      identity[5] if family == 'coverage' else identity[6] if family == 'issue' else None,
@@ -669,6 +700,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         elif codes == {'BALANCE_GOAL'} and level == 'must':
             cause_sentence = (evidence[0]['message'] if len(evidence) == 1
                               else f'{people_subject} exceed{"s" if len(pids) == 1 else ""} a mandatory share cap.')
+        elif codes == {'RESOURCE_CAPACITY'} and any((row.get('detail') or {}).get('current_capacity') for row in evidence):
+            drift = list(dict.fromkeys(row['message'] for row in evidence
+                                       if (row.get('detail') or {}).get('current_capacity') and row.get('message')))
+            cause_sentence = ' '.join(drift)
         if late_rules:
             quoted_rules = ', '.join(f'“{rule}”' for rule in sorted(late_rules))
             fact_sentence = f'The draft assignment edit conflicts with {quoted_rules}. Fix the conflict or undo the edit.'
@@ -677,6 +712,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         if closure_messages and (closed or len(closure_messages) < len(evidence)):
             closure_messages.append(fact_sentence if late_rules or closed else cause_sentence + '.')
         display_sentence = ' '.join(dict.fromkeys(closure_messages)) or session_words(fact_sentence or cause_sentence)
+        if family == 'changed_rule':
+            display_sentence = CHANGED_RULE_SENTENCE + (f': {rules}' if rules else '')
         session_findings = {}
         for row in evidence:
             for sid in row['shift_ids']:
@@ -710,6 +747,11 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'remediation_type': cause_remediation_type,
             'finding_keys': keys, 'evidence_hash': evidence_hash, 'acknowledgeable': bool(acknowledgeable and not identity[4]),
             'acknowledgement': matches[0] if acknowledged and not identity[4] else None})
+    if any(issue_key(earlier) in accepted for f in findings if (earlier := before_turn(f))):
+        # A gap accepted before its finding turned: the same evidence, told as it was then, has to match in full.
+        then = fix_list({**check, 'change_findings': [before_turn(f) or f for f in findings]}, places, accepted_issues, context=context)
+        held = {c['id']: c['acknowledgement'] for c in then['causes']}
+        causes = [{**c, 'acknowledgement': c['acknowledgement'] or c['acknowledgeable'] and held.get(c['id']) or None} for c in causes]
     causes.sort(key=cause_order)
     must = [c for c in causes if c['level'] == 'must']
     # Attribute existing scorer losses once, without inventing an alternate score or solver promise.
@@ -1085,7 +1127,7 @@ def requirement_references(findings, accepted_issues):
     """Exact source/interval observations behind compatible issue keys and overlapping repair tasks."""
     from .validation import finding_observations, remediation_type_for
     from .finding_identity import public_finding_key
-    accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
+    accepted = accepted_by_key(accepted_issues)
     issues, observations, tasks = [], [], {}
     for finding in findings:
         key = issue_key(finding)
@@ -1098,7 +1140,7 @@ def requirement_references(findings, accepted_issues):
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
                        **({'supervisor_shortfalls': detail_top['supervisor_shortfalls']}
                           if detail_top.get('supervisor_shortfalls') else {}),
-                       'key': key, 'finding_key': canonical_key, 'accepted': key in accepted_issues})
+                       'key': key, 'finding_key': canonical_key, 'accepted': acceptance(accepted, finding) is not None})
         for observation in finding_observations({'findings': [finding]}):
             detail = observation.get('detail') or {}
             obs_remediation = observation.get('remediation_type') or remediation_type_for(

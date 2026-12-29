@@ -27,7 +27,7 @@ from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, r
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (FIELDS as INPUT_FIELDS, bound_policy_ids, catalogue_overlay_input,
                                             draft_covered_slots, multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy, seeded_policies, team_lead_line_keys
+from packages.domain.rule_lines import fact_policy, seeded_policies, without_other_department_unreadable, team_lead_line_keys
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -343,6 +343,8 @@ def with_safety_rules(policies, today):
 
     def part(policy, safety):
         definition = policy["definition"]
+        if policy.get('org_floor'):
+            return policy if safety else None
         if definition["rule"]["kind"] == "catalogue":
             return _catalogue_numbers(policy, lambda slot: binds(slot) is safety)
         advisory = definition["rule"]["kind"] == "minimum_cover" and definition.get("severity") == "advisory"
@@ -433,7 +435,7 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
     bound_ids = bound_ids | independent_ids
     seeded_saved = {row["id"]: row for row in seeded_policies(captured.values(), saved_seeds)} if saved_seeds else captured
     seeded_live = seeded_policies(live, live_seeds) if live_seeds else live
-    retained, rechecks = set(), []
+    retained, rechecks, standing = set(), [], {}
     for policy, live_comparison in zip(live, seeded_live, strict=True):
         rule = policy["definition"]["rule"]
         if rule["kind"] in ("catalogue", "block_quota"):
@@ -457,9 +459,26 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
             if covered is not None:
                 if saved is not None:
                     retained.add(saved["id"])
+                    standing.setdefault(saved["id"], set()).update(covered)
                 policy = {**policy, "_draft_exclusions": {"advisory": True, "slots": covered}}
         rechecks.append(policy)
-    return rechecks, retained
+    return rechecks, retained, standing
+
+
+def _older_rules(frozen, current_by_id, unchanged, covered):
+    """The captured rules whose ordinary limits Submit no longer reads: replaced, changed or switched off since.
+
+    A slot in which the captured row stands for today's rule (`_draft_rechecks`) is still today's. A safety rule keeps both
+    its versions, and only the ordinary numbers beside a retired one are older."""
+    rows = []
+    for policy in frozen:
+        live, safety = current_by_id.get(policy["id"]), s.safety_rule(policy["definition"])
+        if (policy["status"] != "active" or not policy.get("active", True) or policy["id"] in unchanged
+                or live is not None and (safety or live.get("revision", 1) == policy.get("revision", 1))
+                or safety and policy["definition"]["rule"]["kind"] != "catalogue"):
+            continue
+        rows.append([policy["id"], policy.get("revision", 1), sorted(covered.get(policy["id"], ()))])
+    return rows
 
 
 def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=False):
@@ -817,11 +836,15 @@ def _empty_like(value):
     return value
 
 
-def scoped_payload(payload, included):
+def scoped_payload(payload, included, *, copy_containers=True):
     """Keep the shared-input shape while omitting unselected source groups."""
-    payload = json_value(payload)
+    payload = json_value(payload, copy_containers=copy_containers)
     keys = set().union(*(SOURCE_KEYS[name] for name in included)) | ALWAYS_KEYS
     return {key: value if key in keys else _empty_like(value) for key, value in payload.items()}
+
+
+def _scoped_payload_hash(payload, included):
+    return snapshot_hash(scoped_payload(payload, included, copy_containers=False))
 
 
 def follow_uncaptured_inputs(payload, current, included):
@@ -1128,7 +1151,8 @@ def prospective_safety_policies(frozen, current, overrides):
     replaced = set().union(*related.values())
     prior = [row for row in (*frozen.get("policies", ()), *current["policies"])
              if row["id"] in related.keys() | replaced and row["status"] == "active" and row.get("active", True)]
-    _, affected = _current_safety_scopes(frozen, current, [*checked_policy_shapes(prior), *active])
+    _, affected = _current_safety_scopes(
+        frozen, current, [*checked_policy_shapes(prior, department_id=active[0].get("department_id")), *active])
     affected_ids = {ident for ident, _revision in affected}
     selected = {row["id"]: row for row in active
                 if row["id"] in affected_ids or related[row["id"]] & affected_ids}
@@ -1437,8 +1461,11 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             result.update({key: value for key in _ISSUED_QUALIFICATION_DEFINITIONS
                            if (value := current.get(key)) is not None})
         result["_live_safety_staleness"] = {
-            key: sorted_rows(current.get(key, []))
-            for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
+            "policies": sorted_rows(without_other_department_unreadable(
+                checked_policy_shapes(current.get("policies", []), department_id=workspace.department_id),
+                workspace.department_id)),
+            **{key: sorted_rows(current.get(key, []))
+               for key in ("exceptions", "grants", "availability", "scheduling_facts")},
         }
         result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
         return result
@@ -1456,7 +1483,9 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     result["rotation_types"] = {**types, **{
         ident: {**types.get(ident, live_types[ident]), "leave_policy": live_types[ident]["leave_policy"]}
         for ident in sorted(held & live_types.keys())}}
-    frozen_policies = checked_policy_shapes(frozen.get("policies", []))
+    frozen_policies = without_other_department_unreadable(
+        checked_policy_shapes(frozen.get("policies", []), department_id=workspace.department_id),
+        workspace.department_id)
     if current_mandatory:
         captured_active_rules = {row["id"]: row["definition"]["rule"] for row in frozen_policies
                                  if row.get("status") == "active" and row.get("active", True)
@@ -1470,16 +1499,20 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_policies = current.get("policies", [])
     if prospective_policies:
         current_policies = list(({row["id"]: row for row in current_policies} | prospective_policies).values())
-    current_policies = checked_policy_shapes(current_policies)
-    live_rows = current["policies"]
+    current_policies = without_other_department_unreadable(
+        checked_policy_shapes(current_policies, department_id=workspace.department_id),
+        workspace.department_id)
+    live_rows = without_other_department_unreadable(current["policies"], workspace.department_id)
     check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
+    unconverted = set()
     if check_conversion:
         conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)
         if conversion:
             sources, targets = conversion
             # The captured rows already bind. Do not materialize their destinations a second time.
             current_policies = [p for p in current_policies if p["id"] not in targets]
-            replaced = targets | {p["id"] for p in sources}
+            unconverted = {p["id"] for p in sources}
+            replaced = targets | unconverted
             live_rows = sources + [p for p in live_rows if p["id"] not in replaced]
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
@@ -1580,12 +1613,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                      and (policy["id"] in current_safety_ids or include_mandatory and not current_mandatory
                          and (policy.get("definition") or {}).get("severity") == "mandatory") and
                      (policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True)) not in frozen_ids]
-    retained_objectives = set()
+    retained_objectives, standing, captured_policies = set(), {}, frozen_policies
     if policies_captured and not current_mandatory and live_policies:
-        live_policies, retained_objectives = _draft_rechecks(
+        live_policies, retained_objectives, standing = _draft_rechecks(
             frozen_policies, current_policies, live_policies, bound_ids,
             saved_seeds=saved_seeds, live_seeds=live_seeds, independent_ids=independent_ids)
     if include_mandatory and not current_mandatory:
+        if older := _older_rules(captured_policies, current_by_id, equivalent | unconverted, standing):
+            result["_older_rules"] = older
         filtered = [(policy, policy if policy["id"] in current_safety_ids else _mandatory_recheck_policy(policy))
                     for policy in live_policies]
         # A partly filtered policy still needs the captured numbers for the excluded slots.
@@ -1651,27 +1686,43 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     live_departments = {row["id"]: row for row in rows(current.get("departments"))}
     result["departments"] = {ident: {**row, **live_department_settings(live_departments.get(ident, row))}
                              for ident, row in (result.get("departments") or {}).items()}
-    validity_changes = []
+    validity_changes, capacity_increases = [], []
     for key in LIVE_VALIDITY_SOURCES:
         if key in current:
             live = current[key]
             captured = (validity_baseline if validity_baseline is not None else frozen).get(key) or {}
             overlaid = {}
             for ident, row in (result.get(key) or {}).items():
-                after = ({**row, **{field: live[ident].get(field, row.get(field)) for field in LIVE_VALIDITY_FIELDS}}
-                         if ident in live else {**row, "active": False})
+                live_row = live.get(ident)
+                after = ({**row, **{field: live_row.get(field, row.get(field)) for field in LIVE_VALIDITY_FIELDS}}
+                         if live_row is not None else {**row, "active": False})
                 before = captured.get(ident)
                 # Referenced rows may already come from live. Read the previous
                 # limits from the verified capture before comparing them.
-                after = _draft_catalogue_limits(key, after, before, live.get(ident))
+                after = _draft_catalogue_limits(key, after, before, live_row)
                 overlaid[ident] = after
                 if (before and before.get("department_id") == workspace.department_id
                         and any(before.get(field) != after.get(field) for field in LIVE_VALIDITY_FIELDS)):
                     validity_changes.append({"catalogue": key, "record_id": ident, "name": before.get("name", ident),
                         "before": {field: before.get(field) for field in LIVE_VALIDITY_FIELDS},
                         "after": {field: after.get(field) for field in LIVE_VALIDITY_FIELDS}})
+                if (key == "locations" and before and live_row
+                        and before.get("department_id") == workspace.department_id
+                        and live_row.get("department_id") == workspace.department_id
+                        and live_row.get("active", True)
+                        and before.get("capacity") is not None and live_row.get("capacity") is not None
+                        and live_row["capacity"] > before["capacity"]):
+                    capacity_increases.append({
+                        "resource_id": ident,
+                        "resource_name": live_row.get("name") or before.get("name") or ident,
+                        "old_capacity": before["capacity"],
+                        "capacity": live_row["capacity"],
+                    })
             result[key] = overlaid
     result["_live_validity_changes"] = validity_changes
+    if capacity_increases:
+        capacity_increases.sort(key=lambda row: row["resource_id"])
+        result["_live_capacity_increases"] = capacity_increases
     # A person's own qualifications are live facts. The captured rule still says who
     # may lead: its lines bind beside an active replacement, and alone after a
     # retirement without one.
@@ -1767,7 +1818,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     if check_conversion and live_seeds:
         # A saved and a converted source must carry the same seed lines. Keep
         # inactive evidence even when a historical definition cannot be expanded.
-        valid = checked_policy_shapes(live_rows)
+        valid = checked_policy_shapes(live_rows, department_id=workspace.department_id)
         valid_ids = {id(row) for row in valid}
         live_rows = seeded_policies(valid, live_seeds) + [row for row in live_rows if id(row) not in valid_ids]
     result["_live_safety_staleness"]["policies"] = sorted_rows(live_rows)
@@ -1926,8 +1977,103 @@ def latest_baseline_id():
 
 _VERIFIED_BASELINES_LIMIT = 8
 _VERIFIED_BASELINES_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB Python object heap cap across cached baselines (< 4.2% of 3 GiB)
-_VERIFIED_BASELINES: OrderedDict[tuple, tuple[dict, int]] = OrderedDict()
+_VERIFIED_BASELINES: OrderedDict[tuple, tuple[dict, int, dict]] = OrderedDict()
 _VERIFIED_BASELINES_LOCK = Lock()
+
+_REFRESH_DRIFT_LISTED = frozenset({"exceptions", "recurring_series"})
+_REFRESH_DRIFT_SCHEDULING = frozenset({"catalogue_conversions", "policy_seed_lines", "source_bindings", "scheduling_facts"})
+
+
+def _refresh_drift_inputs(db, workspace, organisation_id):
+    """Load only the department's non-live configuration inputs needed for baseline drift comparison.
+
+    Skips organisation-wide live tables (`people`, `memberships`, `eligibilities`, `grants`,
+    `programme_memberships`, `mentorships`, `rotations`, `closures`, `type_lead_ownership`,
+    and `people` tag members) that `_drift_group` discards.
+    """
+    from .serialization import records_many
+    from .services.date_sets import data as date_set_data
+    from .services.org_floors import projected_rows
+    from .snapshots import (ORG_FLOOR_ORDER, POLICY_ORDER, SCHEDULING_ORDER, SNAPSHOT_INPUT_SOURCE_SPECS,
+                            _snapshot_policy_where, scheduling_inputs, tag_data)
+
+    dep_id = workspace.department_id
+    dept, org = db.execute(
+        select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == dep_id)
+    ).one()
+    dept_ids = [dep_id]
+    keyed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'keyed']
+    sources = {
+        spec.key: (spec.model, spec.model.department_id == dep_id)
+        for spec in SNAPSHOT_INPUT_SOURCE_SPECS
+        if spec.scope == 'department' and (
+            spec.shape in {'keyed', 'date_set', 'tag'}
+            or spec.key in _REFRESH_DRIFT_LISTED
+            or spec.key in _REFRESH_DRIFT_SCHEDULING
+        )
+    }
+    sources['tag_members'] = (
+        m.TagMember,
+        (m.TagMember.department_id == dep_id) & (m.TagMember.kind != 'people'),
+    )
+    sources['policies'] = (m.Policy, _snapshot_policy_where(db, dept_ids, sources['source_bindings'][1]))
+    sources['org_floors'] = (
+        m.OrganisationComplianceFloor,
+        (m.OrganisationComplianceFloor.organisation_id == organisation_id)
+        & (m.OrganisationComplianceFloor.status == 'active'),
+    )
+    acquired = records_many(
+        db, sources,
+        order_by={
+            **{k: v for k, v in SCHEDULING_ORDER.items() if k in sources},
+            'policies': POLICY_ORDER,
+            'org_floors': ORG_FLOOR_ORDER,
+            'recurring_series': (m.RecurringSeries.id,),
+            'exceptions': (m.PolicyException.id,),
+        },
+    )
+    acquired['type_lead_ownership'] = []
+    result = {
+        'organisation': record(org),
+        'departments': {dep_id: record(dept)},
+        'department_ids': dept_ids,
+        **{name: {row['id']: row for row in acquired[name]} for name in keyed},
+        'exceptions': acquired['exceptions'],
+        'recurring_series': acquired['recurring_series'],
+        'policies': [*acquired['policies'], *projected_rows(acquired['org_floors'])],
+        **scheduling_inputs(db, dept_ids, acquired=acquired),
+        'date_sets': date_set_data(db, dept_ids, acquired=acquired['date_sets']),
+        'tags': tag_data(db, dept_ids, acquired=acquired),
+    }
+    return result, dept, org
+
+
+def _group_shape_key(group):
+    """Compact structural signature used to verify `_known_group(current, base) == current` without recomputing."""
+    dept_fields = tuple(
+        (ident, frozenset(fields.keys()))
+        for ident, fields in sorted((group.get("departments") or {}).items())
+        if isinstance(fields, dict)
+    ) if "departments" in group else ()
+    return frozenset(group.keys()), dept_fields
+
+
+def _verified_baseline_meta(db, row):
+    """Return the per-workspace immutable metadata dict attached to `_VERIFIED_BASELINES`, if cached."""
+    if db is None or row is None:
+        return None
+    dept = db.get(m.Department, row.department_id)
+    if dept is None:
+        return None
+    key = (ref(db.get_bind().engine), dept.organisation_id, *_baseline_cache_meta(row))
+    with _VERIFIED_BASELINES_LOCK:
+        entry = _VERIFIED_BASELINES.get(key)
+        if isinstance(entry, tuple) and len(entry) >= 3:
+            _VERIFIED_BASELINES.move_to_end(key)
+            return entry[2]
+    return None
 
 
 def _estimated_bytes(value) -> int:
@@ -2055,7 +2201,7 @@ def _store_verified_baseline(db, row, payload, organisation_id):
                          if k[0]() is None or (k[0] == engine_ref and k[1] == organisation_id
                                                and k[3] == row.workspace_id and k != key)]:
             _VERIFIED_BASELINES.pop(existing, None)
-        _VERIFIED_BASELINES[key] = (payload, size)
+        _VERIFIED_BASELINES[key] = (payload, size, {})
         _VERIFIED_BASELINES.move_to_end(key)
         total_bytes = sum(_entry_bytes(v) for v in _VERIFIED_BASELINES.values())
         while (len(_VERIFIED_BASELINES) > _VERIFIED_BASELINES_LIMIT
@@ -2069,6 +2215,22 @@ def latest(db, workspace_id, *, include_payload=True):
     if not include_payload:
         query = query.options(defer(m.WorkspaceBaseline.canonical_payload, raiseload=True))
     return db.scalar(query.order_by(*_latest_ordering()).limit(1))
+
+
+def captured_type(db, baseline, organisation_id, type_id):
+    """Read one captured duty type from `baseline`, reusing the verified baseline cache when exact."""
+    if baseline is None:
+        return None
+    if hasattr(db, 'get_bind') and organisation_id:
+        cached_key, cached_payload = _cached_baseline_entry(
+            ref(db.get_bind().engine), organisation_id, baseline.workspace_id)
+        if (cached_key is not None and cached_payload is not None
+                and cached_key[4] == baseline.id
+                and cached_key[5] == baseline.payload_hash
+                and cached_key[6] == baseline.workspace_revision):
+            return (cached_payload.get('types') or {}).get(type_id)
+    return db.scalar(select(m.WorkspaceBaseline.canonical_payload['types'][type_id])
+                     .where(m.WorkspaceBaseline.id == baseline.id))
 
 
 def latest_for_verified(db, workspace_id, organisation_id):
@@ -2527,8 +2689,14 @@ def _known_group(group, base):
     return result
 
 
-def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
-    base = verify(row)
+def _diff(row, workspace, current, *, people_labels=None, tag_labels=None,
+          db=None, read_only=False):
+    if read_only and db is not None:
+        base = verify_in_transaction(db, row)
+        if workspace.input_entries:
+            base = deepcopy(base)
+    else:
+        base = verify(row)
     if workspace.input_entries:
         # Compare the draft's own values: its captured baseline with its store entries.
         from .services.workspace_inputs import apply_input_entries
@@ -2541,25 +2709,62 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
     department_id = workspace.department_id
     # Old tags lacked ownership. An extant tag supplies its department; a
     # missing tag from a multi-department capture has no attributable comparison.
+    base_tags = base.get("tags") or {}
+    all_base_tags_owned = all(tag.get("department_id") for tag in base_tags.values())
+    single_base_dept = len(base.get("departments", {})) == 1
     owners = {ident: tag.get("department_id") for ident, tag in current.get("tags", {}).items()}
-    if len(base.get("departments", {})) == 1:
+    if single_base_dept:
         owner, = base["departments"]
-        for ident in base.get("tags", {}):
+        for ident in base_tags:
             owners.setdefault(ident, owner)
     unattributed_tags = any(not (tag.get("department_id") or owners.get(ident))
-                            for ident, tag in base.get("tags", {}).items())
+                            for ident, tag in base_tags.items())
+
+    can_cache_base = (read_only and db is not None and not workspace.input_entries
+                      and (all_base_tags_owned or single_base_dept))
+    baseline_meta = _verified_baseline_meta(db, row) if can_cache_base else None
+    digest_key = (department_id, workspace.id)
+    cached_base_digests = None
+    if baseline_meta is not None:
+        with _VERIFIED_BASELINES_LOCK:
+            cached_base_digests = baseline_meta.get(digest_key)
+    new_base_digests = {} if baseline_meta is not None and cached_base_digests is None else None
+    drift_groups_by_source = {}
+
     for source in SOURCE_NAMES:
         current_group = _drift_group(current, source, department_id, tag_owners=owners, workspace_id=workspace.id)
         department_hashes[source] = snapshot_hash(current_group)
+        cur_shape = _group_shape_key(current_group) if (cached_base_digests is not None or new_base_digests is not None) else None
+
+        base_group = None
         if source in included:
-            base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
-            known_current = _known_group(current_group, base_group)
-            missing_values = known_current != current_group
-            if missing_values or (source == "calendars" and unattributed_tags):
-                unknown.append(source)
-            before = snapshot_hash(base_group)
-            department = snapshot_hash(known_current) if missing_values else department_hashes[source]
-            local = before
+            if cached_base_digests is not None and source in cached_base_digests:
+                before, base_shape = cached_base_digests[source]
+                missing_values = cur_shape != base_shape
+                if missing_values:
+                    base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
+                    known_current = _known_group(current_group, base_group)
+                    missing_values = known_current != current_group
+                    if missing_values or (source == "calendars" and unattributed_tags):
+                        unknown.append(source)
+                    department = snapshot_hash(known_current) if missing_values else department_hashes[source]
+                else:
+                    if source == "calendars" and unattributed_tags:
+                        unknown.append(source)
+                    department = department_hashes[source]
+                    known_current = current_group
+                local = before
+            else:
+                base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
+                known_current = _known_group(current_group, base_group)
+                missing_values = known_current != current_group
+                if missing_values or (source == "calendars" and unattributed_tags):
+                    unknown.append(source)
+                before = snapshot_hash(base_group)
+                if new_base_digests is not None:
+                    new_base_digests[source] = (before, _group_shape_key(base_group))
+                department = snapshot_hash(known_current) if missing_values else department_hashes[source]
+                local = before
         else:
             # An omitted group follows department defaults, with independent rota rule adjustments.
             before = omitted_hashes.get(source)
@@ -2597,6 +2802,9 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
                              else provenance.get("omitted_mandatory_rules_hash"))
             safety = dept_changed and old_mandatory != _mandatory_rules_hash(current, workspace, reviewed=department_rules)
             if dept_changed and missing_fact_history:
+                if base_group is None:
+                    base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
+                    known_current = _known_group(current_group, base_group)
                 safety |= _changes_mandatory_rule(base_group, known_current)
             mandatory = safety or (draft_changed and
                 _rule_values(unadjusted, mandatory_only=True) != _rule_values(adjusted, mandatory_only=True))
@@ -2615,17 +2823,24 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
             status = "draft"
         if status == "unchanged":
             continue
+        if source in {"duties", "calendars"} and source in included and base_group is not None:
+            drift_groups_by_source[source] = (base_group, current_group)
         change = {"source": source, "status": status, "snapshot_hash": before,
                   "department_hash": department, "draft_hash": local, "safety": safety, "mandatory": mandatory}
         if source == "rules":
             change["rule_changes"] = rule_changes
         changes.append(change)
+    if new_base_digests is not None and baseline_meta is not None:
+        with _VERIFIED_BASELINES_LOCK:
+            baseline_meta[digest_key] = new_base_digests
     for change in changes:
         if change["source"] in {"duties", "calendars"} & included:
             change["keep_available"] = change["source"] not in unknown
-    _add_catalogue_changes(changes, base, current, workspace, included, unknown, tag_owners=owners,
-                           people_labels=people_labels, tag_labels=tag_labels)
-    _add_setting_changes(changes, base, current, included, department_id, unknown)
+    if changes:
+        _add_catalogue_changes(changes, base, current, workspace, included, unknown, tag_owners=owners,
+                               people_labels=people_labels, tag_labels=tag_labels,
+                               precomputed_groups=drift_groups_by_source)
+        _add_setting_changes(changes, base, current, included, department_id, unknown)
     return base, changes, unknown, department_hashes
 
 
@@ -3008,7 +3223,8 @@ def _series_attribute_changes(rows, types, department_id):
     return changes, incomplete
 
 
-def _add_catalogue_changes(changes, base, current, workspace, included, unknown, *, tag_owners, people_labels, tag_labels):
+def _add_catalogue_changes(changes, base, current, workspace, included, unknown, *, tag_owners, people_labels, tag_labels,
+                           precomputed_groups=None):
     from .snapshots import _draft_catalogue_refs, booked_catalogue_row
 
     department_id = workspace.department_id
@@ -3039,7 +3255,8 @@ def _add_catalogue_changes(changes, base, current, workspace, included, unknown,
         source = change["source"]
         if source not in included or source not in {"duties", "calendars"}:
             continue
-        groups = [_drift_group(payload, source, department_id, tag_owners=tag_owners) for payload in (base, current)]
+        groups = (precomputed_groups.get(source) if precomputed_groups else None) or [
+            _drift_group(payload, source, department_id, tag_owners=tag_owners) for payload in (base, current)]
         saved, latest = groups
         items = []
         incomplete = False
@@ -3186,8 +3403,19 @@ def _refresh_comparison(db, actor, command, *, applying=False):
             "Only an active draft can refresh its baseline", 409)
     if applying:
         expected(workspace, command.expected_revision)
-    row = latest(db, workspace.id)
-    current = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
+    row = latest_for_verified(db, workspace.id, actor.organisation_id)
+    pre_base = verify_in_transaction(db, row) if (not applying and row is not None) else None
+    legacy_unattributed = bool(
+        pre_base is not None
+        and len(pre_base.get("departments") or {}) > 1
+        and any(not tag.get("department_id") for tag in (pre_base.get("tags") or {}).values())
+    )
+    light_preview = not applying and row is not None and not legacy_unattributed
+    if light_preview:
+        current, _dept, _org = _refresh_drift_inputs(db, workspace, actor.organisation_id)
+    else:
+        _org = db.get(m.Organisation, actor.organisation_id)
+        current = snapshot_inputs(db, _org)
     if row is None:
         base, changes, unknown = {}, [], list(SOURCE_NAMES)
         department_hashes = {source: _drift_group_hash(current, source, workspace.department_id, workspace_id=workspace.id)
@@ -3215,19 +3443,21 @@ def _refresh_comparison(db, actor, command, *, applying=False):
             return dict(db.execute(query).all())
 
         base, changes, unknown, department_hashes = _diff(row, workspace, current, people_labels=people_labels,
-                                                        tag_labels=tag_labels)
+                                                        tag_labels=tag_labels, db=db, read_only=not applying)
         if any(change.get("catalogue_changes") or change["source"] == "calendars" and change.get("settings_changes")
                for change in changes):
             require_catalogue_read(actor)
     included = row.included_sources if row is not None else SOURCE_NAMES
     omitted = (row.omitted_sources or ()) if row is not None else ()
+    current_hash = (snapshot_hash({"included": sorted(included), "department": department_hashes})
+                    if light_preview else _scoped_payload_hash(current, included))
     comparison_hash = snapshot_hash({
         "baseline_id": row.id if row is not None else None, "revision": workspace.revision, "department": department_hashes,
         "changes": changes, "unknown": unknown,
     })
     preview = {"workspace_id": workspace.id, "revision": workspace.revision,
                "baseline": projection(row), "baseline_hash": row.payload_hash if row is not None else None,
-               "current_hash": snapshot_hash(scoped_payload(current, included)),
+               "current_hash": current_hash,
                "comparison_hash": comparison_hash, "changes": changes, "unknown_sources": unknown,
                "unknown_omitted_sources": [source for source in unknown if source in omitted],
                "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],
@@ -3317,7 +3547,9 @@ def refresh(db, actor, command):
                                      reason="Refreshed draft baseline after reviewed source decisions")
     guard_change_authority(db, actor, workspace, before, after={**before, "_baseline_id": new_row.id})
     # Earlier history was recorded against a different baseline. End that chain without moving the content revision.
-    db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
+    from .change_snapshots import compact_before_snapshot
+    db.add(m.ChangeSet(workspace_id=workspace.id,
+                       before_snapshot=compact_before_snapshot(before, before["shifts"]),
                        resulting_content_revision=workspace.content_revision, actor_id=actor.identity_id,
                        reason=value.reason, undone=True))
     from .services.people import with_adjustment_names

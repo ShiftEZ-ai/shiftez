@@ -31,7 +31,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX_LIMIT = 256  # GitHub rejects a matrix with more jobs.
-STARTUP_SECONDS = 25  # Wall time a parallel shard spends collecting tests and starting xdist workers.
+STARTUP_SECONDS = 60  # Baseline pytest collection and xdist startup on ubuntu-24.04.
+WEB_BLAST_STARTUP_SECONDS = 300  # Web-blast shards can spend about 261s collecting thousands of tests.
 SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
@@ -835,6 +836,43 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
     for unit in units:
         groups[unit["postgres"], unit["web"]].append(unit)
     load = lambda key: sum(unit["seconds"] for unit in groups[key])
+
+    def projected_peak(candidate_groups):
+        """Return the longest projected shard after allocating workers to groups.
+
+        A service group may only be merged when this measured projection improves. Keeping the
+        comparison here, beside the final packer, prevents a heuristic merge from trading a
+        lower group count for a longer critical path.
+        """
+        candidate_keys = sorted(candidate_groups)
+        candidate_shares = allocate(
+            [max(sum(unit["seconds"] for unit in candidate_groups[key]), 0.001) for key in candidate_keys],
+            count,
+        )
+        candidate_spare = min(spare, MATRIX_LIMIT - sum(candidate_shares))
+        for _ in range(candidate_spare):
+            over = [
+                index for index, key in enumerate(candidate_keys)
+                if candidate_shares[index] < len(candidate_groups[key])
+                and sum(unit["seconds"] for unit in candidate_groups[key]) / candidate_shares[index] > capacity
+            ]
+            if not over:
+                break
+            index = max(
+                over,
+                key=lambda i: (
+                    sum(unit["seconds"] for unit in candidate_groups[candidate_keys[i]]) / candidate_shares[i],
+                    -i,
+                ),
+            )
+            candidate_shares[index] += 1
+        return max(
+            (sum(unit["seconds"] for unit in shard)
+             for key, share in zip(candidate_keys, candidate_shares)
+             for shard in pack(candidate_groups[key], share)),
+            default=0,
+        )
+
     share = sum(unit["seconds"] for unit in units) / count
     while len(groups) > 1:
         smallest = min(groups, key=lambda key: (load(key), key))
@@ -845,6 +883,26 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
         merged = tuple(a or b for a, b in zip(host, smallest))
         joined = groups.pop(host) + moved
         groups[merged] += joined
+    # Web setup is additive, while PostgreSQL remains an isolation boundary. Merge a no-web
+    # group into its same-PostgreSQL web group only when the actual projected peak improves.
+    while True:
+        current_peak = projected_peak(groups)
+        candidates = []
+        for key in sorted(groups):
+            if key[1]:
+                continue
+            host = (key[0], True)
+            if host not in groups:
+                continue
+            candidate_groups = {other: values for other, values in groups.items() if other not in (key, host)}
+            merged = (key[0], True)
+            candidate_groups[merged] = groups[key] + groups[host]
+            peak = projected_peak(candidate_groups)
+            if peak < current_peak:
+                candidates.append((current_peak - peak, key, host, candidate_groups))
+        if not candidates:
+            break
+        _, key, host, groups = max(candidates, key=lambda item: (item[0], tuple(-part for part in item[1]), item[2]))
     keys = sorted(groups)
     shares = allocate([max(load(key), 0.001) for key in keys], count)
     for _ in range(min(spare, MATRIX_LIMIT - sum(shares))):
@@ -876,6 +934,9 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
     if pg_cache is None:
         pg_cache = _make_postgres_audit_cache(read)
     records, expected = history["files"], durations(history)
+    # A caller may subtract the measured startup budget from a short target. Keep the
+    # capacity positive so collection overhead cannot make the packer create zero shards.
+    target = max(float(target), 1.0)
     limit = target * cores / 2
     units = {"tests": [], "browser": []}
     for path, depth in sorted(selection.items()):

@@ -28,6 +28,7 @@ LIVE_BY_NATURE = {
     "type_lead_ownership": "lead ownership", "programme_calendar_entries": "protected-time facts source",
     "workspaces": "other rotas", "planning_group_versions": "other rotas' planning groups",
     "organisation": "organisation identity", "department_ids": "organisation identity",
+    "organisation_compliance_floors": "organisation compliance floors",
     "publications": "publications", "staff_wishes": "wishes", "wish_overrides": "wishes",
     "rotation_attachments": "rotations", "fairness_ledger": "fairness ledger", "wish_ledger": "wish ledger",
     "availability": "leave", "requests": "leave and other requests", "availability_patterns": "weekly unavailability",
@@ -503,7 +504,8 @@ APPROVED_SIDE_EFFECTS = {
     "date_sets": {"_current_safety_scope_inputs"},
     "tags": {"_current_safety_scope_inputs", "_safety_person_tags"},
     # Current mandatory and safety rules join the draft's captured rules; exceptions to other rules are live.
-    "policies": {"policies", *_STALENESS},
+    # The draft names the captured rules that were replaced since, as Submit no longer reads their ordinary limits.
+    "policies": {"policies", "_older_rules", *_STALENESS},
     "exceptions": {"exceptions", *_STALENESS},
     "source_bindings": _STALENESS,
     "policy_seed_lines": _STALENESS,

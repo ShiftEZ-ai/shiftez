@@ -26,6 +26,40 @@ def selected(h, code='ANNUAL'):
     return next(t for t in choices(h) if t['short_code'] == code)
 
 
+def test_names_projects_only_leave_type_id_and_name_without_reordering_items():
+    from apps.api.services.leave_types import names
+
+    class Result:
+        def all(self):
+            return (('type-2', 'Study'), ('type-1', 'Annual'))
+
+    class Database:
+        statement = None
+
+        def execute(self, statement):
+            self.statement = statement
+            return Result()
+
+    db = Database()
+    items = [
+        {'id': 'item-2', 'leave_type_id': 'type-2', 'leave_type': 'Legacy study', 'kind': 'recorded_leave'},
+        {'id': 'item-1', 'leave_type_id': 'type-1', 'leave_type': 'Legacy annual', 'kind': 'recorded_leave'},
+        {'id': 'item-3', 'leave_type_id': None, 'leave_type': 'Unlinked', 'kind': 'actual_absence'},
+    ]
+
+    assert names(db, 'department-1', items) == [
+        {'id': 'item-2', 'leave_type_id': 'type-2', 'leave_type': 'Legacy study', 'kind': 'recorded_leave',
+         'leave_type_name': 'Study'},
+        {'id': 'item-1', 'leave_type_id': 'type-1', 'leave_type': 'Legacy annual', 'kind': 'recorded_leave',
+         'leave_type_name': 'Annual'},
+        {'id': 'item-3', 'leave_type_id': None, 'leave_type': 'Unlinked', 'kind': 'actual_absence',
+         'leave_type_name': 'Unlinked'},
+    ]
+    assert [column.name for column in db.statement.selected_columns] == ['id', 'name']
+    sql = str(db.statement)
+    assert 'leave_types.department_id' in sql and 'leave_types.id IN' in sql
+
+
 def value(row, **changes):
     from packages.contracts.schemas import LeaveTypeInput
     return {**{k: row[k] for k in LeaveTypeInput.model_fields}, **changes}

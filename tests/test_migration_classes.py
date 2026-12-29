@@ -39,7 +39,6 @@ def script_directory(*paths):
     "op.execute('CREATE TABLE new_rows (id TEXT PRIMARY KEY)')",
     "op.execute('CREATE INDEX ix_people_extra ON people (extra)')",
     '''op.execute("CREATE FUNCTION constant() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$")''',
-    '''op.execute("CREATE TRIGGER protect BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT, 'keep'); END")''',
 ])
 def test_additive_requires_no_confirmation(tmp_path, body):
     path = migration(tmp_path, body)

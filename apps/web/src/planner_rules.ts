@@ -20,6 +20,7 @@ import {recordMatcher,type SearchOptions} from './search.js';
 import {addDays,staffingTally,findingsNow} from './planner_logic.js';
 import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
 export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
+import {clearPlannerReadOrder,onPlannerReadOrderChange,plannerRulesAllowed} from './planner_read_order.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
@@ -76,11 +77,26 @@ type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:
 // One loaded map per rota version; the request itself revalidates with the ETag, so an unchanged rota is not resent.
 let map:RuleMap|null=null,mapKey='',loading:Promise<RuleMap>|null=null,loadingKey='';
 let mapOutcome:ReadOutcome<RuleMap>|null=null,mapOutcomeKey='';
-onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';});
+onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';deferredRules.clear();clearPlannerReadOrder();needFn=null;});
 /** The explainer's sentences by rule for the loaded rota version (rules_explained.ts): each row says its rule in them. */
 let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>(),onSentences:(()=>void)|null=null;
-function loadSentences(onLoad?:()=>void){
-  if(!dataNow)return;const k=keyOf(dataNow);
+/** Rule reads that wait for a session editor's supervisor check (planner_read_order.ts), by rota. */
+const deferredRules=new Map<string,(()=>void)[]>();
+onPlannerReadOrderChange(rota=>{
+  const runs=deferredRules.get(rota);if(!runs||!plannerRulesAllowed(rota))return;
+  deferredRules.delete(rota);for(const run of runs)run();
+});
+/** True when the read has to wait; `run` then follows, and judges by itself whether it is still wanted. The Rules panel
+ *  that somebody opened never waits. */
+function rulesWait(rota:string,run:()=>void,explicit=false){
+  if(explicit||plannerRulesAllowed(rota)||pinned?.workspace===rota&&(pinned.target.kind==='rota'||pinned.tab==='rules'))return false;
+  const runs=deferredRules.get(rota);if(runs)runs.push(run);else deferredRules.set(rota,[run]);
+  return true;
+}
+function loadSentences(onLoad?:()=>void,explicit=false){
+  if(!dataNow)return;const data=dataNow,rota=data.workspace.id,k=keyOf(data);
+  // A redraw asked for by an earlier page is dropped, as mountRules does with onSentences.
+  if(saidKey!==k&&rulesWait(rota,()=>{if(dataNow?.workspace.id===rota)loadSentences(dataNow===data?onLoad:undefined,explicit);},explicit))return;
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
@@ -109,7 +125,7 @@ function indexMarks(markers:Marker[]){
   return out;
 }
 let ctxNow:Context|null=null,dataNow:WorkspaceData|null=null,hooksNow:RuleHooks|null=null;
-let host:HTMLElement|null=null,main:HTMLElement|null=null,observer:MutationObserver|null=null;
+let host:HTMLElement|null=null,main:HTMLElement|null=null,observer:MutationObserver|null=null,needFn:((e:Event)=>void)|null=null;
 /** The pinned panel (per rota) and the rule highlight (preview on hover, locked on click). */
 type Pinned={workspace:string;target:Target;q:string;search_options?:SearchOptions;all?:string[];tab?:PanelTab;
   /** Everything selected (the first is `target`). */sel?:Target[];
@@ -234,7 +250,7 @@ function numberFor(r:MapRule,t:Target):{number:Num|null;own?:Row}{
 /** Several rules of one kind: the strictest wins; the others still count but ask less. */
 function stack(items:Item[]){
   const groups=new Map<string,Item[]>();
-  for(const i of items)if(i.number?.stricter&&!i.replacedBy?.length){const k=i.rule.kind+'|'+i.number.field+'|'+i.number.unit;groups.set(k,[...(groups.get(k)||[]),i]);}
+  for(const i of items)if(i.number?.stricter&&!i.replacedBy?.length){const k=i.rule.kind+'|'+i.number.field+'|'+i.number.unit,l=groups.get(k);if(l)l.push(i);else groups.set(k,[i]);}
   for(const list of groups.values()){
     if(list.length<2)continue;
     const best=list.reduce((a,b)=>(a.number!.stricter==='lower'?b.number!.value<a.number!.value:b.number!.value>a.number!.value)?b:a);
@@ -438,6 +454,7 @@ function holdRow(){
   const at=row?.getBoundingClientRect().top;
   return ()=>{const by=row?row.getBoundingClientRect().top-at!:0;if(by)box.scrollBy({top:by,behavior:'instant'});};
 }
+const decoratedState=new WeakMap<HTMLElement,{map:RuleMap|null;rk:string;quiet:boolean}>();
 function decorate(){
   if(!main||!main.isConnected)return;
   observer?.disconnect();
@@ -445,8 +462,15 @@ function decorate(){
   const started=performance.now();
   try{
     const nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
-    const ok=ready(),hold=ok?holdRow():null;
+    const ok=ready(),curMap=ok?map:null;
+    const dirty:HTMLElement[]=[];
     for(const n of nodes){
+      const rk=n.dataset.rk||'',quiet=!!n.dataset.rkQuiet,prev=decoratedState.get(n);
+      if(prev&&prev.map===curMap&&prev.rk===rk&&prev.quiet===quiet)continue;
+      dirty.push(n);
+    }
+    const hold=ok&&dirty.length?holdRow():null;
+    for(const n of dirty){
       wirePin(n);
       // Markers: something here deviates from the general rule. Drawn where the old one was (a list row's first cell).
       const slot=n.matches('button')?n:n.querySelector<HTMLElement>(':scope>.rk-mark-slot')||n;
@@ -466,6 +490,7 @@ function decorate(){
         }
       }
       n.classList.remove('rk-hit');
+      decoratedState.set(n,{map:curMap,rk:n.dataset.rk||'',quiet:!!n.dataset.rkQuiet});
     }
     applyHighlight(nodes);
     markSelection();
@@ -477,10 +502,10 @@ function decorate(){
 function activeRule(){const id=preview||(lock&&lock.workspace===dataNow?.workspace.id?lock.rule:'');return id&&ready()?map!.rules.find(r=>r.id===id)||null:null;}
 function applyHighlight(nodes=[...(main?.querySelectorAll<HTMLElement>('[data-rk]')||[])]){
   if(!main)return;
-  const r=activeRule();
+  const r=activeRule(),wasDim=main.classList.contains('rk-dim');
   main.classList.toggle('rk-dim',!!r);
   if(r)for(const n of nodes)n.classList.toggle('rk-hit',!n.dataset.rkQuiet&&lit(r,targetOf(n)));
-  else for(const n of nodes)n.classList.remove('rk-hit');
+  else if(wasDim)for(const n of nodes)n.classList.remove('rk-hit');
   drawSpot();
 }
 function counts(r:MapRule){return {people:Object.keys(r.people).length,sessions:r.sessions.length,days:r.days.length};}
@@ -859,6 +884,7 @@ function dutiesOf(personId:string):HTMLElement{
  *  so a redraw meanwhile could not release the old view. It finds the panel shown by then instead. */
 function drawWhenReady(state:object){
   if(!dataNow)return;
+  if(rulesWait(dataNow.workspace.id,()=>{if(pinned===state)drawWhenReady(state);}))return;
   // The rota version asked for (a string, not the data): a live refresh's newer answer owns the panel, so an older
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
@@ -1204,6 +1230,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   const keep=!pending&&(ready()&&dataNow===data||typing)&&same?old:null;
   const focused=keep&&document.activeElement instanceof HTMLElement&&keep.contains(document.activeElement)?document.activeElement:null;
   if(dataNow!==data)onSentences=null;
+  if(main&&needFn){main.removeEventListener('pointerover',needFn);main.removeEventListener('pointermove',needFn);main.removeEventListener('focusin',needFn);needFn=null;}
   ctxNow=ctx;dataNow=data;hooksNow=hooks;host=bodyWrap;main=mainCol;
   if(pinned?.ticked)applyTicked();
   if(lock&&lock.workspace!==data.workspace.id)lock=null;
@@ -1233,12 +1260,15 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
     // Keep listening for movement within the same cell as well as a new hover or keyboard focus.
     if(e instanceof PointerEvent&&e.pointerType==='mouse'&&restingHover(e)){at.addEventListener('pointermove',need);return;}
     at.removeEventListener('pointerover',need);at.removeEventListener('pointermove',need);at.removeEventListener('focusin',need);
+    if(needFn===need)needFn=null;
     void load();
   };
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
-  else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
-  function load(){return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
+  else{needFn=need;mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
+  function load(explicit=false):Promise<void>{
+    if(rulesWait(data.workspace.id,()=>{if(dataNow===data)void load();else adopt();},explicit))return Promise.resolve();
+    return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
     if(outcome.status==='unavailable'){
       if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}
       else if(pinned)drawPanel();

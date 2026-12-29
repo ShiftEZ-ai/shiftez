@@ -19,7 +19,8 @@ def test_an_idle_page_asks_for_no_check_of_a_rota_already_checked(week, h):
     """It reads the rota while its check runs, and is told of the end before it has drawn that copy."""
     w = week(2)
     page, sent, held = w.page, [], []
-    rota = re.compile(rf'/api/workspaces/{w.id}\?')
+    # A windowed idle page reads only the sessions a colleague's edit changed (?part=edit).
+    rota = re.compile(rf'/api/workspaces/{w.id}/parts\?part=edit&')
     page.on('request', lambda r: sent.append(r.post_data_json['kind']) if r.url.endswith('/api/commands') else None)
     drawn = []
     # Answered now, handed over once the page knows of the end.
@@ -28,6 +29,7 @@ def test_an_idle_page_asks_for_no_check_of_a_rota_already_checked(week, h):
     pulses = page.evaluate('() => window.live.seen.length')
     edit(h, before['workspace'], before['shifts'][0], [])
     wait_until(page, lambda: held, 'the page never read the rota')
+    assert held[0][1].json()['detail']['workspace']['validation']['scope'] == 'command_changes'
     w.work()
     page.wait_for_function('n => window.live.seen.slice(n).some(p => (p.changes || []).some(c => c.job_id))', arg=pulses, timeout=30_000)
     w.reads.clear()

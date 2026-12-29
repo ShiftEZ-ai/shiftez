@@ -1704,6 +1704,50 @@ console.log(JSON.stringify([asked,read]));
     assert got == [asked, read]
 
 
+def test_an_edited_window_read_keeps_the_waiting_check_end_until_drawn(client_modules):
+    """While readEdited awaits a colleague's changed sessions, the check finishes and its pulse waits in burst (with its
+    300 ms timer already elapsed). onPulse must await redraw() so autoCheck still sees checkEndWaits before finally
+    flushes burst to read the checked rota."""
+    from tests.test_client_app_fragments import cut, live_state, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    parts = live_state(source) + '\n'.join(cut(source, part) for part in (
+        r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n', r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n',
+        r'\n(const checkEndWaits = .*?;)\n', r'\n(function autoCheck\([^\n]*\{.*?\n\})\n',
+        r'\n(async function onPulse\(given\) \{.*?\n\})\n'))
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,
+  drawFailure=null,deferredPulse=null,seenActivity=5,catalogueDirty=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,plannerMemo=null,
+  autoCheckKey='',autoChecking=false,checkExplicit=false,checkStarted=0,checkStop=null,checkCancelled='',checkUnstarted='',checkSync=false,
+  checkJob=null,checkDueTimer=0,checkSettleTimer=0,renderSerial=1,renderedSerial=1,heldRenderSerial=0,checkLost='',booting=false;
+const LIST_SCOPES=['catalogue','people','rules','access'],BADGE_SOURCES={},view='schedule',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,
+  manualRequests=new Map(),checksEnded=new Map(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
+  fixCache=new Map(),saveCheckClock={since:()=>0,clear(){}},scheduleCache={drafts:new Map()},paths={schedule:{live:['workspace']},home:{live:[]}};
+const nothing=()=>{},no=()=>false,savingNow=no,ownSavingNow=no,editingNow=no,readerBusy=no,ownChange=no,heldAlready=no,resuming=no,checkBusy=no,
+  sessionChanged=no,inputsMoved=no,sessionKey=()=>1,checkViewDraft=()=>'b',liveNeeds=c=>c.scope==='workspace',
+  serverChecking=v=>v?.scope==='command_changes',workersKnown=()=>true,staleAfterOutage=no,
+  probeWorkers=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,forgetReads=nothing,forgetDayNumbers=nothing,
+  loadNavBadges=nothing,showConnection=(on,e)=>{if(!on)throw e;},applyDriftInputs=nothing,noteDriftInputs=nothing,sayLiveChanges=nothing,
+  noticeNewVersion=nothing,notifyChangedWhileEditing=nothing;
+const document={visibilityState:'visible',hidden:false,querySelector:()=>null};
+globalThis.window={clearTimeout(){},setTimeout(){return 0;}};
+let asked=0,read=0,flushed=Promise.resolve();
+const runCheck=()=>{asked++;return new Promise(()=>{});},refresh=async()=>{read++;};
+const flushPulse=()=>{burstTimer=0;if(polling||!burst)return;const p=burst;burst=null;flushed=onPulse(p);};
+const redraw=async()=>{await Promise.resolve();autoCheck({workspace:{id:'b',revision:4,status:'draft',validation:{scope:'command_changes'}},current_fingerprint:'fp'});};
+const editPulse={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id:'b',edit:{revision:4}}]};
+const endPulse={activity:7,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id:'b',job_id:'jb'}]};
+const readEdited=async()=>{burst=endPulse;burstTimer=0;return true;};
+const background=async()=>({...endPulse,changes:null});
+""" + parts + r"""
+await onPulse(editPulse);
+await flushed;
+console.log(JSON.stringify([asked,read]));
+""")
+    assert got == [0, 1]
+
+
 def live_lookup(client_modules):
     """The compiled lookup (liveValidationJob); a check this page saw end (checksEnded) is the test's own map."""
     from tests.test_client_app_fragments import cut

@@ -15340,7 +15340,8 @@ async function onPulse(given?:Row){
     else if(seenActivity===null)see();  // boot could not read the baseline: start from here
     if(busy&&!held)forgetting();
     // The remote edits applied above, with nothing else to read: the schedule is drawn again from memory.
-    if(remote.length&&!drawn&&view==='schedule')void redraw();
+    // Awaited so a check-end pulse already waiting in `burst` stays visible to autoCheck until this draw finishes.
+    if(remote.length&&!drawn&&view==='schedule')await redraw();
     // A refresh may have waited across another drop or sign-in.
     if(drop===drops&&session===sessionKey())showConnection(true);
   }catch(e){if(sessionChanged(e)||session!==sessionKey()||drop!==drops)return;if(!answered)pulseDown=true;showConnection(false,e);}

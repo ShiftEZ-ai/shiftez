@@ -36,6 +36,11 @@ def route(*keys):
 
 # ---- Sign-in and accounts ----
 
+@route('POST /api/ui-preference')
+def _(h, method, path):
+    return Send('staff', {'ui': 'auto'})
+
+
 @route('HEAD /auth/session', 'POST /auth/refresh', 'POST /auth/logout')
 def _(h, method, path):
     return Send('staff')

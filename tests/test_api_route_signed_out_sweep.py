@@ -34,6 +34,10 @@ SCRIPT = b"/* synthetic script */"
 PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     # SPA shell, static bundle, PWA manifest/icons
     ("MOUNT", "/assets"): "asset",
+    ("GET", "/assets-v2"): "asset_missing",
+    ("GET", "/assets-v2/{asset_path:path}"): "asset_missing",
+    ("GET", "/v2"): "v2_missing",
+    ("GET", "/v2/{rest:path}"): "v2_missing",
     ("GET", "/"): "shell",
     ("GET", "/n/{token}"): "shell",
     ("GET", "/invite/{token}"): "shell",
@@ -223,6 +227,10 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             kind = PUBLIC_ROUTES[key]
             if kind == "asset":
                 assert response.status_code == 200 and response.content == SCRIPT, key
+            elif kind == "asset_missing":
+                assert response.status_code == 404 and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT", key
+            elif kind == "v2_missing":
+                assert response.status_code == 404 and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT", key
             elif kind == "shell":
                 assert response.status_code == 200 and response.content == SHELL, key
             elif kind == "script":

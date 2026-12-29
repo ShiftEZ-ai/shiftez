@@ -32,10 +32,16 @@ SWITCHES = {"ROTA_ENV": "test", "ROTA_ALLOW_DISPOSABLE_TEST_DB": "yes", "ROTA_AL
 SENTENCE = 8  # words; more make a sentence (DESIGN.md, Quiet screens)
 
 
-def capture(root, out, only="", workers=1):
+def capture(root, out, only="", workers=1, web_root="apps/web/dist", url_prefix=""):
     """Run the capture in `workers` processes, each with its own app, database and browser."""
-    if not (root / "apps/web/dist/index.html").is_file():
-        raise SystemExit(f"Build the web client in {root} first: npm run build")
+    web_root = Path(web_root)
+    if not web_root.is_absolute():
+        web_root = root / web_root
+    if not (web_root / "index.html").is_file():
+        if web_root == root / "apps/web/dist":
+            raise SystemExit(f"Build the web client in {root} first: npm run build")
+        raise SystemExit(f"Build the web client in {web_root.parent.parent if web_root.name == 'dist' else web_root} first")
+    url_prefix = "/" + url_prefix.strip("/") if url_prefix.strip("/") else ""
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
@@ -44,7 +50,8 @@ def capture(root, out, only="", workers=1):
     def run(job):
         shard, department = job
         environment = {**os.environ, **SWITCHES, "ROUTE_SCREENS_OUT": str(out), "ROUTE_SCREENS_ONLY": only,
-                       "ROUTE_SCREENS_SHARD": f"{shard}/{workers}",
+                       "ROUTE_SCREENS_SHARD": f"{shard}/{workers}", "ROUTE_SCREENS_WEB_ROOT": str(web_root),
+                       "ROUTE_SCREENS_URL_PREFIX": url_prefix,
                        "ROUTE_SCREENS_AXE": str(ROOT / "node_modules/axe-core/axe.min.js")}
         return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-k", department,
                                "tests/browser_route_screens.py"], cwd=root, env=environment).returncode
@@ -268,6 +275,9 @@ def main(argv=None):
         command.add_argument("--out", type=Path, required=True, help="a new or empty folder")
         command.add_argument("--only", default="", help="names, or parts of names, separated by commas")
         command.add_argument("--workers", type=int, default=1, help="capture processes at once")
+        command.add_argument("--web-root", type=Path, default=Path("apps/web/dist"),
+                             help="built web distribution to verify (default: apps/web/dist)")
+        command.add_argument("--url-prefix", default="", help="URL prefix for the shell, such as /v2")
     command = commands.add_parser("compare")
     command.add_argument("base", type=Path)
     command.add_argument("head", type=Path)
@@ -281,10 +291,10 @@ def main(argv=None):
     if args.workers < 1:
         parser.error("--workers must be at least 1")
     if args.command == "capture":
-        return capture(ROOT, args.out, args.only, args.workers)
+        return capture(ROOT, args.out, args.only, args.workers, args.web_root, args.url_prefix)
     with checkout(args.base) as tree:
-        failed = capture(tree, args.out / "base", args.only, args.workers)
-    failed = capture(ROOT, args.out / "head", args.only, args.workers) or failed
+        failed = capture(tree, args.out / "base", args.only, args.workers, args.web_root, args.url_prefix)
+    failed = capture(ROOT, args.out / "head", args.only, args.workers, args.web_root, args.url_prefix) or failed
     return compare(args.out / "base", args.out / "head", args.out / "report.html", not args.no_images) or failed
 
 

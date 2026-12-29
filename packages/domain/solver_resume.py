@@ -6,6 +6,7 @@ import contextlib
 import gc
 import gzip
 import io
+import itertools
 import threading
 
 from ortools import __version__ as solver_version
@@ -73,7 +74,8 @@ def paused_cycle_collection():
                 gc.enable()
 
 
-JSON_PIECE = 1 << 20  # characters of one text, or entries of one list
+JSON_PIECE = 1 << 16  # characters of one text; lists and deep dicts use a smaller entry slice
+JSON_COLLECTION_PIECE = 1024
 
 
 def _json_pieces(value, depth=4):
@@ -81,17 +83,30 @@ def _json_pieces(value, depth=4):
     def encode(part):
         return json.dumps(part, ensure_ascii=False, separators=(',', ':'))
 
+    collection_piece = min(JSON_PIECE, JSON_COLLECTION_PIECE)
     if type(value) is dict and value and depth:
         for position, (key, item) in enumerate(value.items()):
             yield (',' if position else '{') + encode({key: 0})[1:-2]  # the key as JSON writes it, with its colon
             yield from _json_pieces(item, depth - 1)
         yield '}'
-    elif type(value) in (str, list) and len(value) > JSON_PIECE:
-        opening, closing = ('"', '"') if type(value) is str else ('[', ']')
-        yield opening
+    elif type(value) is dict and len(value) > collection_piece:
+        yield '{'
+        items = iter(value.items())
+        first = True
+        while batch := dict(itertools.islice(items, collection_piece)):
+            yield ('' if first else ',') + encode(batch)[1:-1]
+            first = False
+        yield '}'
+    elif type(value) is str and len(value) > JSON_PIECE:
+        yield '"'
         for start in range(0, len(value), JSON_PIECE):
-            yield (',' if start and type(value) is list else '') + encode(value[start:start + JSON_PIECE])[1:-1]
-        yield closing
+            yield encode(value[start:start + JSON_PIECE])[1:-1]
+        yield '"'
+    elif type(value) is list and len(value) > collection_piece:
+        yield '['
+        for start in range(0, len(value), collection_piece):
+            yield (',' if start else '') + encode(value[start:start + collection_piece])[1:-1]
+        yield ']'
     else:
         yield encode(value)
 
@@ -313,17 +328,40 @@ class _NotPlain(Exception):
 
 
 def _plain(value):
-    """Copy a subtree that is already JSON, minus transient keys, without pack()'s per-node wrappers."""
+    """Validate a JSON-only subtree and strip transient keys, copying only containers that change."""
     kind = type(value)
-    if kind is dict:
-        if not all(type(key) is str for key in value):
-            raise _NotPlain
-        return {key: item if type(item) in JSON_SCALAR_TYPES else _plain(item) for key, item in value.items()
-                if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
-    if kind is list:
-        return [item if type(item) in JSON_SCALAR_TYPES else _plain(item) for item in value]
     if kind in JSON_SCALAR_TYPES:
         return value
+    if kind is list:
+        copied = None
+        for index, item in enumerate(value):
+            if type(item) in JSON_SCALAR_TYPES:
+                if copied is not None:
+                    copied.append(item)
+                continue
+            cleaned = _plain(item)
+            if copied is not None:
+                copied.append(cleaned)
+            elif cleaned is not item:
+                copied = value[:index]
+                copied.append(cleaned)
+        return value if copied is None else copied
+    if kind is dict:
+        copied = None
+        for index, (key, item) in enumerate(value.items()):
+            if type(key) is not str:
+                raise _NotPlain
+            if key.startswith('_') and key not in SEMANTIC_PREPARATION_KEYS:
+                if copied is None:
+                    copied = dict(itertools.islice(value.items(), index))
+                continue
+            cleaned = item if type(item) in JSON_SCALAR_TYPES else _plain(item)
+            if copied is not None:
+                copied[key] = cleaned
+            elif cleaned is not item:
+                copied = dict(itertools.islice(value.items(), index))
+                copied[key] = cleaned
+        return value if copied is None else copied
     # Solver objects, tuples, sets and subclasses keep pack()'s typed encoding.
     raise _NotPlain
 

@@ -2267,7 +2267,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     # Scoped trainees have a weekly floor across services in compile_rounds.
                     booked = {p['person_id'] for p in shift['participants']
                               if any(lo <= a and b <= hi for lo, hi in presence_intervals(p))}
-                    for cohort in (set(available) - round_members.keys(), supervisors):
+                    for cohort in ([pid for pid in available if pid not in round_members], supervisors):
                         minimum = len(booked.intersection(cohort))
                         if minimum:
                             strict_constraints.add(model.add(sum(choices[sid, pid] for pid in cohort) >= minimum).index)
@@ -2670,7 +2670,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     place_shifts, place_pairs = {}, {}
     place_rows = []
     if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
-        place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+        place_shifts = {sid: shift_lookup[sid] for sid in sorted(focus) if sid in shift_lookup}
         place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
         # A retained breach can survive generation. Keep the pairing constraints
         # intact, but do not count ineligible links in the weekly matching.
@@ -2889,7 +2889,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             # the first stage by that repair's value and hints its placements.
             place_bound = snapshot.get('_repair_first_stage_bound')
             if any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
-                repair_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
+                repair_shifts = {sid: shift_lookup[sid] for sid in sorted(focus) if sid in shift_lookup}
                 repair_pairs = trainee_place_pairs(data, repair_shifts, {
                     key: pair if place_bound is not None else 0
                     for key, pair in pairings.items() if key[0] in repair_shifts}, editable)
@@ -2930,6 +2930,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     invalid = model.validate()
     if invalid:
         return {**result, 'status': 'model_invalid', 'message': invalid}
+    if deterministic:
+        from .cp_sat_determinism import observe_deterministic_build
+        build_summary, drift = observe_deterministic_build(
+            snapshot, options, model, evidence,
+            feasibility_only=feasibility_only,
+            diagnostic_proposal=diagnostic_proposal,
+            for_reconciliation=_for_reconciliation,
+            round_check=_round_check,
+            ranked_check=_ranked_check,
+        )
+        if build_summary is not None:
+            result['deterministic_build'] = build_summary
+        if drift is not None:
+            result['determinism_drift'] = drift
     if _on_objectives is not None:
         control.check()
         _on_objectives(model, tier_list)

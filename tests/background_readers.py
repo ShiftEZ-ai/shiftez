@@ -62,6 +62,7 @@ READERS = {
     'main.persist_generation_terminal': 'generation',
     'main.prepare_generation_finish': 'generation',
     'generation_preparation.candidate_evidence_for_followup': 'generation',
+    'generation_preparation.detect_cross_process_determinism_drift': 'generation',
     'generation_sequence.run_step': 'generation_sequence',
     'main.validation_source_changed': 'validation',
     'workspace_merge.run': 'merge_apply',

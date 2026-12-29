@@ -31,7 +31,7 @@ from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import defer, load_only, undefer
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.datastructures import UploadFile
@@ -291,8 +291,7 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
     # Large rotas are megabytes of repetitive JSON; compressed they are a small fraction. CSRF tokens travel in cookies, not bodies.
     # Calendar validators describe the ICS bytes, so do not transform that representation.
-    from .read_io import AcceptAwareGZipMiddleware
-    app.add_middleware(AcceptAwareGZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
     session_header = "X-Session-Id"
@@ -747,10 +746,8 @@ def create_app(settings: Settings | None = None, engine=None):
     def change_auth_config(data, request, action):
         request.state.database.write_intent = True
         admit_before_writer(request, csrf=True)
-        def change(db):
-            actor = actor_for(request, db, write=True)
-            return auth_configuration.change(db, actor, data, settings, action=action)
-        return retry_write(engine, change)
+        return retry_write(engine, lambda db: auth_configuration.change(
+            db, actor_for(request, db, write=True), data, settings, action=action))
 
     @app.put("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def save_auth_config(data: s.AuthConfigInput, request: Request):
@@ -3474,14 +3471,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
-            from .read_io import accepted_encodings
-            from .serialization import cached_workspace_json_response, workspace_cache_key
-            cache_key = workspace_cache_key(db, actor, workspace.id, view, tag)
-            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
-            warm = cached_workspace_json_response(
-                cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
-            if warm is not None:
-                return warm
             # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
             outdated = set()
             if review_progress is None:
@@ -3614,8 +3603,8 @@ def create_app(settings: Settings | None = None, engine=None):
         if view == "schedule":
             from .serialization import schedule_projection
             data = schedule_projection(data)
-        from .serialization import workspace_json_response
-        return workspace_json_response(data, cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
+        from .serialization import fast_json_response
+        return fast_json_response(data, headers=cached)
 
     @app.get("/api/publications")
     def publications(request: Request):
@@ -5556,9 +5545,6 @@ def create_app(settings: Settings | None = None, engine=None):
         def save(db):
             actor = actor_for(request, db, write=True)
             if sensitive:
-                from .services import releases
-                # Check route authority first so unauthorized callers cannot learn the privileged-write kill-switch state.
-                releases._require_manager(actor)
                 from .services.auth_assurance import require_recent_phishing_resistant_step_up
                 require_recent_phishing_resistant_step_up(actor, settings)
             return operation(db, actor)
@@ -5603,18 +5589,17 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_writer(request):
         """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""
         from .services import platform_organisations
+        from .services.auth_assurance import require_recent_phishing_resistant_step_up
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
             require_permission(actor, platform_organisations.PERMISSION)
+            require_recent_phishing_resistant_step_up(actor, settings)
         token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
-        expected_session_id = request.headers.get(session_header)
         def authorise(db):
-            from .services.auth_assurance import require_recent_phishing_resistant_step_up
-            actor = session_actor(db, token, csrf, settings, expected_session_id=expected_session_id)
-            require_permission(actor, platform_organisations.PERMISSION)
+            actor = session_actor(db, token, csrf, settings)
             require_recent_phishing_resistant_step_up(actor, settings)
             return actor
         return authorise

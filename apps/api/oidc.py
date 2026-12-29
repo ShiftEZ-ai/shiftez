@@ -438,6 +438,7 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
             flow.auth_assurance = assurance
             flow.auth_assurance_at = assurance_at
             return {"department_required": True}
+    assurance, assurance_at = claim_from_oidc_claims(claims, now=m.now())
     values = issue_session(db, identity, None, settings, user_agent=user_agent, peer=peer,
                            correlation_id=correlation_id, id_token=id_token,
                            assurance=assurance, assurance_at=assurance_at,

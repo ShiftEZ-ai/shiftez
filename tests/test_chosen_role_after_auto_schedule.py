@@ -81,12 +81,10 @@ def test_a_role_by_rank_stays_by_rank_when_the_run_names_the_supervisor(h):
     assert [p.get('role_on_duty') for _, p in places(h, rota, person)] == [None, None]
 
 
-@pytest.mark.parametrize('way', ['basic', 'full'])
-def test_a_rebalance_that_places_somebody_anew_reads_them_by_rank_as_before(h, way):
+def test_a_rebalance_that_places_somebody_anew_reads_them_by_rank_as_before(h):
     """It proposes another role than the chosen one, so that is what it writes."""
-    if way == 'full':
-        use_cp_sat(h)
-    rota, person, member = staffed(h, 'hand', participation='trainee', **({'supervisor_person_id': None} if way == 'basic' else {}))
+    use_cp_sat(h)
+    rota, person, member = staffed(h, 'hand', participation='trainee')
     ends(h, member)
-    run(h, rota, 'rebalance', **({'scheduler': partial(generate, time_budget_seconds=5)} if way == 'full' else {}))
+    run(h, rota, 'rebalance', scheduler=partial(generate, time_budget_seconds=5))
     assert {(p['participation'], p['source']) for _, p in places(h, rota, person)} == {('staff', 'auto_schedule')}

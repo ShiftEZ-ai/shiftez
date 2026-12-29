@@ -53,6 +53,7 @@ _SHEET_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _PART_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml."
 _INVALID_XML = re.compile(r"[^\x09\x0a\x0d\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _XSTRING_ESCAPE = re.compile(r"_(?=x[0-9a-fA-F]{4}_)")
+_NEEDS_XML_ESCAPE = re.compile(r"[&<>\r\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]|_x[0-9a-fA-F]{4}_")
 # Cell styles, by their place in cellXfs. Written year first, so no reader's locale turns a date around.
 _DATE_STYLE, _TIME_STYLE, _HEAD_STYLE = 1, 2, 3
 _STYLES = (f'<styleSheet xmlns="{_SHEET_NS}"><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/>'
@@ -209,6 +210,13 @@ def coverage_index(validation):
     return _index(coverage_receipt(validation))
 
 
+def verified_coverage_index(validation):
+    """Index a receipt already validated via `coverage_receipt` without repeating full-check verification."""
+    if isinstance(validation, CoverageIndex):
+        return validation
+    return _index(validation)
+
+
 def live_coverage_index(validation):
     """The same index of a check made now: what vouches for it is the caller's stamp, not the proof a stored one carries."""
     return _index(_sound_check(validation))
@@ -253,7 +261,13 @@ def _index(validation, *, current=True, running=False):
         detail = finding.get("detail") or {}
         targets = {target for target in ({finding.get("shift_id")} | set(detail.get("affected_shift_ids") or ()))
                    if isinstance(target, str)} - hidden
-        seen = tuple(finding_observations({**validation, "findings": [finding]})) if targets else ()
+        if targets:
+            if detail and detail.get("derived_findings"):
+                seen = tuple(finding_observations({"findings": [finding], "_plain_findings": validation.get("_plain_findings")}))
+            else:
+                seen = (finding,)
+        else:
+            seen = ()
         for sid in targets:
             findings.setdefault(sid, []).extend(seen)
         if finding.get("severity") == "error":
@@ -263,7 +277,7 @@ def _index(validation, *, current=True, running=False):
                          changed, CHECKING if running else NOT_CHECKED_SINCE)
 
 
-def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
+def _coverage_value(shift, validation, *, include_coverage=True, person_id=None, absent=None, double_booked=None):
     """Project only authorized, source-pinned coverage evidence into export-safe labels. `person_id`: the one person a file is
     about. It is often passed on to them, so it does not say that a colleague is absent or double-booked, nor whose place they fill."""
     if not include_coverage:
@@ -272,16 +286,17 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
         return ""
     validation = coverage_index(validation)
     waits = validation.waits if validation is not None and shift["id"] in validation.changed else ""
-    return " · ".join(filter(None, (_coverage_found(shift, validation, person_id), waits)))
+    return " · ".join(filter(None, (_coverage_found(shift, validation, person_id, absent=absent, double_booked=double_booked), waits)))
 
 
-def _coverage_found(shift, validation, person_id):
+def _coverage_found(shift, validation, person_id, *, absent=None, double_booked=None):
     """The worst that is known of a session; "" when it changed since the check and nothing is."""
     # Who is there now comes before what the check once found, in the List's order (planner_tools.ts scheduleView).
-    twice = double_booked_people(shift)
+    twice = double_booked_people(shift) if double_booked is None else double_booked
     if twice and (person_id is None or person_id in twice):
         return SESSION_STATE_LABELS["double_booked"]
-    if away := absent_people(shift):
+    away = absent_people(shift) if absent is None else absent
+    if away:
         return SESSION_STATE_LABELS["absent" if person_id is None or person_id in away else "needs_cover"]
     if validation is None:
         return "Unknown"
@@ -329,26 +344,52 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         include_coverage = person_id is None
     zone = ZoneInfo(timezone)
     validation = coverage_index(validation) if include_coverage else None
+    stamp_cache: dict[object, str] = {}
+    aware_cache: dict[object, datetime] = {}
+    service_cache: dict[tuple[str, ...], tuple[tuple[tuple[str, str], ...], str]] = {}
+
+    def parsed(value):
+        if type(value) is str:
+            dt = aware_cache.get(value)
+            if dt is None:
+                dt = aware_cache[value] = aware(value)
+            return dt
+        return aware(value)
 
     def stamp(value):
-        return aware(value).astimezone(zone).isoformat()
+        cached = stamp_cache.get(value)
+        if cached is not None:
+            return cached
+        dt = parsed(value)
+        text = dt.astimezone(zone).isoformat()
+        stamp_cache[value] = text
+        return text
 
     for shift in shifts:
-        start = aware(shift["start"])
-        service_key = tuple(sorted((services[sid].casefold(), sid) for sid in set(shift["service_ids"]) if sid in services))
-        service_names = " | ".join(services[sid] for _, sid in service_key)
+        raw_start = shift["start"]
+        start = parsed(raw_start)
+        start_stamp = stamp(raw_start)
+        raw_sids = tuple(shift["service_ids"])
+        svc_entry = service_cache.get(raw_sids)
+        if svc_entry is None:
+            service_key = tuple(sorted((services[sid].casefold(), sid) for sid in set(raw_sids) if sid in services))
+            service_names = " | ".join(services[sid] for _, sid in service_key)
+            svc_entry = service_cache[raw_sids] = (service_key, service_names)
+        else:
+            service_key, service_names = svc_entry
         participants = shift["participants"] if not inactive(shift) else []
         status = ("Cancelled" if shift.get("cancelled") else "Closed" if shift.get("closed")
                   else "Scheduled" if participants else "Unassigned")
-        coverage = _coverage_value(shift, validation, include_coverage=include_coverage, person_id=person_id)
+        absent, double_booked = absent_people(shift), double_booked_people(shift)
+        coverage = _coverage_value(shift, validation, include_coverage=include_coverage, person_id=person_id,
+                                   absent=absent, double_booked=double_booked)
         sup_scope = participants if person_id is None else own_and_paired(participants, person_id)
         sup = session_supervision_summary(sup_scope)
         sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])
         units = shift_session_units(shift)
-        absent, double_booked = absent_people(shift), double_booked_people(shift)
-        what = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
+        what = (start_stamp[:10], shift["id"], shift["type_snapshot"]["name"],
                 locations.get(shift["location_id"], ""), service_names)
-        when = (stamp(start), stamp(shift["end"]))
+        when = (start_stamp, stamp(shift["end"]))
         if not participants and person_id is None:
             cells = (*what, status, *when, "", "", "", "", "", "", "", "", *sup_counts, units)
             yield ScheduleExportRow(start, ("", ""), service_key, cells + ((coverage,) if include_coverage else ()))
@@ -442,25 +483,58 @@ def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note=
     return csv_text(all_rows).encode()
 
 
-def _cell(column, index, value, style=0):
-    address = f'{column}{index}'
+def _escape_inline_str(value, cache=None):
+    if cache is not None:
+        cached = cache.get(value)
+        if cached is not None:
+            return cached
+    if _NEEDS_XML_ESCAPE.search(value) is None:
+        escaped = value
+    else:
+        escaped = _XSTRING_ESCAPE.sub('_x005F_', _INVALID_XML.sub('\ufffd', value))
+        escaped = escape(escaped, {'\r': '&#13;'})
+    if cache is not None:
+        cache[value] = escaped
+    return escaped
+
+
+def _cell(column, index, value, style=0, *, str_cache=None, dt_cache=None):
+    t = type(value)
+    if t is str:
+        escaped = _escape_inline_str(value, str_cache)
+        mark = f' s="{style}"' if style else ''
+        return f'<c r="{column}{index}"{mark} t="inlineStr"><is><t xml:space="preserve">{escaped}</t></is></c>'
+    if t is int:
+        return f'<c r="{column}{index}"><v>{value}</v></c>'
+    if t is float:
+        return f'<c r="{column}{index}"><v>{clean_unit_number(value)}</v></c>'
     if isinstance(value, date):
         timed = isinstance(value, datetime)
-        days = ((value if timed else datetime(value.year, value.month, value.day)) - _EPOCH).total_seconds() / 86400
-        return f'<c r="{address}" s="{_TIME_STYLE if timed else _DATE_STYLE}"><v>{days!r}</v></c>'
+        cached = dt_cache.get(value) if dt_cache is not None else None
+        if cached is None:
+            days = ((value if timed else datetime(value.year, value.month, value.day)) - _EPOCH).total_seconds() / 86400
+            cached = repr(days)
+            if dt_cache is not None:
+                dt_cache[value] = cached
+        return f'<c r="{column}{index}" s="{_TIME_STYLE if timed else _DATE_STYLE}"><v>{cached}</v></c>'
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        num = clean_unit_number(value) if isinstance(value, float) else value
-        return f'<c r="{address}"><v>{num}</v></c>'
-    # Inline strings cannot become formulas, hyperlinks or external references.
-    value = _XSTRING_ESCAPE.sub('_x005F_', _INVALID_XML.sub('\ufffd', value))
-    value = escape(value, {'\r': '&#13;'})
+        return f'<c r="{column}{index}"><v>{clean_unit_number(value) if isinstance(value, float) else value}</v></c>'
     mark = f' s="{style}"' if style else ''
-    return f'<c r="{address}"{mark} t="inlineStr"><is><t xml:space="preserve">{value}</t></is></c>'
+    return f'<c r="{column}{index}"{mark} t="inlineStr"><is><t xml:space="preserve">{_escape_inline_str(value, str_cache)}</t></is></c>'
 
 
 def _table_head(rows):
     """Before the rows of a table: its header stays in sight, and each column is as wide as what it holds, within reason."""
-    longest = [max(16 if isinstance(value, datetime) else len(str(value)) for value in column) for column in zip(*rows)]
+    if not rows:
+        longest = []
+    else:
+        longest = [0] * len(rows[0])
+        for row in rows:
+            for i, value in enumerate(row):
+                t = type(value)
+                size = 16 if t is datetime else len(value) if t is str else 16 if isinstance(value, datetime) else len(str(value))
+                if size > longest[i]:
+                    longest[i] = size
     cols = ''.join(f'<col min="{i}" max="{i}" width="{min(44, max(9, size + 3))}" customWidth="1"/>' for i, size in enumerate(longest, 1))
     return ('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
             f'</sheetView></sheetViews><cols>{cols}</cols>')
@@ -470,6 +544,8 @@ def _xlsx_workbook(sheets, *, tables=False):
     """Build one strict OPC SpreadsheetML workbook with inline strings only (no formulas or hyperlinks). `tables`: each sheet
     is one table under one header, with dates as dates."""
     output = BytesIO()
+    str_cache: dict[str, str] = {}
+    dt_cache: dict[object, str] = {}
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as workbook:
         parts = [(i, name, row_iter, f"worksheets/sheet{i}.xml") for i, (name, row_iter) in enumerate(sheets, 1)]
         types = ''.join(f'<Override PartName="/xl/{path}" ContentType="{_PART_TYPE}worksheet+xml"/>'
@@ -491,30 +567,84 @@ def _xlsx_workbook(sheets, *, tables=False):
             links += f'<Relationship Id="rId{len(parts) + 1}" Type="{_OFFICE_REL}/styles" Target="styles.xml"/>'
             workbook.writestr("xl/styles.xml", _STYLES)
         workbook.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{_OPC}relationships">{links}</Relationships>')
+        str_get = str_cache.get
+        dt_get = dt_cache.get
+        needs_esc = _NEEDS_XML_ESCAPE.search
         for _, _, row_iter, path in parts:
             with workbook.open(f"xl/{path}", "w") as sheet:
                 if tables:
                     row_iter = list(row_iter)
-                sheet.write(f'<worksheet xmlns="{_SHEET_NS}">{_table_head(row_iter) if tables else ""}<sheetData>'.encode())
+                chunks = [f'<worksheet xmlns="{_SHEET_NS}">{_table_head(row_iter) if tables else ""}<sheetData>']
                 for index, values in enumerate(row_iter, 1):
-                    cells = ''.join(_cell(col, index, value, _HEAD_STYLE if tables and index == 1 else 0) for col, value in zip(ascii_uppercase, values))
-                    sheet.write(f'<row r="{index}">{cells}</row>'.encode())
+                    style = _HEAD_STYLE if tables and index == 1 else 0
+                    row_cells = []
+                    append_cell = row_cells.append
+                    for col, value in zip(ascii_uppercase, values):
+                        t = type(value)
+                        if t is str:
+                            escaped = str_get(value)
+                            if escaped is None:
+                                if needs_esc(value) is None:
+                                    escaped = value
+                                else:
+                                    escaped = escape(_XSTRING_ESCAPE.sub('_x005F_', _INVALID_XML.sub('\ufffd', value)), {'\r': '&#13;'})
+                                str_cache[value] = escaped
+                            if style:
+                                append_cell(f'<c r="{col}{index}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{escaped}</t></is></c>')
+                            else:
+                                append_cell(f'<c r="{col}{index}" t="inlineStr"><is><t xml:space="preserve">{escaped}</t></is></c>')
+                        elif t is int:
+                            append_cell(f'<c r="{col}{index}"><v>{value}</v></c>')
+                        elif t is float:
+                            append_cell(f'<c r="{col}{index}"><v>{clean_unit_number(value)}</v></c>')
+                        elif t is datetime:
+                            cached = dt_get(value)
+                            if cached is None:
+                                cached = dt_cache[value] = repr((value - _EPOCH).total_seconds() / 86400)
+                            append_cell(f'<c r="{col}{index}" s="{_TIME_STYLE}"><v>{cached}</v></c>')
+                        elif t is date:
+                            cached = dt_get(value)
+                            if cached is None:
+                                cached = dt_cache[value] = repr((datetime(value.year, value.month, value.day) - _EPOCH).total_seconds() / 86400)
+                            append_cell(f'<c r="{col}{index}" s="{_DATE_STYLE}"><v>{cached}</v></c>')
+                        else:
+                            append_cell(_cell(col, index, value, style, str_cache=str_cache, dt_cache=dt_cache))
+                    chunks.append(f'<row r="{index}">{"".join(row_cells)}</row>')
+                    if len(chunks) >= 512:
+                        sheet.write(''.join(chunks).encode())
+                        chunks.clear()
                 span = f'<autoFilter ref="A1:{ascii_uppercase[len(row_iter[0]) - 1]}{len(row_iter)}"/>' if tables else ''
-                sheet.write(f'</sheetData>{span}</worksheet>'.encode())
+                chunks.append(f'</sheetData>{span}</worksheet>')
+                sheet.write(''.join(chunks).encode())
     return output.getvalue()
 
 
 def _sheet_rows(rows, note=""):
     """The rows by day as a table to read, sort and filter: dates and local times as such, the session's own number last."""
     header, *body = grouped_rows(rows, "day", note=note)
-
-    def shown(i, value):
-        if not value or header[i] not in TIME_COLUMNS | {"Date"}:
-            return value
-        return date.fromisoformat(value) if header[i] == "Date" else datetime.fromisoformat(value).replace(tzinfo=None)
+    date_cols = {i for i, col in enumerate(header) if col == "Date"}
+    time_cols = {i for i, col in enumerate(header) if col in TIME_COLUMNS}
+    date_cache: dict[str, date] = {}
+    time_cache: dict[str, datetime] = {}
 
     yield header
-    yield from (tuple(shown(i, value) for i, value in enumerate(row)) for row in body)
+    for row in body:
+        out = list(row)
+        for i in date_cols:
+            value = out[i]
+            if value:
+                parsed = date_cache.get(value)
+                if parsed is None:
+                    parsed = date_cache[value] = date.fromisoformat(value)
+                out[i] = parsed
+        for i in time_cols:
+            value = out[i]
+            if value:
+                parsed = time_cache.get(value)
+                if parsed is None:
+                    parsed = time_cache[value] = datetime.fromisoformat(value).replace(tzinfo=None)
+                out[i] = parsed
+        yield tuple(out)
 
 
 def _finding_rows(findings, timezone, people):

@@ -733,9 +733,9 @@ class Eligibility:
             "shifts": shifts, "assignments": assignments, "spans": spans, "by_span": by_span, "by_person": by_person,
         }
 
-    def __init__(self, db, publication, *, audience=False, absences=True, reader=None):
+    def __init__(self, db, publication, *, audience=False, absences=True, reader=None, reuse_base=False):
         """`absences=False`: as if nobody were away, for what may be said to staff (stands_without_absences). `reader`: see `for_reader`."""
-        cache_key = _eligibility_cache_key(db, publication, audience=audience, absences=absences)
+        cache_key = _eligibility_cache_key(db, publication, audience=audience, absences=absences) if reuse_base else None
         base = None
         if cache_key is not None:
             with _ELIGIBILITY_BASE_LOCK:
@@ -1904,12 +1904,12 @@ def check_agreed(db, swap_id):
     if state != "accepted":
         return {"refusal": None}
     people = {row.proposer_person_id, row.recipient_person_id}
-    preview = Eligibility(db, db.get(m.Publication, row.publication_id))
+    preview = Eligibility(db, db.get(m.Publication, row.publication_id), reuse_base=True)
     result = preview.pair(
         row.first_assignment_id, row.second_assignment_id, recipient_id=row.recipient_person_id)
     if result["eligible"]:
         return {"refusal": None}
-    found, stands = refusals(preview, people), stands_without_absences(db, row)
+    found, stands = refusals(preview, people), stands_without_absences(db, row, reuse_base=True)
     refusal = found[0][1]
     about = sorted({pid for _, words, pid in found if pid and words == refusal})
     if refusal == SWAP_WAITS_MESSAGE or not about and any(words == refusal for _, words, _ in stands):
@@ -2546,12 +2546,12 @@ def refusals(preview, people):
     return sorted(found, key=lambda one: one[0] not in ENDED_WORDS)
 
 
-def stands_without_absences(db, row):
+def stands_without_absences(db, row, *, reuse_base=False):
     """What refuses this swap also if nobody were away.
 
     The rule: what staff read never depends on anybody's absence. A reason is said to them only if it is one of these; what is
     about somebody who is not in the swap is none at all (of_the_rota)."""
-    preview = Eligibility(db, db.get(m.Publication, row.publication_id), absences=False)
+    preview = Eligibility(db, db.get(m.Publication, row.publication_id), absences=False, reuse_base=reuse_base)
     preview.pair(row.first_assignment_id, row.second_assignment_id, recipient_id=row.recipient_person_id)
     return refusals(preview, {row.proposer_person_id, row.recipient_person_id})
 

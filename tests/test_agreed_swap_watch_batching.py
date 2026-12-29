@@ -204,11 +204,23 @@ def test_post_publication_continuation_reuses_eligibility_base_and_invalidates_o
         statuses = list(db.scalars(select(m.Job.status).where(m.Job.kind == "swap_audience")))
         assert statuses == ["succeeded"] * 6
 
+    # Ordinary single-swap Eligibility lookups (e.g. /api/swaps/options) never reuse the agreed-continuation cache.
+    with transaction(h.app.state.engine) as db:
+        pub = db.get(m.Publication, latest)
+        swaps.Eligibility(db, pub)
+    assert builds[0] == 2
+
+    # Explicit reuse_base=True hits the cached publication base before any input change.
+    with transaction(h.app.state.engine) as db:
+        pub = db.get(m.Publication, latest)
+        swaps.Eligibility(db, pub, reuse_base=True)
+    assert builds[0] == 2
+
     # Mutating organisation input_revision must invalidate the cached Eligibility base.
     with transaction(h.app.state.engine, write=True) as db:
         org = db.get(m.Organisation, h.seed["organisation_id"])
         org.input_revision = (org.input_revision or 0) + 1
     with transaction(h.app.state.engine) as db:
         pub = db.get(m.Publication, latest)
-        swaps.Eligibility(db, pub)
-    assert builds[0] == 2
+        swaps.Eligibility(db, pub, reuse_base=True)
+    assert builds[0] == 3

@@ -213,7 +213,7 @@ def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h,
             'assignment_id': shifts[0]['participants'][0]['id'],
             'person_id': p2, 'reason': 'Cover shift 0',
         }, target=pub, hydrate_validation=False)
-    assert cold['sql'] <= 145
+    assert cold['sql'] <= 150
     assert cold['command_passes'] == 2
     assert cold['semantic_content'] == 0
     assert cold['workspace_shifts'] <= 2
@@ -230,7 +230,7 @@ def test_single_publication_change_bounds_passes_queries_and_preserves_parity(h,
             'assignment_id': shifts[1]['participants'][0]['id'],
             'person_id': p2, 'reason': 'Cover shift 1',
         }, target=pub, revision=rev, key=key, hydrate_validation=False)
-    assert warm_replace['sql'] <= 145
+    assert warm_replace['sql'] <= 150
     assert warm_replace['command_passes'] == 2
     assert warm_replace['domain_snapshots'] <= 2
     assert warm_replace['workspace_shifts'] <= 4

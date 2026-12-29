@@ -2749,19 +2749,24 @@ def redacted_other_department_issue():
             'message': OTHER_DEPARTMENT_SAFETY_REFUSAL, 'source_kind': 'policy'}
 
 
+def _primitive_safety_issues(policy):
+    from .solver_rules import definition_issues
+    definition = policy['definition']
+    expanded = 'template_line' in policy or '_catalogue_source_id' in policy
+    if expanded:
+        definition = {**definition, 'listed_only': False}
+    return definition_issues(definition, historical=True, expanded=expanded)
+
+
 def without_other_department_unreadable(policies, department_id):
     """Keep this department's rules intact (so checks fail closed on them) and keep every readable rule
     from other departments. Skip an unreadable active rule from another department ONLY when it is provably
     non-safety; fail closed with a redacted refusal for any unreadable safety or unprovable-kind rule."""
     if department_id is None:
         return list(policies)
-    from packages.contracts.schemas import NEVER_OVERRIDDEN
-    from .solver_rules import definition_issues
     kept = []
     for policy in policies:
-        if not isinstance(policy, dict):
-            raise redacted_other_department_refusal()
-        if policy.get('department_id') in (None, department_id):
+        if not isinstance(policy, dict) or policy.get('department_id') in (None, department_id):
             kept.append(policy)
             continue
         active = policy.get('status') == 'active' and policy.get('active', True)
@@ -2783,7 +2788,7 @@ def without_other_department_unreadable(policies, department_id):
                     continue
                 raise redacted_other_department_refusal()
         elif active and rule['kind'] in NEVER_OVERRIDDEN:
-            if definition_issues(definition, historical=True):
+            if _primitive_safety_issues(policy):
                 raise redacted_other_department_refusal()
         kept.append(policy)
     return kept

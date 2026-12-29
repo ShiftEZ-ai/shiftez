@@ -3057,17 +3057,17 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
     the rule's id. Idempotent: the copies carry no lines or overrides of their own.
     `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
     from packages.contracts.schemas import NEVER_OVERRIDDEN, line_field, line_rule, safety_rule
-    from .rule_lines import (bound_policies, expand, is_provably_non_safety_policy, named_refusal,
-                             read_quality_for, redacted_other_department_refusal, source_edits)
+    from .rule_lines import (_primitive_safety_issues, bound_policies, expand, is_provably_non_safety_policy,
+                             named_refusal, read_quality_for, redacted_other_department_refusal, source_edits)
     if isinstance(policies, dict):
         context, policies = policies, policies.get('policies') or []
     workspace_dept = (department_id if department_id is not None
                       else ((context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None))
     if workspace_dept is not None:
         for p in policies:
-            if not isinstance(p, dict):
-                raise redacted_other_department_refusal()
-            if p.get('department_id') not in (None, workspace_dept) and _active_policy(p):
+            if (isinstance(p, dict) and p.get('department_id') not in (None, workspace_dept)
+                    and p.get('status') == 'active' and p.get('active', True)
+                    and not p.get('_v2_source_projection_only')):
                 definition = p.get('definition')
                 rule = definition.get('rule') if isinstance(definition, dict) else None
                 if not isinstance(rule, dict) or not isinstance(rule.get('kind'), str) or not rule['kind']:
@@ -3110,8 +3110,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
                 raise
             continue
         if other_dept and p['definition']['rule']['kind'] in NEVER_OVERRIDDEN:
-            from .solver_rules import definition_issues
-            if definition_issues(p['definition'], historical=True):
+            if _primitive_safety_issues(p):
                 raise redacted_other_department_refusal()
         try:
             copies = source_edits(_copies(p, replaced_by, line_field, line_rule))

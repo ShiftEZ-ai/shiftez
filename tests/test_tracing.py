@@ -1,0 +1,64 @@
+import json
+import logging
+
+from apps.api.logging_setup import JsonFormatter
+from apps.api.tracing import (
+    bind_trace,
+    current_trace,
+    parse_traceparent,
+    parse_tracestate,
+    reset_trace,
+    start_span,
+    trace_context,
+    trace_headers,
+    update_trace,
+)
+
+
+def test_traceparent_validation_and_child_span():
+    parent = "00-" + "1" * 32 + "-" + "2" * 16 + "-01"
+    parsed = parse_traceparent(parent)
+    assert parsed["trace_id"] == "1" * 32
+    child = start_span(parent, "vendor=value", request_id="req-1")
+    assert child["trace_id"] == parsed["trace_id"]
+    assert child["span_id"] != parsed["parent_span_id"]
+    assert child["traceparent"].startswith("00-" + "1" * 32 + "-")
+    assert child["tracestate"] == "vendor=value"
+    assert parse_traceparent("00-" + "0" * 32 + "-" + "2" * 16 + "-01") is None
+    assert parse_traceparent(parent[:-1] + "A") is None
+
+
+def test_tracestate_rejects_duplicate_or_oversized_members():
+    assert parse_tracestate("a=one,b=two") == "a=one,b=two"
+    assert parse_tracestate("a=one,a=two") is None
+    assert parse_tracestate("a=" + "x" * 257) is None
+    assert parse_tracestate("a=one," + "x" * 512) is None
+
+
+def test_trace_context_and_log_redaction():
+    token = bind_trace(traceparent="00-" + "a" * 32 + "-" + "b" * 16 + "-01",
+                       request_id="request-1")
+    try:
+        update_trace(organisation_id="org-1", actor_id="actor-1")
+        record = logging.makeLogRecord({
+            "name": "test", "levelno": logging.INFO, "levelname": "INFO",
+            "msg": "done", "password": "synthetic-secret", "job_id": "job-1",
+        })
+        line = json.loads(JsonFormatter().format(record))
+        assert {line[key] for key in ("request_id", "trace_id", "organisation_id",
+                                     "actor_id")} == {
+            "request-1", "a" * 32, "org-1", "actor-1"}
+        assert len(line["span_id"]) == 16
+        assert line["password"] == "[redacted]"
+        assert line["job_id"] == "job-1"
+        assert "synthetic-secret" not in json.dumps(line)
+        assert trace_headers()["traceparent"].startswith("00-" + "a" * 32 + "-")
+    finally:
+        reset_trace(token)
+
+
+def test_trace_metadata_context_is_scoped():
+    with trace_context({"request_id": "req", "trace_id": "a" * 32,
+                       "span_id": "b" * 16}):
+        assert current_trace()["request_id"] == "req"
+    assert current_trace() == {}

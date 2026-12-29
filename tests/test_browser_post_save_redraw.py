@@ -2,7 +2,7 @@
 Repeated single-session saves on Week and Month schedules must:
 1. Keep `#schedule-view` and untouched sibling DOM nodes in place (exact `===` identity).
 2. Mutate O(1) DOM nodes per save rather than tearing down and rebuilding the whole grid.
-3. Update the edited session cell/card to the newly saved participant and advance `#schedule-view[data-draw-rev]`.
+3. Update the edited session cell/card to the newly saved participant and advance `#schedule-view.__drawRev`.
 4. Keep post-GC DOM node and event-listener counts bounded across repeated saves with zero leaked `.wg-bench` /
    `.wk-panel` / `PointerEvent` detached retainers (deterministic counts, not wall-clock budgets).
 """
@@ -76,7 +76,7 @@ def test_repeated_saves_patch_in_place_without_dom_or_listener_growth(browser, l
             return {'nodes': int(m.get('Nodes', 0)), 'listeners': int(m.get('JSEventListeners', 0))}
 
         base = gc_metrics(16000)
-        revs = [page.locator('#schedule-view').get_attribute('data-draw-rev')]
+        revs = [page.evaluate('() => document.querySelector("#schedule-view")?.__drawRev || 0')]
         muts = []
 
         for i in range(4):
@@ -87,7 +87,7 @@ def test_repeated_saves_patch_in_place_without_dom_or_listener_growth(browser, l
             save(page)
             expect(page.locator('#toast-tray .toast').filter(has_text='Session saved').first).to_be_visible(timeout=30000)
             muts.append(page.evaluate('() => ({...window.__mut})'))
-            revs.append(page.locator('#schedule-view').get_attribute('data-draw-rev'))
+            revs.append(page.evaluate('() => document.querySelector("#schedule-view")?.__drawRev || 0'))
 
             # Exact DOM identity preserved on #schedule-view and untouched sibling cell/card.
             same_view = page.evaluate('() => document.querySelector("#schedule-view") === window.__viewRef && window.__viewRef.isConnected')

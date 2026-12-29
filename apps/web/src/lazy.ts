@@ -52,7 +52,7 @@ function arrival(){
 export function lazy<M extends object>(ask:()=>Promise<M>){
   let here:M|null=null,coming:Promise<M>|null=null;
   const ahead=():Promise<M>=>coming??=ask().then(m=>here=m,e=>{coming=null;throw e;}),load=():Promise<M>=>ahead().catch(missing);
-  const later=<R>(run:()=>R)=>{if(here)return run();const open=arrival();return said(load()).then(()=>open(run),reportError);};
+  const later=<R>(run:()=>R)=>{if(here){presses++;openedLater();return run();}const open=arrival();return said(load()).then(()=>open(run),reportError);};
   return {load,
     /** The same with nobody waiting for it (warm): a file that did not come is no reason to reload the page. */
     ahead,

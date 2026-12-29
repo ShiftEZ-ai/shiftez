@@ -1004,7 +1004,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   });
   const sync=(nextCtx:Context,nextData:WorkspaceData,nextHooks:WeekHooks)=>{
     ctx=nextCtx;data=nextData;hooks=nextHooks;
-    if(panel)drawPanels();
+    if(panel||resolve.active&&resolve.workspace===w.id)keepFocus(layout,drawPanels);
   };
   return {root,redraw,openPanel,rulesFor,sync};
 }

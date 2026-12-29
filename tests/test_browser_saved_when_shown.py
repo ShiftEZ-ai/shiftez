@@ -12,10 +12,10 @@ from .test_browser_check_status_next_editor import FIRST, choose, drawn, month, 
 pytestmark = pytest.mark.browser
 
 # Every painted state: the messages on screen and which draw revision of the grid stands beside them (full redraws replace
-# the view and bump data-draw-rev; incremental cell patches keep #schedule-view connected and bump data-draw-rev at commit).
+# the view and bump __drawRev; incremental cell patches keep #schedule-view connected and bump __drawRev at commit).
 FRAMES = """() => { const seen = window.__frames = [], ids = new Map(); const look = () => {
   const view = document.querySelector('#schedule-view'); if (view && !ids.has(view)) ids.set(view, ids.size);
-  const rev = view ? `${ids.get(view)}:${view.dataset.drawRev || ''}` : '-1';
+  const rev = view ? `${ids.get(view)}:${view.__drawRev || ''}` : '-1';
   seen.push([[...document.querySelectorAll('#toast-tray .toast:not([hidden])>span')].map(n => n.textContent), rev]);
   requestAnimationFrame(look); }; look(); }"""
 
@@ -104,7 +104,7 @@ def test_a_session_pressed_while_the_changed_page_is_made_opens_its_panel(browse
                    if route.request.post_data_json['kind'] == 'shift.update' else route.continue_())
         page.get_by_role('button', name='Save draft session', exact=True).click()
         wait_held(page, replies)
-        before_rev = page.locator('#schedule-view').get_attribute('data-draw-rev')
+        before_rev = page.evaluate('() => document.querySelector("#schedule-view")?.__drawRev || 0')
         page.locator(drawn(second[0])).first.hover()
         page.mouse.down()
         route, reply = replies[0]
@@ -112,9 +112,9 @@ def test_a_session_pressed_while_the_changed_page_is_made_opens_its_panel(browse
         expect(page.locator('.dock-panel form')).to_have_count(0, timeout=30000)
         # Thirty painted frames with the press held: the changed page is ready and waits for it.
         page.evaluate("""() => new Promise(done => { let n = 30; const next = () => n-- ? requestAnimationFrame(next) : done(); next(); })""")
-        assert page.locator('#schedule-view').get_attribute('data-draw-rev') == before_rev
+        assert page.evaluate('() => document.querySelector("#schedule-view")?.__drawRev || 0') == before_rev
         page.mouse.up()
-        page.wait_for_function('rev => document.querySelector("#schedule-view")?.dataset.drawRev !== rev', arg=before_rev, timeout=30000)
+        page.wait_for_function('rev => (document.querySelector("#schedule-view")?.__drawRev || 0) !== rev', arg=before_rev, timeout=30000)
         panel = page.locator('.wk-panel')
         expect(panel).to_be_visible()
         expect(panel).to_contain_text(names[second[1]])

@@ -345,19 +345,28 @@ def _line_people(db, actor, records, day, *, context=None, fields=(), target_peo
 
     sorted_people = sorted(data["_bulk_line_candidates"])
     sorted_services = sorted(data["_bulk_line_services"])
-    person_held_map = {pid: _held(data, start, end, {"id": pid}, "people", roles) for pid in sorted_people}
-    service_held_map = ({sid: _held(data, start, end, {"id": sid}, "services", roles) for sid in sorted_services}
-                        if target_people is None else {})
+    person_held_map = {}
+    service_held_map = {}
+
+    def person_held(pid):
+        held = person_held_map.get(pid)
+        if held is None:
+            held = _held(data, start, end, {"id": pid}, "people", roles)
+            person_held_map[pid] = held
+        return held
 
     def clinic_matches(where, sid):
-        held = service_held_map[sid]
+        held = service_held_map.get(sid)
+        if held is None:
+            held = _held(data, start, end, {"id": sid}, "services", roles)
+            service_held_map[sid] = held
         # Duty/person attributes are unknown when projecting a clinic, as in canonical rule scopes.
         return conditions.evaluate(where, lambda field: held(field) if field in {"service_ids", "location_ids", "tags"} else None)
 
     for row in records:
         who = conditions.tag_scope(data, {"conditions": row["who"]})["conditions"] if row.get("who") else None
         row["person_ids"] = [pid for pid in sorted_people if not who or not who.get("conditions") or
-            conditions.evaluate(who, person_held_map[pid])]
+            conditions.evaluate(who, person_held(pid))]
         if target_people is not None:
             row["service_ids"] = []
             continue
@@ -1356,7 +1365,7 @@ def _row_ref(row, collection):
             row.get("workspace_id") if collection == "issues" else row["id"], row["id"], row["revision"])
 
 
-def _load_page(db, actor, collection, refs, day, *, requested_columns=None):
+def _load_page_rows(db, actor, collection, refs, day, *, requested_columns=None):
     cls = MODELS[collection]
     ids = {ref[0] for ref in refs}
     if not ids:
@@ -1379,6 +1388,10 @@ def _load_page(db, actor, collection, refs, day, *, requested_columns=None):
         db, actor, collection, db.execute(query).mappings(),
         include_services=include_services, include_assignments=include_assignments)}
     return [found[ref] for ref in refs if ref in found]
+
+
+def _load_page(db, actor, collection, refs, day):
+    return _load_page_rows(db, actor, collection, refs, day)
 
 
 def _current_refs(db, actor, collection, refs):
@@ -1448,16 +1461,12 @@ def rows(db, actor, payload):
     cached = _cached_rows(db, key)
     if cached and not _current_refs(db, actor, collection, cached["refs"]):
         cached = None
-    resolved_by_ref = None
     requested_cols = (set(columns) | ({group} if group else set())) if columns else None
     if cached is None:
         sort_columns = {entry.get("field", entry.get("key")) for entry in ordering}
         light_cols = (sort_columns | ({group} if group else set())) if collection == "sessions" else None
         result = resolve_targets(db, actor, selection, light_columns=light_cols)
         records = [_own_columns(row, collection) for row in result["records"]]
-        used_light_sessions = light_cols is not None and light_cols <= _SESSION_LIGHT_COLUMNS and records and "type_snapshot" not in records[0]
-        if collection != "policy_lines" and not used_light_sessions:
-            resolved_by_ref = {_row_ref(row, collection): dict(row) for row in records}
         if "status" in sort_columns and any("status" not in row for row in records):
             records = [_own_columns(row, collection) for row in _load_page(db, actor, collection, [_row_ref(r, collection) for r in records], day)]
         related = _related(db, actor, collection, records, day, columns=sort_columns)
@@ -1478,10 +1487,10 @@ def rows(db, actor, payload):
     page_refs = refs[offset:offset + limit]
     group_refs = [refs[index] for index, _ in cached["groups"]]
     requested = list(dict.fromkeys([*page_refs, *group_refs]))
-    if resolved_by_ref is not None:
-        loaded = [resolved_by_ref[ref] for ref in requested if ref in resolved_by_ref]
+    if collection == "sessions" and requested_cols is not None:
+        loaded = _load_page_rows(db, actor, collection, requested, day, requested_columns=requested_cols)
     else:
-        loaded = _load_page(db, actor, collection, requested, day, requested_columns=requested_cols)
+        loaded = _load_page(db, actor, collection, requested, day)
     require(len(loaded) == len(requested), "BULK_ROWS_STALE", "Records changed while this page loaded; refresh it", 409)
     related = _related(db, actor, collection, loaded, day, columns=set(columns) | ({group} if group else set()) if columns else None)
     found = {}

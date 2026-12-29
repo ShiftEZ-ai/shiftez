@@ -10,6 +10,9 @@ from apps.api.auth import Actor
 from apps.api.db import bind_organisation, transaction
 from apps.api.services import bulk, bulk_selection, bulk_staged, job_reads, pwa, schedule_view, search
 from packages.contracts import schemas as s
+from scripts.system_command import LEGACY_PREFIX
+
+DATA_KEY_ATTR = f'{LEGACY_PREFIX}_data_key'
 
 
 def _capture_sql(engine, fn):
@@ -159,7 +162,7 @@ def test_pwa_status_and_queue_project_columns_and_skip_ciphertexts(h):
     engine = h.app.state.engine
     key = ec.generate_private_key(ec.SECP256R1())
     b64 = lambda v: base64.urlsafe_b64encode(v).rstrip(b'=').decode()
-    for name, val in {'fmuc_data_key': os.urandom(32).hex(),
+    for name, val in {DATA_KEY_ATTR: os.urandom(32).hex(),
                       'vapid_private_key': b64(key.private_numbers().private_value.to_bytes(32, 'big')),
                       'vapid_key_id': 'test-k', 'vapid_subject': 'mailto:push@example.org'}.items():
         object.__setattr__(h.settings, name, val)

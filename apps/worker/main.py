@@ -779,10 +779,40 @@ def _catch_up_failed(engine, exc):
 
 
 def dispatch_pending(engine):
-    departments = dispatch_due(engine)
+    departments = process_subscription_dunning(engine)
+    departments |= dispatch_due(engine)
     if catch_up_dropped_alerts(engine):
         departments |= dispatch_due(engine)
     return departments
+
+
+def process_subscription_dunning(engine):
+    """Run bounded lifecycle reminders in each tenant transaction."""
+    from apps.api.services import subscription_lifecycle
+    lifecycle_day = m.now().date()
+    with transaction(engine) as db:
+        query = select(m.Organisation.id).join(
+            m.OrganisationSubscription,
+            m.OrganisationSubscription.organisation_id == m.Organisation.id,
+        ).where(or_(
+            m.OrganisationSubscription.lifecycle_state.in_(("past_due", "restricted", "read_only", "suspended")),
+            (m.OrganisationSubscription.lifecycle_state == "trialing")
+            & (m.OrganisationSubscription.trial_ends_on <= lifecycle_day + timedelta(days=1)),
+        ))
+        organisation_ids = db.scalars(query).all()
+    changed = set()
+    for organisation_id in organisation_ids:
+        bound = organisation_engine(engine, organisation_id)
+        try:
+            count = retry_write(bound, lambda db: subscription_lifecycle.process_due(
+                db, organisation_id=organisation_id, limit=100))
+        except Exception as exc:
+            log.warning("subscription_dunning_failed", extra={"organisation_id": organisation_id,
+                                                               "error_code": type(exc).__name__})
+            continue
+        if count:
+            changed.add(organisation_id)
+    return changed
 
 
 # After this long a pass goes on to other work. The next one starts with the organisation that then waited longest.

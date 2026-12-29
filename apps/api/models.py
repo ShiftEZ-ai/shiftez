@@ -251,8 +251,67 @@ class OrganisationSubscription(Record, Base):
     agreement: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     # The first day not invoiced yet under this agreement; null until its first period is.
     invoiced_until: Mapped[date | None] = mapped_column(Date)
+    # Persisted collection lifecycle, separate from the date-derived billing status above.
+    lifecycle_state: Mapped[str] = mapped_column(String(16), default="active", server_default="active", nullable=False)
+    lifecycle_sequence: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    lifecycle_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
-                                      name="ck_organisation_subscriptions_state"),)
+                                      name="ck_organisation_subscriptions_state"),
+                      CheckConstraint("lifecycle_state IN ('trialing','active','past_due','restricted','read_only','suspended','closed')",
+                                      name="ck_organisation_subscriptions_lifecycle_state"),
+                      CheckConstraint("lifecycle_sequence >= 0", name="ck_organisation_subscriptions_lifecycle_sequence"))
+
+
+class SubscriptionTransition(Record, Base):
+    """Append-only, tenant-owned lifecycle transitions. The key makes retries harmless."""
+    __tablename__ = "subscription_transitions"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    subscription_id: Mapped[str] = mapped_column(ForeignKey("organisation_subscriptions.id"), nullable=False)
+    transition_key: Mapped[str] = mapped_column(String(180), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    from_state: Mapped[str] = mapped_column(String(16), nullable=False)
+    to_state: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str] = mapped_column(String(500), default="", server_default="", nullable=False)
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (UniqueConstraint("organisation_id", "transition_key", name="uq_subscription_transitions_org_key"),
+                      UniqueConstraint("subscription_id", "sequence", name="uq_subscription_transitions_sequence"),
+                      Index("ix_subscription_transitions_subscription_at", "subscription_id", "occurred_at"))
+
+
+class SubscriptionDunningSchedule(Record, Base):
+    """Configurable reminders relative to entering past_due, owned by one organisation."""
+    __tablename__ = "subscription_dunning_schedules"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    delay_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    target_state: Mapped[str] = mapped_column(String(16), default="past_due", server_default="past_due", nullable=False)
+    channel: Mapped[str] = mapped_column(String(16), default="in_app", server_default="in_app", nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
+    __table_args__ = (UniqueConstraint("organisation_id", "name", name="uq_subscription_dunning_schedules_org_name"),
+                      CheckConstraint("delay_seconds >= 0", name="ck_subscription_dunning_schedules_delay"),
+                      CheckConstraint("target_state IN ('past_due','restricted','read_only','suspended')",
+                                      name="ck_subscription_dunning_schedules_target"),
+                      CheckConstraint("channel IN ('in_app','email')", name="ck_subscription_dunning_schedules_channel"))
+
+
+class SubscriptionDunningOutbox(Record, Base):
+    """Durable dunning work item. The dedupe key is the schedule occurrence identity."""
+    __tablename__ = "subscription_dunning_outbox"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False, index=True)
+    subscription_id: Mapped[str] = mapped_column(ForeignKey("organisation_subscriptions.id"), nullable=False)
+    schedule_id: Mapped[str] = mapped_column(ForeignKey("subscription_dunning_schedules.id"), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(220), nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), default="reminder", server_default="reminder", nullable=False)
+    state: Mapped[str] = mapped_column(String(16), default="queued", server_default="queued", nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    __table_args__ = (UniqueConstraint("organisation_id", "dedupe_key", name="uq_subscription_dunning_outbox_org_key"),
+                      CheckConstraint("state IN ('queued','processing','sent','failed')",
+                                      name="ck_subscription_dunning_outbox_state"),
+                      Index("ix_subscription_dunning_outbox_due", "state", "next_attempt_at"))
 
 
 class InvoiceSettings(Record, Base):

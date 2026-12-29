@@ -108,6 +108,26 @@ def catalogue(db, actor):
 
 def command(db, actor, command, settings):
     from . import checkouts, invoices
+    from . import subscription_lifecycle
+    if command.kind == 'billing.subscription.transition':
+        require_permission(actor, 'billing.manage')
+        payload = command.payload
+        item = subscription_lifecycle.transition(
+            db, actor.organisation_id, payload.get('to_state'), payload.get('transition_key'),
+            reason=payload.get('reason', ''), actor_id=actor.identity_id,
+            source_sequence=payload.get('source_sequence'))
+        return {'transition': subscription_lifecycle.transition_result(item),
+                'state': item.to_state}
+    if command.kind == 'billing.dunning.schedule.save':
+        require_permission(actor, 'billing.manage')
+        payload = command.payload
+        row = subscription_lifecycle.configure_schedule(
+            db, actor.organisation_id, name=payload.get('name', ''),
+            delay_seconds=payload.get('delay_seconds'), target_state=payload.get('target_state', 'past_due'),
+            channel=payload.get('channel', 'in_app'), enabled=payload.get('enabled', True))
+        return {'schedule': {'id': row.id, 'name': row.name, 'delay_seconds': row.delay_seconds,
+                             'target_state': row.target_state, 'channel': row.channel, 'enabled': row.enabled,
+                             'revision': row.revision}}
     if command.kind == 'billing.provider.save':
         return checkouts.save_provider(db, actor, command, settings)
     if command.kind.startswith(('billing.settings.', 'billing.details.')):
@@ -207,6 +227,10 @@ def _choose(db, actor, command, row, day):
     if not value.trial:
         row.activated_on, row.ends_on = day, None
         row.agreement, row.invoiced_until = (row.agreement or 0) + 1, None
+        row.lifecycle_state = 'active'
+    else:
+        row.lifecycle_state = 'trialing'
+    row.lifecycle_changed_at = m.now()
     db.flush()
     return row, value.reason
 

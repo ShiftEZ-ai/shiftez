@@ -80,6 +80,8 @@ def logged_command_kind(kind):
 
 def command_roles(command):
     kind = command.kind
+    if kind.startswith("billing.") and ("subscription" in kind or "dunning" in kind):
+        return list(s.PERMISSIONS["billing.manage"])
     if duty_staffing.handles(kind, command.payload):
         if kind == 'rule.propose':
             return list(s.PERMISSIONS['catalogue.update'])
@@ -215,6 +217,8 @@ def require_workspace_command(db, actor, command):
 
 def dispatch(db, actor, command, settings, *, github_check=None, github_export=None):
     db.info['_draft_edit_action'] = command.kind
+    from .services import subscription_lifecycle
+    subscription_lifecycle.enforce_write(db, actor, command.kind)
     require_workspace_command(db, actor, command)
     if command.kind == "department.create":
         from .services import departments

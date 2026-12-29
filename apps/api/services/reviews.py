@@ -396,7 +396,10 @@ def progress(db, workspace, *, stale_inputs=None):
     if stale_inputs is None:
         _, outdated = read_input_status(db, [workspace])
         stale_inputs = workspace.id in outdated
-    snap = workspace.review_snapshot
+    # Unsubmitted drafts hold no review snapshot; avoid lazy-loading the deferred column on compact reads.
+    snap = (None if 'review_snapshot' not in workspace.__dict__
+            and workspace.status == 'draft' and workspace.submitted_at is None
+            else workspace.review_snapshot)
     if snap is None:
         return {"route": None, "steps": [], "pending_step": None, "complete": False, "legacy": True,
                 "stale_inputs": stale_inputs}

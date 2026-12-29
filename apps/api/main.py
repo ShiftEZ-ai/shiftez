@@ -2622,6 +2622,7 @@ def create_app(settings: Settings | None = None, engine=None):
                    search_options: s.SearchOptions | None = Depends(parse_search_options)):
 
         with transaction(engine) as db:
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             from .services.conditional_reads import conditional_response
@@ -2631,7 +2632,6 @@ def create_app(settings: Settings | None = None, engine=None):
             representation = [limit, offset, start, end, current_only, archived, include_archived, archived_only, q,
                               copy_starts_on, context_before, search_options.model_dump(mode="json") if search_options else None,
                               max_days]
-            db.info['_request_parents'] = {}
             tag, today = workspace_list_etag(db, actor, representation)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
@@ -3324,15 +3324,20 @@ def create_app(settings: Settings | None = None, engine=None):
                           shift_id: list[s.ID] = Query(default=[], max_length=s.LIVE_EDIT_SESSIONS * 2)):
         """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
         from .services.conditional_reads import conditional_json, conditional_response, revision_etag
-        from .services.workspace_reads import fast_etag
+        from .services.workspace_reads import fast_etag, part_etag
         # An edit's sessions, findings and outline are drawn as one: they describe one committed state.
         one_state = query.part == 'edit' and engine.dialect.name == 'postgresql'
         with transaction(engine.execution_options(isolation_level='REPEATABLE READ') if one_state else engine) as db:
             if query.part == 'edit' and not one_state:
                 db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
-            tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace, include_job_state=query.part == 'edit'), query.model_dump(mode="json"), sorted(set(shift_id)))
+            if query.part == 'edit':
+                tag = revision_etag("workspace-part-2", fast_etag(db, actor, workspace, include_job_state=True),
+                                    query.model_dump(mode="json"), sorted(set(shift_id)))
+            else:
+                tag = part_etag(db, actor, workspace, query, settings)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3435,6 +3440,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(reader) as db:
             if not postgres:
                 db.execute(text('BEGIN'))
+            db.info['_request_parents'] = {}
             actor = actor_for(request, db)
             workspace = require_read(db, actor, workspace_id)
             from .services.conditional_reads import conditional_json, conditional_response, revision_etag
@@ -3457,7 +3463,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             if view == 'compact':
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
-                                                  review_progress=review_progress)
+                                                  review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
             # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
             outdated = set()
@@ -3674,6 +3680,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def duty_reader():
         """Read the duties, their current attendance and their revision stamps in one snapshot."""
         with transaction(engine, snapshot=True) as db:
+            db.info['_request_parents'] = {}
             yield db
 
     @app.get("/api/publications/{publication_id}")

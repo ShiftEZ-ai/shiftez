@@ -49,10 +49,13 @@ def conditional_response(request, tag, *, cache_control="private, no-cache"):
 
 
 def conditional_json(request, value, actor, *, tag=None):
-    try:
-        response = JSONResponse(value)  # most projections are plain JSON values already
-    except TypeError:
-        response = JSONResponse(jsonable_encoder(value))
+    from pydantic import BaseModel
+    from apps.api.serialization import fast_json_response
+
+    if isinstance(value, BaseModel):
+        response = Response(content=value.model_dump_json().encode("utf-8"), media_type="application/json")
+    else:
+        response = fast_json_response(value)
     if tag is None:
         digest = hashlib.sha256(json.dumps([actor.identity_id, actor.department_id, actor.person_id,
                                            sorted(actor.roles)], separators=(",", ":")).encode())

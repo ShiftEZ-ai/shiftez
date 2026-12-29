@@ -194,8 +194,9 @@ def test_generated_registry_and_types_share_the_exact_server_inputs():
 
 
 def test_bulk_settings_defaults_and_safe_bounds():
-    assert s.BulkSettings().model_dump() == {'bulk_max_items': 2000, 'bulk_direct_max': 50,
-        'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30}
+    assert s.BulkSettings().model_dump() == {'bulk_max_items': 10000, 'bulk_direct_max': 50,
+        'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30, 'bulk_resolve_max': 50000,
+        'bulk_page_size': 200, 'bulk_chunk_size': 250, 'bulk_async_threshold': 1000}
     with pytest.raises(ValidationError):
         s.BulkSettings(bulk_max_items=0)
     with pytest.raises(ValidationError, match='cannot exceed'):
@@ -215,6 +216,10 @@ def test_bulk_setting_fields_export_matches_schema_metadata():
         'bulk_direct_max': 'Most applied directly',
         'bulk_staged_days': 'Days staged changes are kept',
         'rate_bulk_preview_per_minute': 'Previews per minute',
+        'bulk_resolve_max': 'Most records resolved',
+        'bulk_page_size': 'Bulk page size',
+        'bulk_chunk_size': 'Bulk query chunk size',
+        'bulk_async_threshold': 'Async bulk threshold',
     }
     assert schemas['BulkSettings']['properties'] == properties
     line = next(line for line in source.splitlines() if line.startswith('export const BULK_SETTING_FIELDS = '))

@@ -23,6 +23,7 @@ from apps.api.snapshots import shift_record, snapshot_hash
 from packages.domain.time import LocalTimeUnresolved, aware, local_stamp, repeated_ends, same_clock, zone_info
 from packages.domain.participation import on_another_day
 from . import common
+from .common import chunked_ids
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
 from .audit_log import NO_BULK_CHANGES_REASON, event_action, subject_detail, withdrawal_inverse
 from .workspace_access import audit_envelope
@@ -309,9 +310,10 @@ def _prepare_workspace_items(db, actor, value, items, collection=None, records=N
         found = records if collection == source else resolve_targets(db, actor, {
             "collection": source, "include_ids": [item["target_id"] for item in pending]})["records"]
         indexed = {row["id"]: row for row in found}
-        workspaces = {row.id: row for row in db.scalars(select(m.Workspace).where(
-            m.Workspace.department_id == actor.department_id,
-            m.Workspace.id.in_({row["workspace_id"] for row in found})))}
+        workspaces = {}
+        for batch in chunked_ids({row["workspace_id"] for row in found}, db=db):
+            workspaces.update({row.id: row for row in db.scalars(select(m.Workspace).where(
+                m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(batch)))})
         for item in pending:
             payload = dict(item.get("payload", {}))
             old = previous.get(id(item))
@@ -405,8 +407,10 @@ def _rule_items(db, actor, value, records):
     selected = defaultdict(set)
     for row in records:
         selected[row["policy_id"]].add(row["id"])
-    policies = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id,
-                                                      m.Policy.id.in_(selected))))
+    policies = []
+    for batch in chunked_ids(selected, db=db):
+        policies.extend(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id,
+                                                          m.Policy.id.in_(batch))))
     from .scoring_defaults import seeded_rows
     definitions = {row["id"]: row["definition"] for row in seeded_rows(db, [record(policy) for policy in policies])}
     items = []
@@ -714,27 +718,31 @@ def _preload(db, actor, items, value):
         if model is m.Person:
             reference_ids[m.Person].update(targets)
             continue
-        query = select(model).where(model.id.in_(targets))
-        if model is m.Shift:
-            query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)
-        elif model is not m.Identity:
-            query = query.where(model.department_id == actor.department_id)
-        loaded.extend(db.scalars(query))
+        for batch in chunked_ids(targets, db=db):
+            query = select(model).where(model.id.in_(batch))
+            if model is m.Shift:
+                query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)
+            elif model is not m.Identity:
+                query = query.where(model.department_id == actor.department_id)
+            loaded.extend(db.scalars(query))
     for cls, field in ((m.Person, "person_id"), (m.Service, "service_id"),
                        (m.Category, "category_id"), (m.Capability, "capability_id")):
         references = reference_ids[cls] | {getattr(row, field) for row in loaded if getattr(row, field, None)}
         if references:
-            query = select(cls).where(cls.id.in_(references))
+            people = []
+            for batch in chunked_ids(references, db=db):
+                query = select(cls).where(cls.id.in_(batch))
+                if cls is m.Person:
+                    from .test_classification import preload as preload_classification
+                    people.extend(db.scalars(query.where(department_person(actor.organisation_id, actor.department_id))))
+                else:
+                    loaded.extend(db.scalars(query.where(cls.department_id == actor.department_id)))
             if cls is m.Person:
-                from .test_classification import preload as preload_classification
-                people = list(db.scalars(query.where(department_person(actor.organisation_id, actor.department_id))))
                 db.info.setdefault('bulk_department_people', {})[actor.department_id] = {row.id: row for row in people}
                 # Person writes compare each target's explicit test flag: read them all in one query.
                 preload_classification(db, m.Person, [row.id for row in people],
                                        organisation_id=actor.organisation_id)
                 loaded.extend(people)
-            else:
-                loaded.extend(db.scalars(query.where(cls.department_id == actor.department_id)))
     # SQLAlchemy's identity map is weak. Keep the preload graph alive for the
     # whole batch so scoped/reference checks do not re-read each target.
     db.info.setdefault('bulk_preloaded_rows', []).extend(loaded)
@@ -924,7 +932,9 @@ def _repeated_times(db, actor, value, items, rows):
                       for at in repeated_ends(zone, *(after[field] for field in fields))]
     people = {told["name"] for told in found if "availability_id" in told}
     if people:
-        names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(people))).all())
+        names = {}
+        for batch in chunked_ids(people, db=db):
+            names.update(dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(batch))).all()))
         found = [{**told, "name": names.get(told["name"], told["name"])} for told in found]
     return {"repeated_times": repeats_in_order(found)} if found else {}
 
@@ -2604,8 +2614,10 @@ def _checks_each_duty(db, actor, value, items):
     named = {ident for item in items for _, payload in _intended_commands(item, value)
              for ident in ((_workspace_source(item) or {}).get('workspace_id'), item.get('target_id'), payload.get('workspace_id'))
              if isinstance(ident, str)}
-    rotas = db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
-        m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named))).all()
+    rotas = []
+    for batch in chunked_ids(named, db=db):
+        rotas.extend(db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(batch))))
     try:
         return not all(unrestricted(db, actor, access_record(db, rota)) for rota in rotas)
     except Problem:
@@ -2686,7 +2698,8 @@ def _impact_sources(db, actor, value, items, *, cover=None):
         max_workspaces, max_sessions = catalogue_preview.limits(db)
         require(len(targets) <= max_workspaces, 'CONFIG_IMPACT_LIMIT',
                 'The complete batch impact exceeds the workspace limit; split the batch', 409)
-        count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id.in_([w.id for w in targets])))
+        count = sum(db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id.in_(batch))) or 0
+                    for batch in chunked_ids([w.id for w in targets], db=db))
         require(count <= max_sessions, 'CONFIG_IMPACT_LIMIT',
                 'The complete batch impact exceeds the session limit; split the batch', 409)
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
@@ -2775,6 +2788,23 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     created_rows = defaultdict(list)
     potential = []
     captured_shifts = [{shift["id"]: shift for shift in snapshot["after"]["shifts"]} for snapshot in captured]
+    warning_by_key = defaultdict(set)
+    unkeyed_warnings = set()
+    entity_fields = ("workspace_id", "shift_id", "service_id", "location_id", "assignment_type_id", "person_id",
+                     "policy_id", "target_id")
+    for warning_index, finding in enumerate(warnings):
+        keys = {finding.get(field) for field in entity_fields if finding.get(field) is not None}
+        if not keys:
+            unkeyed_warnings.add(warning_index)
+        for key in keys:
+            warning_by_key[key].add(warning_index)
+    shift_related = defaultdict(set)
+    for shifts_by_id in captured_shifts:
+        for shift_id, shift in shifts_by_id.items():
+            shift_related[shift_id].update(shift.get("service_ids", ()))
+            for field in ("location_id", "assignment_type_id"):
+                if shift.get(field) is not None:
+                    shift_related[shift_id].add(shift[field])
     for row in rows:
         if row["result"] != "ready":
             continue
@@ -2791,7 +2821,15 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
             for shift_id in shift_ids:
                 created_rows[shift_id].append(row)
             continue
-        for finding in warnings:
+        row_keys = {target, *shift_ids}
+        for shift_id in shift_ids:
+            row_keys.update(shift_related.get(shift_id, ()))
+        candidate_indexes = set(unkeyed_warnings)
+        for key in row_keys:
+            if key is not None:
+                candidate_indexes.update(warning_by_key.get(key, ()))
+        for warning_index in candidate_indexes:
+            finding = warnings[warning_index]
             finding_shift_id = finding.get("shift_id")
             relevant = _references_id(finding, target) or finding_shift_id in shift_ids
             if cls in {m.Service, m.Location, m.AssignmentType} and finding_shift_id is not None:
@@ -2801,13 +2839,13 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
                         relevant |= target in shift.get("service_ids", []) if cls is m.Service else shift.get(
                             "location_id" if cls is m.Location else "assignment_type_id") == target
             if relevant:
-                attribution[id(finding)].append(row)
-    for finding in warnings:
+                attribution[warning_index].append(row)
+    for warning_index, finding in enumerate(warnings):
         if creation_only:
-            attribution[id(finding)] = created_rows.get(finding.get('shift_id'), [])
+            attribution[warning_index] = created_rows.get(finding.get('shift_id'), [])
         # Some findings name the resulting session rather than the changed calendar/rank/pool.
         # Keep an unattributable new problem visible on every potentially relevant change.
-        for row in attribution[id(finding)] or potential:
+        for row in attribution[warning_index] or potential:
             row.setdefault("impact_findings", []).append(finding)
     for row in rows:
         own = row.pop("impact_findings", [])
@@ -3326,8 +3364,10 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     undo = _retained_inverses(undo, anonymised)
     named = {ref["id"] for item in undo for ref in _policy_version_refs(item.get("item_kind") or item.get("kind"),
                                                                          item.get("payload"))}
-    versions = {row.id: row for row in db.scalars(select(m.Policy).where(
-        m.Policy.department_id == actor.department_id, m.Policy.id.in_(sorted(named))))} if named else {}
+    versions = {}
+    for batch in chunked_ids(named, db=db):
+        versions.update({row.id: row for row in db.scalars(select(m.Policy).where(
+            m.Policy.department_id == actor.department_id, m.Policy.id.in_(batch)))})
     for item in undo:
         kind = item.get("item_kind") or item.get("kind")
         cls = _model(kind, item.get("payload", {}))

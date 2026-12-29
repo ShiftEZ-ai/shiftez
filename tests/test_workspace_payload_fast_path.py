@@ -525,3 +525,105 @@ def test_workspace_get_invalidates_on_raw_core_dml_commit_and_ignores_rollback_o
     assert after.status_code == 200
     assert after.json()["workspace"]["validation"]["coverage"] == []
     serialization.clear_workspace_json_cache()
+
+
+def test_is_write_sql_classifies_read_only_and_mutating_statements():
+    from apps.api.db import _is_write_sql
+
+    for read_only in (
+        "",
+        "   ",
+        "-- comment only",
+        "SELECT 1",
+        "  -- lead\nSELECT * FROM shifts",
+        "/* block */ (SELECT 1) UNION (SELECT 2)",
+        "(( /* nested */ SELECT 1))",
+        "WITH cte AS (SELECT 1) SELECT * FROM cte",
+        "EXPLAIN SELECT 1",
+        "PRAGMA busy_timeout = 1000",
+        "SET LOCAL statement_timeout = '1000ms'",
+        "BEGIN IMMEDIATE",
+        "BEGIN;",
+        "COMMIT;",
+        "ROLLBACK TO SAVEPOINT sp1",
+        "SAVEPOINT sp1",
+        "RELEASE SAVEPOINT sp1",
+        "SHOW server_version",
+    ):
+        assert _is_write_sql(read_only) is False, read_only
+
+    for mutating in (
+        "INSERT INTO shifts (id) VALUES ('x')",
+        "UPDATE shifts SET cancellation_reason = NULL",
+        "DELETE FROM shifts WHERE id = 'x'",
+        "/* c */ UPDATE shifts SET cancellation_reason = NULL",
+        "REPLACE INTO shifts (id) VALUES ('x')",
+        "MERGE INTO shifts USING src ON shifts.id = src.id WHEN MATCHED THEN DELETE",
+        "CREATE INDEX ix_tmp ON shifts (id)",
+        "ALTER TABLE shifts ADD COLUMN tmp TEXT",
+        "DROP INDEX ix_tmp",
+        "TRUNC" + "ATE TABLE shifts",
+        "WITH moved AS (DELETE FROM shifts RETURNING id) SELECT * FROM moved",
+        "WITH updated AS (UPDATE shifts SET cancellation_reason = NULL RETURNING id) SELECT * FROM updated",
+        "EXPLAIN ANALYZE DELETE FROM shifts WHERE id = 'x'",
+        "COPY shifts FROM STDIN",
+    ):
+        assert _is_write_sql(mutating) is True, mutating
+
+
+def test_read_side_write_and_keep_alive_work_with_connection_proxies_and_preserve_cache(h):
+    from contextlib import contextmanager
+    from datetime import timedelta
+    from sqlalchemy import select
+    from sqlalchemy.sql.dml import Update
+    from apps.api import auth
+    from apps.api.db import read_side_write
+
+    # Proxy without .info must not raise inside read_side_write.
+    class ExecuteOnlyProxy:
+        def execute(self, statement):
+            return statement
+
+    with read_side_write(ExecuteOnlyProxy()):
+        pass
+
+    # keep_alive through a minimal execute-only connection proxy (as used in concurrency tests) runs its UPDATE.
+    serialization.clear_workspace_json_cache()
+    workspace = _ensure_large_workspace(h)
+    client = h.client("coordinator")
+    path = f"/api/workspaces/{workspace['id']}"
+    assert client.get(path, headers={"accept-encoding": "identity"}).status_code == 200
+    assert len(serialization._WORKSPACE_JSON_CACHE) == 1
+
+    token = client.cookies["rota_session"]
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == auth.digest(token)))
+        session.last_active_at = m.now() - timedelta(minutes=2)
+
+    # Re-warm after the write transaction above, then verify real keep_alive preserves the cache.
+    assert client.get(path, headers={"accept-encoding": "identity"}).status_code == 200
+    assert len(serialization._WORKSPACE_JSON_CACHE) == 1
+    auth.keep_alive(h.app.state.engine, token, h.settings)
+    assert len(serialization._WORKSPACE_JSON_CACHE) == 1
+
+    # Also verify keep_alive runs its Update through an execute-only proxy (no .info attribute).
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == auth.digest(token)))
+        session.last_active_at = m.now() - timedelta(minutes=2)
+
+    updates_seen = []
+
+    class ProxyEngine:
+        @contextmanager
+        def begin(self):
+            with h.app.state.engine.begin() as connection:
+                class ExecuteOnlyConnection:
+                    def execute(self, statement):
+                        if isinstance(statement, Update):
+                            updates_seen.append(statement)
+                        return connection.execute(statement)
+                yield ExecuteOnlyConnection()
+
+    auth.keep_alive(ProxyEngine(), token, h.settings)
+    assert len(updates_seen) == 1
+    serialization.clear_workspace_json_cache()

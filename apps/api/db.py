@@ -68,40 +68,53 @@ def engine_cache_refs(db):
     return EngineRef(root), EngineRef(root.pool)
 
 
-_WRITE_SQL_HEADS = frozenset({
-    "INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+_READ_ONLY_SQL_HEADS = frozenset({
+    "SELECT", "VALUES", "TABLE",
+    "PRAGMA", "SHOW", "SET", "RESET",
+    "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE",
+    "DECLARE", "FETCH", "MOVE", "CLOSE", "DEALLOCATE", "DISCARD", "LISTEN", "UNLISTEN",
 })
-_WITH_DML_RE = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE)\b", re.IGNORECASE)
-_SQL_COMMENT_RE = re.compile(r"^(?:\s|--[^\n]*\n|/\*.*?\*/)+", re.DOTALL)
+_CTE_OR_EXPLAIN_DML_RE = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE)\b", re.IGNORECASE)
+_SQL_COMMENT_RE = re.compile(r"^(?:\s|--[^\n]*(?:\n|$)|/\*.*?\*/)+", re.DOTALL)
+_SQL_HEAD_RE = re.compile(r"^([A-Za-z]+)")
 
 
 def _is_write_sql(statement: str) -> bool:
-    """Return True when a SQL statement is DML/DDL (including data-modifying CTEs)."""
+    """Return True unless a SQL statement is provably non-mutating (fail-closed)."""
     trimmed = statement.lstrip()
     if not trimmed:
         return False
-    if trimmed[0] in ("-", "/"):
+    if trimmed[0] in ("-", "/", "("):
         trimmed = _SQL_COMMENT_RE.sub("", trimmed)
+        while trimmed.startswith("("):
+            trimmed = _SQL_COMMENT_RE.sub("", trimmed[1:])
         if not trimmed:
             return False
-    head = trimmed.split(None, 1)[0].upper()
-    if head in _WRITE_SQL_HEADS:
+    match = _SQL_HEAD_RE.match(trimmed)
+    if match is None:
         return True
-    if head == "WITH":
-        return _WITH_DML_RE.search(trimmed) is not None
-    return False
+    head = match.group(1).upper()
+    if head in _READ_ONLY_SQL_HEADS:
+        return False
+    if head in ("WITH", "EXPLAIN"):
+        return _CTE_OR_EXPLAIN_DML_RE.search(trimmed) is not None
+    return True
 
 
 @contextmanager
 def read_side_write(connection):
     """Mark internal read-path bookkeeping writes (session activity, read projections) so they don't drop JSON caches."""
-    previous = connection.info.get("_rota_read_side_write", False)
-    connection.info["_rota_read_side_write"] = True
+    info = getattr(connection, "info", None)
+    if not isinstance(info, dict):
+        yield
+        return
+    previous = info.get("_rota_read_side_write", False)
+    info["_rota_read_side_write"] = True
     try:
         yield
     finally:
         if not previous:
-            connection.info.pop("_rota_read_side_write", None)
+            info.pop("_rota_read_side_write", None)
 
 
 # Security/integrity primitive, not a departmental operational setting.

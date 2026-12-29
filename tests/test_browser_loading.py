@@ -181,6 +181,16 @@ def test_page_skeleton_gives_way_to_content(browser, live_server, width, scheme)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
     try:
         page.emulate_media(color_scheme=scheme)
+        # Record polite live-region announcements as they occur so slow CI load cannot miss
+        # 'Loading Requests…' after LIVE_CLEAR_MS clears it or RETRY_AFTER replaces it with 'Still loading'.
+        page.evaluate("""() => {
+          window.__loadingLive = [];
+          let last = document.getElementById('loading-live')?.textContent || '';
+          new MutationObserver(() => {
+            const text = document.getElementById('loading-live')?.textContent || '';
+            if (text !== last) { last = text; if (text) window.__loadingLive.push(text); }
+          }).observe(document.body, {childList: true, subtree: true, characterData: true});
+        }""")
         held = []
         page.route('**/api/requests/all*', lambda route: held.append(route))
         page.evaluate("location.hash='requests'")
@@ -189,7 +199,11 @@ def test_page_skeleton_gives_way_to_content(browser, live_server, width, scheme)
         expect(skeleton).to_be_visible()
         expect(skeleton).not_to_have_class(re.compile(r'\bsk-wait\b'))
         expect(page.locator('.topbar .top-progress.on')).to_have_count(1)
-        expect(page.locator('#loading-live')).to_have_text('Loading Requests…')
+        page.wait_for_function("() => window.__loadingLive.includes('Loading Requests…')")
+        said = page.evaluate('() => window.__loadingLive')
+        if 'Still loading' in said:
+            assert said.index('Loading Requests…') < said.index('Still loading'), said
+        expect(page.locator('#loading-live')).to_have_attribute('aria-live', 'polite')
         # Header stays usable while the page loads.
         expect(page.get_by_role('button', name='Inbox')).to_be_enabled()
         page.route('**/api/requests/all*', lambda route: route.continue_())

@@ -1304,8 +1304,13 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, line_a, line_b, zone)}
         if field == OUTRANKED:
             by_person, others = _winners(data, values)
-            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, line_a, line_b, zone)
-                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at, at_start=PERSON if at_start else NOTHING)
+            outrank_window = shift.get('_outrank_window') if shift is not None else None
+            date_a, date_b = outrank_window or (line_a, line_b)
+            scope_a, scope_b = outrank_window or (a, b)
+            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, date_a, date_b, zone)
+                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, scope_a, scope_b,
+                                                 rotation_at=None if outrank_window else rotation_at,
+                                                 at_start=NOTHING if outrank_window else PERSON if at_start else NOTHING)
                     and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if at_start else None)
                                               for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:

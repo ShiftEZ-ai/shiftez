@@ -2910,11 +2910,31 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     scope = valid['scope']
     authored = line.get('_authored_selectors')
     display_scope = scope_of({**line, **authored}) if authored else None
+    dynamic = ()
+    outrank_whole_window = False
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
         direct, people = _replaced_throughout(direct, lines, sources, policy, line)
         dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
+        if dynamic and kind == 'block_quota' and numbers[0][2] == 'max':
+            current_number = line.get('numbers', {}).get('max') or {}
+            current = numbers[0][1]
+            winner_caps = [number['value'] for w, _ in winners
+                           if (number := lines[w].get('numbers', {}).get('max'))
+                           and named_people(lines[w]) and number.get('level') == 'mandatory'
+                           and number.get('value') is not None]
+            # A non-dated conditional replacement must be judged against the complete window to prevent
+            # 4+4=8 loopholes. Explicitly dated lines already get their own proration segments in
+            # ``quotas.py`` and must leave the broad row scoped to its uncovered dates for reporting.
+            outrank_whole_window = (current_number.get('level') == 'mandatory'
+                                    and tier(line) < min((tier(lines[w]) for w, _ in winners), default=tier(line))
+                                    and line.get('starts_on') in (None, policy.get('starts_on'))
+                                    and line.get('ends_on') in (None, policy.get('ends_on'))
+                                    and all(lines[w].get('starts_on') in (None, policy.get('starts_on'))
+                                            and lines[w].get('ends_on') in (None, policy.get('ends_on'))
+                                            for w, _ in winners)
+                                    and bool(winner_caps) and max(winner_caps) <= current)
         extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
             [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])
         scope = and_scope_conditions(scope, extra)
@@ -2930,6 +2950,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
             **({'_overtime_holders': settings[kind]['required_policy_ids']}
                if kind == 'allocation_overtime' and line.get('overtime_pins') and settings.get(kind, {}).get('required_policy_ids') else {}),
             **({'_quota_full_window': quota_window} if quota_window else {}),
+            **({'_outrank_whole_window': True} if outrank_whole_window else {}),
             **({'_apply_quality': _apply_quality_line(policy, line)}
                if policy.get('id') and _has_apply_limit(valid['rule'], level, line) else {}),
             '_catalogue_sources': sources,

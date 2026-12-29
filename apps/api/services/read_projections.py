@@ -250,6 +250,6 @@ def cached(db, workspaces, kind, stamps, build=None, *, build_many=None, audienc
     if reuse:
         stale.update((wid, rows[wid][1]) for wid in missing if wid in rows)
     values = acquire(missing) if missing else {}
-    if values:
+    if values and not db.info.get('_planner_preview') and not db.info.get('_planning_preparation'):
         _store(db, audience, kind, values, stamps, {wid: rows[wid][0] for wid in values if wid in rows})
     return {wid: (values[wid] if wid in values else rows[wid][1]) for wid in workspaces}

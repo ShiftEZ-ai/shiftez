@@ -1,6 +1,5 @@
 from .services import catalogue_proof_identity  # pins source before application modules are loaded
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from dataclasses import replace
 from datetime import date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import base64
@@ -5648,15 +5647,10 @@ def create_app(settings: Settings | None = None, engine=None):
     def restore_platform_organisation(organisation_id: s.ID, value: dict, request: Request):
         from .services import organisation_export as exports, platform_organisations
         def operation(db, operator):
-            department = db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
-                                   .order_by(m.Department.created_at, m.Department.id).limit(1))
-            require(department is not None, "NOT_FOUND", "Restore target organisation is not provisioned", 404)
-            actor = replace(operator, organisation_id=organisation_id, department_id=department.id)
-            payload = (exports.open_export_artifact(value, settings, db=db, actor=actor,
-                                                    correlation_id=request.state.correlation_id)
+            payload = (exports.open_export_artifact(value, settings)
                        if "ciphertext" in value else value)
             return exports.restore_organisation(db, payload, target_organisation_id=organisation_id,
-                                                actor=actor, correlation_id=request.state.correlation_id)
+                                                correlation_id=request.state.correlation_id)
         return platform_organisations._write(engine, platform_writer(request), organisation_id, operation,
                                              request.state.correlation_id)
 

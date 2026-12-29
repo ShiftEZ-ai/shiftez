@@ -1,0 +1,65 @@
+from fastapi.testclient import TestClient
+
+from apps.api.main import create_app
+from apps.api.metrics import (
+    REGISTRY,
+    MetricsRegistry,
+    record_worker_job,
+    record_worker_queue,
+)
+from apps.api.settings import Settings
+
+
+def test_openmetrics_histogram_and_counter_output_is_stable():
+    registry = MetricsRegistry(max_series=2)
+    registry.register("sample_requests", "counter", ("route",))
+    registry.register("sample_latency_seconds", "histogram", ("route",), buckets=(1, 2))
+    registry.inc("sample_requests", labels={"route": "/health"})
+    registry.observe("sample_latency_seconds", 1.5, labels={"route": "/health"})
+    output = registry.render()
+    assert "# TYPE sample_requests_total counter" in output
+    assert 'sample_requests_total{route="/health"} 1' in output
+    assert 'sample_latency_seconds_bucket{route="/health",le="2"} 1' in output
+    assert 'sample_latency_seconds_bucket{route="/health",le="+Inf"} 1' in output
+    assert "sample_latency_seconds_count{route=\"/health\"} 1" in output
+
+
+def test_registry_bounds_series_and_redacts_untrusted_label_values():
+    registry = MetricsRegistry(max_series=1)
+    registry.register("tenant_requests", "counter", ("organisation_id",))
+    registry.inc("tenant_requests", labels={"organisation_id": "org-a"})
+    registry.inc("tenant_requests", labels={"organisation_id": "customer name and private note"})
+    output = registry.render()
+    assert "customer name and private note" not in output
+    assert 'organisation_id="other"' in output
+
+
+def test_metrics_endpoint_requires_internal_bearer_token_and_has_openmetrics_content_type():
+    settings = Settings(environment="test", database_url="sqlite:///:memory:",
+                        metrics_token="synthetic-metrics-token-01234567890123456789")
+    app = create_app(settings)
+    with TestClient(app, base_url=settings.public_origin) as client:
+        assert client.get("/metrics").status_code == 401
+        assert client.get("/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        response = client.get("/metrics", headers={"Authorization": "Bearer synthetic-metrics-token-01234567890123456789"})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain; version=0.0.4")
+    assert "# TYPE http_requests_total counter" in response.text
+    assert "Authorization" not in response.text
+
+
+def test_metrics_endpoint_is_disabled_without_configured_token():
+    settings = Settings(environment="test", database_url="sqlite:///:memory:")
+    app = create_app(settings)
+    with TestClient(app, base_url=settings.public_origin) as client:
+        assert client.get("/metrics").status_code == 404
+
+
+def test_worker_metrics_use_only_kind_outcome_and_organisation_id_labels():
+    record_worker_queue(3, 4.5)
+    record_worker_job("validation", 0.2, "succeeded", "00000000-0000-4000-8000-000000000001", attempts=2)
+    output = REGISTRY.render()
+    assert 'worker_queue_depth{queue="jobs"} 3' in output
+    assert 'worker_queue_age_seconds{queue="jobs"} 4.5' in output
+    assert 'worker_job_attempts_total{kind="validation",outcome="succeeded",organisation_id="00000000-0000-4000-8000-000000000001"} 2' in output
+    assert "customer" not in output

@@ -1248,22 +1248,36 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
     assert record not in running(**from_ci, cancelled=True)
 
 
+def _github_release_step(job: dict[str, object]) -> tuple[dict[str, object], dict[str, object]]:
+    checkout, step = job["steps"]  # type: ignore[misc]
+    return checkout, step
+
+
 def _run_github_release(tmp_path: Path, *, view: tuple[int, str] = (1, "release not found"), **overrides: str):
-    """Run the real release step with a stub gh whose view gives this exit code and message; returns the process and the arguments of each gh call."""
-    (step,) = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"]["steps"]
+    """Run the real release step with a stub gh whose view gives this exit code and message; returns the process, calls, and rendered notes."""
+    _, step = _github_release_step(yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"])
     case = Path(tempfile.mkdtemp(dir=tmp_path))
     calls = case / "calls"
+    notes_copy = case / "notes.md"
     _write_executable(case / "gh", f"""#!/usr/bin/env bash
 printf '%s\\0' "$@" >> "{calls}"
 printf '\\n\\0' >> "{calls}"
 if [[ "$2" == view ]]; then printf '%s\\n' "$VIEW_MESSAGE" >&2; exit {view[0]}; fi
+if [[ "$2" == create ]]; then
+  prev=""
+  for arg in "$@"; do
+    if [[ "$prev" == "--notes-file" ]]; then cp "$arg" "{notes_copy}"; fi
+    prev="$arg"
+  done
+fi
 """)
-    env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.3",
+    env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.9",
            "DIGEST": TARGET_DIGEST, "COMMIT_SHA": COMMIT_SHA, "GH_REPO": "synthetic/repo", "GH_TOKEN": "synthetic",
            "VIEW_MESSAGE": view[1], **overrides}
-    result = subprocess.run([BASH or "bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
+    result = subprocess.run([BASH or "bash", "-c", step["run"]], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
     recorded = calls.read_text(encoding="utf-8").split("\n\0")[:-1] if calls.exists() else []
-    return result, [call.split("\0")[:-1] for call in recorded]
+    notes = notes_copy.read_text(encoding="utf-8") if notes_copy.exists() else ""
+    return result, [call.split("\0")[:-1] for call in recorded], notes
 
 
 def test_github_release_job_is_the_only_one_that_may_write_contents():
@@ -1274,8 +1288,11 @@ def test_github_release_job_is_the_only_one_that_may_write_contents():
     assert job["needs"] == ["plan-release", "build-and-publish"]
     assert "github.event_name == 'push'" in job["if"] and "startsWith(github.ref, 'refs/tags/v')" in job["if"]
     assert not [name for name, other in jobs.items() if "github-release" in other.get("needs", [])]
-    (step,) = job["steps"]
+    checkout, step = _github_release_step(job)
     outputs = "needs.build-and-publish.outputs"
+    assert str(checkout.get("uses", "")).startswith("actions/checkout@")
+    assert checkout["with"] == {"ref": f"${{{{ {outputs}.commit_sha }}}}", "fetch-depth": 0, "persist-credentials": False}
+    assert step["name"] == "Create the release unless it exists"
     assert step["env"] == {
         "TAG": f"${{{{ {outputs}.release_tag }}}}", "DIGEST": f"${{{{ {outputs}.digest }}}}",
         "COMMIT_SHA": f"${{{{ {outputs}.commit_sha }}}}",
@@ -1283,20 +1300,22 @@ def test_github_release_job_is_the_only_one_that_may_write_contents():
     assert "${{" not in step["run"]
 
 
-@pytest.mark.parametrize("tag,prerelease", [("v0.1.3", False), ("v0.1.3-rc.1", True), ("v0.1.3-beta", True)])
+@pytest.mark.parametrize("tag,prerelease", [("v0.1.9", False), ("v0.1.9-rc.1", True), ("v0.1.9-beta", True)])
 def test_github_release_names_the_digest_and_commit_above_the_generated_notes(tmp_path, tag, prerelease):
-    result, calls = _run_github_release(tmp_path, TAG=tag)
+    result, calls, notes = _run_github_release(tmp_path, TAG=tag)
     assert result.returncode == 0, result.stderr
     view, create = calls
     assert view == ["release", "view", tag] and create[:3] == ["release", "create", tag]
-    assert {"--generate-notes", "--verify-tag"} <= set(create) and ("--prerelease" in create) == prerelease
-    assert create[create.index("--notes") + 1] == f"**Image:** `{TARGET_REF}`\n\n**Commit:** `{COMMIT_SHA}`"
+    assert {"--notes-file", "--verify-tag"} <= set(create) and "--generate-notes" not in create
+    assert ("--prerelease" in create) == prerelease
+    assert notes.startswith(f"**Image:** `{TARGET_REF}`\n\n**Commit:** `{COMMIT_SHA}`\n\n")
+    assert "### New\n\n" in notes and not re.search(r"(?<![A-Za-z0-9._%+-])@[A-Za-z0-9_-]+", notes)
 
 
 def test_github_release_leaves_an_existing_release_alone(tmp_path):
-    result, calls = _run_github_release(tmp_path, view=(0, ""))
-    assert result.returncode == 0 and calls == [["release", "view", "v0.1.3"]]
-    assert "Release v0.1.3 already exists" in result.stdout
+    result, calls, _ = _run_github_release(tmp_path, view=(0, ""))
+    assert result.returncode == 0 and calls == [["release", "view", "v0.1.9"]]
+    assert "Release v0.1.9 already exists" in result.stdout
 
 
 @pytest.mark.parametrize("code,message", [
@@ -1305,16 +1324,16 @@ def test_github_release_leaves_an_existing_release_alone(tmp_path):
     (2, "release not found"), (2, ""), (4, "To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN variable"),
     (127, "gh: command not found")])
 def test_github_release_creates_nothing_when_github_does_not_clearly_say_it_is_missing(tmp_path, code, message):
-    result, calls = _run_github_release(tmp_path, view=(code, message))
-    assert result.returncode == 1 and calls == [["release", "view", "v0.1.3"]]
-    assert f"::error::Could not tell whether release v0.1.3 exists (gh exit {code})" in result.stdout
+    result, calls, _ = _run_github_release(tmp_path, view=(code, message))
+    assert result.returncode == 1 and calls == [["release", "view", "v0.1.9"]]
+    assert f"::error::Could not tell whether release v0.1.9 exists (gh exit {code})" in result.stdout
     assert message in result.stderr
 
 
 @pytest.mark.parametrize("name,value", [
     ("TAG", ""), ("TAG", "main"), ("TAG", "v1 --draft"), ("DIGEST", ""), ("DIGEST", "sha256:abc"), ("COMMIT_SHA", "abc")])
 def test_github_release_refuses_unverified_values(tmp_path, name, value):
-    result, calls = _run_github_release(tmp_path, **{name: value})
+    result, calls, _ = _run_github_release(tmp_path, **{name: value})
     assert result.returncode == 1 and calls == [] and "Invalid" in result.stderr
 
 

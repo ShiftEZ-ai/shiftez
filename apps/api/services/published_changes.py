@@ -6,32 +6,50 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, and_, cast, func, or_, select
+from sqlalchemy import Text, and_, cast, func, inspect, or_, select
 from sqlalchemy.orm import aliased, object_session
 
-from apps.api import input_changes, models as m
+from apps.api import input_changes
+from apps.api import models as m
 from apps.api.auth import department_roles, require_role
 from apps.api.db import current_request_parent
 from apps.api.errors import require
 from apps.api.serialization import json_value, published_change_settings, record
-from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COVER_EVIDENCE_FORMAT,
-                                 FAIRNESS_QUALIFICATION_KEYS,
-                                 domain_snapshot, issued_type_definition, project_series_shifts, snapshot_hash,
-                                 workspace_content, workspace_shifts)
+from apps.api.snapshots import (
+    COVER_AUTHORITY_KEYS,
+    COVER_EVIDENCE_FIELDS,
+    COVER_EVIDENCE_FORMAT,
+    FAIRNESS_QUALIFICATION_KEYS,
+    domain_snapshot,
+    issued_type_definition,
+    project_series_shifts,
+    snapshot_hash,
+    workspace_content,
+    workspace_shifts,
+)
 from packages.contracts import schemas as s
 from packages.domain import leadership
-from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
-from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
+from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.published_problems import stops_change
+from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
 from packages.domain.validation import STAFFING_RULE_KINDS, finding_observations
-from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
-from .workspace_access import access_record
-from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
-from .planning_preparation import command_id, command_time
-from .leave_disclosure import leave_wording, with_leave_wording
 
+from . import (
+    former_staff,
+    notification_audience,
+    planning,
+    pwa,
+    reviews,
+    schedule,
+    swaps,
+    wishes,
+)
+from .common import bump_inputs, expected, history, outbox, scoped, supersede_outbox
+from .leave_disclosure import leave_wording, with_leave_wording
+from .planning_preparation import command_id, command_time
+from .workspace_access import access_record
 
 PUBLISHED_CHECK_VERSION = 10
 COVER_RULE_KINDS = STAFFING_RULE_KINDS | {'restriction', 'supervision_limit', 'spread_evenly', 'team_lead_requirement', 'handover_overlap'}
@@ -186,6 +204,7 @@ def only_new_problems(db, workspace, findings):
         return findings
     from packages.domain.published_problems import problem_key
     from packages.domain.validation import finding_observations
+
     from .planning import revalidate
 
     older, others = set(), set()
@@ -425,7 +444,10 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
         return False
     changes = [(a, b) for a, b in matched if _duty_changed(a, b)]
     changed = {b['id'] for _, b in changes if b}
-    from packages.domain.validation import check_by_todays_supervision, with_other_supervision_today
+    from packages.domain.validation import (
+        check_by_todays_supervision,
+        with_other_supervision_today,
+    )
     if waiting := with_other_supervision_today(data, [b for _, b in changes if b]):
         # The sessions that the list of changes edits are checked by today's supervision, like an edit in an amendment; the
         # others stay as they are.
@@ -435,10 +457,16 @@ def validation_scope(db, workspace, data, *, own=None, evidence=None):
     affected = [sh for pair in changes for sh in pair if sh]
     people = {p['person_id'] for sh in affected for p in sh['participants']}
     from packages.domain.conditions import active_rules
-    from packages.domain.leadership import ordered_group_memberships, _policies as _lead_policies
+    from packages.domain.leadership import _policies as _lead_policies
+    from packages.domain.leadership import ordered_group_memberships
     from packages.domain.recurrence import inactive
-    from packages.domain.validation import (coverage_eligible, cover_role_changed, cover_role_context,
-                                            _effective_type_definition_view, on_its_date)
+    from packages.domain.validation import (
+        _effective_type_definition_view,
+        cover_role_changed,
+        cover_role_context,
+        coverage_eligible,
+        on_its_date,
+    )
     unchanged = [(a, b) for a, b in matched if b and b['id'] not in changed and not inactive(b)]
     drift = any(issued_snapshot.get(key) != data['organisation'].get(key)
                 for key in ('input_revision', 'availability_revision'))
@@ -679,7 +707,26 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None, publicat
 
 
 def change_list(db, publication_id):
-    return db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == publication_id))
+    """Load one mutable change-list row once per command transaction.
+
+    The row is JSON-backed and remains the same ORM object while a command edits it.
+    Re-reading it from every response helper added a dozen identical SELECTs to a
+    single edit.  We deliberately do not cache misses because a cold command creates
+    the row later in the same transaction.
+    """
+    if isinstance(publication_id, str):
+        cache = db.info.get('_published_change_cache')
+        if cache is not None and publication_id in cache:
+            cached = cache[publication_id]
+            state = inspect(cached)
+            if (state.session is db and state.persistent and cached not in db.deleted
+                    and not state.expired and cached.publication_id == publication_id):
+                return cached
+            cache.pop(publication_id, None)
+    row = db.scalar(select(m.PublicationChangeList).where(m.PublicationChangeList.publication_id == publication_id))
+    if row is not None and isinstance(row.publication_id, str):
+        db.info.setdefault('_published_change_cache', {})[row.publication_id] = row
+    return row
 
 
 def pending(db, actor, publication_id, *, settings=None):
@@ -952,7 +999,10 @@ def new_workspace(db, actor, publication, *, saved_rows=None, edit_sources_out=N
         rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'))
     db.add(workspace)
     db.flush()
-    from apps.api.workspace_baselines import BASELINE_WRITE_SCHEMA_VERSION, capture_draft_baseline
+    from apps.api.workspace_baselines import (
+        BASELINE_WRITE_SCHEMA_VERSION,
+        capture_draft_baseline,
+    )
     baseline_reason = "Captured draft baseline for published-change workspace"
     preparation = db.info.get('_planning_preparation')
     prepared_baseline = None
@@ -1181,6 +1231,7 @@ def command(db, actor, command, settings):
                                      workspace_id=workspace.id, changes=[])
         db.add(row)
         db.flush()
+        db.info.setdefault('_published_change_cache', {})[publication.id] = row
     else:
         require(schedule.is_current(db, publication), 'WORKFLOW_STATE', 'This rota is archived; restore it before changing it', 409)
         workspace = planning.draft(db, actor, row.workspace_id, command.expected_revision)
@@ -1479,7 +1530,11 @@ def require_own_roles(db, workspace, data):
     changes = [c for c in row.changes if c['workspace_id'] == workspace.id and active_change(c)] if row else []
     if not changes:
         return
-    from packages.domain.validation import chosen_role, joining_fields, trainee_intervals
+    from packages.domain.validation import (
+        chosen_role,
+        joining_fields,
+        trainee_intervals,
+    )
     now = {(slot(sh), p['person_id']): (sh, p) for sh in data['shifts'] if sh['workspace_id'] == workspace.id for p in sh['participants']}
     for change in changes:
         before = {sh['id']: sh for sh in change['before']}

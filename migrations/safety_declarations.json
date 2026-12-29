@@ -857,5 +857,14 @@
   "0188_org_compliance_floors": {
     "class": "additive",
     "sha256": "fc0f2d933686166737e002c336ca5c4f61164798bfa2e062018a0f7bfedb8b75"
+  },
+  "0189_hot_path_read_indexes": {
+    "class": "additive",
+    "sha256": "67296f5e00110946fa3dbbefeeb55241e9422a56c49b81b4b0e6235a33b8ad6a",
+    "review": "Adds nine expand-only composite B-tree indexes for hot multi-tenant read paths on requests, role_bindings, swap_requests, scheduling_facts, staff_wishes, availability_patterns, and audit_events without altering any table, column, retained row, or security policy."
+  },
+  "0190_org_policy_blueprints": {
+    "class": "additive",
+    "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
   }
 }

@@ -3,6 +3,7 @@ import {skeleton,working} from './loading.js';
 import {sessionChanges} from './session_tabs.js';
 import {fullNameOf} from './person_label.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
+import {savingTurn} from './saving_shown.js';
 import type {HeldIssues} from './change_effect.js';
 import {choiceBox,compareSessions,typedText} from './duty_choice.js';
 import {helpButton,attachHelp,icon,multiPick,type Choice,emptyLine,CAPABILITY,departmentToday,helpHeading} from './dom.js';
@@ -21,7 +22,7 @@ import {warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
-import {dockPanel,rowMark} from './side_panel.js';
+import {dockPanel,rowMark,type Parked} from './side_panel.js';
 import {everOpen,attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
@@ -67,7 +68,11 @@ export interface Context {me:Me;catalogues:Catalogues;ready:()=>Promise<void>;re
   /** The findings of the rota's own complete check at this revision, and the footer's count: what a change is compared with. */
   issuesAt?:(workspace:string,revision:number)=>HeldIssues|null;
   /** Opens a draft session's fill panel on the Schedule, its search set to `person` (a name). */
-  fill?:(workspace:string,shift:Row,person?:string)=>void}
+  fill?:(workspace:string,shift:Row,person?:string)=>void;
+  /** Shows a same-day edit on the grid while its command remains in flight. */
+  showSaving?:(o:{form:HTMLFormElement;rota:string;shift:Row;sent:Row;from?:number;park:()=>Parked|null})=>boolean;
+  /** The confirmed session currently held by the page for a rota, if loaded. */
+  sessionNow?:(rota:string,id:string)=>Row|undefined}
 /** A participant's own times and presence segments as the server holds them. */
 export type Attendance={start:string;end:string;segments?:{start:string;end:string}[]};
 /** What a session save keeps of one participant's attendance. The server books every person for the whole session
@@ -1382,7 +1387,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     // The choice between repeated clock times.
     const clockPicks=()=>[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value));
     // One proposed shift and one decision at a time, independent of roster size.
-    let proposal=0,inputs='';
+    let proposal=0,localEdits=0,inputs='';
     // The answer expired, but a list redraw with the same local inputs is still the same proposal.
     form.addEventListener('supervisors-stale',()=>{proposal++;});
     function refreshSupervisors(event?:Event){
@@ -1392,8 +1397,10 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       // Only the resolved instants from shiftValues go to the server.
       const local=shiftAt({start:dateValue(start.input),end:dateValue(end.input)});
       const key=JSON.stringify([local,previewReady(),rows.map(row=>[row.name(),row.replaced()]),clockPicks()]);
-      const changed=key!==inputs||event?.type==='credentials-changed';
+      const localChanged=key!==inputs;
+      const changed=localChanged||event?.type==='credentials-changed';
       if(event&&!changed)return;
+      if(localChanged)localEdits++;
       inputs=key;
       // A local edit sets the answer aside: read() takes it back only when the new values ask the same question.
       if(changed){proposal++;if(event?.type==='credentials-changed')reads.clear();else reads.setAside();}
@@ -1413,17 +1420,31 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     form.addEventListener('supervision-unconfigured',()=>refreshSupervisors());
     refreshSupervisors();
     const save=draftImpact(form,ctx,async comparingRefusal=>{
-      await reads.settled();
-      if(rows.length)people.requireReady(sessionDay());
-      if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
-      const started=proposal;
-      // A refusal describes the dispatched values, even while another row is still being inspected.
-      if(!comparingRefusal)await Promise.all(rows.map(row=>row.supervisor.check()));
-      const duty=await shiftValues();
-      reads.requireAccess();
-      if(started!==proposal||!form.isConnected)throw new Error('The session changed. Check the participants again.');
-      return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
-        payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
+      for(let tries=0;;tries++){
+        await reads.settled();
+        if(rows.length)people.requireReady(sessionDay());
+        if(rows.some(row=>!row.person()))throw new Error('Choose a person for each participant.');
+        const started=proposal,startedEdits=localEdits;
+        // A refusal describes the dispatched values, even while another row is still being inspected.
+        if(!comparingRefusal){
+          try{await Promise.all(rows.map(row=>row.supervisor.check()));}
+          catch(error){
+            // If supervisor-options returned 409 STALE_REVISION (for instance after our own optimistic save committed)
+            // and triggered follow() with unchanged local inputs, wait for follow() and re-check at the new revision.
+            if(tries<3&&startedEdits===localEdits&&form.isConnected&&reads.valid()&&(reads.following()||reads.behind()||started!==proposal))continue;
+            throw error;
+          }
+        }
+        const duty=await shiftValues();
+        reads.requireAccess();
+        if(!form.isConnected||startedEdits!==localEdits)throw new Error('The session changed. Check the participants again.');
+        if(started!==proposal){
+          if(!comparingRefusal&&tries<3&&reads.valid())continue;
+          throw new Error('The session changed. Check the participants again.');
+        }
+        return {kind:shift?'shift.update':'shift.create',expected_revision:reads.revision(),
+          payload:{workspace_id:ws.id,...duty,...(shift?{shift_id:shift.id}:{})}};
+      }
     },true,undefined,(people,byReason)=>{
         // Save without the people the server named; the first is then one step from the fill panel's reasoned assign, if a
         // reason can admit them at all.
@@ -1437,7 +1458,12 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         if(!reads.unconfigured()||dayOf(start.input)===savedDay)return undefined;
         const ended=rows.flatMap(row=>row.ended()??[]);
         return ended.length?()=>ended.map(say=>say()).join(' '):undefined;
-      });
+      },
+      shift?(f,v)=>v.kind==='shift.update'?savingTurn(f,ws.id,shift,id=>ctx.sessionNow?.(ws.id,id)):null:undefined);
+    if(shift)form.addEventListener('rota-form-sending',e=>{
+      const sent=(e as CustomEvent<{kind?:string;payload?:Row;expected_revision?:number}>).detail;
+      if(sent?.kind==='shift.update'&&sent.payload)ctx.showSaving?.({form,rota:ws.id,shift,sent:sent.payload,from:sent.expected_revision,park:d.park});
+    });
     // Nothing more can be saved here: what was typed can be taken along, unless its names are no longer this account's to see.
     form.addEventListener('session-stopped',event=>void (async()=>{
       const text=typedText(ctx,shift||{id:'',revision:0},await asTyped());

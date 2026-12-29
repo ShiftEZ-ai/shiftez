@@ -823,16 +823,18 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
   const previous:Row[]=[...list.workspaces];  // an older rota is added below: never to the kept reply (api.ts `kept`)
   let checkAgain=()=>{};
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
+    const defaults=defaultNewRotaDates(previous,departmentToday(),ctx.me.organisation.week_start??6,{base,preset});
+    // Keep the first paint and the first press in agreement. The overlap read can refine this name later, but a
+    // planner must never see a generated name while the form still submits an empty value.
+    const dates=(a:string,b:string)=>spanLabel(a+'T00:00:00Z',b+'T00:00:00Z','UTC');
     // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
     const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
     // The name follows the dates ("Rota 1–14 Oct 2026", from the server) until someone enters one; a preset name stays.
     // The dialog opens with focus in this field (focusFirst), so focus alone must not stop the name from following.
     const suggest=suggested(name.input,Boolean(base||preset?.name));
-    // "1–31 Oct 2026" for [a, b) (end exclusive).
-    const dates=(a:string,b:string)=>spanLabel(a+'T00:00:00Z',b+'T00:00:00Z','UTC');
+    if(!base)suggest(preset?.name||`Rota ${dates(defaults.starts_on,defaults.ends_on)}`);
     // People think in last days; the rota stores the day after (end exclusive).
     const shift=addDays;
-    const defaults=defaultNewRotaDates(previous,departmentToday(),ctx.me.organisation.week_start??6,{base,preset});
     const start=field('First day','date',defaults.starts_on,{required:true});
     const end=field('Last day','date',lastIncludedDate(defaults.ends_on),{required:true});
     if(base){start.input.disabled=true;end.input.disabled=true;}

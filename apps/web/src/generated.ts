@@ -8429,6 +8429,12 @@ export type SupportGrantView = {
   "requested_by": string;
   "mine": boolean;
   "reason": string;
+  "justification": string;
+  "ticket": string;
+  "duration_minutes": number;
+  "scope": "read_only" | "scoped_action";
+  "scoped_actions": Array<string>;
+  "write_enabled": boolean;
   "hours": number;
   "state": "pending" | "lapsed" | "declined" | "active" | "expired" | "ended";
   "created_at": string;
@@ -8440,8 +8446,14 @@ export type SupportGrantView = {
 
 export type SupportRequest = {
   "department_id": string;
-  "hours": number;
-  "reason": string;
+  "duration_minutes"?: number | null;
+  "ticket"?: string | null;
+  "justification"?: string | null;
+  "hours"?: number | null;
+  "reason"?: string | null;
+  "scope"?: "read_only" | "scoped_action";
+  "scoped_actions"?: Array<string>;
+  "write_enabled"?: boolean;
 };
 
 export type SwapBlockingFinding = {

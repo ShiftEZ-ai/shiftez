@@ -748,9 +748,16 @@ def _materialize(db, actor, batch, settings, *, name=None, reason='Saved checked
     return workspace
 
 
-def _persist_row_refusals(db, refusals):
+def _persist_row_refusals(db, actor, batch, refusals):
+    source_ids = {source_id for source_id, _, _ in refusals}
+    sources = {source.id: source for source in db.scalars(select(m.ImportSource).join(
+        m.Department, m.Department.id == m.ImportSource.department_id).where(
+            m.ImportSource.id.in_(source_ids),
+            m.ImportSource.batch_id == batch.id,
+            m.ImportSource.department_id == actor.department_id,
+            m.Department.organisation_id == actor.organisation_id))}
     for source_id, item, message in refusals:
-        source = db.get(m.ImportSource, source_id)
+        source = sources.get(source_id)
         extraction = copy.deepcopy(source.extraction or {})
         unparsed = extraction.setdefault('unparsed', [])
         if any(row['cell_ref'] == item['cell_ref'] and row['reason'] == message for row in unparsed):
@@ -791,7 +798,7 @@ def _check_coverage(db, actor, batch, settings):
     finally:
         nested.rollback()
     if refusals:
-        _persist_row_refusals(db, refusals)
+        _persist_row_refusals(db, actor, batch, refusals)
         refresh(db, batch)
     batch.gaps = [g for g in batch.gaps if g.get('entity_kind') != 'coverage'] + alarms
     db.flush()

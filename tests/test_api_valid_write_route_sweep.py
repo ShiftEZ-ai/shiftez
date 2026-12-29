@@ -53,6 +53,12 @@ EXPECTED = {
     # An organisation-wide switch needs an administrator who also holds the installation role there.
     ('PUT', '/api/organisation/feature-flags/{flag_key}'): {**ELSEWHERE, 'together': True,
         'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
+    ('POST', '/api/organisation/compliance-floors'): ELSEWHERE,
+    # Organisation compliance floors are org-owned; the sibling installation admin proposed this row so cannot self-approve.
+    **dict.fromkeys((('POST', '/api/organisation/compliance-floors/{floor_id}/activate'),
+                     ('POST', '/api/organisation/compliance-floors/{floor_id}/retire'),
+                     ('POST', '/api/organisation/compliance-floors/{floor_id}/restore')),
+                    {'neighbours': {'sibling': (409, 'INDEPENDENT_APPROVAL')}}),
 }
 
 

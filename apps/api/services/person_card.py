@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
+from apps.api import live
 from apps.api import models as m
 from apps.api.auth import CATALOGUE_READ_ROLES, department_person
 from apps.api.serialization import record
@@ -11,11 +12,11 @@ from apps.api.snapshots import shift_records
 from packages.contracts import schemas as s
 from packages.domain.overlap import MAX_DUTY_DURATION
 from packages.domain.time import aware, local_midnight
+
 from . import schedule, schedule_view
+from .conditional_reads import revision_etag
 from .people import current_people, visible_people
 from .person_record import require_person
-from .conditional_reads import revision_etag
-from apps.api import live
 
 
 def card_etag(db, actor, person, upcoming=3, *, partial=False):
@@ -45,6 +46,14 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
         department.revision, department.catalogue_revision, organisation.revision,
         today, *running, organisation.input_revision, organisation.availability_revision,
         live.activity(db, actor.department_id))
+
+
+def _participant_names(db, actor, person_ids):
+    """Read only the person fields needed to render a duty team."""
+    rows = db.execute(select(m.Person.id, m.Person.display_name, m.Person.short_code).where(
+        m.Person.id.in_(person_ids), department_person(actor.organisation_id, actor.department_id))).all()
+    return {row.id: {'person_id': row.id, 'display_name': row.display_name, 'short_code': row.short_code}
+            for row in rows}
 
 
 def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
@@ -83,9 +92,7 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     coming = [d for d in duties if aware(d['start']) >= hi][:upcoming]
     chosen = today + coming
     ids = {p['person_id'] for duty in chosen for p in duty['participants']}
-    names = {r.id: {'person_id': r.id, 'display_name': r.display_name, 'short_code': r.short_code}
-             for r in db.scalars(select(m.Person).where(m.Person.id.in_(ids),
-                 department_person(actor.organisation_id, actor.department_id)))} if ids else {}
+    names = _participant_names(db, actor, ids) if ids else {}
     team_facts = current_people(db, actor, day, person_ids=ids)['people'] if ids else {}
     for pid, name in names.items():
         name['rank'] = team_facts.get(pid, {}).get('display_title', '')

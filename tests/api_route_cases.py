@@ -121,6 +121,44 @@ def _(h, method, path):
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
 
 
+@route('POST /api/organisation/compliance-floors')
+def _(h, method, path):
+    return Send('local_installation_admin', {
+        'name': 'Synthetic minimum rest floor',
+        'kind': 'min_rest',
+        'starts_on': '2026-10-04',
+        'definition': {'rule': {'kind': 'min_rest', 'hours': 11}},
+        'reason': REASON,
+    })
+
+
+@route('POST /api/organisation/compliance-floors/{floor_id}/activate',
+       'POST /api/organisation/compliance-floors/{floor_id}/retire',
+       'POST /api/organisation/compliance-floors/{floor_id}/restore')
+def _(h, method, path):
+    from datetime import date
+    status = 'proposed' if path.endswith('activate') else ('active' if path.endswith('retire') else 'retired')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.OrganisationComplianceFloor(
+            organisation_id=h.seed['organisation_id'],
+            name='Synthetic minimum rest floor',
+            kind='min_rest',
+            status=status,
+            definition={'schema_version': 1, 'scope': {}, 'severity': 'mandatory', 'strength': 'medium',
+                        'balance_between_people': True, 'exception_allowed': False,
+                        'rule': {'kind': 'min_rest', 'hours': 11},
+                        'overrides': [], 'per_person': [], 'listed_only': False},
+            starts_on=date(2026, 10, 4),
+            proposed_by=h.seed['identities']['sibling_installation_admin'],
+            approved_by=None if status == 'proposed' else h.seed['identities']['local_installation_admin'],
+            retired_at=m.now() if status == 'retired' else None,
+        )
+        db.add(row)
+        db.flush()
+        floor_id = row.id
+    return Send('local_installation_admin', path={'floor_id': floor_id})
+
+
 @route('PUT /api/releases/{version}')
 def _(h, method, path):
     return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],

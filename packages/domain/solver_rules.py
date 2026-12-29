@@ -78,8 +78,9 @@ from .rule_serialization import stored_definition
 # 117: team leads on leave do not count toward shared concurrent minima (#4904).
 # 118: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
 # 120: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
-# 121-122: reserved engine tuple for PR #5372 after syncing origin/main.
-COMPILER_VERSION = 'cp-sat-122'
+# 121: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
+# 122: reserved engine tuple for PR #5372 after syncing origin/main.
+COMPILER_VERSION = 'cp-sat-124' 
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

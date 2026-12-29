@@ -5310,6 +5310,8 @@ def safety_merge_policy(kind, field):
 
 def safety_rule(definition, *, catalogue_slot=None):
     """One safety classification for admission, historical projections and every override evaluator."""
+    if definition.get('org_floor'):
+        return True
     rule = definition.get('rule') or {}
     if rule.get('kind') == 'catalogue':
         from .rule_catalogue import catalogue_entry, slot_for_number
@@ -5610,6 +5612,50 @@ class PolicyInput(EffectiveInput):
                 raise ValueError("The full quota block must lie within the policy effective period")
             if not self.active:
                 raise ValueError("A proposed quota must have an active effective definition; its workflow still requires independent activation")
+        return self
+
+
+# Organisation compliance floors are the small, deliberately closed set of rules that every department must obey.
+# Keep this registry independent from department catalogue kinds so adding a local rule can never silently become a
+# cross-department obligation.
+ORG_FLOOR_ALLOWED_KINDS = frozenset({
+    'min_rest', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'restriction',
+})
+ORG_FLOOR_SCOPE_FIELDS = frozenset({'person_ids', 'starts_on', 'ends_on', 'weekdays', 'start_time', 'end_time', 'everyone'})
+ORG_FLOOR_DEPARTMENT_FIELDS = frozenset({
+    'category_ids', 'service_ids', 'location_ids', 'assignment_type_ids', 'programme_ids', 'rotation_type_ids',
+    'cohort_ids', 'capability_ids', 'tags',
+})
+
+
+class OrganisationComplianceFloorInput(Schema):
+    name: Name
+    kind: str
+    definition: dict = Field(default_factory=dict)
+    starts_on: date
+    ends_on: date | None = None
+    reason: Reason = ''
+
+    @model_validator(mode='after')
+    def validate_floor(self):
+        if self.kind not in ORG_FLOOR_ALLOWED_KINDS:
+            raise ValueError(f'Organisation compliance floors do not allow {self.kind!r}')
+        definition = self.definition
+        if not isinstance(definition, dict):
+            raise ValueError('A compliance floor definition must be an object')
+        if definition.get('severity', 'mandatory') != 'mandatory':
+            raise ValueError('Organisation compliance floors are always mandatory')
+        scope = definition.get('scope', {}) if ('scope' in definition or 'rule' in definition) else definition
+        if not isinstance(scope, dict):
+            raise ValueError('A compliance floor scope must be an object')
+        forbidden = set(scope).intersection(ORG_FLOOR_DEPARTMENT_FIELDS)
+        if forbidden:
+            raise ValueError(f'Organisation floors cannot use department-local scope fields: {", ".join(sorted(forbidden))}')
+        unknown = set(scope).difference(ORG_FLOOR_SCOPE_FIELDS)
+        if unknown:
+            raise ValueError(f'Unknown organisation floor scope fields: {", ".join(sorted(unknown))}')
+        if self.ends_on is not None and self.ends_on <= self.starts_on:
+            raise ValueError('The floor end date must be after its start date')
         return self
 
 

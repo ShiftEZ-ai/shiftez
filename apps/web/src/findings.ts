@@ -413,6 +413,7 @@ export function mergeCauseGroups(groups:FindingCauseGroup[],tasks:RotaRepairTask
  *  evidence, not identity: the issue belongs to its person and window. */
 export const issueKey=(f:Row)=>[...['code','rule_id','shift_id','person_id','start'].map(k=>k==='shift_id'&&/^QUOTA_(ABOVE|BELOW)_/.test(String(f.code))?'':f[k]||''),
   ...(f.code==='CATALOGUE_VALIDITY_CHANGED'?['catalogue','record_id'].map(k=>f.detail?.[k]||''):[]),
+  ...(f.code==='PLACE_CAPACITY_INCREASED'?[f.detail?.resource_id||'']:[]),
   ...(f.detail?.transfer_id?[f.detail.transfer_id]:[])].join('|');
 /** Whether an issue is accepted. One accepted before its finding moved to this rota's own duty holds under the key it had
  *  then (rota_summary.py acceptance). */

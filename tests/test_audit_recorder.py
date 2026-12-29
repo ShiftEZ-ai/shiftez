@@ -147,5 +147,5 @@ def test_what_the_organisation_wide_filter_covers():
         'billing.details.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume',
         'branding.update', 'branding.undo', 'branding.image_upload', 'department.create', 'feature_flag.update', 'organisation.settings',
         'organisation.create', 'organisation.payment.record', 'organisation.pause', 'organisation.reactivate',
-        *('organisation.compliance_floor.' + action for action in ('propose', 'activate', 'retire', 'restore')),
+        *('organisation.compliance_floor.' + verb for verb in ('propose', 'activate', 'retire', 'restore')),
         *('support.' + verb for verb in ('request', 'approve', 'decline', 'end', 'open', 'leave'))}

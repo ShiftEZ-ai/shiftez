@@ -3630,8 +3630,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             'spread_policies': p_spread,
             'has_weekly_spread': any(p['definition']['rule'].get('within') == 'calendar_week' for p in p_spread),
             'has_sup_continuity': any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies),
-            'has_handover': any(p['status'] == 'active' and p['definition']['rule']['kind'] == 'handover' for p in policies),
-            'has_allocation_order': any(p['status'] == 'active' and p['definition']['rule']['kind'] == 'allocation_order' for p in policies),
+            'has_handover': any(p['definition']['rule']['kind'] == 'handover_overlap' for p in policies),
+            'has_allocation_order': any(
+                (rule := p['definition']['rule'])['kind'] == 'allocation_preference'
+                and rule.get('session_priority') and not rule.get('strict_weekly_group')
+                for p in policies),
             'has_lead_turns': any(p['definition']['rule'].get('aim') == 'least_used_lead' for p in policies),
             'person_all': p_person_all,
             'person_shared': p_person_shared,

@@ -1,13 +1,19 @@
 """The organisation's own settings: who may change them, what they do, how they go back, and that each organisation has its own."""
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, insert, select, update
+from sqlalchemy.orm import Session
 
 from apps.api import models as m
+from apps.api.auth import Actor
 from apps.api.db import transaction
-from apps.api.services.organisation_settings import effective
+from apps.api.services.access import SWAP_AUTOMATION_ISSUER, live_role_holder
+from apps.api.services.independence import today
+from apps.api.services.organisation_settings import change, effective, overview
 from packages.contracts import schemas as s
+from scripts.system_command import MAINTENANCE_ISSUER
 from .conftest import grant_branding_editor
 from .test_accounts import acc  # noqa: F401 (managed sign-ins)
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401 (two organisations and a sibling department)
@@ -47,6 +53,210 @@ def test_effective_settings_reuses_the_sparse_row_within_a_read_transaction(h):
 
     assert first == second
     assert len(statements) == 1
+
+
+def _org_admin_actor(h):
+    return Actor(
+        identity_id=h.seed['identities']['admin'],
+        department_id=h.seed['department_id'],
+        organisation_id=h.seed['organisation_id'],
+        display_name='Synthetic Admin',
+        roles=frozenset({'admin', s.INSTALLATION_ADMIN_ROLE}),
+        person_id=None,
+        session_id='synthetic-session',
+    )
+
+
+def test_effective_settings_isolates_cached_copies_from_caller_mutation(h):
+    grant_branding_editor(h)
+    save(h, settings={'invitation_email_domains': ['example.org'], 'invitation_days': 7})
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            statements.append(statement)
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    try:
+        with transaction(h.app.state.engine) as db:
+            first = effective(db, h.seed['organisation_id'])
+            first.invitation_email_domains.append('mutated.example')
+            first.invitation_days = 1
+
+            second = effective(db, h.seed['organisation_id'])
+            assert second is not first
+            assert second.invitation_email_domains == ['example.org']
+            assert second.invitation_days == 7
+            second.invitation_email_domains.append('mutated-again.example')
+
+            third = effective(db, h.seed['organisation_id'])
+            assert third.invitation_email_domains == ['example.org']
+            assert third.invitation_days == 7
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+
+    assert len(statements) == 1
+
+
+def test_effective_settings_clears_cache_on_savepoint_rollback(h):
+    grant_branding_editor(h)
+    org_id = h.seed['organisation_id']
+    default_days = s.OrganisationSettings().invitation_days
+    actor = _org_admin_actor(h)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        assert effective(db, org_id).invitation_days == default_days
+
+        org = db.get(m.Organisation, org_id)
+        savepoint = db.begin_nested()
+        change(db, actor, SimpleNamespace(
+            target_id=org_id,
+            expected_revision=org.revision,
+            payload={'settings': {'invitation_days': 11}, 'reason': REASON},
+        ))
+        assert effective(db, org_id).invitation_days == 11
+        savepoint.rollback()
+        assert effective(db, org_id).invitation_days == default_days
+
+        direct_savepoint = db.begin_nested()
+        db.add(m.OrganisationSettings(organisation_id=org_id, values={'invitation_days': 12}))
+        db.flush()
+        assert effective(db, org_id).invitation_days == 12
+        direct_savepoint.rollback()
+        assert effective(db, org_id).invitation_days == default_days
+
+        row = m.OrganisationSettings(organisation_id=org_id, values={'invitation_days': 6})
+        db.add(row)
+        db.flush()
+        assert effective(db, org_id).invitation_days == 6
+        core_savepoint = db.begin_nested()
+        table = m.OrganisationSettings.__table__
+        db.execute(update(table).where(table.c.organisation_id == org_id).values(values={'invitation_days': 13}))
+        assert effective(db, org_id).invitation_days == 13
+        core_savepoint.rollback()
+        assert effective(db, org_id).invitation_days == 6
+
+
+def test_effective_settings_clears_cache_across_session_commit_and_rollback(h):
+    grant_branding_editor(h)
+    org_id = h.seed['organisation_id']
+    default_days = s.OrganisationSettings().invitation_days
+
+    with Session(h.app.state.engine, expire_on_commit=False) as session:
+        assert effective(session, org_id).invitation_days == default_days
+        session.commit()
+
+        save(h, settings={'invitation_days': 9})
+        assert effective(session, org_id).invitation_days == 9
+        session.rollback()
+
+        save(h, settings={'invitation_days': 14})
+        assert effective(session, org_id).invitation_days == 14
+
+
+def test_effective_settings_clears_cache_on_direct_orm_flush_and_core_dml(h):
+    org_id = h.seed['organisation_id']
+    default_days = s.OrganisationSettings().invitation_days
+    table = m.OrganisationSettings.__table__
+
+    with transaction(h.app.state.engine, write=True) as db:
+        assert effective(db, org_id).invitation_days == default_days
+
+        row = m.OrganisationSettings(organisation_id=org_id, values={'invitation_days': 8})
+        db.add(row)
+        db.flush()
+        assert effective(db, org_id).invitation_days == 8
+
+        row.values = {'invitation_days': 10}
+        db.flush()
+        assert effective(db, org_id).invitation_days == 10
+
+        db.execute(update(table).where(table.c.organisation_id == org_id).values(values={'invitation_days': 15}))
+        assert effective(db, org_id).invitation_days == 15
+
+        db.execute(update(m.OrganisationSettings).where(m.OrganisationSettings.organisation_id == org_id)
+                   .values(values={'invitation_days': 17}))
+        assert effective(db, org_id).invitation_days == 17
+
+        db.execute(delete(table).where(table.c.organisation_id == org_id))
+        assert effective(db, org_id).invitation_days == default_days
+
+        db.execute(insert(table).values(id=m.uid(), organisation_id=org_id, values={'invitation_days': 19}))
+        assert effective(db, org_id).invitation_days == 19
+
+
+def test_overview_live_admins_match_live_role_holder_rules(h):
+    grant_branding_editor(h)
+    department_id = h.seed['department_id']
+    actor = _org_admin_actor(h)
+
+    with transaction(h.app.state.engine, write=True) as db:
+        current_day = today(db, department_id)
+        yesterday = current_day - timedelta(days=1)
+        tomorrow = current_day + timedelta(days=1)
+
+        def add_admin(subject, display_name, *, issuer='local-development', disabled=False,
+                      starts_on=yesterday, ends_on=None, revoked=False, managed=False, accepted=False):
+            identity = m.Identity(issuer=issuer, subject=subject, display_name=display_name, disabled=disabled)
+            db.add(identity)
+            db.flush()
+            if managed:
+                db.add(m.Account(
+                    identity_id=identity.id,
+                    username=subject,
+                    email=f'{subject}@example.org',
+                    accepted_at=m.now() if accepted else None,
+                ))
+            db.add(m.RoleBinding(
+                identity_id=identity.id,
+                department_id=department_id,
+                role='admin',
+                starts_on=starts_on,
+                ends_on=ends_on,
+                revoked=revoked,
+            ))
+
+        add_admin('live-unmanaged-admin', 'Alpha Live Admin')
+        add_admin('live-managed-admin', 'Beta Accepted Managed Admin', managed=True, accepted=True)
+        add_admin('pending-managed-admin', 'Gamma Pending Managed Admin', managed=True, accepted=False)
+        add_admin('disabled-admin', 'Delta Disabled Admin', disabled=True)
+        add_admin('swap-system-admin', 'Epsilon Swap Bot Admin', issuer=SWAP_AUTOMATION_ISSUER)
+        add_admin('maint-system-admin', 'Zeta Maintenance Admin', issuer=MAINTENANCE_ISSUER)
+        add_admin('future-admin', 'Eta Future Admin', starts_on=tomorrow)
+        add_admin('ended-today-admin', 'Theta Ended Today Admin', starts_on=yesterday, ends_on=current_day)
+        add_admin('ended-past-admin', 'Iota Ended Past Admin',
+                  starts_on=current_day - timedelta(days=5), ends_on=yesterday)
+        add_admin('revoked-admin', 'Kappa Revoked Admin', revoked=True)
+        db.flush()
+
+        result = overview(db, actor)
+        own = next(row for row in result['departments'] if row['id'] == department_id)
+
+        expected_admins = {}
+        for binding, name in db.execute(
+            select(m.RoleBinding, m.Identity.display_name)
+            .join(m.Identity, m.Identity.id == m.RoleBinding.identity_id)
+            .where(m.RoleBinding.department_id == department_id, m.RoleBinding.role == 'admin',
+                   m.RoleBinding.revoked.is_(False))
+            .order_by(m.Identity.display_name)
+        ):
+            if live_role_holder(db, binding, current_day):
+                expected_admins[binding.identity_id] = name
+
+    assert own['admins'] == list(expected_admins.values())
+    assert 'Alpha Live Admin' in own['admins']
+    assert 'Beta Accepted Managed Admin' in own['admins']
+    for excluded in (
+        'Gamma Pending Managed Admin',
+        'Delta Disabled Admin',
+        'Epsilon Swap Bot Admin',
+        'Zeta Maintenance Admin',
+        'Eta Future Admin',
+        'Theta Ended Today Admin',
+        'Iota Ended Past Admin',
+        'Kappa Revoked Admin',
+    ):
+        assert excluded not in own['admins']
 
 
 def test_only_an_organisation_admin_reads_and_changes_them(h):

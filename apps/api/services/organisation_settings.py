@@ -36,16 +36,16 @@ def effective(db, organisation_id) -> s.OrganisationSettings:
     # A request can read the same settings through several permission and
     # projection helpers. Keep one validated value for the transaction so the
     # settings page does not re-read the sparse row for every helper call.
-    cache = db.info.setdefault('_organisation_settings_cache', {})
-    if organisation_id in cache and not (db.new or db.dirty or db.deleted):
-        return cache[organisation_id]
+    cache = db.info.get('_organisation_settings_cache')
+    if cache is not None and organisation_id in cache and not (db.new or db.dirty or db.deleted):
+        return cache[organisation_id].model_copy(deep=True)
     row = _row(db, organisation_id)
     # A newer release may have stored a setting this one does not know yet.
     known = s.OrganisationSettings.model_fields
     value = s.OrganisationSettings.model_validate(
         {key: value for key, value in (row.values if row else {}).items() if key in known})
     if not (db.new or db.dirty or db.deleted):
-        cache[organisation_id] = value
+        db.info.setdefault('_organisation_settings_cache', {})[organisation_id] = value.model_copy(deep=True)
     return value
 
 

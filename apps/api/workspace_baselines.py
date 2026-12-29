@@ -836,11 +836,15 @@ def _empty_like(value):
     return value
 
 
-def scoped_payload(payload, included):
+def scoped_payload(payload, included, *, copy_containers=True):
     """Keep the shared-input shape while omitting unselected source groups."""
-    payload = json_value(payload)
+    payload = json_value(payload, copy_containers=copy_containers)
     keys = set().union(*(SOURCE_KEYS[name] for name in included)) | ALWAYS_KEYS
     return {key: value if key in keys else _empty_like(value) for key, value in payload.items()}
+
+
+def _scoped_payload_hash(payload, included):
+    return snapshot_hash(scoped_payload(payload, included, copy_containers=False))
 
 
 def follow_uncaptured_inputs(payload, current, included):
@@ -1973,8 +1977,103 @@ def latest_baseline_id():
 
 _VERIFIED_BASELINES_LIMIT = 8
 _VERIFIED_BASELINES_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB Python object heap cap across cached baselines (< 4.2% of 3 GiB)
-_VERIFIED_BASELINES: OrderedDict[tuple, tuple[dict, int]] = OrderedDict()
+_VERIFIED_BASELINES: OrderedDict[tuple, tuple[dict, int, dict]] = OrderedDict()
 _VERIFIED_BASELINES_LOCK = Lock()
+
+_REFRESH_DRIFT_LISTED = frozenset({"exceptions", "recurring_series"})
+_REFRESH_DRIFT_SCHEDULING = frozenset({"catalogue_conversions", "policy_seed_lines", "source_bindings", "scheduling_facts"})
+
+
+def _refresh_drift_inputs(db, workspace, organisation_id):
+    """Load only the department's non-live configuration inputs needed for baseline drift comparison.
+
+    Skips organisation-wide live tables (`people`, `memberships`, `eligibilities`, `grants`,
+    `programme_memberships`, `mentorships`, `rotations`, `closures`, `type_lead_ownership`,
+    and `people` tag members) that `_drift_group` discards.
+    """
+    from .serialization import records_many
+    from .services.date_sets import data as date_set_data
+    from .services.org_floors import projected_rows
+    from .snapshots import (ORG_FLOOR_ORDER, POLICY_ORDER, SCHEDULING_ORDER, SNAPSHOT_INPUT_SOURCE_SPECS,
+                            _snapshot_policy_where, scheduling_inputs, tag_data)
+
+    dep_id = workspace.department_id
+    dept, org = db.execute(
+        select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == dep_id)
+    ).one()
+    dept_ids = [dep_id]
+    keyed = [spec.key for spec in SNAPSHOT_INPUT_SOURCE_SPECS if spec.shape == 'keyed']
+    sources = {
+        spec.key: (spec.model, spec.model.department_id == dep_id)
+        for spec in SNAPSHOT_INPUT_SOURCE_SPECS
+        if spec.scope == 'department' and (
+            spec.shape in {'keyed', 'date_set', 'tag'}
+            or spec.key in _REFRESH_DRIFT_LISTED
+            or spec.key in _REFRESH_DRIFT_SCHEDULING
+        )
+    }
+    sources['tag_members'] = (
+        m.TagMember,
+        (m.TagMember.department_id == dep_id) & (m.TagMember.kind != 'people'),
+    )
+    sources['policies'] = (m.Policy, _snapshot_policy_where(db, dept_ids, sources['source_bindings'][1]))
+    sources['org_floors'] = (
+        m.OrganisationComplianceFloor,
+        (m.OrganisationComplianceFloor.organisation_id == organisation_id)
+        & (m.OrganisationComplianceFloor.status == 'active'),
+    )
+    acquired = records_many(
+        db, sources,
+        order_by={
+            **{k: v for k, v in SCHEDULING_ORDER.items() if k in sources},
+            'policies': POLICY_ORDER,
+            'org_floors': ORG_FLOOR_ORDER,
+            'recurring_series': (m.RecurringSeries.id,),
+            'exceptions': (m.PolicyException.id,),
+        },
+    )
+    acquired['type_lead_ownership'] = []
+    result = {
+        'organisation': record(org),
+        'departments': {dep_id: record(dept)},
+        'department_ids': dept_ids,
+        **{name: {row['id']: row for row in acquired[name]} for name in keyed},
+        'exceptions': acquired['exceptions'],
+        'recurring_series': acquired['recurring_series'],
+        'policies': [*acquired['policies'], *projected_rows(acquired['org_floors'])],
+        **scheduling_inputs(db, dept_ids, acquired=acquired),
+        'date_sets': date_set_data(db, dept_ids, acquired=acquired['date_sets']),
+        'tags': tag_data(db, dept_ids, acquired=acquired),
+    }
+    return result, dept, org
+
+
+def _group_shape_key(group):
+    """Compact structural signature used to verify `_known_group(current, base) == current` without recomputing."""
+    dept_fields = tuple(
+        (ident, frozenset(fields.keys()))
+        for ident, fields in sorted((group.get("departments") or {}).items())
+        if isinstance(fields, dict)
+    ) if "departments" in group else ()
+    return frozenset(group.keys()), dept_fields
+
+
+def _verified_baseline_meta(db, row):
+    """Return the per-workspace immutable metadata dict attached to `_VERIFIED_BASELINES`, if cached."""
+    if db is None or row is None:
+        return None
+    dept = db.get(m.Department, row.department_id)
+    if dept is None:
+        return None
+    key = (ref(db.get_bind().engine), dept.organisation_id, *_baseline_cache_meta(row))
+    with _VERIFIED_BASELINES_LOCK:
+        entry = _VERIFIED_BASELINES.get(key)
+        if isinstance(entry, tuple) and len(entry) >= 3:
+            _VERIFIED_BASELINES.move_to_end(key)
+            return entry[2]
+    return None
 
 
 def _estimated_bytes(value) -> int:
@@ -2102,7 +2201,7 @@ def _store_verified_baseline(db, row, payload, organisation_id):
                          if k[0]() is None or (k[0] == engine_ref and k[1] == organisation_id
                                                and k[3] == row.workspace_id and k != key)]:
             _VERIFIED_BASELINES.pop(existing, None)
-        _VERIFIED_BASELINES[key] = (payload, size)
+        _VERIFIED_BASELINES[key] = (payload, size, {})
         _VERIFIED_BASELINES.move_to_end(key)
         total_bytes = sum(_entry_bytes(v) for v in _VERIFIED_BASELINES.values())
         while (len(_VERIFIED_BASELINES) > _VERIFIED_BASELINES_LIMIT
@@ -2590,8 +2689,14 @@ def _known_group(group, base):
     return result
 
 
-def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
-    base = verify(row)
+def _diff(row, workspace, current, *, people_labels=None, tag_labels=None,
+          db=None, read_only=False):
+    if read_only and db is not None:
+        base = verify_in_transaction(db, row)
+        if workspace.input_entries:
+            base = deepcopy(base)
+    else:
+        base = verify(row)
     if workspace.input_entries:
         # Compare the draft's own values: its captured baseline with its store entries.
         from .services.workspace_inputs import apply_input_entries
@@ -2604,25 +2709,62 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
     department_id = workspace.department_id
     # Old tags lacked ownership. An extant tag supplies its department; a
     # missing tag from a multi-department capture has no attributable comparison.
+    base_tags = base.get("tags") or {}
+    all_base_tags_owned = all(tag.get("department_id") for tag in base_tags.values())
+    single_base_dept = len(base.get("departments", {})) == 1
     owners = {ident: tag.get("department_id") for ident, tag in current.get("tags", {}).items()}
-    if len(base.get("departments", {})) == 1:
+    if single_base_dept:
         owner, = base["departments"]
-        for ident in base.get("tags", {}):
+        for ident in base_tags:
             owners.setdefault(ident, owner)
     unattributed_tags = any(not (tag.get("department_id") or owners.get(ident))
-                            for ident, tag in base.get("tags", {}).items())
+                            for ident, tag in base_tags.items())
+
+    can_cache_base = (read_only and db is not None and not workspace.input_entries
+                      and (all_base_tags_owned or single_base_dept))
+    baseline_meta = _verified_baseline_meta(db, row) if can_cache_base else None
+    digest_key = (department_id, workspace.id)
+    cached_base_digests = None
+    if baseline_meta is not None:
+        with _VERIFIED_BASELINES_LOCK:
+            cached_base_digests = baseline_meta.get(digest_key)
+    new_base_digests = {} if baseline_meta is not None and cached_base_digests is None else None
+    drift_groups_by_source = {}
+
     for source in SOURCE_NAMES:
         current_group = _drift_group(current, source, department_id, tag_owners=owners, workspace_id=workspace.id)
         department_hashes[source] = snapshot_hash(current_group)
+        cur_shape = _group_shape_key(current_group) if (cached_base_digests is not None or new_base_digests is not None) else None
+
+        base_group = None
         if source in included:
-            base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
-            known_current = _known_group(current_group, base_group)
-            missing_values = known_current != current_group
-            if missing_values or (source == "calendars" and unattributed_tags):
-                unknown.append(source)
-            before = snapshot_hash(base_group)
-            department = snapshot_hash(known_current) if missing_values else department_hashes[source]
-            local = before
+            if cached_base_digests is not None and source in cached_base_digests:
+                before, base_shape = cached_base_digests[source]
+                missing_values = cur_shape != base_shape
+                if missing_values:
+                    base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
+                    known_current = _known_group(current_group, base_group)
+                    missing_values = known_current != current_group
+                    if missing_values or (source == "calendars" and unattributed_tags):
+                        unknown.append(source)
+                    department = snapshot_hash(known_current) if missing_values else department_hashes[source]
+                else:
+                    if source == "calendars" and unattributed_tags:
+                        unknown.append(source)
+                    department = department_hashes[source]
+                    known_current = current_group
+                local = before
+            else:
+                base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
+                known_current = _known_group(current_group, base_group)
+                missing_values = known_current != current_group
+                if missing_values or (source == "calendars" and unattributed_tags):
+                    unknown.append(source)
+                before = snapshot_hash(base_group)
+                if new_base_digests is not None:
+                    new_base_digests[source] = (before, _group_shape_key(base_group))
+                department = snapshot_hash(known_current) if missing_values else department_hashes[source]
+                local = before
         else:
             # An omitted group follows department defaults, with independent rota rule adjustments.
             before = omitted_hashes.get(source)
@@ -2660,6 +2802,9 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
                              else provenance.get("omitted_mandatory_rules_hash"))
             safety = dept_changed and old_mandatory != _mandatory_rules_hash(current, workspace, reviewed=department_rules)
             if dept_changed and missing_fact_history:
+                if base_group is None:
+                    base_group = _drift_group(base, source, department_id, tag_owners=owners, workspace_id=workspace.id)
+                    known_current = _known_group(current_group, base_group)
                 safety |= _changes_mandatory_rule(base_group, known_current)
             mandatory = safety or (draft_changed and
                 _rule_values(unadjusted, mandatory_only=True) != _rule_values(adjusted, mandatory_only=True))
@@ -2678,17 +2823,24 @@ def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
             status = "draft"
         if status == "unchanged":
             continue
+        if source in {"duties", "calendars"} and source in included and base_group is not None:
+            drift_groups_by_source[source] = (base_group, current_group)
         change = {"source": source, "status": status, "snapshot_hash": before,
                   "department_hash": department, "draft_hash": local, "safety": safety, "mandatory": mandatory}
         if source == "rules":
             change["rule_changes"] = rule_changes
         changes.append(change)
+    if new_base_digests is not None and baseline_meta is not None:
+        with _VERIFIED_BASELINES_LOCK:
+            baseline_meta[digest_key] = new_base_digests
     for change in changes:
         if change["source"] in {"duties", "calendars"} & included:
             change["keep_available"] = change["source"] not in unknown
-    _add_catalogue_changes(changes, base, current, workspace, included, unknown, tag_owners=owners,
-                           people_labels=people_labels, tag_labels=tag_labels)
-    _add_setting_changes(changes, base, current, included, department_id, unknown)
+    if changes:
+        _add_catalogue_changes(changes, base, current, workspace, included, unknown, tag_owners=owners,
+                               people_labels=people_labels, tag_labels=tag_labels,
+                               precomputed_groups=drift_groups_by_source)
+        _add_setting_changes(changes, base, current, included, department_id, unknown)
     return base, changes, unknown, department_hashes
 
 
@@ -3071,7 +3223,8 @@ def _series_attribute_changes(rows, types, department_id):
     return changes, incomplete
 
 
-def _add_catalogue_changes(changes, base, current, workspace, included, unknown, *, tag_owners, people_labels, tag_labels):
+def _add_catalogue_changes(changes, base, current, workspace, included, unknown, *, tag_owners, people_labels, tag_labels,
+                           precomputed_groups=None):
     from .snapshots import _draft_catalogue_refs, booked_catalogue_row
 
     department_id = workspace.department_id
@@ -3102,7 +3255,8 @@ def _add_catalogue_changes(changes, base, current, workspace, included, unknown,
         source = change["source"]
         if source not in included or source not in {"duties", "calendars"}:
             continue
-        groups = [_drift_group(payload, source, department_id, tag_owners=tag_owners) for payload in (base, current)]
+        groups = (precomputed_groups.get(source) if precomputed_groups else None) or [
+            _drift_group(payload, source, department_id, tag_owners=tag_owners) for payload in (base, current)]
         saved, latest = groups
         items = []
         incomplete = False
@@ -3249,8 +3403,19 @@ def _refresh_comparison(db, actor, command, *, applying=False):
             "Only an active draft can refresh its baseline", 409)
     if applying:
         expected(workspace, command.expected_revision)
-    row = latest(db, workspace.id)
-    current = snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
+    row = latest_for_verified(db, workspace.id, actor.organisation_id)
+    pre_base = verify_in_transaction(db, row) if (not applying and row is not None) else None
+    legacy_unattributed = bool(
+        pre_base is not None
+        and len(pre_base.get("departments") or {}) > 1
+        and any(not tag.get("department_id") for tag in (pre_base.get("tags") or {}).values())
+    )
+    light_preview = not applying and row is not None and not legacy_unattributed
+    if light_preview:
+        current, _dept, _org = _refresh_drift_inputs(db, workspace, actor.organisation_id)
+    else:
+        _org = db.get(m.Organisation, actor.organisation_id)
+        current = snapshot_inputs(db, _org)
     if row is None:
         base, changes, unknown = {}, [], list(SOURCE_NAMES)
         department_hashes = {source: _drift_group_hash(current, source, workspace.department_id, workspace_id=workspace.id)
@@ -3278,19 +3443,21 @@ def _refresh_comparison(db, actor, command, *, applying=False):
             return dict(db.execute(query).all())
 
         base, changes, unknown, department_hashes = _diff(row, workspace, current, people_labels=people_labels,
-                                                        tag_labels=tag_labels)
+                                                        tag_labels=tag_labels, db=db, read_only=not applying)
         if any(change.get("catalogue_changes") or change["source"] == "calendars" and change.get("settings_changes")
                for change in changes):
             require_catalogue_read(actor)
     included = row.included_sources if row is not None else SOURCE_NAMES
     omitted = (row.omitted_sources or ()) if row is not None else ()
+    current_hash = (snapshot_hash({"included": sorted(included), "department": department_hashes})
+                    if light_preview else _scoped_payload_hash(current, included))
     comparison_hash = snapshot_hash({
         "baseline_id": row.id if row is not None else None, "revision": workspace.revision, "department": department_hashes,
         "changes": changes, "unknown": unknown,
     })
     preview = {"workspace_id": workspace.id, "revision": workspace.revision,
                "baseline": projection(row), "baseline_hash": row.payload_hash if row is not None else None,
-               "current_hash": snapshot_hash(scoped_payload(current, included)),
+               "current_hash": current_hash,
                "comparison_hash": comparison_hash, "changes": changes, "unknown_sources": unknown,
                "unknown_omitted_sources": [source for source in unknown if source in omitted],
                "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],

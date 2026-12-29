@@ -49,7 +49,9 @@ def test_shared_personal_line_cannot_be_ended_by_a_partial_person_rank_or_tag_ch
                     numbers={"max": {"value": 5}}, starts_on="2026-10-01")
     policy = _active(h, [existing])
     body = _body(policy, [{"who": condition, "numbers": {"max": {"value": 3}}, "starts_on": "2026-11-01"}])
-    _check_without_ending(h, body, ordered=dimension != "person")
+    # A selected person, rank, or tag is a strict subset of the shared personal
+    # line. The bulk repair must keep the earlier line open for the other person.
+    _check_without_ending(h, body, ordered=True)
     proposed = h.command("coordinator", "bulk.apply", body)["items"][0]["results"][0]["record"]
     kept = next(old for old in proposed["definition"]["rule"]["lines"] if old["id"] == existing["id"])
     assert kept.get("ends_on") is None
@@ -85,7 +87,9 @@ def test_personal_limit_survives_when_the_new_group_stops_covering_the_person(re
     policy = _active(h, [existing])
     body = _body(policy, [{"who": {"conditions": conditions}, "numbers": {"max": {"value": 3}},
                            "starts_on": "2026-11-01"}])
-    _check_without_ending(h, body, ordered=dimension in {"rank", "tag"})
+    _check_without_ending(h, body, ordered=dimension in {
+        "rank", "tag", "person_and_rank", "person_and_tag", "person_superset"
+    })
     proposed = h.command("coordinator", "bulk.apply", body)["items"][0]["results"][0]["record"]
     kept = next(old for old in proposed["definition"]["rule"]["lines"] if old["id"] == existing["id"])
     assert kept.get("ends_on") is None
@@ -93,7 +97,9 @@ def test_personal_limit_survives_when_the_new_group_stops_covering_the_person(re
     if tag:
         h.command("coordinator", "tag.members", {"remove": [{"kind": "people", "id": who}], "reason": REASON},
                   tag["id"], tag["revision"])
+    added = proposed["definition"]["rule"]["lines"][-1]
     for day in ("2026-12-01", "2027-02-01"):
         rules = h.get("coordinator", f"/api/policies/applies?person_id={who}&day={day}")["rules"]
+        expected = (added["id"], 3) if dimension == "person_and_rank" and day == "2026-12-01" else (existing["id"], 5)
         assert [(rule["own_line"]["id"], rule["rule"]["maximum"]) for rule in rules
-                if rule["policy_id"] == active["id"]] == [(existing["id"], 5)]
+                if rule["policy_id"] == active["id"]] == [expected]

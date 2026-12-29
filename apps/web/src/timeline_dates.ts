@@ -1,5 +1,5 @@
 // The timeline's windows and dates, read by lists that offer it as a layout without drawing it (timeline.ts).
-import {weekOrder,plural} from './dom.js';
+import {weekOrder,plural,dateFormatter} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import type {Zoom} from './timeline.js';
 
@@ -12,7 +12,9 @@ export const plusDays=(day:string,n:number)=>dayOf(dayNumber(day)+n);
 export const plusMonths=(day:string,n:number)=>{const [y,m]=day.split('-').map(Number),t=y*12+m-1+n;return `${Math.floor(t/12)}-${String(t%12+1).padStart(2,'0')}-01`;};
 /** Server weekday numbers: Monday 0 … Sunday 6. */
 export const weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7;
-export const fmt=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months everywhere
+export const fmt=(day:string,o:Intl.DateTimeFormatOptions)=>
+  dateFormatter(`timeline:${o.weekday||''}|${o.day||''}|${o.month||''}|${o.year||''}`,'UTC',o,'en-GB')
+    .format(new Date(day+'T12:00:00Z')).replace('Sept','Sep');  // three-letter months everywhere
 export const shortDay=(day:string)=>fmt(day,{day:'numeric',month:'short'});
 /** "1 Oct – 30 Nov 2026" (the year once when both share it), from a start and the day after the last. */
 export const spanWords=(a:string,b:string)=>{const last=lastIncludedDate(b);return `${shortDay(a)}${a.slice(0,4)===last.slice(0,4)?'':' '+a.slice(0,4)} – ${shortDay(last)} ${last.slice(0,4)}`;};

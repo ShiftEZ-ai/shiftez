@@ -12,6 +12,7 @@ from packages.domain.rule_lines import _by_number, _broader_levels, _overlap, ha
 
 PEOPLE = [f'00000000-0000-4000-9000-{i:012d}' for i in range(1000)]
 RANKS = [f'00000000-0000-4000-7000-{i:012d}' for i in range(100)]
+ROTATIONS = [f'00000000-0000-4000-5000-{i:012d}' for i in range(4)]
 DATES = [None, '2026-10-01', '2026-11-01', '2026-12-01', '2027-01-01']
 
 
@@ -37,12 +38,16 @@ def pairwise_duplicates(rule):
     return out
 
 
+def _pairwise_narrower(lines, tiers, selectors, narrow, broad):
+    return R._strictly_narrower(lines[narrow], lines[broad], tiers[narrow], tiers[broad], selectors[narrow], selectors[broad])
+
+
 def pairwise_outranking_by_number(policy):
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
     if R.CATALOGUE_BY_ID[rule['id']]['safety'] or len(lines) < 2:
         return {}
-    tiers, dates, out = [tier(line) for line in lines], [when(rule, line) for line in lines], {}
+    tiers, selectors, dates, out = [tier(line) for line in lines], [R._who_selector(line) for line in lines], [when(rule, line) for line in lines], {}
     first, last = policy['starts_on'], '9999-12-31'
     spans = [(max(a or first, first), b or last) for a, b in dates]
     def musts(n, k, group):
@@ -51,7 +56,7 @@ def pairwise_outranking_by_number(policy):
         level = lines[n]['numbers'][k].get('level', 'mandatory')
         if level is not None:
             return {level == 'mandatory'}
-        from_ = [w for w in group if tiers[w] < tiers[n] and has_value(lines[w], k) and _overlap(spans[n], spans[w])
+        from_ = [w for w in group if _pairwise_narrower(lines, tiers, selectors, n, w) and has_value(lines[w], k) and _overlap(spans[n], spans[w])
                  and lines[w]['numbers'][k].get('level', 'mandatory') is not None]
         covered = any(tiers[w] == 1 and spans[w][0] <= spans[n][0] and spans[n][1] <= spans[w][1] for w in from_)
         return {lines[w]['numbers'][k].get('level', 'mandatory') == 'mandatory' for w in from_} | (set() if covered else {True})
@@ -70,7 +75,7 @@ def pairwise_outranking_by_number(policy):
                 and broad[k].get('level', 'mandatory') in ('mandatory', None))
     for (k, _), group in _by_number(rule).items():
         for n in group:
-            if wins := [w for w in group if tiers[w] > tiers[n] and _overlap(dates[n], dates[w]) and takes_over(n, w, k, group)
+            if wins := [w for w in group if _pairwise_narrower(lines, tiers, selectors, w, n) and _overlap(dates[n], dates[w]) and takes_over(n, w, k, group)
                         and not limit_stays(n, w, k)]:
                 out[(n, k)] = wins
     return dict(sorted(out.items()))
@@ -80,6 +85,7 @@ def pairwise_both_apply(policy):
     rule = policy['definition']['rule']
     lines, same = rule.get('lines') or [], set(pairwise_duplicates(rule))
     tiers, dates, out = [tier(line) for line in lines], [when(rule, line) for line in lines], set()
+    beaten = {key: set(ws) for key, ws in pairwise_outranking_by_number(policy).items()}
     for (number, _), group in _by_number(rule).items():
         together = {}
         for n in group:
@@ -87,7 +93,8 @@ def pairwise_both_apply(policy):
                 for key in named_people(lines[n]) if tiers[n] == 3 else [tiers[n]]:
                     together.setdefault(key, []).append(n)
         out.update((k, n) for members in together.values() for i, k in enumerate(members) for n in members[i + 1:]
-                   if tiers[k] == tiers[n] and (k, n) not in same and _overlap(dates[k], dates[n]))
+                   if tiers[k] == tiers[n] and (k, n) not in same and _overlap(dates[k], dates[n])
+                   and n not in beaten.get((k, number), ()) and k not in beaten.get((n, number), ()))
     return sorted(out)
 
 
@@ -96,40 +103,52 @@ def pairwise_inherited(policy, would=None):
     lines = rule.get('lines') or []
     entry = R.CATALOGUE_BY_ID[rule['id']]
     keys = [[k for k in line['numbers'] if k in entry['numbers']] for line in lines]
-    tiers, dates, out = [tier(line) for line in lines], [when(rule, line) for line in lines], {}
+    tiers, selectors, dates, out = [tier(line) for line in lines], [R._who_selector(line) for line in lines], [when(rule, line) for line in lines], {}
     for n, line in enumerate(lines):
         mine = (would or {}).get(line['id'])
         for k in entry['numbers']:
             if k == 'apply' or k in line['numbers']:
                 continue
             group = R._group(rule, line, k, keys[n] + [k])  # what the blank number would count here
-            from_ = [w for w in range(len(lines)) if tiers[w] < tiers[n] and k in lines[w]['numbers']
+            from_ = [w for w in range(len(lines)) if _pairwise_narrower(lines, tiers, selectors, n, w) and k in lines[w]['numbers']
                      and R._group(rule, lines[w], k, keys[w]) == group
                      and _overlap(dates[n], dates[w]) and (not mine or would.get(lines[w]['id'], set()) & mine)]
             if from_:
-                src = next(w for w in from_ if tiers[w] == max(tiers[x] for x in from_))
+                best_tier = max(tiers[x] for x in from_)
+                top = [w for w in from_ if tiers[w] == best_tier]
+                top = [w for w in top if not any(_pairwise_narrower(lines, tiers, selectors, other, w) for other in top if other != w)]
+                src = top[0]
                 if has_value(lines[src], k):
                     out.setdefault(line['id'], {})[k] = {**lines[src]['numbers'][k], 'from': lines[src]['id']}
     return out
 
 
 def pairwise_broader_levels(lines, by_number):
-    out = {}
+    tiers, selectors, out = [tier(line) for line in lines], [R._who_selector(line) for line in lines], {}
     for (k, _), group in by_number.items():
         for n in group:
             if lines[n]['numbers'][k].get('level', 'mandatory') is not None:
                 continue
-            from_ = sorted((w for w in group if tier(lines[w]) < tier(lines[n]) and has_value(lines[w], k)
+            from_ = sorted((w for w in group if _pairwise_narrower(lines, tiers, selectors, n, w) and has_value(lines[w], k)
                             and lines[w]['numbers'][k].get('level', 'mandatory') is not None),
-                           key=lambda w: (-tier(lines[w]), w))
+                           key=lambda w: (-tiers[w], w))
             if from_:
                 out[(n, k)] = tuple(from_)
     return out
 
 
 def random_line(r, i, entry):
-    who = r.choice([None, {'conditions': [{'field': 'person_ids', 'values': r.sample(PEOPLE[:6], r.choice([1, 1, 2]))}]},
-                    {'conditions': [{'field': 'category_ids', 'values': [r.choice(RANKS[:2])]}]}])
+    person_list = r.sample(PEOPLE[:6], r.choice([1, 1, 2]))
+    rank_id = r.choice(RANKS[:2])
+    rot_id = r.choice(ROTATIONS[:2])
+    who = r.choice([
+        None,
+        {'conditions': [{'field': 'person_ids', 'values': person_list}]},
+        {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': person_list[:1]}, {'field': 'rotation_type_ids', 'values': [rot_id]}]},
+        {'conditions': [{'field': 'category_ids', 'values': [rank_id]}]},
+        {'match': 'all', 'conditions': [{'field': 'category_ids', 'values': [rank_id]}, {'field': 'rotation_type_ids', 'values': [rot_id]}]},
+        {'conditions': [{'field': 'rotation_type_ids', 'values': [rot_id]}]},
+    ])
     safety = entry == 'rest_between_duties'
     numbers = {k: {'value': 11 if safety else r.choice([None, 1, 2, 3, 5]), 'level': 'mandatory' if safety else r.choice(['mandatory', None, 'medium'])}
                for k in (['min'] if safety else ['min', 'max']) if r.random() < .6} or {'min' if safety else 'max': {'value': 4, 'level': 'mandatory'}}

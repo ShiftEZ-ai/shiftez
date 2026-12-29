@@ -5,7 +5,7 @@ import {get,sessionChanged} from './api.js';
 import {personName} from './person_label.js';
 import {openRulesWords} from './rule_view.js';
 import {shiftDay} from './date_picker.js';
-import {peopleChoices} from './forms.js';
+import {peopleChoices} from './form_facts.js';
 import {treeMatches} from './conditions.js';
 import {canOpenDetails,openDetails} from './details.js';
 import {treeText,valuesOf,effectiveOf,tier,linesOf,type Entry} from './rule_catalogue.js';

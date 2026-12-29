@@ -1292,6 +1292,8 @@ def planned(data, policy, who=None, partners=None):
         data.get('_check_budget', lambda: None)()
         if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
+        partner_ok = {}
+        shift_window = None
         for p in metric_participants(metric, shift):
             pid = p.get('person_id')
             if metric == 'lead_turns' and (shift['id'], pid) not in shared_leads:
@@ -1307,11 +1309,21 @@ def planned(data, policy, who=None, partners=None):
             if metric == 'weekends':
                 days[pid].update(participant_weekends(p, zone, rule))
             elif metric == 'pair_exposure':
-                others = ([q['person_id'] for q in shift['participants'] if q['person_id'] != pid] if rule.get('pairing', 'present') == 'present'
+                others = ([q for q in shift['participants'] if q.get('person_id') != pid] if rule.get('pairing', 'present') == 'present'
                           else [p['supervisor_person_id']] if p.get('supervisor_person_id') else [])
                 for q in others:
-                    if q in partners and conditions_match(data, partner_tree, q, None, aware(shift['start']), aware(shift['end'])):
-                        pairs[pid, q] += 1
+                    qid = q.get('person_id') if isinstance(q, dict) else q
+                    if qid not in partners:
+                        continue
+                    if qid not in partner_ok:
+                        if partner_tree is None:
+                            partner_ok[qid] = True
+                        else:
+                            if shift_window is None:
+                                shift_window = aware(shift['start']), aware(shift['end'])
+                            partner_ok[qid] = conditions_match(data, partner_tree, qid, None, *shift_window)
+                    if partner_ok[qid]:
+                        pairs[pid, qid] += 1
             else:
                 values[pid] += contribution(metric, shift, p)
     counted = open_weekends(data, policy)
@@ -1941,6 +1953,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         balance = [
             policy for policy in balance
             if policy['definition'].get('severity') == 'mandatory'
+            and not policy.get('_older_version')
             and policy['definition']['rule'].get('distribution') == 'share'
             and policy['definition']['rule'].get('share_bound') == 'maximum'
         ]
@@ -1952,7 +1965,10 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         # Reduced candidate checks consume findings, not department workload scores.
         groups = [group for group in groups if group[0]['definition']['rule']['metric'] != 'workload']
     quota_goals = [] if mandatory_share_caps_only else quota_goal_reports(data, quota_report, include_bounds=True)
-    for report in goal_reports(data, groups) + quota_goals:
+    for report, group in [
+        *zip(goal_reports(data, groups), groups, strict=True),
+        *((report, ()) for report in quota_goals),
+    ]:
         policy_id = report['policy_id']
         policy = policies.get(policy_id)
         if policy is not None:
@@ -1974,6 +1990,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         share_cap = report.get('share_bound') == 'maximum'
         mandatory = share_cap and (report.get('severity') == 'mandatory'
                                    or (policy is not None and policy['definition'].get('severity') == 'mandatory'))
+        older = mandatory and any(p.get('_older_version') for p in group)
         for r in report['people']:
             quota_bounds = r.pop('quota_bounds', None)
             if r['status'] != 'within':
@@ -1983,9 +2000,10 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
                     aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
                     msg = f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}"
                 add('BALANCE_GOAL', msg,
-                    person=r['person_id'], severity='error' if mandatory else 'warning', rule=rule_id,
+                    person=r['person_id'], severity='warning' if not mandatory or older else 'error', rule=rule_id,
                     extra={**identity, **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
-                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {})})
+                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {}),
+                           **({'older_version': True} if older else {})})
         short = defaultdict(list)
         for r in report['pairs']:
             if r['status'] != 'within':

@@ -17,11 +17,13 @@ from collections import Counter
 from copy import deepcopy
 from functools import lru_cache
 
+from typing import get_args
+
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError, to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, catalogue_entry, counting_conflict, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, PRIMITIVE_MODELS, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -503,21 +505,27 @@ def _fair_share_read_quality(read_quality, findings, policies, completed, contex
 def _complete_fair_share_goals(policies, read_quality, context=None):
     """Complete stored Fair-share goals from their own source data, or omit them read-only."""
     # shortcut: read-time completion of balance_goal.metric for rows from maintenance's conversion; remove with the fill-only backfill
+    dept = (context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None
+    departments = context.get('departments') if isinstance(context, dict) else None
     findings = []
     completed = []
 
     def goal_settings(policy, line=None):
+        policy_dept = policy.get('department_id')
+        other_department = (dept is not None and isinstance(departments, dict)
+                            and policy_dept is not None and policy_dept != dept and policy_dept in departments)
         try:
             # Malformed stored goals are reported and omitted; raw precision stays for the solver's hard guard.
             goal = fair_share_goal_settings(policy['definition']['rule'], line, stored_goal=True)
         except ValidationError as error:
-            issue = error.errors(include_input=False, include_url=False)[0]
-            problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
-            findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
-                'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
-                'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
+            if not other_department:
+                issue = error.errors(include_input=False, include_url=False)[0]
+                problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
+                findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
+                    'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
+                    'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
             return None
-        if goal is None:
+        if goal is None and not other_department:
             findings.append({'code': 'FAIR_SHARE_GOAL_INCOMPLETE', 'severity': 'warning',
                              'rule_id': policy['id'],
                              'message': f"Fair-share target has no measure; open the rule ({policy['id']})",
@@ -1395,6 +1403,11 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
                 source = source_policy({**binding, **overlay}, destinations)
             except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
                 if isinstance(error, ValidationError) and not for_solver:
+                    workspace_dept = (context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None
+                    if workspace_dept is not None and binding['source'].get('department_id') not in (None, workspace_dept):
+                        if is_provably_non_safety_policy(binding['source']):
+                            continue
+                        raise redacted_other_department_refusal(error) from error
                     raise
                 raise _binding_error(binding, 'rule_shape', 'Cannot reconstruct the approved rule from its lines.') from error
             if source is not None:
@@ -1751,16 +1764,19 @@ def _spans(rule, lines, policy=None):
 
 
 def _meets(x, y):
-    return max(x[0], y[0]) < min(x[1], y[1])
+    return x[0] < x[1] and y[0] < y[1] and max(x[0], y[0]) < min(x[1], y[1])
 
 
 def _pairs(members, spans):
     """(k, n), k before n in `members`, whose dates overlap: a sweep by start date, so members on dates that never meet
     are never compared (shortcut: members that all overlap still make every pair — that many pairs is the answer)."""
+    members = [m for m in members if spans[m][0] < spans[m][1]]
     at, active, out = {m: i for i, m in enumerate(members)}, [], []
     for m in sorted(members, key=lambda m: spans[m][0]):
         active = [a for a in active if spans[a][1] > spans[m][0]]  # ended before m starts: meets nothing later either
-        out += [(a, m) if at[a] < at[m] else (m, a) for a in active if _meets(spans[a], spans[m])]
+        # Every active span started no later than `m` and ends after its start. The sweep invariant already
+        # proves a strict overlap, so calling `_meets` here only repeats two comparisons for every surviving pair.
+        out += [(a, m) if at[a] < at[m] else (m, a) for a in active]
         active.append(m)
     return out
 
@@ -2080,6 +2096,7 @@ def uncounted_elsewhere(policy, by_number=None):
 def _cross_tier_pairs(members, tiers, spans):
     """(broad, narrow) pairs in `members` with different tiers and overlapping dates, never pairing same-tier lines."""
     import heapq
+    members = [m for m in members if spans[m][0] < spans[m][1]]
     by_tier = {}
     for m in sorted(members, key=lambda m: spans[m][0]):
         start, end, tm = spans[m][0], spans[m][1], tiers[m]
@@ -2088,13 +2105,14 @@ def _cross_tier_pairs(members, tiers, spans):
                 continue
             while active and active[0][0] <= start:
                 heapq.heappop(active)
+            # `active` contains only spans whose end is after this start. Since members are processed in
+            # nondecreasing start order, that heap invariant is the complete overlap test.
             for _, a in active:
-                if _meets(spans[a], spans[m]):
-                    yield (a, m) if t < tm else (m, a)
+                yield (a, m) if t < tm else (m, a)
         heapq.heappush(by_tier.setdefault(tm, []), (end, m))
 
 
-def outranking_by_number(policy):
+def outranking_by_number(policy, *, by_number=None):
     """{(line index, number): [winning line indexes]} — blank inherits reviewed: a more specific line
     replaces a broader line's number only when it sets that number itself (a value, or None to remove it), with the same
     where, days, hours and measure on overlapping dates and a strength that lets it (`_strength_takes_over`); a number it
@@ -2109,7 +2127,8 @@ def outranking_by_number(policy):
     tiers = [tier(line) for line in lines]
     if len(set(tiers)) < 2:
         return {}
-    spans, out, by_number = _spans(rule, lines, policy), {}, _by_number(rule)
+    spans, out = _spans(rule, lines, policy), {}
+    by_number = _by_number(rule) if by_number is None else by_number
     takes_over = _strength_takes_over(policy, entry, by_number)
     for (k, _), group in by_number.items():
         if _slot(entry, k, rule, lines[group[0]], list(lines[group[0]].get('numbers') or {}))['kind'] in NEVER_OVERRIDDEN:
@@ -2281,7 +2300,7 @@ def default_line_strengths(rule, given, previous_ids=(), would=None):
     return lines
 
 
-def both_apply(policy, *, same=None, include_safety=False):
+def both_apply(policy, *, same=None, include_safety=False, by_number=None):
     """[(k, n)]: lines of equal tier that set the same number (with a value) with the same where and measure on
     overlapping dates — neither is more specific, so both apply to anyone both name (a rank and a #tag). The same line
     twice aside (`duplicates`). Include safety to report matching numbers that bind across tiers too."""
@@ -2290,7 +2309,7 @@ def both_apply(policy, *, same=None, include_safety=False):
     same = set(duplicates(rule) if same is None else same)
     tiers, spans, out = [tier(line) for line in lines], _spans(rule, lines, policy), set()
     entry = _entry(rule)
-    for (number, _), group in _by_number(rule).items():
+    for (number, _), group in (by_number if by_number is not None else _by_number(rule)).items():
         first = lines[group[0]]
         if include_safety and _slot(entry, number, rule, first, list(first['numbers']))['kind'] in NEVER_OVERRIDDEN:
             out.update(p for p in _pairs([n for n in group if has_value(lines[n], number)], spans) if p not in same)
@@ -2339,7 +2358,7 @@ def weaker_lines(policy, would):
     return sorted(out)
 
 
-def inherited(policy, would=None):
+def inherited(policy, would=None, *, by_number=None):
     """{line id: {number: {value, level, from}}} — the numbers a line leaves blank and takes from a broader line that
     counts the same thing there (`_group`: where, days, hours and the measure the number would write on this line; the
     nearest tier that sets it, covering its people today when `would` — line id → people — is given), as the resolver
@@ -2360,7 +2379,7 @@ def inherited(policy, would=None):
     if not possible:
         return {}
     spans, out, sets, held = _spans(rule, lines, policy), {}, {}, {}
-    for (k, group), members in _by_number(rule).items():  # (group, number, tier): the lines that set it, in order
+    for (k, group), members in (by_number if by_number is not None else _by_number(rule)).items():  # (group, number, tier): the lines that set it, in order
         for w in members:
             sets.setdefault((group, k, tiers[w]), []).append(w)
 
@@ -2384,7 +2403,13 @@ def inherited(policy, would=None):
                 bucket = (group, k, t)
                 if bucket not in sets:
                     continue
-                src = next((w for w in (holding(bucket, mine) if mine else sets[bucket]) if _meets(spans[n], spans[w])), None)
+                target = spans[n]
+                if target[0] >= target[1]:
+                    continue
+                # `spans` are normalized to half-open strings. Reject disjoint candidates with the two direct
+                # bounds before selecting the first source, avoiding a helper call for every blank line.
+                src = next((w for w in (holding(bucket, mine) if mine else sets[bucket])
+                            if spans[w][0] < spans[w][1] and target[0] < spans[w][1] and spans[w][0] < target[1]), None)
                 if src is not None:
                     if has_value(lines[src], k):
                         source = lines[src]
@@ -2396,7 +2421,7 @@ def inherited(policy, would=None):
     return out
 
 
-def contradictions(policy, would=None):
+def contradictions(policy, would=None, *, by_number=None):
     """[(line index, the inherited numbers at fault, inherited(…) of that line)]: a blank number taken from a broader
     line that contradicts the line's own, min ≤ target ≤ max read on effective numbers (a "max 0" taking a minimum).
     The one reading, for Needs attention and the check as you edit. Safety numbers are never taken over: every line holds
@@ -2405,7 +2430,7 @@ def contradictions(policy, would=None):
     rule = policy['definition']['rule']
     entry, lines, out = _entry(rule), rule.get('lines') or [], []
     by_id = {line['id']: line for line in lines}
-    got_all = inherited(policy, would)
+    got_all = inherited(policy, would, by_number=by_number)
     for n, line in enumerate(lines):
         got = {k: v for k, v in got_all.get(line['id'], {}).items()
                if _slot(entry, k, rule, by_id[v['from']], list(by_id[v['from']]['numbers']))['kind'] not in NEVER_OVERRIDDEN}
@@ -2655,6 +2680,118 @@ def without_unresolved_lines(policies):
             found.extend(refused.values())
         kept.append(policy)
     return kept, found
+
+
+OTHER_DEPARTMENT_SAFETY_REFUSAL = 'An active safety rule in another department cannot be read; resolve it before checking this rota'
+_NON_SAFETY_PRIMITIVE_KINDS = frozenset(
+    get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS) - NEVER_OVERRIDDEN
+
+
+def is_provably_non_safety_policy(policy):
+    """True only when `policy` has enough valid structure to prove it cannot express a safety rule."""
+    from packages.contracts.rule_catalogue import entry_kinds
+    if not isinstance(policy, dict):
+        return False
+    definition = policy.get('definition')
+    rule = definition.get('rule') if isinstance(definition, dict) else None
+    if not isinstance(rule, dict):
+        return False
+    rule_kind = rule.get('kind')
+    if not isinstance(rule_kind, str) or not rule_kind or rule_kind in NEVER_OVERRIDDEN:
+        return False
+    row_kind = policy.get('kind')
+    if row_kind is not None and (not isinstance(row_kind, str) or row_kind in NEVER_OVERRIDDEN or row_kind != rule_kind):
+        return False
+    if rule_kind == 'catalogue':
+        version = rule.get('catalogue_version', 1)
+        if type(version) is not int:
+            return False
+        entry = catalogue_entry(rule.get('id'), version)
+        if entry is None:
+            return False
+        if not entry.get('safety') and not (set(entry_kinds(entry)) & NEVER_OVERRIDDEN):
+            return True
+        if version == 2 and entry.get('mixed_safety'):
+            lines = rule.get('lines')
+            if not isinstance(lines, list) or not lines:
+                return False
+            for line in lines:
+                if not isinstance(line, dict) or line.get('mode') == 'no_duties':
+                    return False
+                numbers = line.get('numbers')
+                if not isinstance(numbers, dict) or not numbers:
+                    return False
+                for key, item in numbers.items():
+                    try:
+                        slot = _slot(entry, key, rule, line, numbers)
+                    except (KeyError, TypeError, ValueError, AttributeError):
+                        return False
+                    if slot['kind'] in NEVER_OVERRIDDEN:
+                        return False
+                    if rule.get('id') == 'workload_limit' and key == 'max' and isinstance(item, dict) and item.get('value') == 0:
+                        return False
+            return True
+        return False
+    return rule_kind in _NON_SAFETY_PRIMITIVE_KINDS
+
+
+def redacted_other_department_refusal(error=None):
+    """Fail closed on an unreadable safety or unprovable-kind rule in another department without disclosing its id, name or line."""
+    title = error.title if isinstance(error, ValidationError) else 'Policy'
+    return ValidationError.from_exception_data(title, [
+        {'type': PydanticCustomError('value_error', OTHER_DEPARTMENT_SAFETY_REFUSAL), 'input': None,
+         'loc': ('rules', 'other_department')}])
+
+
+def redacted_other_department_issue():
+    """Redacted solver/shape incompatibility issue for an unreadable safety or unprovable-kind rule in another department."""
+    return {'field': 'rules.other_department', 'code': 'INVALID_RULE_DEFINITION',
+            'message': OTHER_DEPARTMENT_SAFETY_REFUSAL, 'source_kind': 'policy'}
+
+
+def _primitive_safety_issues(policy):
+    from .solver_rules import definition_issues
+    definition = policy['definition']
+    expanded = 'template_line' in policy or '_catalogue_source_id' in policy
+    if expanded:
+        definition = {**definition, 'listed_only': False}
+    return definition_issues(definition, historical=True, expanded=expanded)
+
+
+def without_other_department_unreadable(policies, department_id):
+    """Keep this department's rules intact (so checks fail closed on them) and keep every readable rule
+    from other departments. Skip an unreadable active rule from another department ONLY when it is provably
+    non-safety; fail closed with a redacted refusal for any unreadable safety or unprovable-kind rule."""
+    if department_id is None:
+        return list(policies)
+    kept = []
+    for policy in policies:
+        if not isinstance(policy, dict) or policy.get('department_id') in (None, department_id):
+            kept.append(policy)
+            continue
+        active = policy.get('status') == 'active' and policy.get('active', True)
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if not isinstance(rule, dict) or not isinstance(rule.get('kind'), str) or not rule['kind']:
+            if active:
+                raise redacted_other_department_refusal()
+            continue
+        if rule['kind'] == 'catalogue':
+            try:
+                broken = bool(unresolved_lines(policy))
+            except (KeyError, TypeError, ValueError, AttributeError) as error:
+                if not active or is_provably_non_safety_policy(policy):
+                    continue
+                raise redacted_other_department_refusal(error) from error
+            if broken:
+                if not active or is_provably_non_safety_policy(policy):
+                    continue
+                raise redacted_other_department_refusal()
+        elif active and rule['kind'] in NEVER_OVERRIDDEN:
+            if _primitive_safety_issues(policy):
+                raise redacted_other_department_refusal()
+        kept.append(policy)
+    return kept
 
 
 def named_refusal(policy, error):
@@ -2999,13 +3136,14 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                 _fix(c['kind'], False, [{'line_id': ids[l['line']], 'numbers': l['numbers']} for l in c['lines']],
                      lines=[{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}} for l in c['lines']])
                 for c in x['choices']] or [_fix('change', line_id=ids[x['line']])]))
-        for n, bad, got in contradictions(row, would):
+        by_number = _by_number(rule)
+        for n, bad, got in contradictions(row, would, by_number=by_number):
             line = lines[n]
             none = {**line['numbers'], **{k: {'value': None, 'level': got[k].get('level', 'mandatory')} for k in bad}}
             out.append(issue('inherits', [n, *sorted({index[got[k]['from']] for k in bad})], {'line': ids[n], 'inherited': {k: got[k] for k in bad}},
                              count=len(people[n]), fixes=[_fix('none', True, [{'line_id': ids[n], 'numbers': none}], numbers=bad), _fix('acknowledge')]))
         out.extend(issue('ambiguous_count', [found['line']], fixes=[_fix('acknowledge')]) for found in ambiguous_counts(row))
-        beaten = outranking_by_number(row)
+        beaten = outranking_by_number(row, by_number=by_number)
         if uncounted := uncounted_elsewhere(row, beaten):
             taken = winning_today(row, would, beaten)
             out.extend(issue('uncounted_elsewhere', [n, k], count=len(found), fixes=[_fix('acknowledge')])
@@ -3020,7 +3158,8 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
                 out.append(issue('shadowed', [n], {'winners': [ids[w] for w in winners], 'numbers': keys}, count=len(people[n]),
                                  fixes=[_fix('acknowledge', True), _fix('remove', False,
                                      [{'line_id': ids[n], 'remove': True}], line_id=ids[n])]))
-        for k, n in both_apply(row):
+        same_lines = duplicates(rule)
+        for k, n in both_apply(row, same=same_lines, by_number=by_number):
             met = people[k] & people[n]
             if not met:
                 continue
@@ -3056,7 +3195,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
             gone = [_fix('remove', False, [{'line_id': ids[n], 'remove': True}], line_id=ids[n])] if idle_here else []
             out.append(issue('weaker', [n, *at], {'covers': covers, 'always': always, 'today': {'reach': reach, 'of': len(people[n])}},
                              count=len(people[n] & set().union(*(people[k] for k in at))), fixes=[_fix('acknowledge', True), *gone]))
-        for k, n in duplicates(rule):
+        for k, n in same_lines:
             out.append(issue('duplicate', [k, n], fixes=[_fix('remove', True, [{'line_id': ids[n], 'remove': True}], line_id=ids[n]),
                                                        _fix('remove', False, [{'line_id': ids[k], 'remove': True}], line_id=ids[k])]))
         for n, line in enumerate(lines):

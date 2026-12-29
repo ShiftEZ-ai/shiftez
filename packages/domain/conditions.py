@@ -7,6 +7,8 @@ tags; session fields (clinic, place with everything inside it, duty type, frozen
 from bisect import bisect_left, bisect_right
 from calendar import month_abbr, month_name, monthrange
 from copy import copy
+
+shallow_copy = copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
@@ -1964,7 +1966,10 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         data = _possible_duties(data)
         a, b = (local_midnight(str(day), zone) for day in block)
         points = sorted(set(change_points(data, person, a, b)) | _source_points([mine, *sources], a, b, zone))
-        department = next(p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id'])
+        department = next(
+            (p['department_id'] for p in data['policies'] if p['id'] == mine['policy_id']),
+            (data.get('department') or {}).get('id') or (data['policies'][0]['department_id'] if data['policies'] else None),
+        )
         scopes = [mine['definition']['scope'], *(s['definition']['scope'] for s in sources)]
         budget = data.get('_quota_subject_context_budget')
         if budget is None:
@@ -3033,7 +3038,16 @@ def obligation_slot(policy):
     return f"{line.get('id', line.get('line', ''))}:{rule['kind']}:{line.get('slot', rule.get('comparison', ''))}"
 
 
-def active_rules(policies, overrides=True, context=None, *, read_quality=None, catalogue_ids=None):
+def with_older_limits(snapshot):
+    """The rota as Auto-schedule reads it: until the draft is refreshed, limits the department has replaced still bind."""
+    if '_older_rules' not in snapshot:
+        return snapshot
+    snapshot = shallow_copy(snapshot)
+    del snapshot['_older_rules']
+    return snapshot
+
+
+def active_rules(policies, overrides=True, context=None, *, read_quality=None, catalogue_ids=None, department_id=None):
     """Active rules as every check reads them (the validator, the solver, quotas, the "Why?" panel).
 
     A rule with lines becomes one copy per line (that person or programme, its clinics, duty types, days, hours and
@@ -3042,10 +3056,22 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
     Safety rules keep every matching default and person-line obligation, and cannot be overridden. Every copy keeps
     the rule's id. Idempotent: the copies carry no lines or overrides of their own.
     `catalogue_ids`: leave out the copies of every other catalogue rule, for a reader that wants one kind of rule."""
-    from packages.contracts.schemas import line_field, line_rule, safety_rule
-    from .rule_lines import bound_policies, expand, named_refusal, read_quality_for, source_edits
+    from packages.contracts.schemas import NEVER_OVERRIDDEN, line_field, line_rule, safety_rule
+    from .rule_lines import (_primitive_safety_issues, bound_policies, expand, is_provably_non_safety_policy,
+                             named_refusal, read_quality_for, redacted_other_department_refusal, source_edits)
     if isinstance(policies, dict):
         context, policies = policies, policies.get('policies') or []
+    workspace_dept = (department_id if department_id is not None
+                      else ((context.get('workspace') or {}).get('department_id') if isinstance(context, dict) else None))
+    if workspace_dept is not None:
+        for p in policies:
+            if (isinstance(p, dict) and p.get('department_id') not in (None, workspace_dept)
+                    and p.get('status') == 'active' and p.get('active', True)
+                    and not p.get('_v2_source_projection_only')):
+                definition = p.get('definition')
+                rule = definition.get('rule') if isinstance(definition, dict) else None
+                if not isinstance(rule, dict) or not isinstance(rule.get('kind'), str) or not rule['kind']:
+                    raise redacted_other_department_refusal()
     read_quality = read_quality if read_quality is not None else read_quality_for(context)
     policies = bound_policies(policies, context, read_quality=read_quality)
     live = [p for p in policies if _active_policy(p)]
@@ -3065,17 +3091,36 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
     for p in _on_both_lists(live, versioned) if split else live:
         if context and (check := context.get('_check_budget')):
             check()
+        other_dept = workspace_dept is not None and p.get('department_id') not in (None, workspace_dept)
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
             if catalogue_ids is not None and p['definition']['rule'].get('id') not in catalogue_ids:
                 continue
+            source = p
             try:
                 source = p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)
                 out.extend(expand(source))
-            except ValidationError as error:
-                raise named_refusal(p, error) from error
+            except (ValidationError, KeyError, TypeError, ValueError, AttributeError) as error:
+                if other_dept:
+                    if is_provably_non_safety_policy(source):
+                        continue
+                    raise redacted_other_department_refusal(error) from error
+                if isinstance(error, ValidationError):
+                    raise named_refusal(p, error) from error
+                raise
             continue
-        for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
+        if other_dept and p['definition']['rule']['kind'] in NEVER_OVERRIDDEN:
+            if _primitive_safety_issues(p):
+                raise redacted_other_department_refusal()
+        try:
+            copies = source_edits(_copies(p, replaced_by, line_field, line_rule))
+        except (ValidationError, ValueError) as error:
+            if other_dept:
+                if is_provably_non_safety_policy(p):
+                    continue
+                raise redacted_other_department_refusal(error) from error
+            raise
+        for copy in copies:
             definition = copy['definition']
             stored = definition.get('severity', 'mandatory')
             severity = effective_severity(definition['rule']['kind'], stored,
@@ -3083,8 +3128,10 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
             out.append(copy)
-    if not split and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
-                             for p in live):
+    # The captured rules the department has replaced since, with the slots in which each still speaks for today's rule.
+    older = {(ident, revision): slots for ident, revision, slots in (context or {}).get('_older_rules') or ()}
+    if not split and not older and not any(
+            p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions') for p in live):
         return out
     resolved = []
     for policy in out:
@@ -3109,6 +3156,11 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None, c
                 'scope': {**definition['scope'], '_current_safety_scope': True},
                 # Every read checks a goal's fields and leaves one with an unknown field out.
                 'rule': rule if rule['kind'] == 'balance_goal' else {**rule, '_current_safety_scope': True}}}
+        replaced = older.get((policy['id'], policy.get('revision', 1))) if ordinary else None
+        if replaced is not None and obligation_slot(policy) not in replaced:
+            # Submit reads today's rule only, so validation notes the older limit as a warning and stops nothing;
+            # its stored mandatory severity stays intact for scoring, overtime authority, and rule-projection readers.
+            policy = {**{key: value for key, value in policy.items() if key != '_current_safety_scope'}, '_older_version': True}
         resolved.append(policy)
     return resolved
 

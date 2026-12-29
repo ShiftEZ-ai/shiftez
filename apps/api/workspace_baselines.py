@@ -27,7 +27,7 @@ from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, r
 from packages.domain.generation_scope import selected_session_ids
 from packages.domain.input_manifest import (FIELDS as INPUT_FIELDS, bound_policy_ids, catalogue_overlay_input,
                                             draft_covered_slots, multiple_versions, policy_input)
-from packages.domain.rule_lines import fact_policy, seeded_policies, team_lead_line_keys
+from packages.domain.rule_lines import fact_policy, seeded_policies, without_other_department_unreadable, team_lead_line_keys
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
 
@@ -433,7 +433,7 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
     bound_ids = bound_ids | independent_ids
     seeded_saved = {row["id"]: row for row in seeded_policies(captured.values(), saved_seeds)} if saved_seeds else captured
     seeded_live = seeded_policies(live, live_seeds) if live_seeds else live
-    retained, rechecks = set(), []
+    retained, rechecks, standing = set(), [], {}
     for policy, live_comparison in zip(live, seeded_live, strict=True):
         rule = policy["definition"]["rule"]
         if rule["kind"] in ("catalogue", "block_quota"):
@@ -457,9 +457,26 @@ def _draft_rechecks(frozen, current, live, bound_ids, *, saved_seeds, live_seeds
             if covered is not None:
                 if saved is not None:
                     retained.add(saved["id"])
+                    standing.setdefault(saved["id"], set()).update(covered)
                 policy = {**policy, "_draft_exclusions": {"advisory": True, "slots": covered}}
         rechecks.append(policy)
-    return rechecks, retained
+    return rechecks, retained, standing
+
+
+def _older_rules(frozen, current_by_id, unchanged, covered):
+    """The captured rules whose ordinary limits Submit no longer reads: replaced, changed or switched off since.
+
+    A slot in which the captured row stands for today's rule (`_draft_rechecks`) is still today's. A safety rule keeps both
+    its versions, and only the ordinary numbers beside a retired one are older."""
+    rows = []
+    for policy in frozen:
+        live, safety = current_by_id.get(policy["id"]), s.safety_rule(policy["definition"])
+        if (policy["status"] != "active" or not policy.get("active", True) or policy["id"] in unchanged
+                or live is not None and (safety or live.get("revision", 1) == policy.get("revision", 1))
+                or safety and policy["definition"]["rule"]["kind"] != "catalogue"):
+            continue
+        rows.append([policy["id"], policy.get("revision", 1), sorted(covered.get(policy["id"], ()))])
+    return rows
 
 
 def _overlay_zero_limits(frozen, current, safety_ids=(), *, bound_ids=(), draft=False):
@@ -1128,7 +1145,8 @@ def prospective_safety_policies(frozen, current, overrides):
     replaced = set().union(*related.values())
     prior = [row for row in (*frozen.get("policies", ()), *current["policies"])
              if row["id"] in related.keys() | replaced and row["status"] == "active" and row.get("active", True)]
-    _, affected = _current_safety_scopes(frozen, current, [*checked_policy_shapes(prior), *active])
+    _, affected = _current_safety_scopes(
+        frozen, current, [*checked_policy_shapes(prior, department_id=active[0].get("department_id")), *active])
     affected_ids = {ident for ident, _revision in affected}
     selected = {row["id"]: row for row in active
                 if row["id"] in affected_ids or related[row["id"]] & affected_ids}
@@ -1437,8 +1455,11 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
             result.update({key: value for key in _ISSUED_QUALIFICATION_DEFINITIONS
                            if (value := current.get(key)) is not None})
         result["_live_safety_staleness"] = {
-            key: sorted_rows(current.get(key, []))
-            for key in ("policies", "exceptions", "grants", "availability", "scheduling_facts")
+            "policies": sorted_rows(without_other_department_unreadable(
+                checked_policy_shapes(current.get("policies", []), department_id=workspace.department_id),
+                workspace.department_id)),
+            **{key: sorted_rows(current.get(key, []))
+               for key in ("exceptions", "grants", "availability", "scheduling_facts")},
         }
         result["_live_safety_departments"] = sorted_rows(current.get("departments", []))
         return result
@@ -1456,7 +1477,9 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     result["rotation_types"] = {**types, **{
         ident: {**types.get(ident, live_types[ident]), "leave_policy": live_types[ident]["leave_policy"]}
         for ident in sorted(held & live_types.keys())}}
-    frozen_policies = checked_policy_shapes(frozen.get("policies", []))
+    frozen_policies = without_other_department_unreadable(
+        checked_policy_shapes(frozen.get("policies", []), department_id=workspace.department_id),
+        workspace.department_id)
     if current_mandatory:
         captured_active_rules = {row["id"]: row["definition"]["rule"] for row in frozen_policies
                                  if row.get("status") == "active" and row.get("active", True)
@@ -1470,16 +1493,20 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     current_policies = current.get("policies", [])
     if prospective_policies:
         current_policies = list(({row["id"]: row for row in current_policies} | prospective_policies).values())
-    current_policies = checked_policy_shapes(current_policies)
-    live_rows = current["policies"]
+    current_policies = without_other_department_unreadable(
+        checked_policy_shapes(current_policies, department_id=workspace.department_id),
+        workspace.department_id)
+    live_rows = without_other_department_unreadable(current["policies"], workspace.department_id)
     check_conversion = policies_captured and not current_mandatory and not prospective_policies and not prospective_facts
+    unconverted = set()
     if check_conversion:
         conversion = _equivalent_conversion(db, workspace, organisation.input_revision, frozen, current)
         if conversion:
             sources, targets = conversion
             # The captured rows already bind. Do not materialize their destinations a second time.
             current_policies = [p for p in current_policies if p["id"] not in targets]
-            replaced = targets | {p["id"] for p in sources}
+            unconverted = {p["id"] for p in sources}
+            replaced = targets | unconverted
             live_rows = sources + [p for p in live_rows if p["id"] not in replaced]
     active_current_policies = [policy for policy in current_policies
                                if policy.get("status") == "active" and policy.get("active", True)]
@@ -1580,12 +1607,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
                      and (policy["id"] in current_safety_ids or include_mandatory and not current_mandatory
                          and (policy.get("definition") or {}).get("severity") == "mandatory") and
                      (policy.get("id"), policy.get("revision"), policy.get("status"), policy.get("active", True)) not in frozen_ids]
-    retained_objectives = set()
+    retained_objectives, standing, captured_policies = set(), {}, frozen_policies
     if policies_captured and not current_mandatory and live_policies:
-        live_policies, retained_objectives = _draft_rechecks(
+        live_policies, retained_objectives, standing = _draft_rechecks(
             frozen_policies, current_policies, live_policies, bound_ids,
             saved_seeds=saved_seeds, live_seeds=live_seeds, independent_ids=independent_ids)
     if include_mandatory and not current_mandatory:
+        if older := _older_rules(captured_policies, current_by_id, equivalent | unconverted, standing):
+            result["_older_rules"] = older
         filtered = [(policy, policy if policy["id"] in current_safety_ids else _mandatory_recheck_policy(policy))
                     for policy in live_policies]
         # A partly filtered policy still needs the captured numbers for the excluded slots.
@@ -1767,7 +1796,7 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     if check_conversion and live_seeds:
         # A saved and a converted source must carry the same seed lines. Keep
         # inactive evidence even when a historical definition cannot be expanded.
-        valid = checked_policy_shapes(live_rows)
+        valid = checked_policy_shapes(live_rows, department_id=workspace.department_id)
         valid_ids = {id(row) for row in valid}
         live_rows = seeded_policies(valid, live_seeds) + [row for row in live_rows if id(row) not in valid_ids]
     result["_live_safety_staleness"]["policies"] = sorted_rows(live_rows)
@@ -2069,6 +2098,22 @@ def latest(db, workspace_id, *, include_payload=True):
     if not include_payload:
         query = query.options(defer(m.WorkspaceBaseline.canonical_payload, raiseload=True))
     return db.scalar(query.order_by(*_latest_ordering()).limit(1))
+
+
+def captured_type(db, baseline, organisation_id, type_id):
+    """Read one captured duty type from `baseline`, reusing the verified baseline cache when exact."""
+    if baseline is None:
+        return None
+    if hasattr(db, 'get_bind') and organisation_id:
+        cached_key, cached_payload = _cached_baseline_entry(
+            ref(db.get_bind().engine), organisation_id, baseline.workspace_id)
+        if (cached_key is not None and cached_payload is not None
+                and cached_key[4] == baseline.id
+                and cached_key[5] == baseline.payload_hash
+                and cached_key[6] == baseline.workspace_revision):
+            return (cached_payload.get('types') or {}).get(type_id)
+    return db.scalar(select(m.WorkspaceBaseline.canonical_payload['types'][type_id])
+                     .where(m.WorkspaceBaseline.id == baseline.id))
 
 
 def latest_for_verified(db, workspace_id, organisation_id):
@@ -2788,7 +2833,8 @@ _SETTING_FIELDS = {key: model.model_fields for key, model in _SETTING_MODELS.ite
 _SETTING_FIELDS["display_settings"] = {**_SETTING_FIELDS["display_settings"],
     "autoschedule_animation": s.DepartmentSettingsInput.model_fields["autoschedule_animation"],
     "print_min_scale": s.DepartmentSettingsInput.model_fields["print_min_scale"],
-    "offline_duties_ttl_hours": s.DepartmentSettingsInput.model_fields["offline_duties_ttl_hours"]}
+    "offline_duties_ttl_hours": s.DepartmentSettingsInput.model_fields["offline_duties_ttl_hours"],
+    "older_problems_stop": s.DepartmentSettingsInput.model_fields["older_problems_stop"]}
 _MISSING = object()
 
 
@@ -2900,6 +2946,8 @@ def _review_fields(before, after, draft, fields, *, path=(), known=True, referen
             label = "Minimum print scale"
         elif path == ("display_settings", "offline_duties_ttl_hours"):
             label = "Offline duties copy (hours)"
+        elif path == ("display_settings", "older_problems_stop"):
+            label = "Older problems stop a change"
         if references:
             raw_values = values
             names_by_side = references(path, raw_values)

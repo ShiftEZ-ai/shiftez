@@ -60,8 +60,10 @@ def _conflict(data, pid, shift, other, a, b, code='TIME_OVERLAP', availability_i
             'availability_id': availability_id}
 
 
-def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unavailability=True, commitments=None):
+def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unavailability=True, commitments=None,
+                      pairs_only=False):
     """One row per pair, using full reserved envelopes, never off-cover gaps.
+    `pairs_only`: just the (duty, person) that reports each overlap of two duties, for a trial that shows nothing.
 
     An interval sweep visits only overlapping reservations/absence records; no
     database access or per-session scan of every other person or leave record.
@@ -118,8 +120,9 @@ def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unav
                     if other['id'] in focus:
                         result.append(_conflict(data, pid, other, None, a, min(b, d), code, record_id))
                 elif other['id'] != shift['id'] and (other['id'] in focus or shift['id'] in focus):
-                    first, second = (other, shift) if other['id'] in focus else (shift, other)
-                    result.append(_conflict(data, pid, first, second, a, min(b, d)))
+                    first, _ = stands_on(data, focus, other, shift)
+                    second = shift if first is other else other
+                    result.append((first['id'], pid) if pairs_only else _conflict(data, pid, first, second, a, min(b, d)))
             if shift is not None and shift['id'] in focus:
                 for c, d, _, absence_code, absence_id in active[1].values():
                     result.append(_conflict(data, pid, shift, None, a, min(b, d), absence_code, absence_id))
@@ -127,6 +130,18 @@ def evaluate_overlaps(data, *, focus_ids=None, include_fixed=False, include_unav
             active[kind][n] = event
             heappush(ends, (b, n, kind))
     return result
+
+
+def stands_on(data, focus, *duties, named=()):
+    """The duty of a pair that its finding stands on: one of the rota being checked, which its planner can open. An
+    amendment's focus holds the person's duties of other rotas too. Then one the limit names, then the first given.
+    With it, the detail of a finding that stood on the other duty before engine 116: its acceptances are stored under
+    that one (rota_summary.before_turn)."""
+    rota = (data.get('workspace') or {}).get('id')
+    earlier = max(duties, key=lambda row: (row['id'] in named, row['id'] in focus))
+    now = max(duties, key=lambda row: (row['id'] in focus and rota is not None and row.get('workspace_id') == rota,
+                                       row['id'] in named, row['id'] in focus))
+    return now, {} if now is earlier else {'stood_on': earlier['id']}
 
 
 def per_session_overlaps(data, conflicts=None, *, focus_ids=None):

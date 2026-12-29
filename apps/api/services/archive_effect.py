@@ -57,8 +57,8 @@ def _hear(db, actor, publication, people):
 
 def extent(db, actor, workspace):
     """How many duties this published rota still holds have begun, how many are to come, and how many people will be told,
-    found as the worker finds them: also somebody who lost a duty in a change that nobody read yet. `on_duty`: how many people are on duty in it now; they leave the schedule without a notice, so
-    the planner is told to tell them.
+    found as the worker finds them: also somebody who lost a duty in a change that nobody read yet. `on_duty`: how many people are on duty in it now; their duty stays on the schedule until it
+    ends (`schedule.Running`), and they hear that once (`last_word`).
 
     A duty belongs to the people until their part of it begins: tonight's is still to come, and whoever has it is told. One
     that is running is worked. Its day stays with the archived rota either way (`schedule.kept_until`)."""
@@ -74,7 +74,7 @@ def extent(db, actor, workspace):
     told = last_word.differences(db, publication, first=moment, gone=True)[0] if publication and moment < end else {}
     people, no_sign_in = _hear(db, actor, publication, told) if told else (0, 0)
     return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': people, 'no_sign_in': no_sign_in,
-            'on_duty': len({pid for pid, start, end in rows if aware(start) <= moment < aware(end)})}
+            'on_duty': len({pid for pid, start, end in rows if aware(start) < moment < aware(end)})}
 
 
 def final_at(workspace):

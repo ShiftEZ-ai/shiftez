@@ -298,7 +298,7 @@ def quota_shortfalls(data):
                          'required': required, 'possible': possible})
     return rows
 
-DIAGNOSTIC_VERSION = 'finding-causes-v5'
+DIAGNOSTIC_VERSION = 'finding-causes-v6'
 
 COVERAGE_CODES = frozenset({'COVERAGE_GAP', 'OPEN_EXTRA_COVER', 'COVERAGE_TARGET',
                            'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP',
@@ -475,6 +475,7 @@ class FindingCauses:
 
     @staticmethod
     def series_defaults(policy):
+        from .conditions import absolute_values, reported_rule_id
         scope = session_prefill_scope(policy['definition']['scope']) if policy else {}
         rule = policy['definition']['rule'] if policy else {}
         result = {'assignment_type_ids': list(rule.get('assignment_type_ids') or
@@ -482,8 +483,8 @@ class FindingCauses:
                 'service_ids': list(scope.get('service_ids') or ([scope['service_id']] if scope.get('service_id') else [])),
                 'location_ids': {scope['location_id']} if scope.get('location_id') else set(), 'weekdays': scope.get('weekdays'),
                 'start_time': scope.get('start_time'), 'end_time': scope.get('end_time'),
-                'rule_id': policy['id'] if policy else None, 'scope': scope}
-        from .conditions import absolute_values
+                'rule_id': reported_rule_id(policy) if policy else None,
+                'scope': {key: value for key, value in scope.items() if key != '_current_safety_scope'}}
         def required(group):
             if group.get('match', 'all') == 'any' and len(group.get('conditions', [])) > 1:
                 return
@@ -806,6 +807,7 @@ class FindingCauses:
         unbounded = False
         definition = _effective_type_definition_view(data, shift)
         for peer in peers:
+            peer_definition = definition if peer is shift else _effective_type_definition_view(data, peer)
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
             # Shifts sharing type, services, location, window, programme requirements and usual assignees
             # share the same hypothetical pool; keep coverage_roles keyed by canonical (shift_id, a, b).
@@ -824,7 +826,7 @@ class FindingCauses:
                     roles = PotentialRoles(data, peer, a, b)
                     self._coverage_roles_by_pool[key] = roles
                     self.coverage_roles[role_key] = roles
-                    able = self.qualified_people(peer, _effective_type_definition_view(data, peer), a, b)
+                    able = self.qualified_people(peer, peer_definition, a, b)
                     pool = {pid: 1 for pid in present if pid in able}
                     # A restriction reads the person, the duty's setup and the time, never who else is on it.
                     named = [named_people(policy['definition']['scope']) for policy in self.restrictions(peer)]
@@ -838,7 +840,7 @@ class FindingCauses:
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}
             if policy and code != 'LEAD_GAP':
                 if detail.get('supervisor_shortfalls'):
-                    supervision = definition.get('supervision')
+                    supervision = peer_definition.get('supervision')
                     candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
                         {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
@@ -860,7 +862,7 @@ class FindingCauses:
                         data, policy['definition']['scope'], (pid for pid in data['people'] if pid not in triggers), peer, a, b)
                 population.update(population_choices)
                 if key not in self.qualified_pools:
-                    self.qualified_pools[key] = self.qualified_people(peer, definition, a, b)
+                    self.qualified_pools[key] = self.qualified_people(peer, peer_definition, a, b)
                 qualified_population.update(set(population_choices) & self.qualified_pools[key])
             capacity = self.capacity(peer, a, b)
             unbounded |= capacity is None

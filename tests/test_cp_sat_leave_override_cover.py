@@ -256,15 +256,21 @@ def test_a_reason_never_lifts_a_mandatory_restriction(scheduler, forged):
 
 @both
 def test_an_overlapping_booking_counts_exactly_where_the_check_counts_it(scheduler):
-    """P0 is kept, with reasons, on two overlapping duties. The check drops the reason on the duty that reports the overlap."""
-    data = rota([(D0, P0, REASON), (D1, P0, REASON)], cover=(1, 2), duties=2)
+    """P0 is kept, with reasons, on two overlapping duties.
+
+    Under #5128, a typed reason counts for minimum cover on neither overlapping booking (even though only one
+    duty reports TIME_OVERLAP), so both duties report COVERAGE_GAP and both schedulers fill both duties.
+    """
+    data = rota([(D0, P0, REASON), (D1, P0, REASON)], cover=(1, 2), people=3, duties=2)
     later = {'start': '2027-06-14T09:00:00+00:00', 'end': '2027-06-14T17:00:00+00:00'}
     data['shifts'][1].update(later)
     data['shifts'][1]['participants'][0].update(later)
     short = [sid for sid in (D0, D1) if 'COVERAGE_GAP' in codes(data, sid)]
-    assert short == [sid for sid in (D0, D1) if 'TIME_OVERLAP' in codes(data, sid)] and len(short) == 1
+    assert short == [D0, D1]
+    assert len([sid for sid in (D0, D1) if 'TIME_OVERLAP' in codes(data, sid)]) == 1
     _, added, after = solve(scheduler, data)
-    assert added == [(short[0], P1)]
+    assert sorted(sid for sid, _ in added) == sorted((D0, D1))
+    assert {pid for _, pid in added} == {P1, P2}
     assert not any('COVERAGE_GAP' in codes(after, sid) for sid in (D0, D1))
 
 

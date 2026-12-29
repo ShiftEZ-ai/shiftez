@@ -175,7 +175,7 @@ def test_no_recipients_refusal_and_worker_notice_share_the_audience_reason(h):
     h.policy({'kind': 'restriction', 'weekdays': [6], 'start_time': '08:00', 'end_time': '12:00'},
              {'person_id': protected})
     audience_ready(h)
-    reason = 'Colleagues are not free at that time.'
+    reason = swaps.UNKNOWN_AUDIENCE_REASON
     detail = h.get('staff', '/api/swaps/' + row['id'])
     assert detail['swap']['delivery_status'] == 'no_recipients'
     assert detail['swap']['no_eligible_recipients_reason'] == reason
@@ -186,7 +186,7 @@ def test_no_recipients_refusal_and_worker_notice_share_the_audience_reason(h):
     transition(h, row, 'withdraw')
     refusal = h.command('staff', 'swap.offer', payload(pid, first, 'give'), status=422)['error']
     assert refusal['code'] == 'SWAP_NO_RECIPIENTS'
-    assert refusal['message'].endswith(reason)
+    assert refusal['message'] == 'Nobody can take this duty — ask your coordinator.'
     assert refusal['details']['no_eligible_recipients_reason'] == refusal['message']
 
 
@@ -226,6 +226,13 @@ def test_failed_audience_job_clears_pending_without_notifying_or_exposing_error_
         assert event.state == "superseded" and event.payload["person_ids"] == []
         assert event.payload["audience_pending"] is False and event.payload["audience_failed"] is True
         assert not db.scalar(select(m.Notification.id).where(m.Notification.outbox_id == event.id))
+        own_superseded = list(db.scalars(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"swap:{row['id']}:%"), m.Outbox.state == "superseded")))
+        assert [item.id for item in own_superseded] == [event.id]
+        workspace_id = db.get(m.Publication, pid).workspace_id
+        review_superseded = list(db.scalars(select(m.Outbox.event_key).where(
+            m.Outbox.event_key.like(f"review:{workspace_id}:%"), m.Outbox.state == "superseded")))
+        assert len(review_superseded) == 1 and review_superseded[0].startswith(f"review:{workspace_id}:")
     detail = h.get("staff", "/api/swaps/" + row["id"])["swap"]
     request = h.get("staff", "/api/requests/all?id=" + row["id"])["item"]
     for result in (detail, request):
@@ -233,8 +240,7 @@ def test_failed_audience_job_clears_pending_without_notifying_or_exposing_error_
         assert "Private computation" not in str(result) and "RuntimeError" not in str(result)
     assert h.get("staff_three", "/api/requests/all")["total"] == 0
     observed = h.get("operator", "/api/operations?state=superseded")
-    assert observed["total"] == observed["metrics"]["outbox_states"]["superseded"] == 1
-    assert [item["id"] for item in observed["outbox"]] == [event.id]
+    assert observed["total"] == observed["metrics"]["outbox_states"]["superseded"] == 2
     assert "payload" not in observed["outbox"][0]
     h.get("staff", "/api/operations?state=superseded", status=403)
 

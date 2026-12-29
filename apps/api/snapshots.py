@@ -147,7 +147,9 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         *(f'display_settings.{key}' for key in (
             'names_default', 'person_label', 'properties', 'person_labels_enabled', 'honorifics', 'name_particles',
             'ignore_al_prefix', 'avoid_duplicate_codes', 'tags', 'rule_catalogue', 'whereabouts', 'times_of_day',
-            'generation_controls', 'autoschedule_animation', 'print_min_scale', 'offline_duties_ttl_hours')),
+            'generation_controls', 'autoschedule_animation', 'print_min_scale', 'offline_duties_ttl_hours',
+            # Decides whether a finding stops a change, not what is found; each change keeps the value it was sent with.
+            'older_problems_stop')),
     }),
         SnapshotInputBaseline('captured', fields={
             'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),
@@ -1889,18 +1891,27 @@ def booked_catalogue_row(key, live, saved, *, draft_capacity):
     return saved if draft_capacity and saved and key in {"locations", "services"} else live
 
 
-def checked_policy_shapes(policies):
+def checked_policy_shapes(policies, *, department_id=None):
     """Refuse uncheckable active rules before an assembler dereferences their bodies."""
     malformed = [row for row in policies if not isinstance(row.get('definition'), dict)
                  or not isinstance(row['definition'].get('rule'), dict)]
     if not malformed:
         return policies
     from .errors import require
+    from packages.domain.rule_lines import redacted_other_department_issue
     from packages.domain.solver_rules import definition_issues
 
-    issues = [{**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
-              for row in malformed if row['status'] == 'active' and row.get('active', True)
-              for issue in definition_issues(row.get('definition'), historical=True)]
+    issues, other_dept_damaged = [], False
+    for row in malformed:
+        if not (row['status'] == 'active' and row.get('active', True)):
+            continue
+        if department_id is None or row.get('department_id') in (None, department_id):
+            issues.extend({**issue, 'rule_id': row['id'], 'rule_revision': row['revision']}
+                          for issue in definition_issues(row.get('definition'), historical=True))
+        else:
+            other_dept_damaged = True
+    if other_dept_damaged:
+        issues.append(redacted_other_department_issue())
     require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before checking this rota', 422, issues)
     return [row for row in policies if row not in malformed]
 
@@ -2119,7 +2130,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
         if pub is not None:
             own_publication = pub
-    result['policies'] = checked_policy_shapes(result['policies'])
+    result['policies'] = checked_policy_shapes(result['policies'], department_id=workspace.department_id)
     stored_policies = {p['id']: p for p in result['policies']}
     if baseline is not None and workspace.status in ('draft', 'submitted', 'approved'):
         # Explicit rota adjustments admit only their captured approved revision, leaving other frozen rules alone.
@@ -2186,8 +2197,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         current_policies = {p['id']: p for p in ((live_inputs or {}).get('policies') or result['policies'])}
         current_catalogues = defaultdict(list)
         for policy in current_policies.values():
-            rule = policy['definition']['rule']
-            if rule['kind'] == 'catalogue':
+            definition = policy.get('definition') if isinstance(policy, dict) else None
+            rule = definition.get('rule') if isinstance(definition, dict) else None
+            if isinstance(rule, dict) and rule.get('kind') == 'catalogue':
                 current_catalogues[(policy['department_id'], rule['id'], rule.get('catalogue_version', 1))].append(policy)
         for value in policy_overrides:
             policy = value
@@ -2287,7 +2299,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                for pin in ((row.get('data') or {}).get('line', {}).get('source_bindings') or {}).values())
         if prospective_facts is None:
             result["scheduling_facts"] = _with_fact_overrides(result["scheduling_facts"], fact_overrides)
-    from packages.domain.rule_lines import bound_policies
+    from packages.domain.rule_lines import bound_policies, without_other_department_unreadable
     # This rota's adjustments over the department rules (switch off, or another number). An overridden rule's are
     # dropped, unless the override is the same version coming back (a restore): its saved adjustments apply again.
     adjustments = [r for r in (workspace.rule_adjustments or [])
@@ -2320,9 +2332,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         return policies, {ref['rule_id'] for ref in found}
 
     def resolve(policies, quality, context=result):
-        policies, broken = readable(checked_policy_shapes(policies))
+        policies = checked_policy_shapes(policies, department_id=workspace.department_id)
+        policies = without_other_department_unreadable(policies, workspace.department_id)
+        policies, broken = readable(policies)
         policies = bound_policies(policies, context, read_quality=quality,
-                                  match_goal_sources=mixed_draft or kept.get('captured', False), strict_goal_ids=strict_goal_ids)
+                                  match_goal_sources=mixed_draft or kept.get('captured', False),
+                                  strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
             # A changed number cannot be placed in a rule whose lines are not all there.
@@ -2373,7 +2388,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             live = with_tags({"policies": live, "tags": live_inputs.get("tags"), "_catalogue_v2_materialized": True})
             authority, offers = overtime_authority(live, live_inputs, workspace.department_id, adjustments)
         else:
-            authority, offers = overtime_authority(result, {**result, "policies": readable(original_policies)[0]},
+            scoped_originals = without_other_department_unreadable(original_policies, workspace.department_id)
+            authority, offers = overtime_authority(result, {**result, "policies": readable(scoped_originals)[0]},
                                                   workspace.department_id, adjustments)
         result["_overtime_authority"] = authority
         result["_overtime_current_offers"] = offers
@@ -2925,13 +2941,17 @@ def preparation_stamp(db, workspace):
     revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
                     .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
     db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
-    return {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
-            'department_revisions': [list(row) for row in revisions],
-            'toolchain': digest(toolchain(quota_policy_limit()))}
+    stamp = {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
+             'department_revisions': [list(row) for row in revisions],
+             'toolchain': digest(toolchain(quota_policy_limit()))}
+    if workspace.base_publication_id:
+        stamp['change_list_revision'] = db.scalar(select(m.PublicationChangeList.revision).where(
+            m.PublicationChangeList.publication_id == workspace.base_publication_id))
+    return stamp
 
 
 def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, options):
-    if (state['kind'] != 'shift.update' or workspace.status != 'draft'
+    if (state['kind'] not in {'shift.update', 'publication.change'} or workspace.status != 'draft'
             or options.get('shared_inputs') is not None or not currency_match(stamp, stamp)):
         return None
     # A session edit changes local rows and these workspace fields. Keep their complete stamp
@@ -2939,7 +2959,9 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     local_fields = {'revision', 'content_revision', 'submitted_fingerprint', 'last_edited_by'}
     workspace_scope = {name: value for name, value in workspace_record.items() if name not in local_fields}
     # validation_stamp ends in the workspace revisions, status and archive time.
-    source_stamp = {**stamp, 'content_revision': None, 'validation_stamp': stamp['validation_stamp'][:-4]}
+    source_stamp = {**stamp, 'content_revision': None,
+                    **({'change_list_revision': None} if 'change_list_revision' in stamp else {}),
+                    'validation_stamp': stamp['validation_stamp'][:-4]}
     scope = (db.get_transaction(), db.get_nested_transaction(), state['seed'], workspace_scope, source_stamp)
     held = db.info.get('_edit_snapshot_sources')
     if held is None or held[0] != scope:
@@ -2947,11 +2969,13 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
     return held[1]
 
 
-def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
+def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
     if edit_sources is not None:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
+        if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+            kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
         return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     import pickle
     state = db.info.get('_planning_preparation')
@@ -2961,7 +2985,10 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest', 'include_external'} or value is None
                                  for key, value in kwargs.items())
-    if supported and state and state.get('kind') in {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create'}:
+    prepared_kinds = {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create',
+                      'publication.change', 'publication.change.undo'}
+    if (supported and state and state.get('kind') in prepared_kinds
+            and not db.info.get('_cold_publication_workspace')):
         db.flush()
         index = state['next_snapshot']
         state['next_snapshot'] += 1
@@ -2993,12 +3020,16 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
                 409, {'recoverable': True})
         event_currency = []
         sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
-        value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **kwargs)
+        gather_kwargs = ({**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
+                         if _known_own_shifts is not None and 'own_shifts' not in kwargs else kwargs)
+        value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **gather_kwargs)
         budget()
         serialized = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         budget()  # a graph serialized past the deadline is not kept
         state['prepared_snapshots'][index] = (key, serialized, event_currency)
         return value
+    if _known_own_shifts is not None and 'own_shifts' not in kwargs:
+        kwargs = {**kwargs, 'own_shifts': _known_own_shifts, 'complete_own_shifts': True}
     if not supported or not (writer or state and not state['replay']):
         return _domain_snapshot(db, workspace, *args, **kwargs)
     db.flush()

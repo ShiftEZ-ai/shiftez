@@ -304,6 +304,24 @@ def _in_force(data, rows, a, b):
     return data, [{**row, 'safety': s.safety_rule(row['definition'])} for row in policies if row['id'] in ids]
 
 
+def work_limits(db, actor, day):
+    """Who has a mandatory rest or hours limit from this day on; None where it could not be counted. The people are read
+    only when the rules alone leave it open."""
+    from packages.domain.conditions import active_rules
+    from packages.domain.work_limits import ALWAYS, WorkLimits, attempted
+    from .policies import people_data
+    with shared_scope(db, actor):
+        data, a, b = _in_force_inputs(db, actor, day, for_reach=False)
+        data, _ = _in_force(data, _rows(db, actor, data, with_versions=False), a, b)
+        exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
+            m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved', m.PolicyException.ends_on > day))]
+        limits = attempted(lambda: WorkLimits({**data, 'policies': active_rules(data), 'exceptions': exceptions}, actor.department_id, day))
+        if limits is None or not limits.needs_people:
+            return limits and limits.result()
+        people = people_data(db, actor, day, last=ALWAYS)[0]
+        return attempted(lambda: limits.read(people))
+
+
 def _reach_scope_needs_duty_witness(scope):
     """Whether a scope can change with a synthetic duty context.
 
@@ -1374,15 +1392,16 @@ def _gives_way(line_overlaps):
     return sum(any(o["winner"] not in (line, None) for o in items) for line, items in line_overlaps.items())
 
 
-def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None):
+def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None, *, block_starts=None):
     """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates. `block_start`:
     where a line counted over one block begins, when that is not `start`."""
     from datetime import date, timedelta
     from packages.contracts.rule_catalogue import catalogue_entry
     from packages.domain.rule_lines import BLOCK_YEAR, _settings, undated_quota
     rule, out = {"id": catalogue_id, "settings": settings or {}, "catalogue_version": catalogue_version}, []
-    for line in lines or []:
+    for n, line in enumerate(lines or []):
         try:
+            own_block_start = block_starts[n] if block_starts is not None else block_start
             if catalogue_version == 2 and line.get("measure") is not None:
                 # A typed Workload line (measure × period) is read as the settings it stands for, as validation reads it.
                 line = s.RuleLine.model_validate(line).model_dump(mode="json", exclude_unset=True)
@@ -1400,7 +1419,7 @@ def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block
                     line = {**line, 'starts_on': first, 'ends_on': line.get('ends_on'),
                             'settings': {**(line.get('settings') or {}), 'block_quota': own}}
                 elif not repeating:
-                    first = line.get("starts_on") or str(block_start or start)
+                    first = line.get("starts_on") or str(own_block_start or start)
                     line = {**line, "starts_on": first, "ends_on": line.get("ends_on") or (date.fromisoformat(str(first)) + timedelta(days=BLOCK_YEAR)).isoformat()}
         except (KeyError, TypeError, ValueError, AttributeError):
             pass
@@ -2343,16 +2362,19 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     """(the lines with the dates the app gives those without, the refusals of new ones that would already be over). The check
     and the proposal both ask here, so the dates the check names are the dates that are saved. `start`: where a line begins
     that is no limit counted over one block (`_block_start`)."""
+    given = list(given)
     rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': version}
-    out, ended = [], []
+    starts, is_new, ended = [], [], []
     stored = _by_id(current.definition['rule'].get('lines')) if current else {}
     for n, line in enumerate(given):
         try:
             first, new = _block_start(current, rule, line, today, stored=stored)
         except (KeyError, TypeError, ValueError, AttributeError):
             first, new = None, False  # one that cannot be read is for the validation to name
-        [dated] = with_blocks(catalogue_id, settings, [line], start, version, first)
-        out.append(dated)
+        starts.append(first)
+        is_new.append(new)
+    out = with_blocks(catalogue_id, settings, given, start, version, block_starts=starts)
+    for n, (line, dated, new) in enumerate(zip(given, out, is_new)):
         if new and (refusal := already_ended(line, dated, today)):
             ended.append({'field': f'definition.rule.lines.{n}', 'code': 'LIMIT_ALREADY_ENDED', 'message': refusal})
     return out, ended

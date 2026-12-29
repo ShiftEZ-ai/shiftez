@@ -27,6 +27,7 @@ import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 import {untilLoaded} from './needed_read.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
+import {beginPlannerSessionEditor} from './planner_read_order.js';
 import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -1061,6 +1062,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   const ws=data.workspace;
   let dispose:()=>void;
   dockPanel({key:'session-edit',onClose:()=>dispose?.(),rota:ws.id,width:620,mark:shift&&rowMark(shift.id),title:shift?'Edit session and participants':'Add session',build:d=>formInto(d.body,d.close,d.tryClose,form=>{
+    const closeReadOrder=beginPlannerSessionEditor(form,ws.id);
     const base=typed||shift||like?.shift,filled=typed||shift,zone=ctx.me.organisation.timezone,day=like?.day||ws.starts_on;
     // A template keeps its clock times and day offset, moved to the chosen day.
     const moved=(value:string)=>{const local=toLocal(value,zone);if(shift||!like?.day)return local;const shiftBy=(Date.parse(local.slice(0,10))-Date.parse(toLocal(like.shift!.start,zone).slice(0,10)));return new Date(Date.parse(day)+shiftBy).toISOString().slice(0,10)+local.slice(10);};
@@ -1169,7 +1171,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         const from=dateValue(start.input),to=dateValue(end.input),type=typ.input.value,place=location.input.value;
         return !from||!to||!type||!place?null:{from,to,same:s=>!known.has(String(s.id))&&s.assignment_type_id===type&&s.location_id===place&&toLocal(s.start,zone)===from&&toLocal(s.end,zone)===to};
       }});
-    dispose=reads.dispose;
+    dispose=()=>{reads.dispose();closeReadOrder();};
     let inspecting:ReturnType<typeof supervisorChoice>|undefined,picked=false;
     const shiftAt=(range:{start:string;end:string})=>({...range,assignment_type_id:typ.input.value,location_id:location.input.value,
       service_ids:services.values(),attributes:attrs(),participants:rows.map(row=>row.read(range))});
@@ -1264,6 +1266,19 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
         supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
       };
+      // Another person never takes over what was decided for the one before: role, overtime and Keep assigned start anew
+      // (on extra cover the overtime stays with the place), and choosing the first person again brings theirs back.
+      const first=[participation.input.value,overtime.input.checked,fixed.input.checked] as const;let seated=person.input.value;
+      person.input.addEventListener('change',()=>{
+        const was=seated,back=!!prior&&person.input.value===prior.person_id;
+        if(person.input.value===was)return;
+        seated=person.input.value;
+        if(!was&&!back)return;  // what was chosen before anybody was there is for whoever comes
+        participation.input.value=back?first[0]:'staff';
+        if(back)overtime.input.checked=first[1];
+        else if(!lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)overtime.input.checked=false;
+        fixed.input.checked=back&&first[2];
+      });
       person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
       const inspect=button('Check supervisors',()=>{
         if(!decision.canReuse()){
@@ -1294,7 +1309,8 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         }
         return true;
       },async()=>{
-        if(!previewReady())return null;
+        // The check needs only the people chosen here, not the whole list: it does not wait for that read.
+        if(!previewReady(false))return null;
         const duty=await shiftValues();
         return {workspace_id:ws.id,expected_revision:reads.revision(),trainee_person_id:person.input.value,
           ...(shift?{shift_id:shift.id}:{}),shift:duty};
@@ -1360,9 +1376,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     const loadPeople=()=>void people.load(sessionDay());
     start.input.addEventListener('change',loadPeople);
     loadPeople();
-    const previewReady=()=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
+    const previewReady=(requirePeopleReady=true)=>{const a=dateValue(start.input),b=dateValue(end.input);return Boolean(typ.input.value&&location.input.value&&a&&b
       &&(!needsClinic(lookup(ctx,'assignment_types',typ.input.value))||services.values().length>0)
-      &&(!rows.length||(people.ready(sessionDay())&&rows.every(row=>row.person()))));};
+      &&(!rows.length||(rows.every(row=>row.person())&&(!requirePeopleReady||people.ready(sessionDay())))));};
     // The choice between repeated clock times.
     const clockPicks=()=>[start,end].map(f=>Array.from(f.wrap.querySelectorAll<HTMLInputElement>('input[type=hidden]'),i=>i.value));
     // One proposed shift and one decision at a time, independent of roster size.

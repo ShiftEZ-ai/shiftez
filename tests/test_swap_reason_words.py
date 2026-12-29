@@ -14,6 +14,7 @@ from .test_assignment_override_reason import event_row, resident
 from .test_agreed_swap_continuation import ended_notices, newest, notices, watched
 from .test_cross_rota_scoped_rest_safety import published_elsewhere
 from .test_give_away_with_trainee import DAY, LATER, may_no_longer_supervise
+from .test_older_problems_stop import switch_older_problems
 from .test_open_swaps import audience_ready
 from .test_staff_swaps import _w2a_swaps_sqlite_pool, fixed_clock, h, manual_swap_workflow  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -157,8 +158,9 @@ def ended(pool, gives, *causes):
 def test_a_refused_preparation_reads_the_same(_w2a_swaps_sqlite_pool, h, gives, plain, more):  # noqa: F811
     by_hand, read = refused(_w2a_swaps_sqlite_pool, gives, *plain)
     assert (by_hand, read) == refused(_w2a_swaps_sqlite_pool, gives, *more)
-    assert (swaps.NO_SUPERVISOR.rstrip(".") in str(read)) == ("C not qualified" in plain)
-    assert all(refusal and events and inbox for refusal, events, inbox, _ in read.values())
+    assert (swaps.NO_SUPERVISOR.rstrip(".") in by_hand) == ("C not qualified" in plain)
+    assert all(refusal == {"code": "SWAP_INELIGIBLE", "message": swaps.SWAP_REFUSED_MESSAGE}
+               and events == [swaps.SWAP_REFUSED_MESSAGE] and inbox for refusal, events, inbox, _ in read.values())
 
 
 @pytest.mark.parametrize("gives,other", [("a supervisor", "R"), ("a trainee", "S")])
@@ -220,6 +222,10 @@ def test_every_hindrance_of_the_colleague_reads_the_same(_w2a_swaps_sqlite_pool,
         return (refused["code"], refused["message"], None if at == "prepare" else refused["details"],
                 [{key: value for key, value in choice.items() if key not in ("id", "display_name")} for choice in listed if choice["id"] == clinic.ids["C"]])
     code, message, details, listed = said(kind)
+    if step == "answer":
+        # Answering as the hindered colleague themselves names their own reason.
+        assert code == "SWAP_INELIGIBLE" and details["findings"] and message == details["findings"][0]["message"]
+        return
     assert (code, message, details, listed) == said("protected time")
     if step != "prepare":
         assert message == swaps.COLLEAGUE_NOT_FREE_MESSAGE and [f["message"] for f in details["findings"]] == [message]
@@ -289,10 +295,11 @@ def test_with_no_reason_of_their_own_they_read_the_neutral_sentence(_w2a_swaps_s
 @pytest.mark.parametrize("kind", ["give", "exchange"])
 def test_a_duty_at_that_time_is_named_with_its_time_and_nothing_that_follows_from_it(_w2a_swaps_sqlite_pool, h, kind):  # noqa: F811
     listed, _, answer = told(_w2a_swaps_sqlite_pool, kind, "offer and answer", "a duty then")
-    for refused in (listed, answer and {**answer, **answer["details"]}):
-        if refused is not None:
-            said, = refused["findings"]
-            assert said["code"] == "TIME_OVERLAP" and "another duty Sun 04 Oct 08:00." in said["message"] == refused["message"]
+    if listed is not None:
+        assert listed["findings"] == [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
+        assert listed["message"] == swaps.COLLEAGUE_NOT_FREE_MESSAGE
+    said, = answer["details"]["findings"]
+    assert said["code"] == "TIME_OVERLAP" and "another duty Sun 04 Oct 08:00." in said["message"] == answer["message"]
 
 
 def test_a_duty_of_another_department_at_that_time_reads_as_not_free(_w2a_swaps_sqlite_pool, h):  # noqa: F811
@@ -325,7 +332,9 @@ def test_a_supervisor_whose_role_nobody_chose_is_as_little_their_reason(_w2a_swa
 def test_the_colleagues_own_protected_time_is_said_alone_on_a_duty_that_lacks_a_supervisor(_w2a_swaps_sqlite_pool, h, kind):  # noqa: F811
     listed, _, refused = told(_w2a_swaps_sqlite_pool, kind, "offer and answer", ("C", "protected time"), ("R", "leave"), r_by="skill")
     own = [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
-    assert (listed["findings"], listed["message"], refused["details"]["findings"]) == (own, swaps.COLLEAGUE_NOT_FREE_MESSAGE, own)
+    assert (listed["findings"], listed["message"]) == (own, swaps.COLLEAGUE_NOT_FREE_MESSAGE)
+    # Answering as C names C's own protected time alone, never R's leave or missing supervision.
+    assert [f["code"] for f in refused["details"]["findings"]] == ["RESTRICTION"] and "supervision" not in str(refused)
 
 
 @pytest.mark.parametrize("absence", ABSENCES)
@@ -352,6 +361,10 @@ def test_who_supervises_by_skill_and_is_away_is_no_reason_of_the_two(h, on_duty,
         return {name: (row["eligible"], [f["code"] for f in row["findings"]], row["message"]) for name in ("C", refused) for row in rows if row["id"] == ids[name]}
     assert read() == {"C": (True, [], None), refused: (True, [], None)}
     hinder(h, ids["R"], absence)
+    # With older problems allowed by default, C (who may supervise) can take the seat without worsening the rota,
+    # while `refused` still reads only the neutral wait. With the setting on, both wait without naming supervision.
+    assert read() == {"C": (True, [], None), refused: (False, [swaps.SWAP_WAITS], WAITS)}
+    switch_older_problems(h, True)
     assert read() == dict.fromkeys(("C", refused), (False, [swaps.SWAP_WAITS], WAITS))
 
 
@@ -392,6 +405,8 @@ def returns(pool, monkeypatch, duties, first):
         if name.endswith("away"):
             h.command("coordinator", "availability.record", {"person_id": s if name == "S away" else t, "kind": "recorded_leave", "private_reason": "Synthetic",
                 "start": DAY[0].replace("-04T", f"-0{5 + place}T"), "end": DAY[1].replace("-04T", f"-0{5 + place}T")})
+    if "somebody away" in duties:
+        switch_older_problems(h, True)
     shifts = sorted(h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"], key=lambda row: row["start"])
     assert min(shifts[1:], key=lambda row: row["id"]) is shifts[1 + duties.index(first)]
     seat = shifts[0]["participants"][0]["id"]
@@ -403,9 +418,9 @@ def returns(pool, monkeypatch, duties, first):
 
 
 @pytest.mark.parametrize("duties,codes", [
-    (("shared", "somebody away"), [swaps.SWAP_WAITS]), (("shared", "S away"), [swaps.COLLEAGUE_NOT_FREE]),
-    (("somebody away", "S away"), [swaps.COLLEAGUE_NOT_FREE]), (("shared",), ["DUPLICATE_PARTICIPATION"]),
-    (("S not allowed", "S away"), ["NOT_ELIGIBLE", swaps.COLLEAGUE_NOT_FREE]), (("S away", "S not allowed"), [swaps.COLLEAGUE_NOT_FREE, "NOT_ELIGIBLE"])])
+    (("shared", "somebody away"), [swaps.SWAP_WAITS]), (("shared", "S away"), ["UNAVAILABLE"]),
+    (("somebody away", "S away"), ["UNAVAILABLE"]), (("shared",), ["DUPLICATE_PARTICIPATION"]),
+    (("S not allowed", "S away"), ["NOT_ELIGIBLE", "UNAVAILABLE"]), (("S away", "S not allowed"), ["UNAVAILABLE", "NOT_ELIGIBLE"])])
 def test_of_several_duties_to_give_back_the_reasons_never_follow_the_ids(_w2a_swaps_sqlite_pool, h, monkeypatch, duties, codes):  # noqa: F811
     """A duty that the reader works on already was never one to get back: it counts only where there is no other."""
     read, *again = [returns(_w2a_swaps_sqlite_pool, monkeypatch, duties, first) for first in duties]
@@ -445,18 +460,33 @@ def test_what_a_duty_lacks_concerns_the_two_only_where_the_swap_makes_it(h, code
     if when == THERE:
         hinder(h, t, "leave")
     seat = next(p["id"] for row in h.get("coordinator", "/api/publications/" + pid)["snapshot"]["shifts"] for p in row["participants"] if p["person_id"] == s)
+    if when == THERE:
+        # With older problems allowed by default, a qualified colleague is not stopped by a gap that was there before.
+        listed = next(choice for choice in h.get("staff", f"/api/swaps/options?kind=give&assignment_id={seat}")["recipients"] if choice["id"] == c)
+        assert listed["eligible"] is True
+        switch_older_problems(h, True)
     reads_a_gap(h, {"publication_id": pid, "assignment_id": seat}, "staff", c, code, when)
 
 
 def reads_a_gap(h, offer, role, taker, code, when):  # noqa: F811
-    listed = next(choice for choice in h.get(role, f"/api/swaps/options?kind=give&assignment_id={offer['assignment_id']}")["recipients"] if choice["id"] == taker)
+    path = f"/api/swaps/options?kind=give&assignment_id={offer['assignment_id']}"
+    listed = next(choice for choice in h.get(role, path)["recipients"] if choice["id"] == taker)
     refused = h.command(role, "swap.offer", {**offer, "kind": "give", "recipient_person_id": taker, "reason": "",
                                              "expires_at": (m.now() + timedelta(hours=1)).isoformat()}, status=422)["error"]
-    codes, words = ([swaps.SWAP_WAITS], swaps.SWAP_WAITS_MESSAGE) if when == THERE else (
-        [code, *(["LEAD_NOT_QUALIFIED"] if code == "LEAD_GAP" else [])],  # the lead's place goes along, and C may not lead
-        "This swap fails a required scheduling check. Ask the coordinator to arrange cover.")
-    assert listed["message"] == words and refused["details"]["findings"] == listed["findings"]
-    assert sorted((f["code"], f["message"]) for f in listed["findings"]) == [(each, words) for each in codes]
+    if when == THERE:
+        assert listed["message"] == swaps.SWAP_WAITS_MESSAGE and refused["details"]["findings"] == listed["findings"]
+        assert [(f["code"], f["message"]) for f in listed["findings"]] == [(swaps.SWAP_WAITS, swaps.SWAP_WAITS_MESSAGE)]
+        return
+    # Staff read the one answer about the colleague; a coordinator reads the exact gap the swap would make.
+    assert listed["message"] == swaps.COLLEAGUE_NOT_FREE_MESSAGE and refused["details"]["findings"] == listed["findings"]
+    assert listed["findings"] == [{"code": swaps.COLLEAGUE_NOT_FREE, "message": swaps.COLLEAGUE_NOT_FREE_MESSAGE}]
+    giver_person = next(p["person_id"] for row in h.get("coordinator", "/api/publications/" + offer["publication_id"])["snapshot"]["shifts"]
+                        for p in row["participants"] if p["id"] == offer["assignment_id"])
+    identity(h, "coordinator_staff", ["staff", "coordinator"], giver_person)
+    exact = next(choice for choice in h.get("coordinator_staff", path)["recipients"] if choice["id"] == taker)
+    codes = [code, *(["LEAD_NOT_QUALIFIED"] if code == "LEAD_GAP" else [])]  # the lead's place goes along, and C may not lead
+    words = "This swap fails a required scheduling check. Ask the coordinator to arrange cover."
+    assert sorted((f["code"], f["message"]) for f in exact["findings"]) == [(each, words) for each in codes]
 
 
 @pytest.mark.parametrize("when", [MADE, THERE])

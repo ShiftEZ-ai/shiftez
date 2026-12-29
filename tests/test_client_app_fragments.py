@@ -19,7 +19,7 @@ def cut(source, pattern):
 def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
-             'let heldUntold', 'let streamBack', 'let seenAt')
+             'let heldUntold', 'let streamBack', 'let seenAt', 'const followedEnd')
     return AGAIN + 'let billingOnly=()=>false;\n' + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
 
 
@@ -2298,7 +2298,7 @@ const reloadToUpdate=()=>{reloaded++;};
 const waitToolbar=()=>{},waitDrafts=()=>{},buildingPage=()=>{},failedPageName=()=>'Configuration';
 let opening=false,listening=0;const updating=()=>{},openingPage=on=>{opening=on;},
   window={removeEventListener:(name,fn)=>{if(name==='projection-updating'&&fn===updating)listening--;}};
-const requestsWaiting=()=>undefined,restoreTableScroll=()=>{},restoreRulesScroll=()=>{},revealConfigNav=()=>{};
+const requestsWaiting=()=>undefined,restoreTableScroll=()=>{},restoreRulesScroll=()=>{},revealConfigNav=()=>{},syncContainedLayout=()=>{},syncSelectionBars=()=>{},syncScheduleEmptyAction=()=>{},setScheduleBusy=()=>{};
 const staleShown=n=>n;
 const showStale=(on,e)=>staleCalls.push([on,e?.status??null]);
 const orient=()=>{orientCalls++;};

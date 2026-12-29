@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, inputs_moved, retry_write, transaction
+from .db import DatabaseWriteTimeout, DatabaseWriterBusy, inputs_moved, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -1360,7 +1360,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             db.flush()
             mailboxes.prune_organisation(db, actor, settings)
         conditional_cancel_missed = command.kind == 'job.cancel' and result.get('cancelled') is False
-        changes = (None if conditional_cancel_missed else
+        already_checked = command.kind == 'job.create' and result.get('validation_current') is True
+        changes = (None if conditional_cancel_missed or already_checked else
                    live.command_changes(command.kind, command.payload, result, target_id=command.target_id))
         # The job wake is scoped to authorised readers. The workspace delta goes to the department.
         if (generation_step is not None and command.target_id in db.info.get('private_workspace_ids', ())
@@ -1612,7 +1613,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             if existing := existing_receipt(db, actor):
                 return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
         raise
-    except (OperationalError, DatabaseWriteTimeout):
+    except (OperationalError, DatabaseWriteTimeout, DatabaseWriterBusy):
         if external_export:
             from .services.feedback import GITHUB_UNCERTAIN_MESSAGE
             raise Problem(502, "FEEDBACK_GITHUB_UNCERTAIN", GITHUB_UNCERTAIN_MESSAGE) from None

@@ -49,6 +49,8 @@ def _additions(db, actor, item, payload, reason):
     proposal = proposal_payload(policy, previous + added, reason, definition=definition)
     # The editor validates the full rule, including settings, numeric slots and dated scope semantics.
     found = rule_catalogue.check(db, actor, proposal["catalogue_id"], proposal, reach_preview=False)
+    # Carry the safety warning through the generic bulk preview without putting presentation data in the proposal payload.
+    db.info["bulk_rule_leavers"] = found.get("leavers")
     pairs = _personal_overlaps(db, actor, policy, proposal, previous, added) if not found["issues"] else []
     # The proposal check already resolves ordered overrides. Only the remaining pairs need a bulk resolution.
     ordered = {frozenset((overlap["line_id"], winner))

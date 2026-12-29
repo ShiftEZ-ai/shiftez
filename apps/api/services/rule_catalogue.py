@@ -2506,11 +2506,12 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
         result['reach_details'] = _compact_reach(result['reach_details'])
     if preview is not None:
         return {**result, **preview}
-    if reach_preview or body.get('reply') == 'incremental':  # incremental still needs the complete safety leaver finding
-        current = catalogue_version(db, actor, catalogue_id, 'active')
-        _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
-            'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
-            'settings': body.get('settings') or {}}}, current and current.ends_on)
+    # The leaver answer is part of the safety check, not the optional reach projection. Keep it in compact
+    # answers as well so bulk callers and proposal gates say the same thing as the full editor check.
+    current = catalogue_version(db, actor, catalogue_id, 'active')
+    _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
+        'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
+        'settings': body.get('settings') or {}}}, current and current.ends_on)
     from apps.api.errors import incompatible_supervision
     result['issues'] = [*result['issues'], *(
         {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',

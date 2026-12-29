@@ -1852,7 +1852,9 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
     state = db.info["bulk"]
     if "max_items" not in state:
         state["max_items"] = _limits(db, actor, settings)["bulk_max_items"]
+    db.info.pop("bulk_rule_leavers", None)
     commands, before = _expand(db, actor, item, value)
+    rule_leavers = db.info.pop("bulk_rule_leavers", None)
     workspace_source = _workspace_source(item)
     own_before = _workspace_source_record(db, item) if workspace_source else None
     if workspace_source and workspace_source["collection"] == "issues" and (
@@ -2041,6 +2043,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
     return {"target_id": item.get("target_id") or current.get("id"), "result": status,
             "before": {**{k: before.get(k) for k in sorted(changed)}, **{k: None for k in related}},
             "after": {**{k: current.get(k) for k in sorted(changed)}, **related}, "issues": [],
+            **({"leavers": rule_leavers} if rule_leavers is not None else {}),
             "record": current, "results": result, "undoable": irreversible_count == 0,
             "reversible_count": reversible_count, "irreversible_count": irreversible_count}, reverse
 

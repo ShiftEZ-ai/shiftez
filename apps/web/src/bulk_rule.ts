@@ -4,9 +4,10 @@ import {dateValue} from './date_picker.js';
 import {get} from './api.js';
 import {conditionBuilder} from './conditions.js';
 import {bulkContext} from './bulk.js';
-import {changesOf,type Entry as RuleEntry} from './rule_catalogue.js';
+import {changesOf,leaving,type Entry as RuleEntry} from './rule_catalogue.js';
 import {CONDITION_FIELD_DEFINITIONS,type Conditions,type RuleCatalogueEntry} from './generated.js';
 import {RULE_CATALOGUE_V2} from './generated_tables.js';
+import type {RuleLeavers} from './generated.js';
 
 type Entry=RuleCatalogueEntry&{rule:{id:string;revision:number}|null};
 const NUMBER_WORDS:Record<string,string>={min:'Minimum',max:'Maximum',target:'Target'};
@@ -53,6 +54,15 @@ export async function setRuleNumber(people:{id:string;tags?:string[]}[],onDone:(
       const add=lines.input.value==='each'?people.map(p=>line(who({field:'person_ids',op:'any',values:[p.id]})))
         :[line(who(tag?{field:'tags',op:'any',values:[tag]}:{field:'person_ids',op:'any',values:people.map(p=>p.id)}))];
       await runBulk({collection:'policy_lines',noun:['line','lines'],governed:true,title:`Propose ${e.name}`,onDone,
+        previewNotice:rows=>{
+          const found=rows.map(row=>row.leavers as RuleLeavers|undefined).filter(Boolean);
+          if(!found.length)return null;
+          const current=(e as RuleEntry).rule?.definition?.rule?.lines||[];
+          const settings=((e as RuleEntry).rule?.definition?.rule?.settings||e.default_settings) as Record<string,Record<string,unknown>>;
+          const names={label:(field:string,value:string)=>bulkContext().labelOf(field==='person_ids'?'people':field,value),tag:()=>undefined} as ReturnType<typeof import('./rule_words.js').namer>;
+          const warning=found.map(x=>leaving(e as RuleEntry,x,[...current,...add],settings,names)).filter(Boolean);
+          return warning.length?el('div',{class:'bulk-rule-leavers'},...warning):null;
+        },
         // A rule in use gets the lines added to its current version; a rule not used yet is proposed with them.
         body:{item_kind:'rule.propose',items:[e.rule?{target_id:e.rule.id,expected_revision:e.rule.revision,payload:{add_lines:add}}
           :{payload:{catalogue_id:e.id,catalogue_version:e.catalogue_version,lines:add}}],reason:reason.input.value}});

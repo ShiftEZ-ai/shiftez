@@ -30,7 +30,7 @@ type Issue={code:string;message:string;fixable_here:boolean;group_key:string;han
 // Preview: ready / unchanged / problem / waiting (a ready row that carries its issue was fixed); apply: changed / skipped /
 // refused / waiting / unchanged / staged (kept to resolve, shown as Skipped).
 type Outcome='ready'|'unchanged'|'problem'|'waiting'|'fixed'|'skipped'|'changed'|'refused'|'staged';
-type Row={index:number;target_id?:string|null;item_kind?:string|null;result:Outcome;before?:Record<string,unknown>;after?:Record<string,unknown>;issues?:Issue[];record?:Record<string,any>};
+type Row={index:number;target_id?:string|null;item_kind?:string|null;result:Outcome;before?:Record<string,unknown>;after?:Record<string,unknown>;issues?:Issue[];record?:Record<string,any>;leavers?:unknown};
 type Preview=Impacts & {source_fingerprint:string;counts:Record<string,number>;items?:Row[];undoable?:boolean;cover_partial?:boolean;repeated_times?:RepeatedTime[]};
 type Reply={batch_id:string;count:number;items:Row[];counts:Record<string,number>;undo?:{kind:string;payload:Record<string,unknown>};staged?:{id:string;expires_at:string}|null;staged_count:number;message?:string;repeated_times?:RepeatedTime[]};
 
@@ -57,7 +57,9 @@ export type BulkRun={
   /** The list's row of a record (as read from the server): the Change form's "now" values and Group by person /
    *  clinic / tag in Preview and Results. */rowOf?:(id:string)=>Record<string,unknown>|undefined;
   /** What the toast says once applied ({n} or function: how many changed), instead of "N records changed". */message?:string|((n:number)=>string);
-  /** Always opens Preview, however small and clean the change (rows added from a paste are checked before they are saved). */review?:boolean};
+  /** Always opens Preview, however small and clean the change (rows added from a paste are checked before they are saved). */review?:boolean;
+  /** Optional product warning rendered from the server's checked row before Apply. */
+  previewNotice?:(rows:readonly Row[])=>Child|null};
 
 // ---- Words and tones (one each) ----
 const PREVIEW:Record<Outcome,[string,Tone]>={ready:['Ready','draft'],fixed:['Fixed','ok'],problem:['Problem','err'],waiting:['Waiting for approval','info'],skipped:['Skipped','neutral'],unchanged:['No change','neutral'],
@@ -453,6 +455,7 @@ function openFlow(run:BulkRun,s:State){
         ...(!c.problem&&total?[el('p',{class:'bulk-clear'},icon('check'),'All clear — nothing to resolve')]:[]),
         ...(s.preview?.undoable===false?[note('undo_partial' in s.preview&&s.preview.undo_partial?'Undo will not restore removed records or erased personal details. Other changes can be undone.':'This change cannot be undone once applied.','warning')]:[]),
         ...repeatedNote(s.preview?.repeated_times,false),
+        ...(run.previewNotice&&total?[run.previewNotice(rows)||'']:[]),
         ...(s.stale?[el('div',{class:'bulk-stale'},note('Things changed since the preview.','warning'),button('Preview again',()=>again(),'secondary small'))]:[]),
         ...(s.error?[note(s.error,'error',s.cause)]:[]),
         ...(run.back?[el('p',{class:'muted bulk-keep'},`Editing the ${run.back.label.replace(/^Back to /i,'')} re-checks this preview.`)]:[]),

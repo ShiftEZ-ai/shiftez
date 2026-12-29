@@ -9547,6 +9547,7 @@ class OrganisationSettingsInput(Schema):
     def known_timezone(cls, value):
         return value if value is None else valid_timezone(value)
 
+
     @field_validator("settings")
     @classmethod
     def known_settings(cls, values):
@@ -9555,6 +9556,45 @@ class OrganisationSettingsInput(Schema):
         if unknown := set(values) - set(OrganisationSettings.model_fields):
             raise ValueError(f"Unknown organisation setting: {', '.join(sorted(unknown))}")
         return {key: valid.get(key) for key in values}
+
+
+HIERARCHICAL_SCOPE_TYPES = ('system', 'organisation', 'site', 'location', 'department', 'team', 'user')
+HIERARCHICAL_SETTING_STATES = ('inherit', 'override', 'locked')
+
+
+class HierarchicalSettingInput(Schema):
+    """A validated value at one node of the system configuration hierarchy."""
+    scope_type: Literal['system', 'organisation', 'site', 'location', 'department', 'team', 'user']
+    scope_id: ID | None = None
+    setting_key: Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r'^[a-z][a-z0-9_.-]*$')]
+    value: Any | None = None
+    state: Literal['inherit', 'override', 'locked'] = 'override'
+    reason: Reason
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        if self.scope_type == 'system':
+            if self.scope_id not in (None, 'system'):
+                raise ValueError('System settings use the system scope')
+        elif self.scope_id is None:
+            raise ValueError('A tenant setting needs a scope id')
+        if self.state != 'inherit' and self.value is None:
+            raise ValueError('Override and locked settings need a value')
+        if self.state == 'inherit' and self.value is not None:
+            raise ValueError('Inherited settings cannot carry a value')
+        return self
+
+
+class EffectiveHierarchicalSetting(Schema):
+    """A resolved value plus the source and compliance-floor provenance."""
+    setting_key: str
+    value: Any | None = None
+    state: Literal['inherit', 'override', 'locked'] = 'inherit'
+    scope_type: str = 'system'
+    scope_id: str = 'system'
+    inherited_from: str | None = None
+    locked_by: str | None = None
+    overridden_at: datetime | None = None
 
 
 class OrganisationDepartment(Schema):

@@ -871,5 +871,9 @@
     "class": "additive",
     "sha256": "23deb4a0a90727dd6124d1d93be012aba2900521aa7ecfd7df9f5402ea9e7179",
     "review": "Adds two defaulted JSON scope columns to rotations. Existing service_id remains intact and readers/writers map it to a one-service include scope, so no retained data is rewritten or dropped."
+  "0192_hierarchical_settings": {
+    "class": "destructive",
+    "sha256": "91ab5e2b70e72db87171e09b40e406ada29551ad2746f38b0774d35f95fad59d",
+    "review": "Creates the empty tenant-scoped hierarchical_settings relation and its lookup index. System defaults are readable without tenant data, while tenant rows are guarded by row-level security. No existing table, column, or row changes."
   }
 }

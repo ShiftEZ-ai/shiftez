@@ -706,7 +706,10 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                 line = copy.get('template_line', {}).get('line') if copy.get('template_line') else None
                 line_id = (copy.get('template_line') or {}).get('id')
                 exception = lifted(copy).get('exception') or {} if answers.get(id(copy)) is True else {}
-                if answers.get(id(copy)) is not True:
+                answer = answers.get(id(copy))
+                if answer is None:
+                    status, rejected = 'unknown_context', 'applicability is unresolved with the supplied context'
+                elif answer is not True:
                     status, rejected = 'not_matching_context', 'does not match person, date, or supplied context'
                 elif copy.get('rota_adjusted') or workspace and any(row.get('policy_id') == policy['id'] for row in workspace.rule_adjustments):
                     status, rejected = 'adjusted_by_rota', None
@@ -728,6 +731,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                                                  ('person_quota' if policy['definition']['rule']['kind'] != 'catalogue' else 'catalogue')),
                               'outranked_by': sorted(winner_ids) if status == 'outranked' else [],
                               'inherited_from': copy.get('inherited_from_publication_id'),
+                              'unresolved': status == 'unknown_context',
                               'matched_predicates': [key for key, value in (context or {}).items() if value is not None and
                                                      key != 'time'], 'rejected_reason': rejected})
         response['trace'] = trace

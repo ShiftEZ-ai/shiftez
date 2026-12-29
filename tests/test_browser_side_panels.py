@@ -63,6 +63,7 @@ def test_panel_resizes_from_its_edge_and_keeps_the_width(browser, live_server, h
         people_row(page, 0).locator('strong').first.click()
         panel = page.locator('.dock-panel')
         grip = panel.get_by_role('separator', name='Resize panel')
+        assert grip.get_attribute('style') is None
         before = int(grip.get_attribute('aria-valuenow'))
         main = page.locator('#main').bounding_box()['width']
         grip.focus()
@@ -96,6 +97,7 @@ def test_panel_rtl_grip_starts_at_content_edge_and_drag_widens_right(browser, li
         people_row(page, 0).locator('strong').first.click()
         panel = page.locator('.dock-panel')
         grip = panel.get_by_role('separator', name='Resize panel')
+        assert grip.get_attribute('style') is None
         panel_box, grip_box = panel.bounding_box(), grip.bounding_box()
         assert grip_box['x'] + grip_box['width'] >= panel_box['x'] + panel_box['width'] - 1
         before = int(grip.get_attribute('aria-valuenow'))

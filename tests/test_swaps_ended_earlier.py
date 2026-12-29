@@ -84,9 +84,10 @@ def test_equal_timestamp_duplicate_in_same_session_is_suppressed(h, ended):  # n
     row, _ = ended(h)
     with transaction(h.app.state.engine, write=True) as db:
         source = db.get(m.SwapRequest, row['id'])
-        duplicate = _copy_swap_for_department(db, source, source.department_id)
-        duplicate.status = 'withdrawn'
-        db.add(duplicate)
+        for status in ('withdrawn', 'published'):
+            duplicate = _copy_swap_for_department(db, source, source.department_id)
+            duplicate.status = status
+            db.add(duplicate)
         db.flush()
         assert published_changes.ended_earlier(db, h.seed['organisation_id']) == {}
 

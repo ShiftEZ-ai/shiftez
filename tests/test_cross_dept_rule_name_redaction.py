@@ -606,6 +606,72 @@ def test_deleted_or_unresolved_sibling_policy_fails_closed(h):
     assert mixed[2]['rule_id'] is None and PRIVATE_RULE not in mixed[2]['message']
 
 
+def test_synthetic_non_policy_ids_are_preserved_while_unresolved_policies_fail_closed():
+    from apps.api.services.finding_privacy import redact_fix_list, redact_validation
+
+    actor = SimpleNamespace(department_id='dept-a')
+    event_rule_id = 'event:2f3648b6-e06e-53e8-88f6-16b47bb5125e:353e4b20-785e-4123-9c7c-d6da443cb267:0'
+    deleted_policy_id = 'deleted-sibling-policy-id'
+    event_weight = {
+        'rule_id': event_rule_id, 'severity': 'mandatory', 'strength': 'medium',
+        'weight': 3, 'line': 0, 'slot': 'apply',
+    }
+    deleted_weight = {
+        'rule_id': deleted_policy_id, 'severity': 'mandatory', 'strength': 'medium',
+        'weight': 3, 'line': 0, 'slot': 'apply',
+    }
+    validation = {
+        'findings': [
+            {
+                'code': 'MIN_REST', 'severity': 'error', 'rule_id': deleted_policy_id,
+                'message': f'{PRIVATE_RULE}: insufficient rest', 'outside_rota': True,
+                'detail': {'other_duty': 'Secret Ward'},
+            },
+        ],
+        'score': {
+            'score': 59,
+            'gate': {'code': 'MIN_REST', 'message': f'{PRIVATE_RULE}: insufficient rest'},
+            'why': [
+                {'component': 'rules', 'rule_id': event_rule_id, 'text': 'Protected event time'},
+                {'component': 'gate', 'rule_id': deleted_policy_id,
+                 'text': f'Capped at 59: not publishable ({PRIVATE_RULE})'},
+            ],
+            'contributions': [
+                {'component': 'rules', 'rule_id': event_rule_id, 'text': 'Protected event time'},
+                {'component': 'gate', 'rule_id': deleted_policy_id,
+                 'text': f'Capped at 59: not publishable ({PRIVATE_RULE})'},
+            ],
+            'rule_weights': [event_weight, deleted_weight],
+        },
+    }
+    projected = redact_validation(None, actor, validation)
+    # Synthetic blocking-event entry is preserved intact; deleted sibling policy fails closed.
+    assert projected['score']['rule_weights'] == [event_weight]
+    assert projected['score']['why'][0]['rule_id'] == event_rule_id
+    assert projected['score']['why'][1]['rule_id'] is None
+    assert PRIVATE_RULE not in json.dumps(projected)
+    assert deleted_policy_id not in json.dumps(projected)
+
+    # Validation containing only a synthetic blocking-event rule_weight stays identical.
+    event_only = {'findings': [], 'score': {'rule_weights': [event_weight]}}
+    assert redact_validation(None, actor, event_only) == event_only
+
+    # Fix-list rule_lines preserve synthetic event entries while dropping deleted sibling policies.
+    event_line = {'rule_id': event_rule_id, 'name': 'Department teaching'}
+    deleted_line = {'rule_id': deleted_policy_id, 'name': PRIVATE_RULE}
+    fix_list = {
+        'causes': [{
+            'id': 'mixed-cause',
+            'rule_lines': [event_line, deleted_line],
+            'evidence': [validation['findings'][0]],
+        }],
+    }
+    projected_fix = redact_fix_list(None, actor, fix_list)
+    assert projected_fix['causes'][0]['rule_lines'] == [event_line]
+    assert PRIVATE_RULE not in json.dumps(projected_fix)
+    assert deleted_policy_id not in json.dumps(projected_fix)
+
+
 def test_malformed_legacy_finding_shapes_do_not_crash_redaction():
     from apps.api.services.finding_privacy import (
         redact_cause_summary,

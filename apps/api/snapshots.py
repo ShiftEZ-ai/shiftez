@@ -1707,6 +1707,7 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
     result.update({name: acquired[name] for name in listed})
     from .services.finding_privacy import seed_policy_cache
     seed_policy_cache(db, result.get('policies'))
+    seed_policy_cache(db, result.get('scheduling_facts'))
     result['department_ids'] = [row['id'] for row in acquired['departments']]
     # Canonical mentors resolve through ORM attachment relationships, not the legacy mentor column.
     rotations = select(m.Rotation).where(m.Rotation.department_id.in_(department_ids))
@@ -2978,6 +2979,7 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, _known_own_shifts=N
     from .services.finding_privacy import seed_policy_cache
     if isinstance(value, dict):
         seed_policy_cache(db, value.get('policies'))
+        seed_policy_cache(db, value.get('scheduling_facts'))
     return value
 
 

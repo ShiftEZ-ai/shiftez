@@ -165,6 +165,14 @@ def _extract_policy_meta(policy):
 
 
 _UNKNOWN_POLICY = ("__unknown__", None, None)
+# Synthetic non-Policy rule IDs emitted by domain evaluators (blocking events, offers,
+# export/proposal placeholders, rule-group drafts). They never refer to cross-department
+# rest/next-day `Policy` rows and must never be queried or hidden as foreign policies.
+_SYNTHETIC_NON_POLICY_PREFIXES = ("event:", "offer:", "staff:", "proposal-", "~")
+
+
+def _is_synthetic_non_policy_id(pid):
+    return isinstance(pid, str) and pid.startswith(_SYNTHETIC_NON_POLICY_PREFIXES)
 
 
 def seed_policy_cache(target, policies):
@@ -226,7 +234,10 @@ def _lookup_policies(db, policy_ids, *, cache=None, policies=None):
             for pid in policy_ids:
                 if isinstance(pid, str) and pid and pid not in store and pid in session_store:
                     store[pid] = session_store[pid]
-    missing = sorted(pid for pid in policy_ids if isinstance(pid, str) and pid and pid not in store)
+    missing = sorted(
+        pid for pid in policy_ids
+        if isinstance(pid, str) and pid and not _is_synthetic_non_policy_id(pid) and pid not in store
+    )
     if missing and db is not None and hasattr(db, "execute"):
         for batch in _chunks(missing):
             for row in db.execute(
@@ -270,7 +281,7 @@ def _hidden_policies(db, actor, policy_ids, *, cache=None, policies=None):
     resolved = _lookup_policies(db, policy_ids, cache=cache, policies=policies)
     hidden = {}
     for pid in policy_ids:
-        if not isinstance(pid, str) or not pid:
+        if not isinstance(pid, str) or not pid or _is_synthetic_non_policy_id(pid):
             continue
         info = resolved.get(pid)
         if info is None:

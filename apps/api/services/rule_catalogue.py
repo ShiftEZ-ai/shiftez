@@ -994,14 +994,16 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
                 'reach': {'sessions_count': sessions},
             })
         for found in cannot_be_met(row, data, first):
-            at = [found['line'], *(other['line'] for other in found['others'])]
+            mins = [m['line'] for m in found['needs']] if 'needs' in found else [found['line']]
+            maxs = [other['line'] for other in found['others']]
+            at = [*mins, *maxs]
             line_ids = [lines[n]['id'] for n in at]
             conflicts.append({
                 'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
                 'kind': 'cannot_be_met',
                 'sentence': f"{row.get('name') or 'This rule'}: {found['message'][0].lower()}{found['message'][1:]}.",
                 'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [n + 1 for n in at],
-                'reach': {'sessions_count': sum(any(session_meets(row, (at[0], n), data, shift) for n in at[1:]) for shift in shifts)},
+                'reach': {'sessions_count': sum(any(session_meets(row, (*mins, n), data, shift) for n in maxs) for shift in shifts)},
             })
     return conflicts
 
@@ -2773,6 +2775,8 @@ def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, wo
     for x in cannot_be_met(once, data, today, numbers=[n + 1 for n in compared]):
         ids = [lines[n]['id'] for n in compared]
         warnings.append({'kind': 'impossible', 'line': compared[x['line']], 'line_id': ids[x['line']], 'other_id': ids[x['others'][0]['line']],
+                         **({'needs': [{'line': compared[m['line']], 'line_id': ids[m['line']], 'number': m['number'], 'need': m['need']}
+                                       for m in x['needs']]} if 'needs' in x else {}),
                          'others': [{'line_id': ids[o['line']], 'limit': o['limit']} for o in x['others']],
                          'message': x['message'], **{k: x[k] for k in ('number', 'need', 'first_day')},
                          'choices': [{'kind': c['kind'], 'lines': [{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}}

@@ -913,6 +913,9 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 from apps.api.services import pwa
                 with db.begin_nested():
                     pwa.queue_for_event(db, event)
+                from apps.api.services import webhooks
+                with db.begin_nested():
+                    webhooks.enqueue_for_event(db, event)
                 from .email_delivery import queue
                 queue(db, event)
             event.state, event.last_error = "available_in_app", None
@@ -4571,6 +4574,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if not changed:
                 break
     departments |= email_departments
+    try:
+        if dispatch_webhooks(engine, settings):
+            departments.add("webhooks")
+    except Exception as exc:
+        log.warning("webhook_dispatch_failed", extra={"error_code": type(exc).__name__})
     # Projection warming is maintenance, not a claimed job. Callers use this
     # result to assert that cancellation left no runnable work.
     return bool(departments or claim)
@@ -4600,6 +4608,61 @@ def process_push_one(engine, settings, *, record_worker_heartbeat=True):
     departments |= push_pending(engine, settings)
     heartbeat(engine, record_worker=record_worker_heartbeat)
     return bool(departments)
+
+
+def dispatch_webhooks(engine, settings, limit=20):
+    """Deliver webhook rows with a short claim transaction and no database held over HTTP."""
+    from apps.api.services import webhooks
+    with transaction(engine) as db:
+        candidates = db.execute(select(m.WebhookDelivery.id, m.WebhookDelivery.organisation_id).where(
+            m.WebhookDelivery.state.in_(("queued", "retry", "sending")),
+            m.WebhookDelivery.next_attempt_at <= m.now()).order_by(m.WebhookDelivery.created_at).limit(limit)).all()
+    worked = False
+    for delivery_id, organisation_id in candidates:
+        scoped_engine = organisation_engine(engine, organisation_id)
+        with transaction(scoped_engine, write=True) as db:
+            delivery = db.scalar(select(m.WebhookDelivery).where(m.WebhookDelivery.id == delivery_id,
+                m.WebhookDelivery.state.in_(("queued", "retry", "sending"))).with_for_update(skip_locked=True))
+            if delivery is None:
+                continue
+            endpoint = db.get(m.WebhookEndpoint, delivery.endpoint_id)
+            if endpoint is None:
+                delivery.state, delivery.last_error = "dead", "ENDPOINT_MISSING"
+                continue
+            delivery.state, delivery.next_attempt_at = "sending", m.now() + timedelta(seconds=webhooks.DELIVERY_TIMEOUT)
+            db.flush()
+            snapshot = {"id": delivery.id, "payload": delivery.payload, "attempts": delivery.attempts,
+                        "endpoint_id": endpoint.id, "endpoint_url": endpoint.url,
+                        "secret_ciphertext": endpoint.secret_ciphertext,
+                        "previous_secret_ciphertext": endpoint.previous_secret_ciphertext,
+                        "previous_secret_expires_at": endpoint.previous_secret_expires_at}
+        # Rehydrate the minimal endpoint/delivery shape outside the claim transaction.
+        endpoint = SimpleNamespace(id=snapshot["endpoint_id"], url=snapshot["endpoint_url"],
+            secret_ciphertext=snapshot["secret_ciphertext"], previous_secret_ciphertext=snapshot["previous_secret_ciphertext"],
+            previous_secret_expires_at=snapshot["previous_secret_expires_at"])
+        delivery = SimpleNamespace(id=snapshot["id"], payload=snapshot["payload"])
+        try:
+            status = webhooks._post(endpoint, delivery, settings)
+            error = None
+        except Exception as exc:
+            status, error = None, type(exc).__name__
+        with transaction(scoped_engine, write=True) as db:
+            row = db.scalar(select(m.WebhookDelivery).where(m.WebhookDelivery.id == delivery_id).with_for_update())
+            if row is None:
+                continue
+            attempt = row.attempts + 1
+            row.attempts = attempt
+            if error is None:
+                row.state, row.last_error = "succeeded", None
+            else:
+                row.state = "dead" if attempt >= webhooks.MAX_ATTEMPTS else "retry"
+                row.last_error = error
+                row.next_attempt_at = m.now() + timedelta(seconds=min(webhooks.RETRY_CAP_SECONDS, 2 ** min(attempt, 10)))
+            db.add(m.WebhookDeliveryAttempt(organisation_id=row.organisation_id, department_id=row.department_id,
+                delivery_id=row.id, attempt=attempt, completed_at=m.now(),
+                status="succeeded" if error is None else "failed", status_code=status, error_code=error))
+            worked = True
+    return worked
 
 
 def _wake_job_waiter(notification, wake, *, wake_scope=live.WORKER_JOB_WAKE_SCOPE):

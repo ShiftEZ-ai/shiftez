@@ -9479,6 +9479,51 @@ class OrganisationSettingsInput(Schema):
         return {key: valid.get(key) for key in values}
 
 
+class WebhookEndpointInput(Schema):
+    name: Name
+    url: str = Field(min_length=12, max_length=2000)
+    secret: str | None = Field(default=None, min_length=16, max_length=256)
+
+
+class WebhookEndpointRow(Schema):
+    id: ID
+    name: Name
+    url: str
+    active: bool
+    revision: int = Field(ge=1)
+    created_at: datetime
+    secret: str | None = None
+
+
+class WebhookEndpointList(Schema):
+    endpoints: list[WebhookEndpointRow]
+
+
+class WebhookSubscriptionInput(Schema):
+    endpoint_id: ID
+    event_type: str = Field(min_length=1, max_length=120)
+    event_version: int = Field(default=1, ge=1)
+
+
+class WebhookSubscriptionRow(Schema):
+    id: ID
+    endpoint_id: ID
+    event_type: str
+    event_version: int = Field(ge=1)
+    active: bool
+    revision: int = Field(ge=1)
+    created_at: datetime
+
+
+class WebhookSubscriptionList(Schema):
+    subscriptions: list[WebhookSubscriptionRow]
+
+
+class WebhookReplayResult(Schema):
+    id: ID
+    state: Literal['queued']
+
+
 class OrganisationDepartment(Schema):
     id: ID
     name: str

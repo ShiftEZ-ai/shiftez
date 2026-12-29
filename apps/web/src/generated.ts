@@ -8999,6 +8999,51 @@ export type VisibleContact = {
   "legacy_field"?: string | null;
 };
 
+export type WebhookEndpointInput = {
+  "name": string;
+  "url": string;
+  "secret"?: string | null;
+};
+
+export type WebhookEndpointList = {
+  "endpoints": Array<WebhookEndpointRow>;
+};
+
+export type WebhookEndpointRow = {
+  "id": string;
+  "name": string;
+  "url": string;
+  "active": boolean;
+  "revision": number;
+  "created_at": string;
+  "secret"?: string | null;
+};
+
+export type WebhookReplayResult = {
+  "id": string;
+  "state": "queued";
+};
+
+export type WebhookSubscriptionInput = {
+  "endpoint_id": string;
+  "event_type": string;
+  "event_version"?: number;
+};
+
+export type WebhookSubscriptionList = {
+  "subscriptions": Array<WebhookSubscriptionRow>;
+};
+
+export type WebhookSubscriptionRow = {
+  "id": string;
+  "endpoint_id": string;
+  "event_type": string;
+  "event_version": number;
+  "active": boolean;
+  "revision": number;
+  "created_at": string;
+};
+
 export type WeekendShape = {
   "kind": "weekend_shape";
   "shape"?: "complete" | "identical_types";

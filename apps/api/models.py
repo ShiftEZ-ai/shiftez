@@ -1882,6 +1882,100 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
     __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),)
 
 
+class WebhookEndpoint(Record, DepartmentRecord, Base):
+    """A tenant-owned HTTPS destination. Secret material is always encrypted at rest."""
+    __tablename__ = "webhook_endpoints"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    url: Mapped[str] = mapped_column(String(2000), nullable=False)
+    secret_ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    previous_secret_ciphertext: Mapped[str | None] = mapped_column(Text)
+    previous_secret_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "id", name="uq_webhook_endpoints_org_id"),
+        ForeignKeyConstraint(("organisation_id", "department_id"),
+                             ("departments.organisation_id", "departments.id"),
+                             name="fk_webhook_endpoints_department"),
+        Index("ix_webhook_endpoints_department_active", "department_id", "active"),
+    )
+
+
+class WebhookSubscription(Record, DepartmentRecord, Base):
+    __tablename__ = "webhook_subscriptions"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
+    endpoint_id: Mapped[str] = mapped_column(ForeignKey("webhook_endpoints.id"), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    event_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "id", name="uq_webhook_subscriptions_org_id"),
+        UniqueConstraint("organisation_id", "endpoint_id", "event_type", "event_version",
+                         name="uq_webhook_subscriptions_target"),
+        ForeignKeyConstraint(("organisation_id", "department_id"),
+                             ("departments.organisation_id", "departments.id"),
+                             name="fk_webhook_subscriptions_department"),
+        ForeignKeyConstraint(("organisation_id", "endpoint_id"),
+                             ("webhook_endpoints.organisation_id", "webhook_endpoints.id"),
+                             name="fk_webhook_subscriptions_endpoint"),
+        CheckConstraint("event_version >= 1"),
+    )
+
+
+class WebhookDelivery(Record, DepartmentRecord, Base):
+    __tablename__ = "webhook_deliveries"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
+    endpoint_id: Mapped[str] = mapped_column(ForeignKey("webhook_endpoints.id"), nullable=False)
+    subscription_id: Mapped[str] = mapped_column(ForeignKey("webhook_subscriptions.id"), nullable=False)
+    event_id: Mapped[str] = mapped_column(String(180), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    event_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), default="queued", server_default="queued", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(120))
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "id", name="uq_webhook_deliveries_org_id"),
+        UniqueConstraint("organisation_id", "subscription_id", "event_id",
+                         name="uq_webhook_deliveries_idempotency"),
+        ForeignKeyConstraint(("organisation_id", "department_id"),
+                             ("departments.organisation_id", "departments.id"),
+                             name="fk_webhook_deliveries_department"),
+        ForeignKeyConstraint(("organisation_id", "endpoint_id"),
+                             ("webhook_endpoints.organisation_id", "webhook_endpoints.id"),
+                             name="fk_webhook_deliveries_endpoint"),
+        ForeignKeyConstraint(("organisation_id", "subscription_id"),
+                             ("webhook_subscriptions.organisation_id", "webhook_subscriptions.id"),
+                             name="fk_webhook_deliveries_subscription"),
+        CheckConstraint("event_version >= 1"),
+        CheckConstraint("state IN ('queued','sending','succeeded','retry','dead')"),
+        Index("ix_webhook_deliveries_due", "state", "next_attempt_at"),
+    )
+
+
+class WebhookDeliveryAttempt(Record, DepartmentRecord, Base):
+    __tablename__ = "webhook_delivery_attempts"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
+    delivery_id: Mapped[str] = mapped_column(ForeignKey("webhook_deliveries.id"), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    status_code: Mapped[int | None] = mapped_column(Integer)
+    error_code: Mapped[str | None] = mapped_column(String(120))
+    __table_args__ = (
+        ForeignKeyConstraint(("organisation_id", "department_id"),
+                             ("departments.organisation_id", "departments.id"),
+                             name="fk_webhook_attempts_department"),
+        ForeignKeyConstraint(("organisation_id", "delivery_id"),
+                             ("webhook_deliveries.organisation_id", "webhook_deliveries.id"),
+                             name="fk_webhook_attempts_delivery"),
+        UniqueConstraint("organisation_id", "delivery_id", "attempt", name="uq_webhook_attempts_number"),
+    )
+
+
 @event.listens_for(OrmSession, "before_flush")
 def capture_outbox_delivery_switches(db, _context, _instances):
     """Record the switches on the source event before delayed worker fan-out."""

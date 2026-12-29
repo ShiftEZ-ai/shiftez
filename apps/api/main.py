@@ -5398,6 +5398,99 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return organisation_settings.overview(db, actor_for(request, db))
 
+    @app.get("/api/webhooks/events")
+    def webhook_events():
+        from .services.webhooks import PUBLIC_EVENT_CATALOG
+        return {"events": [{"type": kind, "version": version} for kind, version in PUBLIC_EVENT_CATALOG.items()]}
+
+    @app.get("/api/webhooks/endpoints", response_model=s.WebhookEndpointList)
+    def webhook_endpoints(request: Request):
+        from .services import webhooks
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.list_endpoints(db, actor)
+
+    @app.post("/api/webhooks/endpoints", response_model=s.WebhookEndpointRow)
+    def webhook_endpoint_create(value: s.WebhookEndpointInput, request: Request):
+        from .services import webhooks
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.create_endpoint(db, actor, value, settings)
+
+    @app.delete("/api/webhooks/endpoints/{endpoint_id}", response_model=s.WebhookEndpointRow)
+    def webhook_endpoint_delete(endpoint_id: s.ID, request: Request):
+        from .services import webhooks
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.delete_endpoint(db, actor, endpoint_id)
+
+    @app.post("/api/webhooks/endpoints/{endpoint_id}/rotate", response_model=s.WebhookEndpointRow)
+    def webhook_endpoint_rotate(endpoint_id: s.ID, request: Request, value: s.WebhookEndpointInput | None = None):
+        from .services import webhooks
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.rotate_endpoint(db, actor, endpoint_id, settings, value.secret if value else None)
+
+    @app.post("/api/webhooks/endpoints/{endpoint_id}/test")
+    def webhook_endpoint_test(endpoint_id: s.ID, request: Request):
+        from types import SimpleNamespace
+        from .services import webhooks
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "coordinator")
+            endpoint = db.scalar(select(m.WebhookEndpoint).where(m.WebhookEndpoint.id == endpoint_id,
+                m.WebhookEndpoint.organisation_id == actor.organisation_id, m.WebhookEndpoint.department_id == actor.department_id))
+            require(endpoint is not None and endpoint.active, "NOT_FOUND", "Webhook endpoint not found", 404)
+            endpoint = SimpleNamespace(id=endpoint.id, url=endpoint.url, secret_ciphertext=endpoint.secret_ciphertext,
+                previous_secret_ciphertext=endpoint.previous_secret_ciphertext,
+                previous_secret_expires_at=endpoint.previous_secret_expires_at)
+        delivery = SimpleNamespace(id="test-" + secrets.token_hex(12), payload={"type": "webhook.test", "version": 1,
+            "data": {"ok": True}})
+        status = webhooks._post(endpoint, delivery, settings)
+        return {"ok": True, "status_code": status}
+
+    @app.get("/api/webhooks/subscriptions", response_model=s.WebhookSubscriptionList)
+    def webhook_subscriptions(request: Request):
+        from .services import webhooks
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.list_subscriptions(db, actor)
+
+    @app.post("/api/webhooks/subscriptions", response_model=s.WebhookSubscriptionRow)
+    def webhook_subscription_create(value: s.WebhookSubscriptionInput, request: Request):
+        from .services import webhooks
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.create_subscription(db, actor, value)
+
+    @app.delete("/api/webhooks/subscriptions/{subscription_id}", response_model=s.WebhookSubscriptionRow)
+    def webhook_subscription_delete(subscription_id: s.ID, request: Request):
+        from .services import webhooks
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.delete_subscription(db, actor, subscription_id)
+
+    @app.post("/api/webhooks/deliveries/{delivery_id}/replay", response_model=s.WebhookReplayResult)
+    def webhook_delivery_replay(delivery_id: s.ID, request: Request):
+        from .services import webhooks
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin", "coordinator")
+            return webhooks.replay(db, actor, delivery_id)
+
     @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
     def organisation_members(request: Request):
         from .services import organisation_settings

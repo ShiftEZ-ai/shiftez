@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_webhooks": {
+    "class": "destructive",
+    "sha256": "33a2dda5a41e1ffdaffc693895466702bb2d74aead8f740ded25db09b4808f05",
+    "review": "Creates tenant-owned webhook endpoint, subscription, delivery and attempt tables with forced RLS and composite ownership. The classifier conservatively requires reviewed confirmation for RLS policy statements."
   }
 }

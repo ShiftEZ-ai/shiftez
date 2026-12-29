@@ -127454,6 +127454,340 @@
     "title": "OrganisationMembers",
     "type": "object"
   },
+  "WebhookEndpointInput": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "url": {
+        "maxLength": 2000,
+        "minLength": 12,
+        "title": "Url",
+        "type": "string"
+      },
+      "secret": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "minLength": 16,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Secret"
+      }
+    },
+    "required": [
+      "name",
+      "url"
+    ],
+    "title": "WebhookEndpointInput",
+    "type": "object"
+  },
+  "WebhookEndpointRow": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      },
+      "active": {
+        "title": "Active",
+        "type": "boolean"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "secret": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Secret"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "url",
+      "active",
+      "revision",
+      "created_at"
+    ],
+    "title": "WebhookEndpointRow",
+    "type": "object"
+  },
+  "WebhookEndpointList": {
+    "$defs": {
+      "WebhookEndpointRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Secret"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "url",
+          "active",
+          "revision",
+          "created_at"
+        ],
+        "title": "WebhookEndpointRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "endpoints": {
+        "items": {
+          "$ref": "#/$defs/WebhookEndpointRow"
+        },
+        "title": "Endpoints",
+        "type": "array"
+      }
+    },
+    "required": [
+      "endpoints"
+    ],
+    "title": "WebhookEndpointList",
+    "type": "object"
+  },
+  "WebhookSubscriptionInput": {
+    "additionalProperties": false,
+    "properties": {
+      "endpoint_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Endpoint Id",
+        "type": "string"
+      },
+      "event_type": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Event Type",
+        "type": "string"
+      },
+      "event_version": {
+        "default": 1,
+        "minimum": 1,
+        "title": "Event Version",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "endpoint_id",
+      "event_type"
+    ],
+    "title": "WebhookSubscriptionInput",
+    "type": "object"
+  },
+  "WebhookSubscriptionRow": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "endpoint_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Endpoint Id",
+        "type": "string"
+      },
+      "event_type": {
+        "title": "Event Type",
+        "type": "string"
+      },
+      "event_version": {
+        "minimum": 1,
+        "title": "Event Version",
+        "type": "integer"
+      },
+      "active": {
+        "title": "Active",
+        "type": "boolean"
+      },
+      "revision": {
+        "minimum": 1,
+        "title": "Revision",
+        "type": "integer"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "endpoint_id",
+      "event_type",
+      "event_version",
+      "active",
+      "revision",
+      "created_at"
+    ],
+    "title": "WebhookSubscriptionRow",
+    "type": "object"
+  },
+  "WebhookSubscriptionList": {
+    "$defs": {
+      "WebhookSubscriptionRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "endpoint_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Endpoint Id",
+            "type": "string"
+          },
+          "event_type": {
+            "title": "Event Type",
+            "type": "string"
+          },
+          "event_version": {
+            "minimum": 1,
+            "title": "Event Version",
+            "type": "integer"
+          },
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "revision": {
+            "minimum": 1,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "endpoint_id",
+          "event_type",
+          "event_version",
+          "active",
+          "revision",
+          "created_at"
+        ],
+        "title": "WebhookSubscriptionRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "subscriptions": {
+        "items": {
+          "$ref": "#/$defs/WebhookSubscriptionRow"
+        },
+        "title": "Subscriptions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "subscriptions"
+    ],
+    "title": "WebhookSubscriptionList",
+    "type": "object"
+  },
+  "WebhookReplayResult": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "state": {
+        "const": "queued",
+        "title": "State",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "state"
+    ],
+    "title": "WebhookReplayResult",
+    "type": "object"
+  },
   "FeatureFlagUpdate": {
     "additionalProperties": false,
     "properties": {

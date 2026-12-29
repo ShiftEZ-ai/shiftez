@@ -2,7 +2,7 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
-from packages.contracts.schemas import DutySeriesDefinition, ParticipantInput, SeriesDefinition
+from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, DutySeriesDefinition, ParticipantInput, SeriesDefinition
 from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_clock, local_stamp, local_midnight,
                                   merge_intervals, overlaps)
 
@@ -209,8 +209,74 @@ def active_absence_closure_policies(data):
                  and (p.get('definition') or {}).get('rule', {}).get('kind') == 'absence_closure')
 
 
+def _where_constraint_values(scope):
+    """Return simple positive where selectors, or None for an unsupported tree."""
+    values = {}
+    for field in ('service_ids', 'assignment_type_ids', 'location_ids'):
+        raw = scope.get(field)
+        if raw is None:
+            singular = field.removesuffix('_ids') + '_id'
+            raw = [scope[singular]] if scope.get(singular) else None
+        if raw is not None:
+            values[field] = frozenset(raw if isinstance(raw, (list, tuple, set, frozenset)) else (raw,))
+    tree = scope.get('conditions')
+    if tree:
+        def visit(node):
+            if not isinstance(node, dict):
+                return False
+            children = node.get('conditions')
+            if children is not None:
+                return node.get('match', 'all') == 'all' and all(visit(child) for child in children)
+            field, op = node.get('field'), node.get('op', 'any')
+            if field not in values and field in {'service_ids', 'assignment_type_ids', 'location_ids'} and op in {'any', 'is'}:
+                vals = node.get('values') or node.get('value')
+                if vals is None:
+                    return False
+                values[field] = frozenset(vals if isinstance(vals, (list, tuple, set, frozenset)) else (vals,))
+                return True
+            return False
+        if not visit(tree):
+            return None
+    return values
+
+
+def _where_scope_contains(data, narrow, broad):
+    """Whether a matching ``narrow`` where scope strictly contains ``broad``."""
+    narrow_values, broad_values = _where_constraint_values(narrow), _where_constraint_values(broad)
+    if narrow_values is None or broad_values is None:
+        return False
+    strict = False
+    for field in ('service_ids', 'assignment_type_ids', 'location_ids'):
+        n_values, b_values = narrow_values.get(field), broad_values.get(field)
+        if b_values is None:
+            if n_values is not None:
+                strict = True
+            continue
+        if n_values is None:
+            return False
+        if field == 'location_ids':
+            from .validation import ancestor_ids
+            if not all(any(parent in ancestor_ids(data, child) for parent in b_values) for child in n_values):
+                return False
+            strict = strict or n_values != b_values
+        elif not n_values.issubset(b_values):
+            return False
+        else:
+            strict = strict or n_values != b_values
+    return strict
+
+
+def _maximal_absence_closure_policies(data, matched):
+    maximal = []
+    for candidate in matched:
+        if any(_where_scope_contains(data, other['_scope'], candidate['_scope']) for other in matched if other is not candidate):
+            continue
+        maximal.append(candidate)
+    return maximal
+
+
 def absence_closure_policy_for(data, shift, *, policies=None):
-    """Resolve effective absence_closure policy governing `shift`, or None if none applies."""
+    """Resolve the nearest matching absence-closure setting without mutating ``data``."""
     if not isinstance(data, dict):
         return None
     active = active_absence_closure_policies(data) if policies is None else policies
@@ -236,29 +302,32 @@ def absence_closure_policy_for(data, shift, *, policies=None):
             continue
         scope = session_scope(policy['definition']['scope'])
         if scope_applies(eval_data, scope, None, shift, a, b):
-            matched.append(policy)
+            matched.append({**policy, '_scope': scope})
     if not matched:
         return None
-    matched.sort(key=lambda p: (reported_rule_id(p) or '', p.get('id', '')))
-    disallowed = [p for p in matched if not p['definition']['rule'].get('allow_closure', True)]
+    maximal = (_maximal_absence_closure_policies(data, matched)
+               if COMBINING_OPERATOR_BY_KIND['absence_closure'] == 'nearest_scope_setting' else matched)
+    disallowed = [p for p in maximal if not p['definition']['rule'].get('allow_closure', True)]
     allow_closure = not disallowed
-    auto_enabled = [p for p in matched if allow_closure and p['definition']['rule'].get('auto_close', False)]
+    auto_enabled = [p for p in maximal if p['definition']['rule'].get('auto_close', False)]
     exclude_from_workload_targets = all(
-        p['definition']['rule'].get('exclude_from_workload_targets', True) for p in matched
+        p['definition']['rule'].get('exclude_from_workload_targets', True) for p in maximal
     )
-    cover_source = auto_enabled or matched
+    cover_source = auto_enabled or maximal
     block_when_mandatory_cover_affected = any(
         p['definition']['rule'].get('block_when_mandatory_cover_affected', True) for p in cover_source
     )
-    governing = disallowed[0] if disallowed else (auto_enabled[0] if auto_enabled else matched[0])
+    ordered = sorted(maximal, key=lambda p: (reported_rule_id(p) or '', p.get('id', '')))
+    governing = disallowed[0] if disallowed else (auto_enabled[0] if auto_enabled else ordered[0])
     return {
         'policy_id': reported_rule_id(governing) or governing.get('id'),
         'policy_name': governing.get('name') or 'Absence closure policy',
         'allow_closure': allow_closure,
-        'auto_close': bool(auto_enabled),
+        'auto_close': bool(allow_closure and auto_enabled),
         'exclude_from_workload_targets': exclude_from_workload_targets,
         'block_when_mandatory_cover_affected': block_when_mandatory_cover_affected,
         'policy_ids': sorted({reported_rule_id(p) or p.get('id') for p in matched if reported_rule_id(p) or p.get('id')}),
+        'governing_policy_ids': sorted({reported_rule_id(p) or p.get('id') for p in maximal if reported_rule_id(p) or p.get('id')}),
     }
 
 

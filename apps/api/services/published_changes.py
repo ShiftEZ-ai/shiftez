@@ -585,7 +585,7 @@ def _refresh_retained_supervisor_findings(data, retained, mapping):
     retained_shift_ids = {shift_id for shift_id in mapping.values()}
     focus_ids = {shift['id'] for shift in data['shifts']
                  if shift['id'] in retained_shift_ids
-                 and any(participant.get('person_id') in affected_people for participant in shift.get('participants', []))}
+                 and any(attendee.get('person_id') in affected_people for attendee in shift.get('participants', []))}
     refreshed = {key: value for key, value in data.items()
                  if key not in {'_published_session_checks', 'person_rule_subjects', 'quota_subjects'}}
     refreshed['focus_ids'] = sorted(focus_ids)

@@ -61,6 +61,7 @@ def test_cross_department_detail_fix_list_summary_and_submit_redact_across_roles
         assert finding['severity'] == 'error'
         assert finding['rule_id'] is None
         assert 'other_duty' not in (finding.get('detail') or {})
+        assert 'stood_on' not in (finding.get('detail') or {})
 
         for path in (
             f"/api/workspaces/{workspace['id']}/fix-list?view=lean",
@@ -498,6 +499,7 @@ def test_deleted_or_unresolved_sibling_policy_fails_closed(h):
         assert PRIVATE_RULE not in blob, (path, blob)
         assert foreign_id not in blob, (path, blob)
         assert 'other_duty' not in blob, (path, blob)
+        assert 'stood_on' not in blob, (path, blob)
         if path.endswith(workspace['id']):
             assert 'Rest rule of another department' in blob, blob
 
@@ -512,7 +514,7 @@ def test_deleted_or_unresolved_sibling_policy_fails_closed(h):
         'rule_name': 'Sibling private rule',
         'outside_rota': True,
         'issue_key': f'MIN_REST|{deleted_id}|shift-1|person-1|2026-10-10T12:00:00+00:00',
-        'detail': {'other_duty': 'Secret Sibling Ward'},
+        'detail': {'other_duty': 'Secret Sibling Ward', 'stood_on': 'secret-sibling-shift'},
     }
     assert is_other_department_rest_finding(deleted_finding, {}, actor.department_id) is True
 
@@ -521,6 +523,8 @@ def test_deleted_or_unresolved_sibling_policy_fails_closed(h):
     assert 'Sibling private rule' not in json.dumps(proj_findings)
     assert deleted_id not in json.dumps(proj_findings)
     assert 'other_duty' not in proj_findings[0]['detail']
+    assert 'stood_on' not in proj_findings[0]['detail']
+    assert 'secret-sibling-shift' not in json.dumps(proj_findings)
     assert 'Rest rule of another department' in proj_findings[0]['message']
 
     proj_validation = redact_validation(None, actor, {
@@ -597,13 +601,17 @@ def test_deleted_or_unresolved_sibling_policy_fails_closed(h):
          'definition': {'rule': {'kind': 'min_rest', 'hours': 11}}},
     ])
     mixed = redact_findings(None, actor, [
-        {'code': 'MIN_REST', 'severity': 'error', 'message': own_rule, 'rule_id': own_policy['id'], 'detail': {}},
+        {'code': 'MIN_REST', 'severity': 'error', 'message': own_rule, 'rule_id': own_policy['id'], 'detail': {'stood_on': 'own-shift'}},
         {'code': 'MIN_REST', 'severity': 'error', 'message': 'Organisation rest rule', 'rule_id': org_policy_id, 'detail': {}},
-        {'code': 'MIN_REST', 'severity': 'error', 'message': PRIVATE_RULE, 'rule_id': foreign_id, 'detail': {}},
+        {'code': 'MIN_REST', 'severity': 'error', 'message': PRIVATE_RULE, 'rule_id': foreign_id,
+         'detail': {'other_duty': 'Secret Ward', 'stood_on': 'resolved-sibling-shift'}},
     ], cache=snapshot_cache)
     assert mixed[0]['rule_id'] == own_policy['id'] and mixed[0]['message'] == own_rule
+    assert mixed[0]['detail'].get('stood_on') == 'own-shift'
     assert mixed[1]['rule_id'] == org_policy_id and mixed[1]['message'] == 'Organisation rest rule'
     assert mixed[2]['rule_id'] is None and PRIVATE_RULE not in mixed[2]['message']
+    assert 'other_duty' not in mixed[2]['detail'] and 'stood_on' not in mixed[2]['detail']
+    assert 'resolved-sibling-shift' not in json.dumps(mixed[2])
 
 
 def test_synthetic_non_policy_ids_are_preserved_while_unresolved_policies_fail_closed():

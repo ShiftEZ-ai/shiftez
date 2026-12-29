@@ -33,6 +33,9 @@ REST_POLICY_KINDS = frozenset({
 })
 _REDACTED_DETAIL_KEYS = frozenset({
     "other_duty",
+    "stood_on",
+    "rule_name",
+    "policy_name",
     "line",
     "line_id",
     "slot",

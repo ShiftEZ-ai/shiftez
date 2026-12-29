@@ -1003,9 +1003,12 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     openCurrent={open:openPanel,close:leavePanel,leave,root};redrawCurrent=redraw;hearEscape();setSessionOpener(openSession);
     if(panel!==drew){if(document.activeElement===document.body)redraw(undefined,true);else drawPanels();}
   });
-  const sync=(nextCtx:Context,nextData:WorkspaceData,nextHooks:WeekHooks)=>{
+  const sync=(nextCtx:Context,nextData:WorkspaceData,nextHooks:WeekHooks,changedIds?:ReadonlySet<string>,savingOnly=false)=>{
     ctx=nextCtx;data=nextData;hooks=nextHooks;
-    if(panel||resolve.active&&resolve.workspace===w.id)keepFocus(layout,drawPanels);
+    if(resolve.active&&resolve.workspace===w.id){keepFocus(layout,drawPanels);return;}
+    if(!panel)return;
+    if(savingOnly&&(!panel.shift||!changedIds?.has(String(panel.shift))))return;
+    keepFocus(layout,drawPanels);
   };
   return {root,redraw,openPanel,rulesFor,sync};
 }
@@ -1982,12 +1985,42 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       }
     }
     if(dryRun)return true;
-    // Collect people touched by changed shifts so peopleBench patches only affected person rows in place.
+    // Collect only people whose bench-visible assignment, attendance, or quota rows actually changed so peopleBench
+    // skips rebuilding unchanged person rows (e.g. supervisor-only or saving-state transitions).
     const affectedPeople=new Set<string>();
     const prevAllById=new Map<string,Row>(cur.shifts.map(s=>[String(s.id),s]));
     const nextAllById=new Map<string,Row>(nData.shifts.map(s=>[String(s.id),s]));
+    const benchShiftSig=(s:Row|undefined):Map<string,string>=>{
+      const out=new Map<string,string>();
+      if(!s||s.context||isClosed(s))return out;
+      const base=[s.start,s.end,s.assignment_type_id,s.type_snapshot?.name??'',s.service_ids?.[0]??'',dutyColour(s)];
+      for(const p of (s.participants||[]) as Row[]){
+        if(!p.person_id)continue;
+        const pid=String(p.person_id),entry=JSON.stringify([...base,p.start??null,p.end??null,p.segments??null]);
+        const prior=out.get(pid);
+        out.set(pid,prior?`${prior}|${entry}`:entry);
+      }
+      return out;
+    };
     for(const sid of diff.changedShiftIds){
-      for(const s of [prevAllById.get(sid),nextAllById.get(sid)])if(s)for(const p of (s.participants||[]) as Row[])if(p.person_id)affectedPeople.add(String(p.person_id));
+      const pm=benchShiftSig(prevAllById.get(sid)),nm=benchShiftSig(nextAllById.get(sid));
+      for(const pid of new Set([...pm.keys(),...nm.keys()]))if(pm.get(pid)!==nm.get(pid))affectedPeople.add(pid);
+    }
+    const prevQuotaRows=cur.workspace.validation?.quota_report?.rows,nextQuotaRows=nW.validation?.quota_report?.rows;
+    if(prevQuotaRows!==nextQuotaRows){
+      const quotaByPerson=(rows:unknown):Map<string,string>=>{
+        const grouped=new Map<string,Row[]>();
+        if(Array.isArray(rows))for(const r of rows as Row[]){
+          const pid=r?.person_id?String(r.person_id):'';
+          if(!pid)continue;
+          const l=grouped.get(pid);if(l)l.push(r);else grouped.set(pid,[r]);
+        }
+        const sigs=new Map<string,string>();
+        for(const [pid,list] of grouped)sigs.set(pid,JSON.stringify(list));
+        return sigs;
+      };
+      const pq=quotaByPerson(prevQuotaRows),nq=quotaByPerson(nextQuotaRows);
+      for(const pid of new Set([...pq.keys(),...nq.keys()]))if(pq.get(pid)!==nq.get(pid))affectedPeople.add(pid);
     }
     // Commit updated state.
     rawData=baseData;rawVisible=baseVisible;rawHooks=baseHooks;
@@ -2006,12 +2039,17 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     for(const n of grid.querySelectorAll('.is-new'))n.classList.remove('is-new');
     if(!bands){
       // Update shift references inside affected rowObjs and groupSumMeta.
+      // Optimistic saving-state repaints (`isSavingOnly`) never alter row headers, day headers, findings, or cover
+      // counts; they only repaint the edited session cell(s) and (when headcount changed on a visible summary cell)
+      // the group summary cell.
       for(const rk of touchedWeekRows){
         const rn=weekRowNodes.get(rk)!;
         rn.rowObj.shifts=rn.rowObj.shifts.map(s=>nById.get(String(s.id))||s);
-        const newRh=buildRowHead(rn.rowObj,rn.siblingList);
-        keepFocus(rn.rowHead,()=>rn.rowHead.replaceWith(newRh));
-        rn.rowHead=newRh;
+        if(!isSavingOnly){
+          const newRh=buildRowHead(rn.rowObj,rn.siblingList);
+          keepFocus(rn.rowHead,()=>rn.rowHead.replaceWith(newRh));
+          rn.rowHead=newRh;
+        }
         for(const d of touchedDays){
           const oldCell=rn.cells.get(d);
           if(!oldCell)continue;
@@ -2028,18 +2066,21 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         const sr=cell?.querySelector<HTMLElement>(`.wk-coverage-state[data-cov-shift="${CSS.escape(id)}"] > .sr-only`);
         if(sr)sr.textContent=full;
       }
+      const dayHeads=(list:Row[],d:string)=>list.filter(s=>dayOf(s)===d&&!isClosed(s)).reduce((n,s)=>n+(s.participants?.length||0),0);
       for(const gid of touchedGroups){
         const gm=groupSumMeta.get(gid)!;
+        const prevHeads=isSavingOnly?new Map([...touchedDays].map(d=>[d,dayHeads(gm.shifts,d)])):null;
         gm.shifts=gm.shifts.map(s=>nById.get(String(s.id))||s);
         for(const d of touchedDays){
           const oldSum=gm.cells.get(d);if(!oldSum)continue;
+          if(isSavingOnly&&(!tallies||outside(d)||(!gm.isCollapsed&&ordered.length===1&&!gm.sub)||!checked||prevHeads!.get(d)===dayHeads(gm.shifts,d)))continue;
           const newSum=buildGroupSumCell(gm.shifts,d,gm.isCollapsed,gm.sub),di=days.indexOf(d);
           if(di>=0)applyColClass(newSum,di);
           keepFocus(oldSum,()=>oldSum.replaceWith(newSum));
           gm.cells.set(d,newSum);
         }
       }
-      for(const d of touchedDays){
+      if(!isSavingOnly)for(const d of touchedDays){
         const oldDh=dayHeadNodes.get(d)!;
         const newDh=dayHead(d),di=days.indexOf(d);
         if(di>=0)applyColClass(newDh,di);
@@ -2052,9 +2093,11 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         const mr=monthRowNodes.get(bk)!;
         mr.all=mr.all.map(s=>nById.get(String(s.id))||s).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
         mr.byDay=byDayOf(mr.all,dayOf);
-        const newRh=buildMonthRowHead(mr.groupName,mr.all,mr.insideSet,mr.week);
-        keepFocus(mr.rowHead,()=>mr.rowHead.replaceWith(newRh));
-        mr.rowHead=newRh;
+        if(!isSavingOnly){
+          const newRh=buildMonthRowHead(mr.groupName,mr.all,mr.insideSet,mr.week);
+          keepFocus(mr.rowHead,()=>mr.rowHead.replaceWith(newRh));
+          mr.rowHead=newRh;
+        }
         for(const d of touchedDays){
           if(!mr.insideSet.has(d))continue;
           const oldCell=mr.cells.get(d);if(!oldCell)continue;
@@ -2063,7 +2106,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           mr.cells.set(d,newCell);
         }
       }
-      for(const d of touchedDays){
+      if(!isSavingOnly)for(const d of touchedDays){
         const oldDh=monthDayHeads.get(d)!;
         const newDh=dayHead(d);
         keepFocus(oldDh,()=>oldDh.replaceWith(newDh));
@@ -2081,7 +2124,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         if(nextBench){keepFocus(benchNode,()=>benchNode!.replaceWith(nextBench));benchNode=nextBench;}
       }
     }
-    syncPanels?.(ctx,data,hooks);
+    syncPanels?.(ctx,data,hooks,diff.changedShiftIds,isSavingOnly);
     highlightFocus(root,w.id);
     return true;
   });

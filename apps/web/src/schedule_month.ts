@@ -254,7 +254,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       }
       keepFocus(oldCard,()=>oldCard.replaceWith(newCard));
     }
-    for(const idx of affectedWeeks){
+    if(!next.savingOnly)for(const idx of affectedWeeks){
       const entry=weekHeads[idx],oldWh=entry.node,newWh=weekHead(entry.row);
       entry.node=newWh;
       keepFocus(oldWh,()=>oldWh.replaceWith(newWh));

@@ -4391,19 +4391,20 @@ CombiningOperator = Literal['strictest_binds', 'partitioned_subject_override',
                             'nearest_scope_setting', 'objective_pool']
 COMBINING_OPERATOR_BY_KIND: dict[PrimitiveKind, CombiningOperator] = {
     **{kind: 'strictest_binds' for kind in (
-        'restriction', 'max_hours', 'max_duties', 'min_rest', 'handover_overlap',
-        'forbidden_transition', 'max_consecutive_days', 'max_consecutive_duty_days',
-        'rest_after_duty_run', 'max_consecutive_weekends', 'travel_buffer',
-        'block_quota', 'minimum_cover', 'maximum_participants', 'supervision_limit',
-        'team_lead_requirement', 'run_length', 'days_off_run', 'weekend_shape',
-        'shift_succession', 'together_apart', 'duty_alternation',
+        'restriction', 'min_rest', 'handover_overlap', 'forbidden_transition',
+        'max_consecutive_duty_days', 'rest_after_duty_run', 'minimum_cover',
+        'maximum_participants', 'supervision_limit', 'spread_evenly',
+        'team_lead_requirement',
     )},
     **{kind: 'partitioned_subject_override' for kind in (
-        'staffing_combinations', 'allocation_overtime',
+        'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
+        'travel_buffer', 'block_quota', 'supervision_continuity',
     )},
     'absence_closure': 'nearest_scope_setting',
     **{kind: 'objective_pool' for kind in (
-        'allocation_preference', 'balance_goal', 'spread_evenly', 'supervision_continuity',
+        'allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run',
+        'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
+        'balance_goal', 'staffing_combinations',
     )},
 }
 if set(COMBINING_OPERATOR_BY_KIND) != set(get_args(PrimitiveKind)):

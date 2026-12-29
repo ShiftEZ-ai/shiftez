@@ -1201,8 +1201,16 @@ def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, 
     return bindings
 
 
-def _allocation_priority_explanations(data, policies):
-    """Trace additive ancestor-location allocation preferences for the explainer."""
+def _allocation_priority_explanations(data, policies, *, shift=None, pid=None, people_ids=None):
+    """Trace additive ancestor-location preferences that match a real allocation evaluation.
+
+    The allocator is the authority for applicability and weighting.  Running its
+    contribution tracer for each evaluated shift/person keeps this explanation in
+    lockstep with service, assignment type, dates, person conditions, and strength
+    resolution.  ``shift`` and ``pid`` are useful for a focused explanation and are
+    also used by regression tooling.  The rota view evaluates every shift against
+    every visible person when they are omitted.
+    """
     preferences = [p for p in policies
                    if ((p.get('definition') or {}).get('rule') or {}).get('kind') == 'allocation_preference']
     by_id = {}
@@ -1212,26 +1220,57 @@ def _allocation_priority_explanations(data, policies):
         if not selected:
             continue
         by_id[policy.get('id')] = (policy, selected)
-    related = {}
-    for left_id, (left, left_locations) in by_id.items():
-        for right_id, (right, right_locations) in by_id.items():
-            if left_id == right_id or left.get('department_id') != right.get('department_id'):
-                continue
-            if not any(parent in ancestor_ids(data, child) and parent != child
-                       for parent in left_locations for child in right_locations):
-                continue
-            for policy in (left, right):
-                rid = policy.get('id')
-                rule = (policy.get('definition') or {}).get('rule') or {}
-                scope = (policy.get('definition') or {}).get('scope') or {}
-                locations_for_policy = tuple(scope.get('location_ids') or ((scope['location_id'],) if scope.get('location_id') else ()))
-                related.setdefault(rid, {})[rid] = {
-                    'policy_id': rid,
-                    'priority': rule.get('priority', 0),
-                    'location_ids': locations_for_policy,
-                }
-            related[left_id].update(related.get(right_id, {}))
-            related[right_id].update(related.get(left_id, {}))
+
+    shifts = [shift] if shift is not None else list(data.get('shifts') or ())
+    if not shifts:
+        return {}
+
+    from .generation import allocation_priority_contributions
+
+    # The allocator index intentionally expands all allocation rules.  Keep
+    # malformed or unrelated catalogue rows out of this presentation-only trace
+    # so one broken explanation line cannot make the whole view fail.
+    evaluation_data = {**data, 'policies': preferences, '_allocation_index': None}
+    if people_ids is None:
+        people_ids = set(data.get('people') or ())
+        people_ids.update(p.get('person_id') for current in shifts for p in current.get('participants') or ()
+                          if p.get('person_id'))
+    else:
+        people_ids = set(people_ids)
+    evaluations = [(current, pid_value) for current in shifts for pid_value in people_ids]
+    if shift is not None and pid is not None:
+        evaluations = [(shift, pid)]
+    related = defaultdict(dict)
+    for current, person_id in evaluations:
+        trace = allocation_priority_contributions(evaluation_data, current, person_id)
+        trace = [item for item in trace if item['policy_id'] in by_id]
+        for index, left_item in enumerate(trace):
+            left_id = left_item['policy_id']
+            for right_item in trace[index + 1:]:
+                right_id = right_item['policy_id']
+                left_locations, right_locations = by_id[left_id][1], by_id[right_id][1]
+                if not any(
+                        (parent in ancestor_ids(data, child) and parent != child)
+                        or (child in ancestor_ids(data, parent) and child != parent)
+                        for parent in left_locations for child in right_locations):
+                    continue
+                for item in (left_item, right_item):
+                    contribution = item.get('contribution', item.get('priority', 0))
+                    if hasattr(contribution, 'denominator'):
+                        contribution = float(contribution)
+                    weight = item.get('weight', 1)
+                    if hasattr(weight, 'denominator'):
+                        weight = float(weight)
+                    related[left_id][item['policy_id']] = {
+                        **item, 'contribution': contribution, 'weight': weight,
+                        'strength': by_id[item['policy_id']][0].get('definition', {}).get('strength', 'medium'),
+                        'location_ids': by_id[item['policy_id']][1],
+                    }
+                    related[right_id][item['policy_id']] = {
+                        **item, 'contribution': contribution, 'weight': weight,
+                        'strength': by_id[item['policy_id']][0].get('definition', {}).get('strength', 'medium'),
+                        'location_ids': by_id[item['policy_id']][1],
+                    }
     return {rid: sorted(values.values(), key=lambda item: (item['location_ids'], item['policy_id'] or ''))
             for rid, values in related.items() if len(values) > 1}
 
@@ -1424,11 +1463,11 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
         contributions = priority_explanations.get(row['rule_id'])
         if not contributions:
             continue
-        total = sum(item['priority'] for item in contributions)
+        total = sum(item.get('contribution', item['priority']) for item in contributions)
         row['priority_contributions'] = contributions
         row['priority_sum'] = total
         row['combining_operator'] = COMBINING_OPERATOR_BY_KIND['allocation_preference']
-        detail = ' + '.join(str(item['priority']) for item in contributions)
+        detail = ' + '.join(str(item.get('contribution', item['priority'])) for item in contributions)
         explanation = f'Combined ancestor-location priority: {detail} = {total}.'
         row['summary_sentence'] = f'{row["summary_sentence"]} {explanation}' if row.get('summary_sentence') else explanation
 

@@ -1,5 +1,7 @@
 from typing import get_args
 
+import pytest
+
 from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, PRIMITIVE_MODELS, PrimitiveKind
 from packages.domain.recurrence import absence_closure_policy_for
 
@@ -72,6 +74,26 @@ def test_every_primitive_kind_has_one_valid_combining_operator():
     assert set(get_args(PrimitiveKind)) == kinds
     assert set(COMBINING_OPERATOR_BY_KIND) == kinds
     assert set(COMBINING_OPERATOR_BY_KIND.values()) <= valid
+    assert {kind for kind, operator in COMBINING_OPERATOR_BY_KIND.items()
+            if operator == 'strictest_binds'} == {
+                'restriction', 'min_rest', 'handover_overlap', 'forbidden_transition',
+                'max_consecutive_duty_days', 'rest_after_duty_run', 'minimum_cover',
+                'maximum_participants', 'supervision_limit', 'spread_evenly',
+                'team_lead_requirement',
+            }
+    assert {kind for kind, operator in COMBINING_OPERATOR_BY_KIND.items()
+            if operator == 'partitioned_subject_override'} == {
+                'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
+                'travel_buffer', 'block_quota', 'supervision_continuity',
+            }
+    assert {kind for kind, operator in COMBINING_OPERATOR_BY_KIND.items()
+            if operator == 'nearest_scope_setting'} == {'absence_closure'}
+    assert {kind for kind, operator in COMBINING_OPERATOR_BY_KIND.items()
+            if operator == 'objective_pool'} == {
+                'allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run',
+                'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
+                'balance_goal', 'staffing_combinations',
+            }
 
 
 
@@ -99,12 +121,71 @@ def test_allocation_priority_trace_reports_additive_matching_rules(monkeypatch):
 def test_rule_explainer_surfaces_ancestor_priority_sum():
     from packages.domain.rule_explainer import _allocation_priority_explanations
 
-    parent = {'id': 'parent-pref', 'department_id': 'dept',
+    parent = {'id': 'parent-pref', 'status': 'active', 'department_id': 'dept',
               'definition': {'scope': {'location_id': 'hospital'},
                              'rule': {'kind': 'allocation_preference', 'priority': 10}}}
-    child = {'id': 'child-pref', 'department_id': 'dept',
+    child = {'id': 'child-pref', 'status': 'active', 'department_id': 'dept',
              'definition': {'scope': {'location_id': 'icu'},
                             'rule': {'kind': 'allocation_preference', 'priority': 5}}}
-    result = _allocation_priority_explanations(_data(), [parent, child])
+    data = {**_data(), 'people': {'person': {}}, 'policies': [parent, child]}
+    shift = _shift('icu') | {'id': 'shift', 'participants': []}
+    result = _allocation_priority_explanations(data, [parent, child], shift=shift, pid='person')
     assert [item['priority'] for item in result['child-pref']] == [10, 5]
-    assert sum(item['priority'] for item in result['parent-pref']) == 15
+    assert sum(item['contribution'] for item in result['parent-pref']) == 15
+
+
+def _allocation_policy(policy_id, scope, *, priority, strength='medium', **dates):
+    return {
+        'id': policy_id, 'name': policy_id, 'status': 'active', 'department_id': 'dept', **dates,
+        'definition': {'scope': scope, 'strength': strength,
+                       'rule': {'kind': 'allocation_preference', 'priority': priority}},
+    }
+
+
+def test_rule_explainer_priority_sum_uses_allocator_applicability_and_strength():
+    from packages.domain.rule_explainer import _allocation_priority_explanations
+
+    parent = _allocation_policy('parent-pref', {'location_id': 'hospital', 'service_ids': ['clinic-a']}, priority=10)
+    child = _allocation_policy('child-pref', {'location_id': 'icu', 'service_ids': ['clinic-a']}, priority=5,
+                               strength='high')
+    data = {**_data(), 'people': {'person': {}}, 'policies': [parent, child],
+            'generation_options': {'scoring': {'strengths': {'low': 1, 'medium': 3, 'high': 10, 'critical': 30}}}}
+    shift = _shift('icu') | {'id': 'shift', 'participants': []}
+
+    result = _allocation_priority_explanations(data, [parent, child], shift=shift, pid='person')
+
+    assert [item['policy_id'] for item in result['parent-pref']] == ['parent-pref', 'child-pref']
+    assert result['child-pref'][1]['strength'] == 'high'
+    assert result['child-pref'][1]['contribution'] == 50 / 3
+    assert sum(item['contribution'] for item in result['parent-pref']) == 10 + 50 / 3
+
+
+@pytest.mark.parametrize('changes', [
+    {'service_ids': ['clinic-b']},
+    {'assignment_type_id': 'other-type'},
+    {'person_ids': ['other-person']},
+])
+def test_rule_explainer_priority_sum_excludes_nonmatching_scope_dimensions(changes):
+    from packages.domain.rule_explainer import _allocation_priority_explanations
+
+    parent = _allocation_policy('parent-pref', {'location_id': 'hospital'}, priority=10)
+    child_scope = {'location_id': 'icu', 'service_ids': ['clinic-a']}
+    child_scope.update({key: value for key, value in changes.items() if key in {'service_ids', 'person_ids'}})
+    child = _allocation_policy('child-pref', child_scope, priority=5)
+    if 'assignment_type_id' in changes:
+        child['definition']['scope']['assignment_type_id'] = changes['assignment_type_id']
+    data = {**_data(), 'people': {'person': {}}, 'policies': [parent, child]}
+    shift = _shift('icu') | {'id': 'shift', 'participants': []}
+
+    assert _allocation_priority_explanations(data, [parent, child], shift=shift, pid='person') == {}
+
+
+def test_rule_explainer_priority_sum_excludes_nonmatching_dates():
+    from packages.domain.rule_explainer import _allocation_priority_explanations
+
+    parent = _allocation_policy('parent-pref', {'location_id': 'hospital'}, priority=10)
+    child = _allocation_policy('child-pref', {'location_id': 'icu'}, priority=5, starts_on='2026-01-02')
+    data = {**_data(), 'people': {'person': {}}, 'policies': [parent, child]}
+    shift = _shift('icu') | {'id': 'shift', 'participants': []}
+
+    assert _allocation_priority_explanations(data, [parent, child], shift=shift, pid='person') == {}

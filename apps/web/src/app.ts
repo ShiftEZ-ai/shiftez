@@ -127,7 +127,7 @@ import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
 import {recordUse} from './record_use.js';
 import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
 import {liveCode,CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,runStage,runTimes,runStops,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
-import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
+import {acceptedIn,publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
 import {type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
@@ -7510,11 +7510,11 @@ function rotaIssues(data:WorkspaceData,done:()=>void=()=>{},sessions?:SessionSum
   // Each finding names its person and session (duty, day and time), so a long list of the same message stays tellable apart.
   const finding=(f:Row)=>{const s=f.shift_id?byId.get(f.shift_id):undefined;return findingCard(f,s,findingActions(data,f,s,done));};
   // An advisory issue accepted on Resolve issues is not a warning any more.
-  const accepted=new Set((data.workspace.accepted_issues||[]).map((a:Row)=>a.key));
+  const accepted=acceptedIn(data.workspace);
   // A session short of people is its open-place card; listed together, its coverage finding is not said again.
   const gapIds=new Set(short.map(x=>x.shift_id)),errorRows=(v.findings as Row[]).filter(f=>f.severity==='error');
   // Open extra cover is optional overtime, not a warning to fix: listed on its own.
-  const advisory=(v.findings as Row[]).filter(f=>f.severity!=='error'&&!accepted.has(issueKey(f)));
+  const advisory=(v.findings as Row[]).filter(f=>f.severity!=='error'&&!accepted(f));
   const warningRows=advisory.filter(f=>!isExtraCover(f)),cards=(list:Row[])=>causeCards(data,list,finding,done);
   return {gaps,errors:cards(errorRows),otherErrors:cards(errorRows.filter(f=>!(f.shift_id&&!f.person_id&&gapIds.has(f.shift_id)))),
     warnings:cards(warningRows),warningRows,extraCover:advisory.filter(isExtraCover).map(finding)};
@@ -11927,8 +11927,8 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   /** The rota as it is now, when `data` is withheld because the run no longer matches it: only for the way there. */now?:WorkspaceData|null}):HTMLElement{
   const r=job.result,s:Row=r.summary||{},byId=new Map((data?.shifts||[]).map(x=>[x.id,x]));
   const findings:Row[]=r.validation?.findings||[];
-  const accepted=new Set((data?.workspace.accepted_issues||[]).map((a:Row)=>a.key));
-  const advisory=findings.filter(f=>f.severity!=='error'&&!accepted.has(issueKey(f)));
+  const accepted=acceptedIn(data?.workspace);
+  const advisory=findings.filter(f=>f.severity!=='error'&&!accepted(f));
   const places:Row[]=s.open_places||[],openCount:number=s.open_place_count??places.length;
   // Places, not sessions (one session may be short by several people): the proposal's rota summary; results stored
   // before it existed carry the same totals flat.

@@ -31,6 +31,25 @@ def issue_key(finding):
     return '|'.join(values)
 
 
+def before_turn(finding):
+    """The finding as it was before engine 116 where it stood on the duty of the other rota (#4891), else None."""
+    detail = dict(finding.get('detail') or {})
+    stood_on = detail.pop('stood_on', None)
+    return stood_on and {**finding, 'shift_id': stood_on, 'detail': detail}
+
+
+def acceptance(accepted, finding):
+    """The stored acceptance of an issue. `accepted`: the rows by their key. One stored before the finding turned holds
+    under the key it had then; new ones are stored under `issue_key`. Every reader of accepted issues asks here, or
+    `fix_list`, which also compares the evidence of a gap that was accepted with a reason."""
+    earlier = before_turn(finding)
+    return accepted.get(issue_key(finding)) or (accepted.get(issue_key(earlier)) if earlier else None)
+
+
+def accepted_by_key(accepted_issues):
+    return {a['key'] if isinstance(a, dict) else a: a for a in accepted_issues or ()}
+
+
 def submission_prerequisite(session_count):
     """Recorded sessions are required for submission; unknown historical counts are not inferred from cover."""
     if session_count == 0:
@@ -722,6 +741,11 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'remediation_type': cause_remediation_type,
             'finding_keys': keys, 'evidence_hash': evidence_hash, 'acknowledgeable': bool(acknowledgeable and not identity[4]),
             'acknowledgement': matches[0] if acknowledged and not identity[4] else None})
+    if any(issue_key(earlier) in accepted for f in findings if (earlier := before_turn(f))):
+        # A gap accepted before its finding turned: the same evidence, told as it was then, has to match in full.
+        then = fix_list({**check, 'change_findings': [before_turn(f) or f for f in findings]}, places, accepted_issues, context=context)
+        held = {c['id']: c['acknowledgement'] for c in then['causes']}
+        causes = [{**c, 'acknowledgement': c['acknowledgement'] or c['acknowledgeable'] and held.get(c['id']) or None} for c in causes]
     causes.sort(key=cause_order)
     must = [c for c in causes if c['level'] == 'must']
     # Attribute existing scorer losses once, without inventing an alternate score or solver promise.
@@ -1097,7 +1121,7 @@ def requirement_references(findings, accepted_issues):
     """Exact source/interval observations behind compatible issue keys and overlapping repair tasks."""
     from .validation import finding_observations, remediation_type_for
     from .finding_identity import public_finding_key
-    accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
+    accepted = accepted_by_key(accepted_issues)
     issues, observations, tasks = [], [], {}
     for finding in findings:
         key = issue_key(finding)
@@ -1110,7 +1134,7 @@ def requirement_references(findings, accepted_issues):
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
                        **({'supervisor_shortfalls': detail_top['supervisor_shortfalls']}
                           if detail_top.get('supervisor_shortfalls') else {}),
-                       'key': key, 'finding_key': canonical_key, 'accepted': key in accepted_issues})
+                       'key': key, 'finding_key': canonical_key, 'accepted': acceptance(accepted, finding) is not None})
         for observation in finding_observations({'findings': [finding]}):
             detail = observation.get('detail') or {}
             obs_remediation = observation.get('remediation_type') or remediation_type_for(

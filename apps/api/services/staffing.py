@@ -1921,11 +1921,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 elif not mine:
                     continue
                 cand, cand_entries = candidate_entries()
-                # A rest or next-day limit may name the other duty of the pair, in this rota or a neighbouring one.
+                # A rest, travel or next-day limit may name the other duty of the pair, in this rota or a neighbouring one.
                 names = pair_scope(index['fast'], policy, pid)
-                if (kind == 'travel_buffer' and not names((shift, cand, start, end))
-                        or exception_for(index['fast'], policy, pid, start, end)):
-                    continue
+                if policy['definition'].get('exception_allowed') and not s.safety_rule(policy['definition']):
+                    continue  # An exception or a typed reason can answer for the pair: the full check reads both.
                 if kind in {'min_rest', 'travel_buffer'}:
                     if kind == 'min_rest':
                         if rest_selected is None:
@@ -1933,8 +1932,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                         selected = rest_selected
                     else:
                         selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
-                    for gap in workload_gaps(index['fast'], rule, selected, {shift['id']},
-                                             names if kind == 'min_rest' else None):
+                    for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}, names):
                         if gap['actual_hours'] < gap['required_hours']:
                             previous, current = gap['previous'], gap['current']
                             return {'code': 'MIN_REST' if kind == 'min_rest' else 'TRAVEL_BUFFER',

@@ -36,7 +36,8 @@ from .conditions import (EvaluationSnapshot, counting_views, cover_trigger_ids, 
                          safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
 from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
-from .validation import DoubleBooked, coverage_boundaries, coverage_boundary_inputs, duty_requirements
+from .validation import (DoubleBooked, coverage_boundaries, coverage_boundary_inputs,
+                         duty_requirements, participation_coverage_boundaries)
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
 from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
@@ -1022,6 +1023,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     model = cp_model.CpModel()
     model._check_budget = control.check
     choices, participants, evidence, overtime_choices = {}, {}, [], {}
+    kept_participants = defaultdict(list)
     reusable_evidence = {(row['shift_id'], row['person_id']): row for row in _candidate_evidence or []}
     result['candidate_evidence_reused'] = 0
     decisions = set()  # (sid, pid) whose assignment the search decides
@@ -1203,6 +1205,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 participant['team_lead'] = False
 
             choices[sid, pid], participants[sid, pid] = x, participant
+            if fixed:
+                kept_participants[sid].append(participant)
             extra = definition.get('extra_cover', False)
             editable_candidate = sid in editable and not fixed
             editable_offer = editable_candidate and (wildcard_overtime or pid in overtime_audience)
@@ -1913,6 +1917,27 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         bounds.update(rule_boundaries(start, end))
         if sid in ordered_lead_duties:
             bounds.update(coverage_boundaries(data, shift, start, end, inputs=coverage_inputs))
+        else:
+            for participant in kept_participants[sid]:
+                bounds.update(participation_coverage_boundaries(
+                    data, shift, participant, start, end,
+                    intervals=presence(sid, participant['person_id'])))
+        for policy in data['policies']:
+            rule = policy['definition']['rule']
+            if (policy.get('status') != 'active' or not policy.get('active', True)
+                    or policy.get('_v2_source_projection_only')
+                    or rule.get('kind') != 'minimum_cover'
+                    or rule.get('aggregation') != 'service_group'):
+                continue
+            peers = staffing_peers(data, policy, start, end, shifts=shifts)
+            if not any(peer['id'] == sid for peer in peers):
+                continue
+            for peer in peers:
+                bounds.update(t for t in (aware(peer['start']), aware(peer['end'])) if start < t < end)
+                for participant in kept_participants[peer['id']]:
+                    bounds.update(participation_coverage_boundaries(
+                        data, peer, participant, start, end,
+                        intervals=presence(peer['id'], participant['person_id'])))
         for r in definition['requirements']:
             bounds.update(t for t in (start + timedelta(minutes=r['from_minute']),
                 start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else end) if start < t < end)

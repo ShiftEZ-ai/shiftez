@@ -12,6 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
 from hashlib import sha256
+import copy
+import json
 import logging
 import os
 from pathlib import Path
@@ -411,6 +413,7 @@ def isolated_publication(session, workspace, inputs):
     from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS
     from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
     from packages.domain.quotas import stored_quota_reach_days
+    from packages.domain.supervision_continuity import HISTORY_DAYS, KIND as CONTINUITY
 
     if workspace.base_publication_id or workspace.replaces_publication_id or inputs['wishes']:
         return False
@@ -438,13 +441,27 @@ def isolated_publication(session, workspace, inputs):
     widths = [stored_quota_reach_days(definition) for definition in direct]
     if None in widths:
         return False  # A stored quota without a provable finite period can read any publication.
+
+    def sets_continuity(rule):
+        return or_(rule['kind'].as_string() == CONTINUITY,
+                   and_(rule['kind'].as_string() == 'catalogue', rule['id'].as_string() == CONTINUITY))
+
+    # A rota counts supervision from before its standard window, in any department whose rule its snapshot holds.
+    continuity = session.scalar(select(or_(
+        exists().where(P.department_id.in_(department_ids), sets_continuity(P.definition['rule'])),
+        exists().where(H.department_id.in_(department_ids), H.kind == 'policy',
+                       sets_continuity(H.snapshot['definition']['rule'])),
+        exists().where(F.department_id.in_(department_ids), F.data['catalogue_id'].as_string() == CONTINUITY),
+        exists().where(H.department_id.in_(department_ids), H.kind == 'scheduling_fact',
+                       H.snapshot['data']['catalogue_id'].as_string() == CONTINUITY))))
     quota_readers = set()
     try:
         quota_reach = timedelta(days=max([BLOCK_QUOTA_MAX_DAYS, *widths]))
+        continuity_reach = timedelta(days=HISTORY_DAYS if continuity else 0)
         # A reader's frozen rules can extend its window beyond the standard padding.
         padding = max(SNAPSHOT_WINDOW_PADDING, timedelta(days=MAX_CONTEXT_PADDING_DAYS))
         # Round the elapsed-time envelope out to dates and allow up to two days for the change in UTC offset.
-        reach = timedelta(days=(padding + quota_reach + MAX_DUTY_DURATION).days + 3)
+        reach = timedelta(days=(padding + max(quota_reach, continuity_reach) + MAX_DUTY_DURATION).days + 3)
         # The access-filtered workspace view omits private and archived readers.
         readers = session.execute(select(W.department_id, W.starts_on, W.ends_on).where(
             W.department_id.in_(department_ids), W.id != workspace.id,
@@ -453,7 +470,7 @@ def isolated_publication(session, workspace, inputs):
             return True
         for reader in readers:
             lo, hi = snapshot_window(reader, organisation.timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
-            if reaches_publication(lo, hi):
+            if reaches_publication(lo - continuity_reach, hi):
                 return False
             if reaches_publication(lo - quota_reach, hi + quota_reach):
                 quota_readers.add(reader.department_id)
@@ -527,6 +544,37 @@ def require_compatible_formats(value):
         require_compatible_overtime_lines(value)
 
 
+class PreparedJson(dict):
+    """A JSON object whose formats were checked and whose text was encoded before the writer was taken.
+
+    Nothing may change it, or anything inside it, afterwards. A changed copy ({**value, ...}) is an ordinary dict,
+    checked and encoded at its flush."""
+    __slots__ = ('text',)
+
+    def __init__(self, value, text=None):
+        super().__init__(value)
+        if text is None:
+            require_compatible_formats(value)
+            text = json.dumps(value)
+        self.text = text
+
+    def __copy__(self):
+        return dict(self)
+
+    def __deepcopy__(self, memo):
+        return copy.deepcopy(dict(self), memo)
+
+    def adding(self, key, value):
+        """This object with one more plain value, without encoding the rest again."""
+        if key in self or not self:
+            return {**self, key: value}
+        return PreparedJson({**self, key: value}, f'{self.text[:-1]}, {json.dumps(key)}: {json.dumps(value)}}}')
+
+
+def encode_json(value):
+    return value.text if type(value) is PreparedJson else json.dumps(value)
+
+
 @event.listens_for(Session, 'before_flush')
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
@@ -540,6 +588,8 @@ def guard_supervision_formats(session, _flush_context, _instances):
     inspected = session.info.get('_inspected_sessions')
 
     def require_compatible(value):
+        if type(value) is PreparedJson:
+            return
         if inspected is not None and isinstance(value, dict) and value.get('shifts') is inspected:
             value = {**value, 'shifts': None}
         require_compatible_formats(value)
@@ -1033,8 +1083,113 @@ class DatabaseReadTimeout(Problem):
         super().__init__(503, s.DATABASE_READ_TIMEOUT, s.DATABASE_TIMEOUT_MESSAGES[s.DATABASE_READ_TIMEOUT])
 
 
+class DatabaseWriterBusy(DontWrapMixin, Problem):
+    """Too many writers are already waiting for the shared write lock in this process; no DB connection was checked out."""
+    def __init__(self, *, retry_after: int = 1):
+        super().__init__(503, s.DATABASE_WRITER_BUSY, s.DATABASE_TIMEOUT_MESSAGES[s.DATABASE_WRITER_BUSY],
+                         {"retry_after": retry_after})
+
+
 class DatabaseWriteDeferred(Exception):
     """A background pass yielded an occupied writer; no operation has run."""
+
+
+class _WriterSlot:
+    """Handle for one admitted serialized writer; idempotently transitions waiting -> active and releases on exit."""
+    __slots__ = ("_queue", "_tid", "_tracked", "_waiting", "_released")
+
+    def __init__(self, queue: "_WriterQueue", tid: int, tracked: bool):
+        self._queue = queue
+        self._tid = tid
+        self._tracked = tracked
+        self._waiting = tracked
+        self._released = False
+
+    def acquired(self) -> None:
+        if self._waiting and not self._released:
+            self._waiting = False
+            self._queue._mark_acquired()
+
+    def release(self) -> None:
+        if not self._released:
+            self._released = True
+            self._queue._release(self._tid, tracked=self._tracked, was_waiting=self._waiting)
+
+
+class _WriterQueue:
+    """Bounded per-engine waiting-writer admission gate enforced before DB pool checkout.
+
+    Serialized writers acquire a waiting slot before calling ``engine.connect()`` and transition
+    from waiting to active once the DB write lock is acquired. Keeping waiting writers within
+    ``db_max_waiting_writers`` and total in-flight writers strictly below pool capacity prevents
+    write contention from exhausting the pool and starving reads or ``/health/ready``.
+    """
+
+    def __init__(self):
+        self._lock = Lock()
+        self._waiting = 0
+        self._active = 0
+        self._holders: dict[int, int] = {}
+
+    def acquire(self, settings: Settings) -> _WriterSlot | None:
+        tid = get_native_id()
+        cap = settings.db_max_waiting_writers
+        pool_capacity = settings.db_pool_size + settings.db_max_overflow
+        with self._lock:
+            if depth := self._holders.get(tid, 0):
+                self._holders[tid] = depth + 1
+                return _WriterSlot(self, tid, tracked=False)
+            if self._waiting >= cap or (pool_capacity >= 2 and self._active + self._waiting >= pool_capacity - 1):
+                return None
+            self._waiting += 1
+            self._holders[tid] = 1
+            return _WriterSlot(self, tid, tracked=True)
+
+    def _mark_acquired(self) -> None:
+        with self._lock:
+            self._waiting -= 1
+            self._active += 1
+
+    def _release(self, tid: int, *, tracked: bool, was_waiting: bool) -> None:
+        with self._lock:
+            depth = self._holders.get(tid, 0)
+            if depth > 1:
+                self._holders[tid] = depth - 1
+            elif depth == 1:
+                del self._holders[tid]
+            if tracked:
+                if was_waiting:
+                    self._waiting -= 1
+                else:
+                    self._active -= 1
+
+    def counts(self) -> tuple[int, int]:
+        with self._lock:
+            return self._active, self._waiting
+
+
+_writer_queue_guard = Lock()
+_writer_queues: WeakKeyDictionary = WeakKeyDictionary()
+
+
+def _writer_queue(engine) -> _WriterQueue:
+    root = _root_engine(engine)
+    with _writer_queue_guard:
+        queue = _writer_queues.get(root)
+        if queue is None:
+            queue = _WriterQueue()
+            _writer_queues[root] = queue
+        return queue
+
+
+def _reset_writer_queues():
+    global _writer_queue_guard, _writer_queues
+    _writer_queue_guard = Lock()
+    _writer_queues = WeakKeyDictionary()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_writer_queues)
 
 
 # Operational faults recorded by sanitized code: service health reports them (operational_faults).
@@ -1547,7 +1702,8 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
     """Create the pooled engine; long_statements drops the PostgreSQL read statement default for that engine only."""
     settings = settings or Settings(sqlite_synchronous=os.getenv("ROTA_SQLITE_SYNCHRONOUS", Settings.sqlite_synchronous),
         **{name: int(os.getenv("ROTA_" + name.upper(), getattr(Settings, name)))
-        for name in ("db_idle_tx_timeout_minutes", "read_statement_timeout_ms", "db_pool_size", "db_max_overflow")})
+        for name in ("db_idle_tx_timeout_minutes", "read_statement_timeout_ms", "db_pool_size", "db_max_overflow",
+                     "db_max_waiting_writers")})
     read_statement_timeout_ms = 0 if long_statements else settings.read_statement_timeout_ms
     if url.startswith("sqlite"):
         settings.check_sqlite_synchronous()
@@ -1564,7 +1720,7 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         options["pool_size"] = settings.db_pool_size
         options["max_overflow"] = settings.db_max_overflow
     # Logged database errors must not carry bound values (names, private reasons, token hashes).
-    engine = create_engine(url, hide_parameters=True, **options).execution_options(rota_write_settings=settings)
+    engine = create_engine(url, hide_parameters=True, json_serializer=encode_json, **options).execution_options(rota_write_settings=settings)
 
     @event.listens_for(engine, "checkout")
     def refuse_quarantined(dbapi_connection, _record, _proxy):
@@ -1948,26 +2104,42 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     """One transaction. ``snapshot``: a read that sees one state of the database throughout, on ``engine`` itself, so that
     what this process keeps for the engine is found (an engine derived with other options has nothing kept)."""
     settings = engine.get_execution_options().get("rota_write_settings") or Settings()
+    serialized_write = write and (serialize or engine.dialect.name == "sqlite")
     # Bulk imports/fixture setup use this primitive too; retry_write owns the command's total budget.
     connection = None
     started = phase_started = time.monotonic()
     state = {"settings": settings, "deadline": deadline, "context": context or {}, "serializing": True,
              "lock_deadline": started + settings.command_write_budget_ms / 1000}
     phase = "pool"
-    session = Session(engine, expire_on_commit=False)
-    if organisation_id := engine.get_execution_options().get("rota_organisation_id"):
-        session.info["rota_organisation_id"] = organisation_id  # set on the connection as the transaction begins
-    request_db = request_database.get()
-    if request_db is not None:
-        session.info['_request_workspace_criteria'] = {}
-    if deadline is not None:
-        session.info['_check_budget'] = lambda: _remaining(deadline)
-    checkout = _checkout_deadline.set(deadline) if deadline is not None else None
-    reply = _reply_deadline.set(deadline + _REPLY_ALLOWANCE) if deadline is not None else None
+    session = None
+    checkout = reply = None
     read_state = None
     failure = cleanup_until = None
     committed = quarantined = False
+    writer_slot = None
+    if serialized_write:
+        writer_queue = _writer_queue(engine)
+        writer_slot = writer_queue.acquire(settings)
+        if writer_slot is None:
+            active_writers, waiting_writers = writer_queue.counts()
+            fields = {**(context or {}), "active_writers": active_writers,
+                      "waiting_writers": waiting_writers, "max_waiting_writers": settings.db_max_waiting_writers}
+            if engine.get_execution_options().get('rota_defer_busy_writer'):
+                log.debug("write_queue_deferred", extra=fields)
+                raise DatabaseWriteDeferred()
+            log.warning("write_queue_full", extra=fields)
+            raise DatabaseWriterBusy()
     try:
+        session = Session(engine, expire_on_commit=False)
+        if organisation_id := engine.get_execution_options().get("rota_organisation_id"):
+            session.info["rota_organisation_id"] = organisation_id  # set on the connection as the transaction begins
+        request_db = request_database.get()
+        if request_db is not None:
+            session.info['_request_workspace_criteria'] = {}
+        if deadline is not None:
+            session.info['_check_budget'] = lambda: _remaining(deadline)
+        checkout = _checkout_deadline.set(deadline) if deadline is not None else None
+        reply = _reply_deadline.set(deadline + _REPLY_ALLOWANCE) if deadline is not None else None
         cookie = request_db is not None and request_db.has_session_cookie
         if write or cookie or deadline is not None or snapshot:
             connection = engine.connect()
@@ -2020,6 +2192,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             acquired = session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
                     else:
                         session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
+            if writer_slot is not None:
+                writer_slot.acquired()
             state["serializing"] = False
             if serialize:
                 if request_db is not None:
@@ -2060,7 +2234,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:
-                if snapshot:
+                if snapshot and engine.dialect.name == 'postgresql':
                     connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
                 with connection.begin():
                     activity(connection)
@@ -2097,7 +2271,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(diagnostic_error).__name__})
         cleanup_until = _allow_cleanup(deadline)
         try:
-            session.rollback()
+            if session is not None:
+                session.rollback()
         except Exception as rollback_error:
             # The connection's state is unknown, so it is discarded, never pooled; the server ends the transaction
             # when it closes. The caller still sees what failed first.
@@ -2106,12 +2281,13 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             try:
                 if connection is not None:
                     connection.invalidate()
-                else:
+                elif session is not None:
                     session.invalidate()
             except Exception as discard_error:
                 log.warning("transaction_discard_failed", extra={**state["context"],
                             "error_code": type(discard_error).__name__})
-                _quarantine(session.info.get(_DRIVER_CONNECTION), state["context"], engine=engine)
+                _quarantine(session.info.get(_DRIVER_CONNECTION) if session is not None else None,
+                            state["context"], engine=engine)
                 quarantined = True
         raise
     finally:
@@ -2132,7 +2308,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                                 raw.execute(f"PRAGMA busy_timeout={settings.command_lock_timeout_ms}").close()
                         connection.close()
                 finally:
-                    session.close()
+                    if session is not None:
+                        session.close()
         except Exception as cleanup_error:
             # A connection still open after a failed cleanup is discarded, never pooled, and its slot returned, also
             # after a transaction that succeeded. The error that ended the transaction stays the caller's. After a
@@ -2149,18 +2326,22 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     log.warning("transaction_discard_failed", extra={**state["context"],
                                 "error_code": type(discard_error).__name__})
                     if not quarantined:
-                        _quarantine(session.info.get(_DRIVER_CONNECTION), state["context"], engine=engine)
+                        _quarantine(session.info.get(_DRIVER_CONNECTION) if session is not None else None,
+                                    state["context"], engine=engine)
             if failure is None and not committed:
                 raise
         finally:
             # Session.close expunges ORM rows but keeps info. Preparation and
             # read-projection graphs must end with this transaction, even if
             # a callback/exception temporarily retains the Session itself.
-            session.info.clear()
+            if session is not None:
+                session.info.clear()
             if reply is not None:
                 _reply_deadline.reset(reply)
             if checkout is not None:
                 _checkout_deadline.reset(checkout)
+            if writer_slot is not None:
+                writer_slot.release()
 
 
 def retry_write(engine, operation, attempts: int = 3, *, context=None, deadline=None, serialize=True):

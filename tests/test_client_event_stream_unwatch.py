@@ -128,6 +128,7 @@ const DUTY_REMINDER_EVENT_ID = 'duty_reminder';
 const LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
 
 let me = {{ identity_id: 'u-tenant-a', department_id: 'dept-a', roles: ['coordinator'] }};
+const billingOnly = () => false, billingAccount = () => false, allowed = () => true;
 let refreshFailed = false, autoChecking = false, redrawOwed = false, seenActivity = 10, catalogueDirty = 0;
 let connectionInterrupted = false, deferredPulse = null, lastPoll = 0, view = 'schedule', routeParts = [], opsBusy = false;
 let renewResult = true, panelUnwatch = null;

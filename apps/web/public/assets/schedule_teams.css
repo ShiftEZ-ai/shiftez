@@ -38,8 +38,8 @@
 /* Day bar: a team on the bar's one line after the duty's name, clipped at the bar's end (the bar's accessible name and
    hover card say everyone). */
 .sd-bar>.team-box{flex:0 1 auto;min-width:0;overflow:hidden;font-weight:400;margin-inline-start:var(--space-0-5)}
-.sd-bar:has(>.team-box)>.truncate{flex:0 1 auto;min-width:6ch;max-width:40%}
-.sd-bar:has(>.team-box)>time{flex:none}
+.sd-bar.has-team-box>.truncate{flex:0 1 auto;min-width:6ch;max-width:40%}
+.sd-bar.has-team-box>time{flex:none}
 .hc-people .team-box{margin-block:var(--space-0-5)}
 /* List People cell: a one-line team among the pills. */
 .pill-list:has(>.pill-item>.team-box){flex-wrap:wrap}

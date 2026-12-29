@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from . import models as m
-from .db import DatabaseWriteTimeout, liveness_write
+from .db import DatabaseWriteTimeout, DatabaseWriterBusy, liveness_write
 
 
 PING_SECONDS = 20
@@ -94,5 +94,5 @@ class LeasedStream:
             finally:
                 try:
                     await run_in_threadpool(release, self.engine, self.lease_id)
-                except (DatabaseWriteTimeout, SQLAlchemyError) as exc:
+                except (DatabaseWriteTimeout, DatabaseWriterBusy, SQLAlchemyError) as exc:
                     log.warning("event_stream_lease_release_failed", extra={"error_code": type(exc).__name__})

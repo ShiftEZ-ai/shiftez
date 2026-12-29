@@ -15,13 +15,15 @@ import type {Row,WorkspaceData} from './types.js';
 import {turnaroundNode,turnaroundWords} from './agenda.js';
 import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
-import {ROLE_NAMES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
+import {DEPARTMENT_MEMBER_ROLES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
 import {swapDeclinedBy,notDecider,APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep} from './review_facts.js';
 export {swapDeclinedBy,notDecider,decidesStep} from './review_facts.js';
 
 
 const permitted=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const zone=(ctx:Context)=>ctx.me.organisation.timezone;
+/** Why an agreed swap was not prepared. A message that already says what the coordinator does stands alone. */
+const notPrepared=(r:{message:string})=>/coordinator|rota has been corrected/.test(r.message)?r.message:`Could not be prepared automatically (${r.message}); a coordinator prepares it`;
 const dateTime=(ctx:Context,value:string)=>`${formatDate(value,zone(ctx))} ${formatTime(value,zone(ctx))}`;
 let routeOffset=0;
 
@@ -570,7 +572,7 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   const declined=swapDeclinedBy(r,history);
   if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
   // Its end as it was recorded: the real reason, not one read from the clock.
-  const end=({withdrawn:'swap.ended',expired:'swap.expired'} as Record<string,string>)[r.effective_status],ended=end&&history?.find(e=>e.action===end);
+  const end=({withdrawn:'swap.ended',expired:'swap.expired'} as Record<string,string>)[r.effective_status],ended=end&&history?.find(e=>e.action===end||end==='swap.ended'&&e.action==='swap.superseded');
   if(ended&&ended.reason)return ended.reason;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';
@@ -587,7 +589,7 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   offered:ctx?.me.identity_id&&r.proposer_id===ctx.me.identity_id?r.kind==='give'?'They accept or decline it':'They choose a duty to give you'
     :r.kind==='give'?'Accept the duty':'Offer a duty in return',
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
-  accepted:r.prepare_refusal?`Could not be prepared automatically (${r.prepare_refusal.message}); a coordinator prepares it`:'Both agreed; a coordinator prepares the rota change',
+  accepted:r.prepare_refusal?notPrepared(r.prepare_refusal):'Both agreed; a coordinator prepares the rota change',
   reviewing:r.publish_refusal?`Approved, but not published automatically (${r.publish_refusal.message}); a coordinator publishes it`:'The rota change is waiting for independent approval',
   published:'Published in the rota',expired:r.confirmed_at?'Not approved before the first duty began; the published rota counts':'Nobody acted before it expired',stale:'The rota changed since this was offered',
   access_revoked:'One person no longer has access',withdrawn:'Withdrawn before it was published',rejected:'Closed by a coordinator or approver',
@@ -609,10 +611,10 @@ export function swapActions(ctx:Context,row:Row):{buttons:HTMLElement[];menu:Row
     // The offered duty in full (participation, overtime) and your own duties to choose from.
     const [full,options]=await Promise.all([get<{swap:Row}>('/api/swaps/'+row.id),swapChoices({swap_id:row.id}).catch(()=>swapOptions())]);counterofferForm(ctx,full.swap,options.assignments);},'secondary small'));
   if(staff&&row.proposer_id===ctx.me.identity_id&&state==='counteroffered')out.push(formButton('Confirm swap',()=>confirmAction('Confirm swap',
-    `${give?`${row.recipient_name} takes ${assignmentLabel(ctx,row.offered_assignment)}; you receive no duty in return`:`Your received duty: ${assignmentLabel(ctx,row.counteroffered_assignment)}`}. The published rota remains unchanged until independent approval and publication.`,async reason=>{
+    `${give?`${row.recipient_name} takes ${assignmentLabel(ctx,row.offered_assignment)}; you receive no duty in return`:`Your received duty: ${assignmentLabel(ctx,row.counteroffered_assignment)}`}. Other offers for ${give?'this duty':'these duties'} end. The published rota remains unchanged until independent approval and publication.`,async reason=>{
       const done=(await command('swap.confirm',{reason},row.id,row.revision)).swap;
       notify(done?.effective_status==='reviewing'?'Swap confirmed. The rota change was prepared and sent for independent approval.'
-        :done?.prepare_refusal?`Swap confirmed. It could not be prepared automatically (${done.prepare_refusal.message}); a coordinator prepares it.`:'Swap confirmed. A coordinator prepares the rota change next.');
+        :done?.prepare_refusal?`Swap confirmed. ${notPrepared(done.prepare_refusal)}`:'Swap confirmed. A coordinator prepares the rota change next.');
       await ctx.refresh();
     },'Confirm swap',undefined,true,false,'Reason',true),'secondary small'));  // #1360: an optional note, stored as typed
   if(permitted(ctx,CAPABILITY.COORDINATOR)&&state==='accepted')out.push(formButton('Prepare amendment',()=>prepareForm(ctx,row),'secondary small'));
@@ -704,7 +706,7 @@ async function selfApprovalForm(ctx:Context,actions:Action[],days?:number,granta
   formDialog('Add a self-approval permission','Lets a person, or everyone with a role, decide their own work for the actions you tick. Every use still needs a reason and is recorded.',form=>{
     const kind=select('Applies to',[{value:'person',label:'One person'},{value:'role',label:'Everyone with a role'}],'person');
     const person=select('Person',access.identities.filter(i=>!i.disabled).map(i=>({value:i.id,label:String(i.display_name)})));
-    const role=select('Role',ROLE_NAMES.map(r=>({value:r,label:roleLabel(r)})),APPROVER_ROLE);
+    const role=select('Role',DEPARTMENT_MEMBER_ROLES.map(r=>({value:r,label:roleLabel(r)})),APPROVER_ROLE);
     const boxes=actions.map(a=>({key:a.key,box:check(a.label,false)}));
     const today=departmentToday();
     const start=field('From','date',today,{required:true}),until=field('Until (included)','date'),reason=area('Reason','');reason.input.required=true;lastDayIncluded(until.input);

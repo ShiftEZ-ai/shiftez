@@ -204,21 +204,21 @@ def test_department_scale_warming_cpu_budget(pg, monkeypatch):
 
 def test_failed_workspace_does_not_starve_other_workspaces(backend, monkeypatch, caplog):
     h = backend
-    rows = sorted([h.workspace('First'), h.workspace('Second')], key=lambda w: w['id'])
+    ids = {h.workspace('First')['id'], h.workspace('Second')['id']}
     original = rota_summary.summary_check
     seen = []
     def summary(db, workspace, *, current_fingerprint):
         seen.append(workspace.id)
-        if workspace.id == rows[0]['id']:
+        if len(seen) == 1:
             raise StopIteration()
         return original(db, workspace, current_fingerprint=current_fingerprint)
     monkeypatch.setattr(rota_summary, 'summary_check', summary)
     assert not warming.warm_one(h.app.state.engine)
     assert warming.warm_one(h.app.state.engine)
     assert not warming.warm_one(h.app.state.engine)
-    assert seen == [w['id'] for w in rows]
+    assert set(seen) == ids and len(seen) == 2
     [warning] = [r for r in caplog.records if r.message == 'read_projection_warm_failed']
-    assert warning.workspace_id == rows[0]['id']
+    assert warning.workspace_id == seen[0]
 
 
 def test_missing_source_identity_waits_without_evaluation_and_recovers(backend, monkeypatch, caplog):

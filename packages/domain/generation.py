@@ -21,7 +21,7 @@ from .generation_scope import population_allows, protects_existing, scope_receip
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
-from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
@@ -58,7 +58,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 77: in Allocation order an advice never replaces a mandatory place (#4760).
 # 78: on the night the clocks go forward, staffing, rooms and equipment keep their times on the wall (#4663).
 # 79: a remembered eligibility answer is shared only by duties that need the same programmes of the same ranks (#4718).
-ALGORITHM_VERSION = "bounded-greedy-79"
+# 80: a role on a duty is read by rank and skill on its day, unless a planner chose it (#5418).
+# 83: a missing supervisor counts as worse only with more trainees or fewer supervisors, in the shared comparison (#4952).
+# 84: weekday-filtered proration and running-total split-draft rounding across legacy and explicit quotas (#4635).
+ALGORITHM_VERSION = "bounded-greedy-84"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -1419,6 +1422,7 @@ def _failed_handover(snapshot, findings, repair):
 
 
 def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancelled=None, deterministic=False) -> dict:
+    snapshot = with_older_limits(snapshot)
     if effective_engine(snapshot, 'legacy') == 'cp_sat':
         # Greedy placements cannot certify a global round optimum.
         from .cp_sat import generate as solve
@@ -1693,9 +1697,9 @@ class Recheck:
             for sid in sessions:
                 self.order_peers[sid].append(live)
         people = set(data['people']) | {p['person_id'] for s in data['shifts'] for p in s['participants']}
-        self.parts = self._check(self.live_ids, people)
+        self.parts = self._check(self.live_ids, people, include_unkeyed=True)
 
-    def _check(self, shift_ids, people, changed=frozenset()):
+    def _check(self, shift_ids, people, changed=frozenset(), *, include_unkeyed=False):
         def person_shifts(pid):
             ids = self.person_duties.get(pid, set()) | changed
             return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
@@ -1703,9 +1707,12 @@ class Recheck:
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
                      'setup_cache': self.setup_cache, 'person_shifts': person_shifts,
                      'mandatory_order_groups': self.order_groups}}, explain_findings=False)
-        sessions, persons, rows = {i: [] for i in shift_ids}, {i: [] for i in [*people, None]}, {i: [] for i in people}
+        sessions = {i: [] for i in [*shift_ids, None] if include_unkeyed or i is not None}
+        persons, rows = {i: [] for i in [*people, None]}, {i: [] for i in people}
         for f in r['session_findings']:
-            sessions[f['shift_id']].append(f)
+            shift_id = f.get('shift_id')
+            if shift_id is not None or include_unkeyed:
+                sessions.setdefault(shift_id, []).append(f)
         for f in r['person_findings']:
             persons.setdefault(f['person_id'], []).append(f)
         for row in (r['quota_report'] or {}).get('rows', []):
@@ -2083,8 +2090,9 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         if policy['status'] == 'active' and policy['definition']['rule']['kind'] == 'maximum_participants':
             scope = policy['definition']['scope']
             participant_limits[policy['department_id']].append((scope, session_scope(scope), policy['definition']['rule']))
-    def retain_cover_policy(finding, policy, _):
-        finding['_scoped_cover_policy'] = policy
+    def retain_cover_policy(finding, policy, key, _):
+        if key:
+            finding['_scoped_cover_policy'] = policy
 
     recheck = Recheck(data, on_scoped_cover_gap=retain_cover_policy)
     baseline = recheck.result()
@@ -2833,7 +2841,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         source = by_id[removal['shift_id']]
         removal.update(duty_labels(data, source))
     from .wish_reasons import declined_wishes
-    summary = replacement_summary(data, removals)
+    from .work_limits import rota_work_limits
+    summary = {**replacement_summary(data, removals), 'work_limits': rota_work_limits(data)}
     if any(s['type_snapshot']['definition'].get('extra_cover', False) for s in shifts if s['id'] in focus):
         from .solver_summary import summarise
         summary.update(summarise(data, validation, [], focus & selected, trial_limit=0))

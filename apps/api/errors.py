@@ -26,10 +26,15 @@ class Problem(Exception):
         self.details = details
 
 
+def constraint_name(error):
+    """The refused constraint's own name, where the driver gives one."""
+    return getattr(getattr(error.orig, 'diag', None), 'constraint_name', None)
+
+
 def unique_violation(error):
     original = error.orig
     if (getattr(original, 'sqlstate', None) or getattr(original, 'pgcode', None)) == '23505':
-        return getattr(getattr(original, 'diag', None), 'constraint_name', None)
+        return constraint_name(error)
     if getattr(original, 'sqlite_errorcode', None) == SQLITE_CONSTRAINT_UNIQUE:
         return _SQLITE_UNIQUE_NAMES.get(str(original).removeprefix('UNIQUE constraint failed: '))
     return None

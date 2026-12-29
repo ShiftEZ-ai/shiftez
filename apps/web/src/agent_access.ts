@@ -2,7 +2,7 @@
  *  Connected agents collections for administrators (Configuration › Access & connections › Connected agents)
  *  and individuals (People › person › Access › Connected agents). */
 import {
-  alive, armed, badge, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
+  alive, armed, badge, bidi, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
   iconButton, note, notify, plural, sectionHead, signedOutCard, table, unavailableNote, type Tone,
 } from './dom.js';
 import {documentTitle} from './brand.js';
@@ -78,8 +78,8 @@ function agentCell(row: AgentGrantRow): HTMLElement {
   return el(
     'span',
     {class: 'agent-cell'},
-    el('span', {class: 'agent-name'}, row.client_name),
-    row.client_host ? el('small', {class: 'muted agent-host'}, row.client_host) : null,
+    bidi(row.client_name, {class: 'agent-name'}),
+    row.client_host ? el('small', {class: 'muted agent-host'}, bidi(row.client_host)) : null,
   );
 }
 
@@ -484,16 +484,16 @@ export async function agentConsentPage(
 
     const titleText = `Allow ${details.client_name} to read your data?`;
     documentTitle(titleText);
-    const title = el('h1', {tabindex: -1}, titleText);
+    const title = el('h1', {tabindex: -1}, 'Allow ', bidi(details.client_name), ' to read your data?');
     const agentValue = el(
       'dd',
       {class: 'agent-consent-value'},
-      el('span', {class: 'agent-name'}, details.client_name),
-      details.client_host ? el('small', {class: 'muted'}, `from ${details.client_host}`) : null,
+      bidi(details.client_name, {class: 'agent-name'}),
+      details.client_host ? el('small', {class: 'muted'}, 'from ', bidi(details.client_host)) : null,
     );
     const returnsValue = details.redirect_loopback
-      ? `${details.redirect_host} (this device)`
-      : details.redirect_host;
+      ? [bidi(details.redirect_host), ' (this device)']
+      : bidi(details.redirect_host);
     const facts = el(
       'dl',
       {class: 'agent-consent-facts'},
@@ -504,9 +504,9 @@ export async function agentConsentPage(
       el('dt', {}, 'Access'),
       el('dd', {class: 'agent-consent-value'}, consentScopeWords(details.scopes)),
       el('dt', {}, 'Department'),
-      el('dd', {class: 'agent-consent-value'}, details.department_name),
+      el('dd', {class: 'agent-consent-value'}, bidi(details.department_name)),
       el('dt', {}, 'As'),
-      el('dd', {class: 'agent-consent-value'}, details.display_name),
+      el('dd', {class: 'agent-consent-value'}, bidi(details.display_name)),
     );
     const loopbackWarning = details.redirect_loopback
       ? note('This agent receives access on this device. Allow only if you started it here.', 'warning')

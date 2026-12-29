@@ -22,6 +22,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -30,7 +31,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX_LIMIT = 256  # GitHub rejects a matrix with more jobs.
-STARTUP_SECONDS = 25  # Wall time a parallel shard spends collecting tests and starting xdist workers.
+STARTUP_SECONDS = 60  # Baseline pytest collection and xdist startup on ubuntu-24.04.
+WEB_BLAST_STARTUP_SECONDS = 300  # Web-blast shards can spend about 261s collecting thousands of tests.
 SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
@@ -39,9 +41,6 @@ NO_TESTS_COLLECTED = 5
 # and a browser test 195s, in nine main runs (December 2026); the same test can take twice its usual time on a slow
 # runner. pytest-timeout lets a test's own @pytest.mark.timeout replace this.
 TEST_TIMEOUT_SECONDS = {"tests": 600, "browser": 400}
-# A test that runs this long prints every thread's stack once and goes on: pytest never stops, fails or repeats it for
-# this. It names a test stuck in native code, which no test timeout can end.
-STACK_DUMP_SECONDS = 180
 # Wall time for all pytest runs of a shard together, or less with CI_SHARD_LIMIT_SECONDS. The 30-minute job also needs time
 # to set up, stop the tests and upload its records.
 SHARD_LIMIT_SECONDS = 24 * 60
@@ -66,6 +65,49 @@ POSTGRES_FIXTURE_NAMES = frozenset({
 })
 BACKEND_PARAM_NAMES = frozenset({"backend", "database", "db", "fixture", "harness"})
 SAFE_BACKEND_VALUES = frozenset({"h", "sqlite", "sqlite_harness", "live_server", "cp_server"})
+_FIXTURE_DECORATORS = frozenset({"fixture", "yield_fixture"})
+_DIRECT_PG_WORDS = ("postgres", "pg", "score_check_enabled", "getfixturevalue", "usefixtures", "indirect", "params")
+_TEST_IMPORT_RE = re.compile(
+    r"^[ \t]*((?:from[ \t]+(?:\.+[\w.]*|tests(?:\.[\w.]+)?)[ \t]+import[ \t]*(?:\([^)]*\)|(?:\\\n|[^\n])*))"
+    r"|import[ \t]+(?:[^\n]*\btests\b(?:\\\n|[^\n])*))",
+    re.M,
+)
+
+
+def _has_direct_pg_hint(source):
+    lowered = source.lower()
+    return any(word in lowered for word in _DIRECT_PG_WORDS)
+
+
+def _fast_test_imports(source):
+    if "import " not in source:
+        return []
+    statements = []
+    for match in _TEST_IMPORT_RE.findall(source):
+        try:
+            statements.extend(ast.parse(match.strip()).body)
+        except SyntaxError:
+            return None
+    return statements
+
+
+def _is_fixture_fn(node):
+    for decorator in node.decorator_list:
+        target = decorator.func if isinstance(decorator, ast.Call) else decorator
+        if isinstance(target, ast.Name) and target.id in _FIXTURE_DECORATORS:
+            return True
+        if isinstance(target, ast.Attribute) and target.attr in _FIXTURE_DECORATORS:
+            return True
+    return False
+
+
+def _param_names_of(node):
+    names = {arg.arg for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs)}
+    if node.args.vararg:
+        names.add(node.args.vararg.arg)
+    if node.args.kwarg:
+        names.add(node.args.kwarg.arg)
+    return names
 
 
 def _is_postgres_name(value):
@@ -99,18 +141,42 @@ def _backend_request_is_postgres(node):
 
 
 def _parametrize_needs_postgres(node):
-    strings = _constant_strings(node)
+    if not node.args:
+        return False
+    raw_targets = _constant_strings(node.args[0])
+    targets = {part.strip() for raw in raw_targets for part in raw.split(",") if part.strip()}
+    backend_targets = POSTGRES_FIXTURE_NAMES | BACKEND_PARAM_NAMES | {"h"}
+    is_backend_target = bool(targets & backend_targets) or any(_is_postgres_name(value) for value in targets)
+    if not is_backend_target:
+        return False
+    indirect = next((keyword.value for keyword in node.keywords if keyword.arg == "indirect"), None)
+    values = _constant_strings(node.args[1]) if len(node.args) > 1 else set()
+    if indirect is not None:
+        return not values or any(value.lower() not in SAFE_BACKEND_VALUES for value in values)
+    return any(_is_postgres_name(value) for value in values)
+
+
+def _fixture_params_need_postgres(params):
+    strings = _constant_strings(params)
     if any(_is_postgres_name(value) for value in strings):
         return True
-    indirect = next((keyword.value for keyword in node.keywords if keyword.arg == "indirect"), None)
-    if indirect is None:
-        return False
-    targets = _constant_strings(node.args[0]) if node.args else set()
-    backend_targets = POSTGRES_FIXTURE_NAMES | BACKEND_PARAM_NAMES | {"h"}
-    if not targets & backend_targets and not any(_is_postgres_name(value) for value in targets):
-        return False
-    values = _constant_strings(node.args[1]) if len(node.args) > 1 else set()
-    return not values or any(value.lower() not in SAFE_BACKEND_VALUES for value in values)
+    if isinstance(params, (ast.List, ast.Tuple, ast.Set)):
+        def is_safe_element(element):
+            if isinstance(element, ast.Constant):
+                return not isinstance(element.value, str) or not _is_postgres_name(element.value)
+            if isinstance(element, ast.Call) and isinstance(element.func, ast.Attribute) and element.func.attr == "param":
+                return all(is_safe_element(arg) for arg in element.args)
+            return False
+
+        if all(is_safe_element(element) for element in params.elts):
+            return False
+        if all(isinstance(element, (ast.Name, ast.Attribute, ast.Constant)) for element in params.elts):
+            return any(
+                (isinstance(element, ast.Name) and _is_postgres_name(element.id))
+                or (isinstance(element, ast.Attribute) and _is_postgres_name(element.attr))
+                for element in params.elts
+            )
+    return not strings
 
 
 def _assigned_names(target):
@@ -129,52 +195,61 @@ def _node_summary(node, *, collect_refs=True):
     needs_pg = False
     referenced = set() if collect_refs else None
     nested_imports = []
+    excluded_locals = set()
+    ignored_type_nodes = set()
+    if collect_refs and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if not node.name.startswith("test") and not _is_fixture_fn(node):
+            excluded_locals = _param_names_of(node)
     for current in ast.walk(node):
         kind = type(current)
         if kind is ast.Import or kind is ast.ImportFrom:
             nested_imports.append(current)
             continue
         if kind is ast.Name:
-            if collect_refs:
+            if collect_refs and current.id not in excluded_locals and id(current) not in ignored_type_nodes:
                 referenced.add(current.id)
             continue
         if kind is ast.FunctionDef or kind is ast.AsyncFunctionDef:
+            inject = current.name.startswith("test") or _is_fixture_fn(current)
             for argument in (*current.args.posonlyargs, *current.args.args, *current.args.kwonlyargs):
                 arg_name = argument.arg
-                if collect_refs:
+                if collect_refs and inject and arg_name not in excluded_locals:
                     referenced.add(arg_name)
                 if not needs_pg and _is_postgres_name(arg_name):
                     needs_pg = True
                     if not collect_refs:
                         return True, (), ()
             continue
-        if needs_pg:
-            continue
-        if kind is ast.Attribute:
-            if _postgres_marker(current):
-                needs_pg = True
-                if not collect_refs:
-                    return True, (), ()
-        elif kind is ast.Call:
+        if kind is ast.Call:
             func = current.func
             func_kind = type(func)
-            if func_kind is ast.Attribute:
-                attr = func.attr
-                if attr == "getfixturevalue" and _backend_request_is_postgres(current):
-                    needs_pg = True
-                elif _is_postgres_name(attr):
-                    needs_pg = True
-                elif attr == "parametrize" and _parametrize_needs_postgres(current):
-                    needs_pg = True
-                elif attr == "fixture":
-                    params = next((keyword.value for keyword in current.keywords if keyword.arg == "params"), None)
-                    if params is not None:
-                        values = _constant_strings(params)
-                        if not values or any(_is_postgres_name(value) for value in values):
+            if collect_refs and func_kind is ast.Name and func.id in {"isinstance", "issubclass"} and len(current.args) >= 2:
+                for sub in ast.walk(current.args[1]):
+                    if isinstance(sub, ast.Name):
+                        ignored_type_nodes.add(id(sub))
+            if not needs_pg:
+                if func_kind is ast.Attribute:
+                    attr = func.attr
+                    if attr == "getfixturevalue" and _backend_request_is_postgres(current):
+                        needs_pg = True
+                    elif _is_postgres_name(attr):
+                        needs_pg = True
+                    elif attr == "parametrize" and _parametrize_needs_postgres(current):
+                        needs_pg = True
+                    elif attr == "usefixtures" and any(_is_postgres_name(value) for value in _constant_strings(current)):
+                        needs_pg = True
+                    elif attr == "fixture":
+                        params = next((keyword.value for keyword in current.keywords if keyword.arg == "params"), None)
+                        if params is not None and _fixture_params_need_postgres(params):
                             needs_pg = True
-            elif func_kind is ast.Name and _is_postgres_name(func.id):
-                needs_pg = True
-            if needs_pg and not collect_refs:
+                elif func_kind is ast.Name and _is_postgres_name(func.id):
+                    needs_pg = True
+                if needs_pg and not collect_refs:
+                    return True, (), ()
+            continue
+        if not needs_pg and kind is ast.Attribute and _postgres_marker(current):
+            needs_pg = True
+            if not collect_refs:
                 return True, (), ()
     return needs_pg, frozenset(referenced) if collect_refs else (), tuple(nested_imports)
 
@@ -299,7 +374,7 @@ def _make_postgres_audit_cache(read):
     return {"read": cached_read, "parse": cached_parse, "parsed": parsed, "results": {}}
 
 
-def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _selected=None, _cache=None):
+def _source_needs_postgres(source, *, path=None, read=None, _visiting=None, _selected=None, _cache=None, _fast=False):
     """Return ``(needs_postgres, hit_cycle)`` for one module or selected symbol set."""
     if _cache is None:
         _cache = _make_postgres_audit_cache(read) if read is not None else {
@@ -308,9 +383,9 @@ def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _se
     if _selected is not None and len(_selected) > 1:
         hit_cycle = False
         for name in sorted(_selected):
-            needs_pg, cycled = _browser_needs_postgres(
+            needs_pg, cycled = _source_needs_postgres(
                 source, path=path, read=read, _visiting=_visiting,
-                _selected=frozenset((name,)), _cache=_cache,
+                _selected=frozenset((name,)), _cache=_cache, _fast=_fast,
             )
             hit_cycle = hit_cycle or cycled
             if needs_pg:
@@ -321,76 +396,94 @@ def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _se
     identity = (path, selected_key) if path is not None else None
     if identity is not None and identity in _cache["results"]:
         return _cache["results"][identity], False
+    if path is not None and _cache["results"].get((path, None)) is False:
+        return False, False
     if _visiting is None:
         _visiting = set()
     if identity is not None and identity in _visiting:
         return False, True
-    try:
-        module_info = _cache["parse"](path, source)
-    except (SyntaxError, TypeError, ValueError):
-        module_info = None
-    if module_info is None:
-        if identity is not None:
-            _cache["results"][identity] = True
-        return True, False
 
-    tree = module_info["tree"]
-    if module_info["marker_needs_pg"]:
-        if identity is not None:
-            _cache["results"][identity] = True
-        return True, False
+    imports = None
+    if _fast and not _has_direct_pg_hint(source):
+        statements = _fast_test_imports(source)
+        if statements is not None:
+            if not statements:
+                if path is not None:
+                    _cache["results"][(path, None)] = False
+                if identity is not None:
+                    _cache["results"][identity] = False
+                return False, False
+            if _selected is None:
+                imports = [(statement, None) for statement in statements]
 
-    definitions = module_info["definitions"]
-    top_imports = module_info["top_imports"]
-    wildcard_imports = module_info["wildcard_imports"]
+    if imports is None:
+        try:
+            module_info = _cache["parse"](path, source)
+        except (SyntaxError, TypeError, ValueError):
+            module_info = None
+        if module_info is None:
+            if identity is not None:
+                _cache["results"][identity] = True
+            return True, False
+
+        tree = module_info["tree"]
+        if _selected is None and module_info["marker_needs_pg"]:
+            if identity is not None:
+                _cache["results"][identity] = True
+            return True, False
+
+        definitions = module_info["definitions"]
+        top_imports = module_info["top_imports"]
+        wildcard_imports = module_info["wildcard_imports"]
     if identity is not None:
         _visiting.add(identity)
     hit_cycle = False
     try:
-        seed_imports = []
-        if _selected is None:
-            direct_pg, _, whole_imports = _node_summary(tree, collect_refs=False)
-            if direct_pg:
-                if identity is not None:
-                    _cache["results"][identity] = True
-                return True, False
-            imports = [(statement, None) for statement in whole_imports]
-        else:
-            nodes = []
-            seen_nodes = set()
-            unresolved = False
-            for name in _selected:
-                matched = False
-                for definition in definitions.get(name, ()):
-                    matched = True
-                    if id(definition) not in seen_nodes:
-                        seen_nodes.add(id(definition))
-                        nodes.append(definition)
-                for pair in top_imports.get(name, ()):
-                    matched = True
-                    seed_imports.append(pair)
-                if not matched:
-                    unresolved = True
-            if unresolved and not wildcard_imports:
-                if identity is not None:
-                    _cache["results"][identity] = True
-                return True, False
+        if imports is None:
+            seed_imports = []
+            if _selected is None:
+                direct_pg, _, whole_imports = _node_summary(tree, collect_refs=False)
+                if direct_pg:
+                    if identity is not None:
+                        _cache["results"][identity] = True
+                    return True, False
+                imports = [(statement, None) for statement in whole_imports]
+            else:
+                nodes = []
+                seen_nodes = set()
+                unresolved = False
+                for name in _selected:
+                    matched = False
+                    for definition in definitions.get(name, ()):
+                        matched = True
+                        if id(definition) not in seen_nodes:
+                            seen_nodes.add(id(definition))
+                            nodes.append(definition)
+                    for pair in top_imports.get(name, ()):
+                        matched = True
+                        seed_imports.append(pair)
+                    if not matched:
+                        unresolved = True
+                if unresolved and not wildcard_imports:
+                    if identity is not None:
+                        _cache["results"][identity] = True
+                    return True, False
 
-            direct_pg, _, imports = _reachable_nodes(
-                tree, nodes, module_info=module_info, include_wildcards=True,
-            )
-            if direct_pg:
-                if identity is not None:
-                    _cache["results"][identity] = True
-                return True, False
+                direct_pg, _, imports = _reachable_nodes(
+                    tree, nodes, module_info=module_info, include_wildcards=True,
+                )
+                if direct_pg:
+                    if identity is not None:
+                        _cache["results"][identity] = True
+                    return True, False
 
-            if seed_imports:
-                seen_pairs = {(id(stmt), None if alias is None else alias.name) for stmt, alias in imports}
-                for stmt, alias in seed_imports:
-                    key = (id(stmt), None if alias is None else alias.name)
-                    if key not in seen_pairs:
-                        seen_pairs.add(key)
-                        imports.append((stmt, alias))
+                if seed_imports:
+                    seen_pairs = {(id(stmt), None if alias is None else alias.name) for stmt, alias in imports}
+                    for stmt, alias in seed_imports:
+                        key = (id(stmt), None if alias is None else alias.name)
+                        if key not in seen_pairs:
+                            seen_pairs.add(key)
+                            imports.append((stmt, alias))
 
         cached_read = _cache["read"]
         if cached_read is None or path is None:
@@ -417,8 +510,9 @@ def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _se
                         if identity is not None:
                             _cache["results"][identity] = True
                         return True, False
-                    needs_pg, cycled = _browser_needs_postgres(
-                        imported, path=candidate, read=read, _visiting=_visiting, _selected=None, _cache=_cache,
+                    needs_pg, cycled = _source_needs_postgres(
+                        imported, path=candidate, read=read, _visiting=_visiting,
+                        _selected=None, _cache=_cache, _fast=_fast,
                     )
                     hit_cycle = hit_cycle or cycled
                     if needs_pg:
@@ -454,8 +548,9 @@ def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _se
                         if identity is not None:
                             _cache["results"][identity] = True
                         return True, False
-                    needs_pg, cycled = _browser_needs_postgres(
-                        imported, path=candidate, read=read, _visiting=_visiting, _selected=None, _cache=_cache,
+                    needs_pg, cycled = _source_needs_postgres(
+                        imported, path=candidate, read=read, _visiting=_visiting,
+                        _selected=None, _cache=_cache, _fast=_fast,
                     )
                     hit_cycle = hit_cycle or cycled
                     if needs_pg:
@@ -468,9 +563,9 @@ def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _se
                 module_source = cached_read(module_file)
                 if module_source is not None:
                     selected = frozenset(entry.name for entry in aliases)
-                    needs_pg, cycled = _browser_needs_postgres(
+                    needs_pg, cycled = _source_needs_postgres(
                         module_source, path=module_file, read=read, _visiting=_visiting,
-                        _selected=selected, _cache=_cache,
+                        _selected=selected, _cache=_cache, _fast=_fast,
                     )
                     hit_cycle = hit_cycle or cycled
                     if needs_pg:
@@ -484,14 +579,14 @@ def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _se
                 for entry in aliases:
                     sub_candidate, sub_imported = load_module((*base, entry.name))
                     if sub_imported is not None:
-                        needs_pg, cycled = _browser_needs_postgres(
+                        needs_pg, cycled = _source_needs_postgres(
                             sub_imported, path=sub_candidate, read=read, _visiting=_visiting,
-                            _selected=None, _cache=_cache,
+                            _selected=None, _cache=_cache, _fast=_fast,
                         )
                     elif pkg_source is not None:
-                        needs_pg, cycled = _browser_needs_postgres(
+                        needs_pg, cycled = _source_needs_postgres(
                             pkg_source, path=pkg_file, read=read, _visiting=_visiting,
-                            _selected=frozenset({entry.name}), _cache=_cache,
+                            _selected=frozenset({entry.name}), _cache=_cache, _fast=_fast,
                         )
                     else:
                         if identity is not None:
@@ -511,18 +606,25 @@ def _browser_needs_postgres(source, *, path=None, read=None, _visiting=None, _se
             _visiting.discard(identity)
 
 
-def browser_needs_postgres(source, *, path=None, read=None, _seen=None, _selected=None, _cache=None):
-    """Whether a browser module or one of its imported helpers requires PostgreSQL.
+def source_needs_postgres(source, *, path=None, read=None, _seen=None, _selected=None, _cache=None, _fast=False):
+    """Whether a test module or one of its imported helpers requires PostgreSQL.
 
     Dynamic fixture names are classified conservatively. Relative and ``tests.*`` helpers are followed by symbol,
     walking both top-level and nested imports referenced by reachable code so transitive helper chains are audited
     without pulling unrelated PostgreSQL journeys from shared helper modules. Parsing, import resolution, or dynamic
     fixture resolution failures return ``True``.
     """
-    needs_pg, _ = _browser_needs_postgres(
-        source, path=path, read=read, _visiting=_seen, _selected=_selected, _cache=_cache,
+    needs_pg, _ = _source_needs_postgres(
+        source, path=path, read=read, _visiting=_seen, _selected=_selected, _cache=_cache, _fast=_fast,
     )
     return needs_pg
+
+
+def browser_needs_postgres(source, *, path=None, read=None, _seen=None, _selected=None, _cache=None):
+    """Backward-compatible alias for ``source_needs_postgres``."""
+    return source_needs_postgres(
+        source, path=path, read=read, _seen=_seen, _selected=_selected, _cache=_cache,
+    )
 
 
 def percentile_75(values, default=5.0):
@@ -531,22 +633,44 @@ def percentile_75(values, default=5.0):
 
 
 def durations(history):
-    """The seconds a plan expects a test file to take at a depth. Without a record it is a typical file of its kind, and a
-    record without unit times counts in full, so that a new test never looks free."""
+    """Return whole-file and per-case estimates for each test bucket."""
     records = history["files"]
     defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
                                         if is_browser(path) == browser]) for browser in (False, True)}
+    per_case = {}
+    for browser in (False, True):
+        rates = []
+        for path, record in records.items():
+            if is_browser(path) != browser:
+                continue
+            cases = record.get("cases", {})
+            items = record.get("items", {})
+            count = sum(cases.get(name, 1) for name in (set(items) | set(cases)))
+            if count:
+                rates.append(record.get("seconds", defaults[browser]) / count)
+        per_case[browser] = percentile_75(rates, defaults[browser])
 
     def seconds(path, depth="full"):
         record = records.get(path, {})
         full = record.get("seconds", defaults[is_browser(path)])
         return record.get("unit", full) if depth == "unit" else full
+
+    def case_seconds(path):
+        return per_case[is_browser(path)]
+
+    seconds.case_seconds = case_seconds
     return seconds
 
 
 def item_names(source):
     """Module-level test names in order, or None when only pytest can tell what the file collects."""
-    tree = source if isinstance(source, ast.AST) else ast.parse(source)
+    if isinstance(source, ast.AST):
+        tree = source
+    else:
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            return None
     names = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -567,6 +691,58 @@ def item_names(source):
                 if any(name == "*" or name.startswith(("test", "Test")) for name in bound):
                     return None
     return names if len(names) == len(set(names)) else None
+
+
+def _parametrize_cases(node, constants):
+    """Return a safe case count for a parametrize values expression."""
+    if isinstance(node, ast.Name):
+        node = constants.get(node.id)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+        values = node.elts if not isinstance(node, ast.Dict) else node.keys
+        return max(1, len(values)) if all(value is not None for value in values) else 1
+    return 1
+
+
+def _estimated_items(source):
+    """Return safe module test or class names with static case counts."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None
+    constants = {node.targets[0].id: node.value for node in tree.body
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                 and isinstance(node.value, (ast.List, ast.Tuple, ast.Set, ast.Dict))}
+
+    def multiplier(decorators):
+        count = 1
+        for decorator in decorators:
+            if (isinstance(decorator, ast.Call) and len(decorator.args) > 1 and
+                    isinstance(decorator.func, ast.Attribute) and decorator.func.attr == "parametrize" and
+                    isinstance(decorator.func.value, ast.Attribute) and decorator.func.value.attr == "mark"):
+                count *= _parametrize_cases(decorator.args[1], constants)
+        return count
+
+    found = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            found.append((node.name, multiplier(node.decorator_list)))
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            methods = [(child, multiplier(child.decorator_list)) for child in node.body
+                       if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")]
+            if methods:
+                found.append((node.name, multiplier(node.decorator_list) * sum(count for _, count in methods)))
+    return found or None
+
+
+def estimate_unrecorded(source, typical, per_case=None):
+    """Estimate a new file from test functions without importing or executing it."""
+    items = _estimated_items(source)
+    if not items:
+        return None
+    per_case = typical if per_case is None else per_case
+    return {"seconds": sum(per_case * cases for _, cases in items),
+            "items": {name: per_case * cases for name, cases in items},
+            "cases": {name: cases for name, cases in items}}
 
 
 def pack(units, count):
@@ -696,9 +872,14 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
 
 def plan_shards(selection, history, needs, *, max_workers, target, cores, read=None):
     """Plan both buckets. selection maps each test file to "full" or "unit"; needs(path) gives (postgres, web)."""
-    read = read or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
-    pg_cache = _make_postgres_audit_cache(read)
+    read = read or getattr(needs, "_pg_read", None) or (lambda path: (ROOT / path).read_text(encoding="utf-8"))
+    pg_cache = getattr(needs, "_pg_cache", None) if read == getattr(needs, "_pg_read", None) else None
+    if pg_cache is None:
+        pg_cache = _make_postgres_audit_cache(read)
     records, expected = history["files"], durations(history)
+    # A caller may subtract the measured startup budget from a short target. Keep the
+    # capacity positive so collection overhead cannot make the packer create zero shards.
+    target = max(float(target), 1.0)
     limit = target * cores / 2
     units = {"tests": [], "browser": []}
     for path, depth in sorted(selection.items()):
@@ -714,20 +895,36 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
             elif source_for_flags or "postgres" in record:
                 # The source audit is authoritative for browser files.  This discards helper-text fallback matches
                 # while retaining a previously recorded positive marker until the source proves otherwise.
-                postgres = bool(record.get("postgres")) or browser_needs_postgres(
+                postgres = bool(record.get("postgres")) or source_needs_postgres(
                     source_for_flags, path=path, read=read, _cache=pg_cache,
+                )
+        elif depth == "full" and not postgres:
+            source_for_flags = pg_cache["read"](path)
+            if source_for_flags is None:
+                # A non-browser source that cannot be audited must receive the PostgreSQL environment.
+                postgres = True
+            elif source_for_flags:
+                # Self-heal a stale or poisoned history record ("postgres": False) when the file's AST needs PG.
+                postgres = source_needs_postgres(
+                    source_for_flags, path=path, read=read, _cache=pg_cache, _fast=True,
                 )
         flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
         seconds = expected(path, depth)
         if depth == "unit":
             pieces = [{"args": [path], "seconds": seconds, "longest": seconds}]
         else:
-            parsed_entry = pg_cache["parsed"].get(path) if seconds > limit else None
-            if parsed_entry is not None:
-                source = parsed_entry["tree"]
+            if browser:
+                source = source_for_flags or ""
+            elif seconds > limit or not record:
+                source = source_for_flags if source_for_flags is not None else (pg_cache["read"](path) or "")
             else:
-                source = (source_for_flags if source_for_flags is not None else read(path)) if seconds > limit else ""
-            pieces = split_file(path, record, seconds, limit, source)
+                source = ""
+            if not record and source:
+                estimated = estimate_unrecorded(source, seconds, expected.case_seconds(path))
+                if estimated:
+                    record, seconds = estimated, estimated["seconds"]
+            parsed_entry = pg_cache["parsed"].get(path) if seconds > limit else None
+            pieces = split_file(path, record, seconds, limit, parsed_entry["tree"] if parsed_entry is not None else source)
         units["browser" if browser else "tests"] += [{**piece, **flags} for piece in pieces]
     totals = [sum(max(unit["seconds"], 0.01) for unit in units[bucket]) for bucket in units]
     counts = allocate(totals, worker_count(sum(totals), max_workers, target, cores))
@@ -765,6 +962,8 @@ def pytest_configure(config):
         return
     file = Path(os.environ["CI_RUNNING_TESTS"]) / str(os.getpid())
     # A file each, because processes that write to the log together mix up their lines. It stays open for the handler.
+    # SIGUSR1 runs faulthandler once at the very end of a timed-out shard right before termination, so any cross-thread
+    # frame-walking crash cannot affect healthy tests.
     faulthandler.register(signal.SIGUSR1, file=os.open(f"{file}.stacks", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644))
     file.write_text("", encoding="utf-8")
     if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
@@ -814,8 +1013,7 @@ def commands(shard, bucket, record=False):
             parallel = ["-n", "auto", "--dist", "worksteal"] if shard[f"{depth}_seconds"] >= SERIAL_SECONDS else []
             names, slices = parse_slices(shard[depth])
             plugins = ["-p", "scripts.ci_shard_tests", *(["-p", "scripts.ci_test_history"] if record else [])]
-            runs.append((["-m", "pytest", "-o", f"faulthandler_timeout={STACK_DUMP_SECONDS}", *parallel, *plugins,
-                          "-m", marks, *names], slices,
+            runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
     return runs
 

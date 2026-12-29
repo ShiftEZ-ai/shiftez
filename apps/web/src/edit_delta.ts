@@ -1,5 +1,5 @@
 import type {Row,WorkspaceData} from './types.js';
-import {SCHEDULE_DETAIL_FIELDS,type LiveChange,type LiveScope,type ScheduleParticipant,type ScheduleSession} from './generated.js';
+import {LIVE_EDIT_SESSIONS,SCHEDULE_DETAIL_FIELDS,type LiveChange,type LiveEdit,type LiveScope,type ScheduleParticipant,type ScheduleSession,type WorkspacePartPage} from './generated.js';
 
 function withoutDetail(row:Row,fields:readonly string[]):Row{
   const kept={...row};
@@ -235,13 +235,52 @@ function replaceScoped(held:Row[]|undefined,part:{shift_ids?:string[];person_ids
 /** As in workspace_detail.part, session links take priority. An unlinked observation must overlap the
  *  displayed dates unless it has no time bounds, in which case it applies to the whole rota. */
 function findingShown(finding:Row,shown:ShownWindow):boolean{
-  // An abbreviated derived finding takes its parent's context (packages/domain/validation.py finding_observations).
-  const observations=(f:Row):Row[]=>{const children=f.detail?.derived_findings;if(!Array.isArray(children))return [f];
-    const {derived_findings:_children,...detail}=f.detail,context={...f,detail};
-    return [context,...children.flatMap((c:Row)=>observations(['shift_id','person_id','rule_id'].every(k=>k in c)?c:{...context,...c}))];};
-  return observations(finding).some(o=>{
-    const related=[...(Array.isArray(o.detail?.affected_shift_ids)?o.detail.affected_shift_ids:[]),...(o.shift_id?[o.shift_id]:[])].map(String);
-    return related.length?related.some(id=>shown.ids.has(id)):shown.overlaps(o);});
+  return observations(finding).some(o=>{const related=relatedSessions(o);return related.length?related.some(id=>shown.ids.has(id)):shown.overlaps(o);});
+}
+/** An abbreviated derived finding takes its parent's context (packages/domain/validation.py finding_observations). */
+function observations(f:Row):Row[]{
+  const children=f.detail?.derived_findings;if(!Array.isArray(children))return [f];
+  const {derived_findings:_children,...detail}=f.detail,context={...f,detail};
+  return [context,...children.flatMap((c:Row)=>observations(['shift_id','person_id','rule_id'].every(k=>k in c)?c:{...context,...c}))];
+}
+const relatedSessions=(o:Row):string[]=>[...(Array.isArray(o.detail?.affected_shift_ids)?o.detail.affected_shift_ids:[]),...(o.shift_id?[o.shift_id]:[])].map(String);
+
+/** Which check a rota shows, as an edit names the checks it leads from and to (planning.py check_name). */
+const checkName=(w:Row):string=>{const v=w.validation as Row|null|undefined;return `${v?.evaluated_at||''}/${v?.fingerprint||''}`;};
+/** Two edits of one rota named in a row, as one; null when the second does not follow the first, a check ended between
+ *  them, or they name too many. */
+export function joinedEdit(first:LiveEdit|null|undefined,then:LiveEdit|null|undefined):LiveEdit|null{
+  if(!first||!then||first.revision!==then.base_revision||first.check!==then.base_check)return null;
+  const shift_ids=[...new Set([...first.shift_ids,...then.shift_ids])];
+  return shift_ids.length>LIVE_EDIT_SESSIONS?null:{...then,base_revision:first.base_revision,base_check:first.base_check,shift_ids};
+}
+/** What to ask for once an edit is named on a week held (`parts?part=edit`): its sessions, and those the week shows as
+ *  overlapping one of them, which may no longer. Null: the edit was made on another week than this, or a check ended since it
+ *  was read, which changed more than the edit names. It is read whole. */
+export function editedSessions(held:WorkspaceData|undefined,edit:LiveEdit|null|undefined):string[]|null{
+  if(!held?.partial||!edit||held.workspace.status!=='draft'||held.workspace.base_publication_id
+    ||Number(held.workspace.revision)!==edit.base_revision||checkName(held.workspace)!==edit.base_check)return null;
+  const named=new Set(edit.shift_ids);
+  for(const s of held.shifts as unknown as Row[])if((s.double_booking_conflicts as Row[]|undefined)?.some(c=>named.has(String(c.other_shift_id))))named.add(String(s.id));
+  return named.size>2*LIVE_EDIT_SESSIONS?null:[...named];
+}
+/** The week held with the answer to `editedSessions` put in: the sessions, cover and findings it speaks for are replaced
+ *  whole, the rota's outline is the answer's, and the rest stays. It is then what readWindow would read. Null when the
+ *  answer is of another revision or other scheduling inputs, or a check has ended since the edit: what stays would be of
+ *  an older check than the outline says. That is read whole. */
+export function applyEditedPart(held:WorkspaceData,edit:LiveEdit,page:WorkspacePartPage):WorkspaceData|null{
+  const d=page.detail as unknown as WorkspaceData|null|undefined;
+  if(page.part!=='edit'||!d||!page.shift_ids||!page.findings||page.has_more||page.revision!==edit.revision
+    ||Number(d.workspace.revision)!==edit.revision||d.workspace.status!=='draft'||checkName(d.workspace)!==edit.check
+    ||d.current_input_revision!==held.current_input_revision||d.current_availability_revision!==held.current_availability_revision)return null;
+  const named=new Set(page.shift_ids),old=held.workspace.validation,now=d.workspace.validation;
+  const byId=new Map(held.shifts.filter(s=>!named.has(String(s.id))).map(s=>[String(s.id),s]));
+  for(const s of page.items)byId.set(String(s.id),s as unknown as ScheduleSession);
+  const touched=(f:Row)=>observations(f).some(o=>{const related=relatedSessions(o);return !related.length||related.some(id=>named.has(id));});
+  const validation=now?{...now,
+    findings:[...((old?.findings||[]) as Row[]).filter(f=>!touched(f)),...page.findings],
+    coverage:[...((old?.coverage||[]) as Row[]).filter(c=>!named.has(String(c.shift_id))),...page.coverage]}:now;
+  return {...d,shifts:orderedSessions(byId),wishes:page.wishes as WorkspaceData['wishes'],workspace:{...d.workspace,validation},partial:true} as WorkspaceData;
 }
 
 function patchQuotaReport(held:Record<string,unknown>|null|undefined,patch:EditDeltaQuotas|null|undefined):Record<string,unknown>|undefined{

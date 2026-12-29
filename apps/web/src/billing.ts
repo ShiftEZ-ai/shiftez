@@ -24,13 +24,13 @@ export function priceWords(t:PlanTerms):string{
 }
 /** What a period costs with this many active people. */
 export const priceFor=(t:PlanTerms,people:number)=>t.price_minor+(t.person_price_minor||0)*people;
-const limitWords=(t:PlanTerms,key:Limit)=>t.limits?.[key]==null?'No limit':t.limits[key].toLocaleString('en-GB');
+const limitWords=(t:PlanTerms,key:Limit)=>t.limits?.[key]==null?'No limit':t.limits[key].toLocaleString();
 const daysTo=(day:string,today:string)=>Math.round((Date.parse(day)-Date.parse(today))/DAY);
 
 const STATUS:Record<BillingOverview['status'],[string,'ok'|'info'|'err'|'neutral']>={none:['No plan','neutral'],trial:['Trial','info'],trial_ended:['Trial ended','err'],active:['Active','ok'],ended:['Ended','err']};
 
 function useRow(label:string,used:number,limit:number|null):HTMLElement{
-  const words=limit===null?used.toLocaleString('en-GB'):`${used.toLocaleString('en-GB')} of ${limit.toLocaleString('en-GB')}`;
+  const words=limit===null?used.toLocaleString():`${used.toLocaleString()} of ${limit.toLocaleString()}`;
   return el('div',{class:'plan-use'},el('span',{},label),el('strong',{},words),
     limit===null?null:el('progress',{max:limit,value:Math.min(used,limit),'aria-label':`${label}: ${words}`,class:used>=limit?'full':''}));
 }

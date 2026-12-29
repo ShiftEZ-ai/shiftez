@@ -3,7 +3,7 @@ import {sidePanel,panelResizeButton} from './side_panel.js';
 /* Rules in context on the schedule: what applies to whatever you point at, which rule wins, where something deviates
  * from the general rule, and a highlight of everything one rule applies to. The server decides every match
  * (GET /api/workspaces/{id}/rule-map, the same evaluator the checks use); this file only maps ids to the screen. */
-import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
+import {el,icon,plural,overflowMore,hoverCard,refreshHoverCard,restingHover,notify,reportError,button,guard,labelOf,formatDate,formatTime,formatDutySpan,formatDutyDays,unavailableNote,announce,toLocal,tabs,legend,segmented,menu,menuSource,awaitAdoption,opens,openerOf,returnFocus,alive,whenPageMounts,toggleClass,type Opener,type Legend,type Child,type MenuEntry,legendAt,roleMenuAction,onlyHolders} from './dom.js';
 import {availabilityPanel} from './rota_availability.js';
 import {personLink,fullNameOf} from './person_label.js';
 import {rotaSentences,unexplainedLine,type ExplainedRule,type Conflict} from './rules_explained.js';
@@ -20,6 +20,7 @@ import {recordMatcher,type SearchOptions} from './search.js';
 import {addDays,staffingTally,findingsNow} from './planner_logic.js';
 import {bindsNote,both,numText,numOne,bindsNow,ROTA_TARGETS} from './rota_rule_words.js';
 export {bindsNote,ROTA_TARGETS,dayTitle} from './rota_rule_words.js';
+import {clearPlannerReadOrder,onPlannerReadOrderChange,plannerRulesAllowed} from './planner_read_order.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 export type MapRule={id:string;name:string;kind:string;severity:string;strength?:string;safety:boolean;exception_allowed:boolean;adjustable:boolean;overridable?:boolean;
@@ -76,11 +77,26 @@ type Item={rule:MapRule;why:'named'|'applies';number:Num|null;own?:Row;binding?:
 // One loaded map per rota version; the request itself revalidates with the ETag, so an unchanged rota is not resent.
 let map:RuleMap|null=null,mapKey='',loading:Promise<RuleMap>|null=null,loadingKey='';
 let mapOutcome:ReadOutcome<RuleMap>|null=null,mapOutcomeKey='';
-onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';});
+onSessionReset(()=>{map=null;mapKey='';loading=null;loadingKey='';mapOutcome=null;mapOutcomeKey='';deferredRules.clear();clearPlannerReadOrder();});
 /** The explainer's sentences by rule for the loaded rota version (rules_explained.ts): each row says its rule in them. */
 let said:Map<string,ExplainedRule>|null=null,saidKey='',conflicts:Conflict[]=[],overlaps=new Map<string,Map<string,number>>(),onSentences:(()=>void)|null=null;
-function loadSentences(onLoad?:()=>void){
-  if(!dataNow)return;const k=keyOf(dataNow);
+/** Rule reads that wait for a session editor's supervisor check (planner_read_order.ts), by rota. */
+const deferredRules=new Map<string,(()=>void)[]>();
+onPlannerReadOrderChange(rota=>{
+  const runs=deferredRules.get(rota);if(!runs||!plannerRulesAllowed(rota))return;
+  deferredRules.delete(rota);for(const run of runs)run();
+});
+/** True when the read has to wait; `run` then follows, and judges by itself whether it is still wanted. The Rules panel
+ *  that somebody opened never waits. */
+function rulesWait(rota:string,run:()=>void,explicit=false){
+  if(explicit||plannerRulesAllowed(rota)||pinned?.workspace===rota&&(pinned.target.kind==='rota'||pinned.tab==='rules'))return false;
+  const runs=deferredRules.get(rota);if(runs)runs.push(run);else deferredRules.set(rota,[run]);
+  return true;
+}
+function loadSentences(onLoad?:()=>void,explicit=false){
+  if(!dataNow)return;const data=dataNow,rota=data.workspace.id,k=keyOf(data);
+  // A redraw asked for by an earlier page is dropped, as mountRules does with onSentences.
+  if(saidKey!==k&&rulesWait(rota,()=>{if(dataNow?.workspace.id===rota)loadSentences(dataNow===data?onLoad:undefined,explicit);},explicit))return;
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
@@ -305,7 +321,7 @@ export const numBoth=(n:Num|null,binds?:number|null)=>{const v=bindsNow(n,binds)
 /** The binding value for the number shown: a person's own line's, else the rule's. */
 const bindsOf=(r:MapRule,own?:Row)=>(own?own.binding_value:r.binding_value)??null;
 const STATE:Record<string,[string,string,string]>={breach:['err','!','Broken'],warning:['warn','!','Warning'],met:['ok','✓','Met'],unchecked:['na','–','Not checked yet'],off:['na','–','Switched off for this rota'],replaced:['na','↷','Replaced here']};
-const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota'};
+const markerWhat:Record<string,string>={template_line:'Own number',override:'Replaced here',exception:'Person exception',rota_adjustment:'Changed for this rota',target_override:'Target changed for this rota',unresolved_line:'Line not readable'};
 /** Who made a change: "You", the server's name for them, or nothing (an identity id is never shown). */
 const byWho=(by:unknown,name?:unknown)=>by&&by===ctxNow?.me.identity_id?'you':name?String(name):'';
 const markerWho=(m:Marker&{by_name?:string|null})=>{const who=byWho(m.by,m.by_name);return who||m.at?`${['rota_adjustment','target_override'].includes(m.kind)?'Changed':'Approved'}${who?' by '+who:''}${m.at?' · '+formatDate(m.at.slice(0,10)):''}`:'';};
@@ -600,6 +616,10 @@ function placePanelFocus(aside:HTMLElement,focus:boolean,had:FocusHint|null,from
   into();
   if(focus&&!aside.contains(document.activeElement))requestAnimationFrame(into);
 }
+function syncHostPanel(el:HTMLElement|null|undefined=host){
+  if(!el)return;
+  toggleClass(el,'has-rk-panel',typeof el.querySelector==='function'&&!!el.querySelector(':scope>.rk-panel'));
+}
 function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   // Live refreshes redraw the panel: whoever was typing in its search, or on a rule, stays there.
   // When mountRules draws a replacement off screen (`fromPanel`), read focus and scroll from the live panel without
@@ -616,7 +636,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   if(!keep)current?.remove();
   endStalePreview();
   document.querySelector('.rules-pill')?.setAttribute('aria-expanded',String(!!pinned&&pinned.target.kind==='rota'));
-  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();return;}
+  if(!host||!pinned||!dataNow||pinned.workspace!==dataNow.workspace.id){current?.remove();syncHostPanel();return;}
   const t=pinned.target,state=pinned;
   // Focus goes back to what opened the panel (or the rules pill when that is gone after a refresh).
   const close=()=>{pinned=null;selecting=false;drawPanel();markSelection();const back=opener;opener=null;returnFocus(back,document.querySelector<HTMLElement>('.rules-pill'));};
@@ -636,6 +656,7 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
   panelGuard=guard(aside,close,true);
   x.addEventListener('click',()=>panelGuard!.tryClose());
   if(!keep){aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!(e.target as Element).closest('.rk-num-input')){e.stopPropagation();panelGuard!.tryClose();}});host.append(aside);}
+  syncHostPanel();
   panelOf.set(aside,state);
   if(!ready()){
     const err=mapFailure();
@@ -854,6 +875,7 @@ function dutiesOf(personId:string):HTMLElement{
  *  so a redraw meanwhile could not release the old view. It finds the panel shown by then instead. */
 function drawWhenReady(state:object){
   if(!dataNow)return;
+  if(rulesWait(dataNow.workspace.id,()=>{if(pinned===state)drawWhenReady(state);}))return;
   // The rota version asked for (a string, not the data): a live refresh's newer answer owns the panel, so an older
   // request settling later, above all failing, must not draw over it.
   const asked=keyOf(dataNow),mine=()=>answerApplies(pinned,state,dataNow,asked);
@@ -1216,7 +1238,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   // drops its focus: it comes back on mount (an Esc before the next frame closes the panel, not the selection behind it)
   // and again on that frame, after the rest of the render; a focus preview comes back with that refocus.
   // Re-inserting an element restarts its CSS animation: the moved panel stays where it is instead of rising again.
-  if(keep){keep.classList.add('rk-steady');host.append(keep);endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
+  if(keep){const prevHost=keep.parentElement;keep.classList.add('rk-steady');host.append(keep);syncHostPanel(prevHost);syncHostPanel();endStalePreview();if(focused){const back=()=>{if(alive(keep)&&document.activeElement===document.body)focused.focus({preventScroll:true});};whenPageMounts(keep,back);requestAnimationFrame(back);}}
   else drawPanel(false,same?old:null);
   // The map is read when it is first needed (a highlight to show, a pinned panel, or the first hover or focus on the
   // schedule), not on every open: opening a view does not wait for it.
@@ -1233,7 +1255,9 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   if(pendingPanel?.rota===data.workspace.id){const p=pendingPanel;pendingPanel=null;openRotaRules('rules',p.rule);}
   if(lock||pending||pinned||ready())void load();
   else{mainCol.addEventListener('pointerover',need);mainCol.addEventListener('focusin',need);}
-  function load(){return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
+  function load(explicit=false):Promise<void>{
+    if(rulesWait(data.workspace.id,()=>{if(dataNow===data)void load();else adopt();},explicit))return Promise.resolve();
+    return readRuleMap(data).then(outcome=>{if(dataNow!==data)return;
     if(outcome.status==='unavailable'){
       if(pending&&!pinned){pin({kind:'rota',label:'Rules in this rota'},'rules',pending);}
       else if(pinned)drawPanel();

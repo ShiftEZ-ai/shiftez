@@ -294,10 +294,18 @@ def _member_days(data, pid, first, last):
     return days
 
 
-def offered_amounts(data, first, last, people=None):
-    """Available offered hours in [first, last), from the scheduler's resolved overtime lines."""
+def offered_context(data):
+    """The resolved overtime lines one or more offered-hours reads of the same inputs share."""
+    from .rule_lines import overtime_offer_context
+    from .validation import index_person_rows
+    return overtime_offer_context({**data, '_person_rows': index_person_rows(data)})
+
+
+def offered_amounts(data, first, last, people=None, *, context=None):
+    """Available offered hours in [first, last), from the scheduler's resolved overtime lines.
+    `context`: `offered_context` of the same inputs, when several periods are read."""
     return {pid: sum((duration_hours(a, b) for a, b in intervals), 0.0)
-            for pid, intervals in offered_intervals(data, first, last, people).items()}
+            for pid, intervals in _available_offers(data, first, last, people, context=context)[0].items()}
 
 
 def offered_intervals(data, first, last, people=None):
@@ -353,10 +361,10 @@ def overtime_service_sets(data, department, first, last):
     return by_day
 
 
-def _available_offers(data, first, last, people, duty_filter=None):
+def _available_offers(data, first, last, people, duty_filter=None, *, context=None):
     from .generation import overtime_duties, overtime_offer_windows, overtime_requirement_windows, overtime_scope_choices
-    from .rule_lines import expand, fact_policy, overtime_offer_context
-    from .validation import index_person_rows, named_people, person_rows
+    from .rule_lines import expand, fact_policy
+    from .validation import named_people, person_rows
 
     department, zone = data['workspace']['department_id'], data['organisation']['timezone']
     who = set(people if people is not None else (r['person_id'] for r in data.get('memberships', [])
@@ -364,7 +372,7 @@ def _available_offers(data, first, last, people, duty_filter=None):
     available = {pid: [] for pid in who}
     if first >= last or not who:
         return available, []
-    context = overtime_offer_context({**data, '_person_rows': index_person_rows(data)})
+    context = offered_context(data) if context is None else context
     start, end = local_midnight(first, zone), local_midnight(last, zone)
     offers, choices, duties = defaultdict(list), {}, {}
     service_sets = overtime_service_sets(data, department, first, last)
@@ -786,7 +794,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
     The report and compiler share the same dated clinical qualification and presence predicates;
     the compiler supplies candidate attendance, the report supplies assigned attendance.
     """
-    from .validation import effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
+    from .validation import chosen_role, effective_type_definition, trainee_intervals, presence_intervals, qualified_supervisor
     pid = supervisor['person_id']
     if trainee_attendance is None:
         trainee_attendance = {}
@@ -795,7 +803,7 @@ def supervisable_partners(data, policy, shift, supervisor, participants, *, trai
             continue
         if index not in trainee_attendance:
             intervals = trainee_intervals(data, shift, trainee)
-            if not intervals and not effective_type_definition(data, shift).get('supervision') and trainee['participation'] == 'trainee':
+            if not intervals and not effective_type_definition(data, shift).get('supervision') and chosen_role(trainee) == 'trainee':
                 intervals = presence_intervals(trainee)
             trainee_attendance[index] = intervals
         intervals = trainee_attendance[index]
@@ -852,8 +860,9 @@ def _goal_context_key(data, policy):
         return None  # Historical workload audiences depend on assigned people.
 
     def inputs(source):
+        # One monthly rule is a goal for each month of the rota, and only its period tells them apart.
         return ({key: source.get(key) for key in ('id', 'revision', 'name', 'definition', 'starts_on', 'ends_on',
-                 'template_line', 'count_bucket', '_count_scope')},
+                 'template_line', 'count_bucket', '_count_scope', '_period_override', '_comparison_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
 
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}
@@ -1249,8 +1258,20 @@ def workload_report(data, policy, planned_values=None):
             **{key: (policy.get('template_line') or {}).get(key) for key in ('line', 'slot')}}
 
 
+def open_weekends(data, policy):
+    """Return each person's boundary weekend already counted in fairness history."""
+    history = data.get('fairness_history')
+    if not history or policy['definition']['rule']['metric'] != 'weekends':
+        return {}
+    people = history.get(goal_identity(policy), {}).get('people', {})
+    return {pid: date.fromisoformat(row['open_weekend']) for pid, row in people.items() if row.get('open_weekend')}
+
+
 def planned(data, policy, who=None, partners=None):
-    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions."""
+    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions.
+
+    A weekend already counted by the goal history is excluded so the combined total counts it once.
+    """
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
     tz = zone_info(zone)
     who = set(who if who is not None else goal_people(data, policy)['who'])
@@ -1271,6 +1292,8 @@ def planned(data, policy, who=None, partners=None):
         data.get('_check_budget', lambda: None)()
         if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
+        partner_ok = {}
+        shift_window = None
         for p in metric_participants(metric, shift):
             pid = p.get('person_id')
             if metric == 'lead_turns' and (shift['id'], pid) not in shared_leads:
@@ -1286,15 +1309,26 @@ def planned(data, policy, who=None, partners=None):
             if metric == 'weekends':
                 days[pid].update(participant_weekends(p, zone, rule))
             elif metric == 'pair_exposure':
-                others = ([q['person_id'] for q in shift['participants'] if q['person_id'] != pid] if rule.get('pairing', 'present') == 'present'
+                others = ([q for q in shift['participants'] if q.get('person_id') != pid] if rule.get('pairing', 'present') == 'present'
                           else [p['supervisor_person_id']] if p.get('supervisor_person_id') else [])
                 for q in others:
-                    if q in partners and conditions_match(data, partner_tree, q, None, aware(shift['start']), aware(shift['end'])):
-                        pairs[pid, q] += 1
+                    qid = q.get('person_id') if isinstance(q, dict) else q
+                    if qid not in partners:
+                        continue
+                    if qid not in partner_ok:
+                        if partner_tree is None:
+                            partner_ok[qid] = True
+                        else:
+                            if shift_window is None:
+                                shift_window = aware(shift['start']), aware(shift['end'])
+                            partner_ok[qid] = conditions_match(data, partner_tree, qid, None, *shift_window)
+                    if partner_ok[qid]:
+                        pairs[pid, qid] += 1
             else:
                 values[pid] += contribution(metric, shift, p)
+    counted = open_weekends(data, policy)
     for pid, weekends in days.items():
-        values[pid] = len(weekends)
+        values[pid] = len(weekends - {counted.get(pid)})
     return values, pairs
 
 
@@ -1919,6 +1953,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         balance = [
             policy for policy in balance
             if policy['definition'].get('severity') == 'mandatory'
+            and not policy.get('_older_version')
             and policy['definition']['rule'].get('distribution') == 'share'
             and policy['definition']['rule'].get('share_bound') == 'maximum'
         ]
@@ -1930,7 +1965,10 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         # Reduced candidate checks consume findings, not department workload scores.
         groups = [group for group in groups if group[0]['definition']['rule']['metric'] != 'workload']
     quota_goals = [] if mandatory_share_caps_only else quota_goal_reports(data, quota_report, include_bounds=True)
-    for report in goal_reports(data, groups) + quota_goals:
+    for report, group in [
+        *zip(goal_reports(data, groups), groups, strict=True),
+        *((report, ()) for report in quota_goals),
+    ]:
         policy_id = report['policy_id']
         policy = policies.get(policy_id)
         if policy is not None:
@@ -1952,6 +1990,7 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
         share_cap = report.get('share_bound') == 'maximum'
         mandatory = share_cap and (report.get('severity') == 'mandatory'
                                    or (policy is not None and policy['definition'].get('severity') == 'mandatory'))
+        older = mandatory and any(p.get('_older_version') for p in group)
         for r in report['people']:
             quota_bounds = r.pop('quota_bounds', None)
             if r['status'] != 'within':
@@ -1961,9 +2000,10 @@ def evaluate_goals(data, add, quota_report=None, *, quota_only=False, mandatory_
                     aim = 'less than 1' if 0 < r['expected'] < 1 else f"about {r['expected']:g}"
                     msg = f"{policy_name}: {names(r['person_id'])} has {r['actual']:g} {unit_for_amount(report['unit'], r['actual'])}, aim {aim}"
                 add('BALANCE_GOAL', msg,
-                    person=r['person_id'], severity='error' if mandatory else 'warning', rule=rule_id,
+                    person=r['person_id'], severity='warning' if not mandatory or older else 'error', rule=rule_id,
                     extra={**identity, **{k: r[k] for k in ('prior', 'planned', 'actual', 'expected', 'low', 'high', 'status')},
-                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {})})
+                           **({'quota_bounds': quota_bounds, 'metric': report['metric']} if quota_bounds else {}),
+                           **({'older_version': True} if older else {})})
         short = defaultdict(list)
         for r in report['pairs']:
             if r['status'] != 'within':

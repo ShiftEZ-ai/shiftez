@@ -1905,6 +1905,24 @@ def capture_outbox_delivery_switches(db, _context, _instances):
         row.payload = {**row.payload, 'delivery_at_enqueue': switches[row.department_id]}
 
 
+@event.listens_for(OrmSession, "before_flush")
+def capture_trace_metadata(db, _context, _instances):
+    """Attach only validated correlation identifiers to durable async work."""
+    from .tracing import trace_metadata
+    metadata = trace_metadata()
+    if not metadata:
+        return
+    for row in db.new:
+        if isinstance(row, Outbox):
+            existing = row.payload if isinstance(row.payload, dict) else {}
+            if "_trace" not in existing:
+                row.payload = {**existing, "_trace": metadata}
+        elif isinstance(row, Job):
+            existing = row.input_snapshot if isinstance(row.input_snapshot, dict) else {}
+            if "_trace" not in existing:
+                row.input_snapshot = {**existing, "_trace": metadata}
+
+
 def delivery_switches(db, department_id, department=None):
     """Delivery switches as they stand now; Core inserts that bypass the flush hook record them too."""
     from .services import pwa

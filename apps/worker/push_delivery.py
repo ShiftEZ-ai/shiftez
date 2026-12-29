@@ -25,6 +25,7 @@ from apps.api.services.organisation_pause import not_paused
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
+from apps.api.tracing import trace_context, trace_headers
 
 log = logging.getLogger('rota.worker')
 COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
@@ -208,6 +209,7 @@ def claim_batch(db, settings, event_ids):
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
             'organisation_id': db.get(m.Department, delivery.department_id).organisation_id,
+            'trace': event.payload.get('_trace', {}),
             'owner': lease.owner, 'authorization': authorization,
             'timeout': config.timeout_seconds, 'origin': origin, 'key_id': subscription.vapid_key_id,
             'concurrency': policy['delivery']['concurrency']})
@@ -372,7 +374,9 @@ def _send_claimed(engine, settings, claim, asked):
     asked.append(claim['outbox_id'])
     started = time.monotonic()
     try:
-        status, retry_after = transport.post(*prepared)
+        with trace_context(claim.get('trace')):
+            endpoint, body, headers, timeout = prepared
+            status, retry_after = transport.post(endpoint, body, {**headers, **trace_headers()}, timeout)
     except Exception:
         status, retry_after = None, None
     elapsed = int((time.monotonic() - started) * 1000)

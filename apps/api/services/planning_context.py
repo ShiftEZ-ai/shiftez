@@ -72,10 +72,11 @@ def candidate(source, shift, person_id, *, definition=None, population_allowed=N
     row = candidate_evidence(source, person_id, shift, definition=definition)
     retained = any(p['person_id'] == person_id for p in shift['participants'])
     reasons = placement_exclusions(row, retained=retained)
-    if population_allowed is None:
-        population_allowed = population_allows(source, shift, person_id)
-    if not retained and not population_allowed:
-        reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION'})
+    if not retained:
+        if population_allowed is None:
+            population_allowed = population_allows(source, shift, person_id)
+        if not population_allowed:
+            reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION'})
     return {'person_id': person_id, 'start': shift['start'], 'end': shift['end'],
             'retained': retained, 'exclusions': reasons}
 
@@ -129,10 +130,12 @@ def readiness(db, actor, workspace_id, value):
 
     groups, states = {}, {}
     for shift in shifts:
+        participants = {p['person_id'] for p in shift['participants']}
+        if not participants:
+            continue
         definition = duty_definition(shift)
-        for pid in {p['person_id'] for p in shift['participants']}:
-            for reason in candidate(source, shift, pid, definition=definition,
-                                    population_allowed=population_allowed(shift, pid))['exclusions']:
+        for pid in participants:
+            for reason in candidate(source, shift, pid, definition=definition)['exclusions']:
                 key = (reason['code'], reason.get('service_id'), reason.get('rule_id'),
                        shift['assignment_type_id'], shift['start'], shift['end'])
                 groups.setdefault(key, set()).add(pid)

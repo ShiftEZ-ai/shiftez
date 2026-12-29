@@ -100,6 +100,16 @@ def test_candidate_accepts_request_local_definition_and_population_cache(monkeyp
     assert row['person_id'] == 'p1'
     assert calls == [('p1', definition)]
 
+    # Retained participants skip population_allows entirely even when no cached value is supplied.
+    def fail_population(*_args, **_kwargs):
+        raise AssertionError('population_allows should not run for retained participants')
+
+    monkeypatch.setattr(planning_context, 'population_allows', fail_population)
+    retained_shift = {**shift, 'participants': [{'person_id': 'p1'}]}
+    retained_row = planning_context.candidate(source, retained_shift, 'p1', definition=definition)
+    assert retained_row['retained'] is True
+    assert retained_row['exclusions'] == []
+
 
 @pytest.mark.parametrize('minimum,eligible,possible', [(1, True, None), (1, False, 0), (2, True, 1)])
 def test_quota_shortfalls_count_distinct_weekends(h, minimum, eligible, possible):

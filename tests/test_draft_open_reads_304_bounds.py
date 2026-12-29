@@ -368,3 +368,74 @@ def test_draft_open_reads_never_return_304_across_users_roles_private_or_orgs(h)
         assert r.status_code == 200, (name, r.status_code)
         assert r.headers["etag"] != coord_etags[name]
         assert draft["id"] not in r.text
+
+
+def test_request_parents_opt_in_rearms_fresh_after_between_read_snapshots(h, monkeypatch):
+    from apps.api import auth
+    from apps.api.db import RequestDatabase, request_database
+
+    base_at = datetime(2026, 10, 4, 9, 0, tzinfo=timezone.utc)
+    freeze_clock(monkeypatch, base_at)
+    client = h.client("coordinator")
+    assert client.get("/api/me").status_code == 200
+    token = client.cookies.get("rota_session")
+    assert token
+
+    restarts = 0
+    real_between = auth.between_read_snapshots
+
+    def spy_between(db, operation):
+        nonlocal restarts
+        restarts += 1
+        return real_between(db, operation)
+
+    monkeypatch.setattr(auth, "between_read_snapshots", spy_between)
+
+    # 1. Opted-in request: after between_read_snapshots restarts the read snapshot,
+    #    _request_parents is re-armed as a fresh dict without carrying stale objects.
+    due_at = base_at + timedelta(seconds=65)
+    freeze_clock(monkeypatch, due_at)
+    req_token = request_database.set(RequestDatabase(
+        after_response=lambda *_args, **_kwargs: None,
+        activity_at=due_at,
+        has_session_cookie=True,
+    ))
+    try:
+        with transaction(h.app.state.engine, snapshot=True) as db:
+            stale_marker = object()
+            initial_parents = {("stale", "id"): stale_marker}
+            db.info["_request_parents"] = initial_parents
+            actor = auth.authenticate(db, token, settings=h.app.state.settings)
+            assert restarts == 1
+            rearmed = db.info.get("_request_parents")
+            assert isinstance(rearmed, dict)
+            assert rearmed is not initial_parents
+            assert ("stale", "id") not in rearmed
+            assert (m.Department, actor.department_id) in rearmed
+            dept, dept_sql = _capture_sql(h.app.state.engine, lambda: db.get(m.Department, actor.department_id))
+            assert dept is rearmed[(m.Department, actor.department_id)]
+            assert dept_sql == []
+            org = db.get(m.Organisation, actor.organisation_id)
+            assert rearmed.get((m.Organisation, actor.organisation_id)) is org
+            org_again, org_sql = _capture_sql(h.app.state.engine, lambda: db.get(m.Organisation, actor.organisation_id))
+            assert org_again is org
+            assert org_sql == []
+    finally:
+        request_database.reset(req_token)
+
+    # 2. Non-opted-in request: _request_parents stays absent after between_read_snapshots.
+    due_at_2 = due_at + timedelta(seconds=65)
+    freeze_clock(monkeypatch, due_at_2)
+    req_token = request_database.set(RequestDatabase(
+        after_response=lambda *_args, **_kwargs: None,
+        activity_at=due_at_2,
+        has_session_cookie=True,
+    ))
+    try:
+        with transaction(h.app.state.engine, snapshot=True) as db:
+            assert "_request_parents" not in db.info
+            auth.authenticate(db, token, settings=h.app.state.settings)
+            assert restarts == 2
+            assert "_request_parents" not in db.info
+    finally:
+        request_database.reset(req_token)

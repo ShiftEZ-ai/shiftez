@@ -1926,7 +1926,8 @@ def discard_rolled_back_snapshot_inputs(session):
 @event.listens_for(Session, 'after_transaction_end')
 def discard_finished_snapshot_input_state(session, transaction):
     if transaction.parent is None:
-        session.info.pop('_request_parents', None)
+        if (parents := session.info.pop('_request_parents', None)) is not None:
+            parents.clear()
         session.info.pop('_request_authority', None)
         session.info.pop('_isolated_publication', None)
         session.info.pop('_baseline_hints', None)

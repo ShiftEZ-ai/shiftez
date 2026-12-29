@@ -292,6 +292,8 @@ export const signInConfigCode=lazy(()=>import('./sign_in_config.js'));
 export const signInConfigPage=signInConfigCode.here('signInConfigPage');
 export const organisationsCode=lazy(()=>import('./platform_organisations.js'));
 export const membersCode=lazy(()=>import('./organisation_members.js'));
+export const selfServeCode=lazy(()=>import('./self_serve.js'));
+export const contextSwitcher=selfServeCode.opens('contextSwitcher');
 
 /** One page, or what one press opens. */
 export const requestsCode=lazy(()=>import('./requests.js'));

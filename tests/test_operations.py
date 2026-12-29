@@ -314,6 +314,46 @@ def test_job_cancel_only_if_queued_is_atomic_and_preserves_claimed_work(h):
         assert db.get(m.Job, running['id']).status == 'succeeded'
 
 
+def test_job_cancel_receipt_replays_after_terminal_state_and_conflicts_on_new_content(h):
+    """A duplicate that wakes after the winner commits must replay, while new keys/content fail closed."""
+    w = h.workspace()
+    job = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
+                    revision=w['revision'])['job']
+    key = 'cancel-replay-after-commit'
+    first = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'], key=key)
+    replay = h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'], key=key)
+    assert replay == first
+    h.command('coordinator', 'job.cancel', {'reason': 'Different payload'}, target=job['id'], key=key, status=409)
+    assert h.command('coordinator', 'job.cancel', {'reason': REASON}, target=job['id'],
+                    key='different-cancel-key', status=409)['error']['code'] == 'JOB_STATE'
+
+
+def test_job_cancel_serializes_swap_audience_but_generation_is_row_first(h, monkeypatch):
+    from apps.api import commands
+
+    w = h.workspace()
+    jobs = {}
+    for kind in ('generation', 'swap_audience'):
+        with transaction(h.app.state.engine, write=True) as db:
+            row = m.Job(department_id=h.seed['department_id'], workspace_id=w['id'],
+                        requested_by=h.seed['identities']['coordinator'], kind=kind, status='queued',
+                        input_fingerprint='synthetic', input_snapshot={'workspace_id': w['id']})
+            db.add(row)
+            db.flush()
+            jobs[kind] = row.id
+    real, seen = commands.retry_write, []
+
+    def capture(engine, operation, *args, **kwargs):
+        seen.append(kwargs['serialize'])
+        return real(engine, operation, *args, **kwargs)
+
+    monkeypatch.setattr(commands, 'retry_write', capture)
+    monkeypatch.setattr(commands.jobs, 'cancel_job', lambda db, actor, command: {})
+    h.command('coordinator', 'job.cancel', {'reason': REASON}, target=jobs['generation'])
+    h.command('coordinator', 'job.cancel', {'reason': REASON}, target=jobs['swap_audience'])
+    assert seen == [False, True]
+
+
 def test_worker_rechecks_revoked_requester_access(h):
     w=h.workspace();job=h.command('coordinator','job.create',{'workspace_id':w['id'],'kind':'validation'},revision=w['revision'])['job']
     with transaction(h.app.state.engine,write=True) as db:

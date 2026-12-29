@@ -335,11 +335,12 @@ def test_a_renewal_that_meets_a_slow_portion_lets_every_save_through(budget_h, m
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_stage_candidate_does_not_convoy_a_save_when_renewal_is_due(budget_h, monkeypatch):  # noqa: F811
     """A renewal waits on the run row without first holding the advisory lock used by planner saves."""
-    h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
+    h, engine, owner = budget_h, budget_h.app.state.engine, get_ident()  # noqa: F811
     job_id, _, _ = _finishing_run(h, monkeypatch)
     with transaction(engine) as db:
         workspace_id = db.scalar(select(m.Job.workspace_id).where(m.Job.id == job_id))
     staged, renewal_started, save_finished = Event(), Event(), Event()
+    at_once = engine.execution_options(rota_defer_busy_writer=True)
     store = worker.store_generation_candidate
     renew = worker.heartbeat_job
 
@@ -348,13 +349,13 @@ def test_stage_candidate_does_not_convoy_a_save_when_renewal_is_due(budget_h, mo
         staged.set()
         assert renewal_started.wait(30)
         with ThreadPoolExecutor(1) as pool:
-            saved = pool.submit(retry_write, engine, lambda db: db.execute(update(m.Workspace).where(
+            saved = pool.submit(retry_write, at_once, lambda db: db.execute(update(m.Workspace).where(
                 m.Workspace.id == workspace_id).values(revision=m.Workspace.revision)).rowcount).result(timeout=2)
         assert saved == 1
         save_finished.set()
 
     def renewal(*args, **kwargs):
-        if staged.is_set():
+        if staged.is_set() and get_ident() != owner:
             renewal_started.set()
         return renew(*args, **kwargs)
 

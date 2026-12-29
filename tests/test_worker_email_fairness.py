@@ -89,6 +89,26 @@ def test_jobs_finish_and_heartbeat_precedes_email_with_global_and_department_cou
 
 
 @pytest.mark.parametrize('backend', BACKENDS)
+def test_global_cap_rotates_departments_when_one_batch_exceeds_cap(request, backend, monkeypatch):
+    h = request.getfixturevalue(backend)
+    departments = backlog(h, department_count=4, per_department=3, batch_size=50)
+    settings = replace(h.settings, worker_email_max_per_pass=2, worker_email_budget_seconds=60)
+    ordered = sorted(departments)
+    sends = []
+    monkeypatch.setattr(worker, '_beat', {})
+    monkeypatch.delenv('FMUC_HEARTBEAT_APP_URL', raising=False)
+    monkeypatch.setattr(worker, 'heartbeat', lambda *args, **kwargs: None)
+    monkeypatch.setattr(email, 'send', lambda db, delivery, message, config, supplied_settings: sends.append(delivery.department_id))
+    with worker._EMAIL_DEPARTMENT_CURSOR_LOCK:
+        worker._EMAIL_DEPARTMENT_CURSOR.clear()
+
+    assert worker.process_one(h.app.state.engine, settings=settings)
+    assert sends == ordered[:2]
+    assert worker.process_one(h.app.state.engine, settings=settings)
+    assert sends[2:] == ordered[2:]
+
+
+@pytest.mark.parametrize('backend', BACKENDS)
 def test_slow_provider_exhausts_global_elapsed_budget_and_leaves_other_mail_pending(request, backend, monkeypatch):
     h = request.getfixturevalue(backend)
     backlog(h, batch_size=50)

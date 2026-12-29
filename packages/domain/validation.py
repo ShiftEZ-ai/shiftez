@@ -3362,9 +3362,11 @@ class DoubleBooked:
             reasoned = {p['person_id'] for s in self.shifts for p in s['participants'] if has_override_reason(p)}
             self.known = defaultdict(list)
             for shift in self.shifts if reasoned else ():
-                for p in shift['participants']:
+                for p in shift.get('participants') or ():
                     if p['person_id'] in reasoned:
-                        self.known[p['person_id']].append((shift, p, aware(p['start']), aware(p['end'])))
+                        start, end = p.get('start') or shift.get('start'), p.get('end') or shift.get('end')
+                        if start is not None and end is not None:
+                            self.known[p['person_id']].append((shift, p, aware(start), aware(end)))
         return self.known.get(pid, ())
 
     def __contains__(self, key):
@@ -3900,8 +3902,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         supervisors = set()
 
         def booked(pid):
-            return [(shift, p, aware(p['start']), aware(p['end'])) for shift in person_shifts(pid)
-                    if shift['id'] in shifts_by_id for p in shift['participants'] if p['person_id'] == pid]
+            rows = []
+            for shift in person_shifts(pid):
+                if shift['id'] not in shifts_by_id:
+                    continue
+                for p in shift.get('participants') or ():
+                    if p['person_id'] == pid:
+                        start, end = p.get('start') or shift.get('start'), p.get('end') or shift.get('end')
+                        if start is not None and end is not None:
+                            rows.append((shift, p, aware(start), aware(end)))
+            return rows
 
         for shift in checked_sessions:
             if shift['id'] in focus:

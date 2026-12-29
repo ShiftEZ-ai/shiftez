@@ -87,7 +87,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 120: a rule keeps the rooms and pools of a published rota as they were published (#4843).
 # 122: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
 # 123: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
-ENGINE_VERSION = "manual-core-123"
+# 124: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
+ENGINE_VERSION = "manual-core-124"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

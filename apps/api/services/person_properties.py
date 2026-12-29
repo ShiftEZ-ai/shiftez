@@ -5,14 +5,23 @@ from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.auth import department_person
-from apps.api.serialization import record
 from packages.contracts import schemas as s
+
 from . import contacts, fairness
+
+LEGACY_CONTACT_FIELDS = ('work_phone', 'work_extension', 'pager', 'work_email')
 
 
 def read(db, actor, value):
-    people = [record(row) for row in db.scalars(select(m.Person).where(
-        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids)))]
+    people = [dict(row) for row in db.execute(select(
+        m.Person.id, *(getattr(m.Person, field) for field in LEGACY_CONTACT_FIELDS)
+    ).where(
+        department_person(actor.organisation_id, actor.department_id), m.Person.id.in_(value.person_ids)
+    )).mappings()]
+    return _read(db, actor, value, people)
+
+
+def _read(db, actor, value, people):
     result = {row['id']: {} for row in people}
     keys = set(value.keys)
     if not people:

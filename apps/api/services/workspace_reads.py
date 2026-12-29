@@ -674,7 +674,8 @@ def stored_checks(db, workspaces):
             backfill[row.id] = check_stamp(db, row)
     # ORM writers own existing rows. A writer that fills a missing row while a reader streams its legacy
     # validation keeps its projection.
-    if backfill and not writing and not db.info.get('_activation_read'):
+    if (backfill and not writing and not db.info.get('_activation_read')
+            and not db.info.get('_planner_preview') and not db.info.get('_planning_preparation')):
         for ids, seen in ((backfill.keys() - legacy.keys(), None), (legacy.keys(), legacy)):
             if ids:
                 _store(db, CANONICAL_AUDIENCE, 'stored_check', {wid: checks[wid] for wid in ids}, backfill, seen=seen)
@@ -689,9 +690,11 @@ def store_check(_mapper, connection, workspace):
         return  # Unrelated metadata edits need no deferred validation read.
     db = object_session(workspace)
     preparation = db.info.get('_planning_preparation') if db is not None else None
+    if (db is not None and db.info.get('_planner_preview')) or (preparation and not preparation['replay']):
+        return  # Rolled-back preparation trials and previews never persist read projections.
     assignment_reply = db is not None and db.info.get('_assignment_reply')
     if assignment_reply or (preparation and preparation.get('kind') == 'shift.update'):
-        if not projection_changed or (preparation and not preparation['replay']):
+        if not projection_changed:
             return  # The intermediate flush still holds the same display evidence.
     check = workspace.__dict__.get('validation', ...)
     if check is ...:

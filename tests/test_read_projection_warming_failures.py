@@ -295,3 +295,39 @@ def test_retry_delay_caps_and_distinct_failures_keep_their_traceback(h, monkeypa
     warnings = [r for r in caplog.records if r.message == 'read_projection_warm_failed']
     assert [r.error_code for r in warnings] == ['StopIteration', 'ValueError']
     assert all(r.exc_info for r in warnings)
+
+
+@pytest.mark.parametrize('flag', [
+    {'_planning_preparation': {'kind': 'workspace.merge.apply', 'replay': False}},
+    {'_planning_preparation': {'kind': 'workspace.rule_adjust', 'replay': False}},
+    {'_planner_preview': True},
+])
+def test_rolled_back_preparation_and_preview_never_write_read_projections(h, flag):
+    """Issue #5682: rolled-back preparation trials and previews must not write workspace_read_projections."""
+    from apps.api.services import read_projections
+
+    workspace = h.workspace()
+    engine = h.app.state.engine
+    writes = []
+
+    def capture(_c, _cu, statement, _p, _ctx, _many):
+        sql = statement.lstrip().upper()
+        if 'WORKSPACE_READ_PROJECTIONS' in sql and sql.startswith(('INSERT', 'UPDATE', 'DELETE')):
+            writes.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        with transaction(engine) as db:
+            db.info.update(flag)
+            ws = db.get(m.Workspace, workspace['id'])
+            # 1) Flushing a dirty workspace in a trial/preview must not trigger store_check projection writes.
+            ws.rule_adjustments = [{'policy_id': 'synthetic-trial'}]
+            db.flush()
+            # 2) Opportunistic cached() misses in a trial/preview must not call _store().
+            got = read_projections.cached(db, [ws.id], 'fingerprint', {ws.id: 'synthetic-stamp'}, lambda _wid: 'synthetic-fp')
+            assert got == {ws.id: 'synthetic-fp'}
+            db.rollback()
+    finally:
+        event.remove(engine, 'before_cursor_execute', capture)
+
+    assert writes == []

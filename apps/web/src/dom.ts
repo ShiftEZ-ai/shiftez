@@ -6,7 +6,7 @@ import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
 import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,foundMeanwhile,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
-import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
+import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,setSizeBatch,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
@@ -544,7 +544,7 @@ export function legend(label='Legend'){
     key,item.label,item.order,markSig(item.mark),item.use?.note||'',item.use?.aria||'',!!(item.use?.hover||item.use?.act)]));
   // One line below its view reviewed: the entries that don't fit, the last first, go behind the one "+N",
   // which lists every entry. The first entry always stays; print shows them all (app.css).
-  let width=-1,renderedSignature:string|null=null,wasVisible=false,wasPrint=false;
+  let width=-1,renderedSignature:string|null=null,wasVisible=false,wasPrint=false,hasOverflowDom=false;
   // D-057: an open "+N" list stays open when its key is refitted or redrawn. It moves to the "+N" of the key now in its
   // place (this one, or the same key of an area redrawn under the same data-redraw-key: the Schedule's rota, view and
   // period) and lists that key's entries; it closes when nothing is hidden there any more.
@@ -568,6 +568,7 @@ export function legend(label='Legend'){
     }
     root.hidden=willBeHidden;
     root.replaceChildren(...ordered.map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(k,i))));
+    hasOverflowDom=false;
     renderedSignature=nextSignature;
     fit(undefined,true);
   };
@@ -584,19 +585,27 @@ export function legend(label='Legend'){
       // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
       root.dataset.lgWidth=String(width);
       if(!width)return;
-      root.querySelector(':scope>.lg-more')?.remove();
-      const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
+      const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];
+      if(hasOverflowDom){
+        root.querySelector(':scope>.lg-more')?.remove();
+        for(const l of lis)if(l.hidden)l.hidden=false;
+        hasOverflowDom=false;
+      }
       const list=()=>lis.map(l=>{const k=l.dataset.lgK||'',i=live.get(k);return i?el('span',{class:'lg-pop'},...entry(k,{...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
       let keep:(()=>HTMLElement|null)|undefined;
       // Read once, with the widest "+N" it can need: a read after each entry it hides would lay the whole page out again.
       if(lis.length<2||root.scrollWidth<=width+1)return;
       const mark=el('span',{class:'lg-more-mark','aria-hidden':'true'}),said=(n:number)=>{const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});mark.textContent=more.textContent;more.replaceChildren(mark);return more;};
-      const last=el('li',{class:'lg-more'},said(lis.length-1));root.append(last);
+      const last=el('li',{class:'lg-more'},said(lis.length-1));root.append(last);hasOverflowDom=true;
       const box=root.getBoundingClientRect(),ends=[...lis,last].map(l=>{const r=l.getBoundingClientRect();return [r.left-box.left,r.right-box.left];}),at=ends.length-1;
       const more=ends[at][1]-ends[at-1][1],edge=ends[0][0];let shown=lis.length;
       while(shown>1&&ends[shown-1][1]+more+edge>width+1)shown--;
       const put=()=>{lis.forEach((l,i)=>{l.hidden=i>=shown;});last.replaceChildren(said(lis.length-shown));};put();
-      while(shown>1&&root.scrollWidth>width+1){shown--;put();}  // what no box says, one at a time
+      // Single-pass rect math is already exact in real browsers when rects are distinct; only re-read scrollWidth if
+      // geometry was unavailable/degenerate (e.g. headless DOM shims) or still overflows after hiding.
+      if(more<=0||shown===lis.length||ends[shown-1][1]+more+edge>width){
+        while(shown>1&&root.scrollWidth>width+1){shown--;put();}
+      }
     });
   };
   legendFits.set(root,(force=false)=>queued||force?paint(force):fit(undefined,false));
@@ -1075,14 +1084,34 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
   const now=performance.now();
   for(const ref of fittedRows){const r=ref.deref(),f=r&&fitting.get(r);
     if(!r||!f)fittedRows.delete(ref);else if(!r.isConnected&&(r.dataset.fitted||f.seen||now-f.born>30000)){f.stop();fittedRows.delete(ref);fitting.delete(r);}}
-  const fit=()=>plannerPutBack.fit(()=>{after?.(false);row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}if(after&&clipped())after(true);});
+  let lastWidth=-1,dirty=true,fitFrame=0;
+  const runFit=(measuredWidth?:number)=>{
+    if(!row.isConnected)return;
+    if(!dirty&&measuredWidth!==undefined&&measuredWidth===lastWidth)return;
+    if(measuredWidth!==undefined)lastWidth=measuredWidth;
+    dirty=false;
+    plannerPutBack.fit(()=>{
+      after?.(false);
+      let anyStep=false;
+      for(const step of steps)if(row.classList.contains(step)){anyStep=true;break;}
+      if(anyStep)row.classList.remove(...steps);
+      for(const step of steps){if(!clipped())return;row.classList.add(step);}
+      if(after&&clipped())after(true);
+    });
+  };
+  const scheduleFit=()=>{
+    dirty=true;
+    if(typeof requestAnimationFrame!=='function'){runFit();return;}
+    if(fitFrame)return;
+    fitFrame=requestAnimationFrame(()=>{fitFrame=0;runFit();});
+  };
   // Any report means the row's container was laid out (shown), including the last one when the page removed it.
-  const kids=new MutationObserver(fit);
+  const kids=new MutationObserver(scheduleFit);
   // A ResizeObserver reports every observed element once after its first layout: the first fit happens then, without
   // forcing a layout of the page that is still being built.
   // Relabelled or newly visible actions must refit too; ignore the fitting classes to avoid observing our own work.
-  const unsize=observeSize(row.parentElement||row,()=>{row.dataset.fitted='1';if(row.isConnected)fit();});kids.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden']});
-  const entry={born:now,seen:row.isConnected,stop:()=>{unsize();kids.disconnect();}};fitting.get(row)?.stop();fitting.set(row,entry);fittedRows.add(new WeakRef(row));
+  const unsize=observeSize(row.parentElement||row,(_el,size)=>{row.dataset.fitted='1';if(row.isConnected)runFit(size.width);});kids.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden']});
+  const entry={born:now,seen:row.isConnected,stop:()=>{if(fitFrame){if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(fitFrame);fitFrame=0;}unsize();kids.disconnect();}};fitting.get(row)?.stop();fitting.set(row,entry);fittedRows.add(new WeakRef(row));
   if(!entry.seen)setTimeout(()=>{entry.seen=row.isConnected;},0);
 }
 /** The latest reading of a typed or pasted text (Paste names, Paste from Excel): `start()` begins one and outdates
@@ -1360,6 +1389,7 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
  *  made where the put-back was would keep the page it was for (#4993). */
 export const noPutBack=()=>{};
 export const plannerPutBack={end:noPutBack,fit:(measure:()=>void)=>measure()};
+setSizeBatch(run=>plannerPutBack.fit(run));
 declare global {interface HTMLElementTagNameMap {'planner-scroll-box':HTMLElement}}
 export const PLANNER_BOX_CHANGE='planner-box-change';
 export type PlannerScrollAxes={top?:number;left?:number};
@@ -1376,7 +1406,7 @@ if(typeof customElements!=='undefined'&&!customElements.get('planner-scroll-box'
   class PlannerScrollBox extends HTMLElement{
     static observedAttributes=['style','class','hidden'];
     private changed(){this.dispatchEvent(new Event(PLANNER_BOX_CHANGE));}
-    attributeChangedCallback(){if(this.isConnected)this.changed();}
+    attributeChangedCallback(_name:string,oldValue:string|null,newValue:string|null){if(oldValue!==newValue&&this.isConnected)this.changed();}
     connectedCallback(){this.changed();}
     disconnectedCallback(){this.changed();}
   }
@@ -2021,6 +2051,8 @@ let helpFromFocus=false;
 /** Focus given back by the app (a panel closed) opens no help card on that control until focus or the pointer leaves it
  *  (SI-01: the card stayed over the grid after Esc closed the session panel). */
 export function focusQuietly(n:HTMLElement){dismissedHover=n;n.focus({preventScroll:true});}
+/** Whether this control's help is kept shut: a redraw that replaces the control keeps it shut on the new one. */
+export const helpKeptShut=(n:HTMLElement|null)=>!!n&&n===dismissedHover;
 export function dropHoverCard(){
   window.clearTimeout(hoverTimer);window.clearTimeout(hoverLeaveTimer);hoverWatch?.disconnect();hoverWatch=null;
   if(hoverNode){
@@ -2890,9 +2922,11 @@ function fitFooter(slot:HTMLElement){plannerPutBack.fit(()=>{
   const rest=items.slice(1).reverse();let hidden=0;
   for(const n of rest)if(phone&&!main(n)){n.classList.add(OVER);hidden++;}
   paintKey(hidden);
-  status.classList.add('measuring');
-  for(const n of rest){if(status.offsetWidth<=slot.clientWidth)break;if(!n.classList.contains(OVER)){n.classList.add(OVER);paintKey(++hidden);}}
-  status.classList.remove('measuring');
+  if(rest.length){
+    status.classList.add('measuring');
+    for(const n of rest){if(status.offsetWidth<=slot.clientWidth)break;if(!n.classList.contains(OVER)){n.classList.add(OVER);paintKey(++hidden);}}
+    status.classList.remove('measuring');
+  }
   if(focused&&key&&!key.hidden)key.focus({preventScroll:true});
 });}
 /** The key button's popover lists the hidden items (moved in while it is open, back in place when it closes). */
@@ -2909,8 +2943,8 @@ function lendOverflow(key:HTMLElement,panel:HTMLElement){
 // One observer follows the current footer's status (counts and health update in place); the key's own "+N" is not a
 // change. Width changes come through the status footer's ResizeObserver (trackStatusFooter).
 let footerFrame=0;
-const fitLater=()=>{cancelAnimationFrame(footerFrame);footerFrame=requestAnimationFrame(()=>{
-  const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);footerChanges?.takeRecords();});};
+const fitLater=()=>{if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(footerFrame);footerFrame=requestAnimationFrame(()=>{
+  const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);if(typeof footerChanges?.takeRecords==='function')footerChanges.takeRecords();});};
 // The key's own "+N" and the auto-schedule run strip's ticking clock (fixed widths) are not changes to fit again.
 const inKey=(n:Node)=>!!(n instanceof Element?n:n.parentElement)?.closest('.footer-key,.asl-strip');
 const footerChanges=typeof MutationObserver==='undefined'?null:new MutationObserver(records=>{if(records.some(r=>!inKey(r.target)))fitLater();});
@@ -2918,8 +2952,9 @@ let footerOwed:HTMLElement|null=null;
 function watchFooter(slot:HTMLElement,building=false){
   footerChanges?.disconnect();footerChanges?.observe(slot,{childList:true,subtree:true,characterData:true});
   // A page still being built is fitted once it is shown, with everything else that measures it: now, the browser would
-  // lay out the page it replaces.
-  if(building)footerOwed=slot;else{footerOwed=null;fitFooter(slot);}
+  // lay out the page it replaces. Updates to a mounted footer (e.g. in-place Schedule patches) coalesce into the next
+  // animation frame so they never force a synchronous mid-commit layout of the entire grid.
+  if(building)footerOwed=slot;else{footerOwed=null;if(typeof requestAnimationFrame==='function')fitLater();else fitFooter(slot);}
 }
 /** A variable on the page's root, written only when it changes: every element inherits it, so a write (even removing one
  *  that is not set) styles the whole page again. */
@@ -2931,29 +2966,72 @@ const ROOM_VARS=['--status-footer-height','--topbar-height','--bottom-actions-he
 const roomsKnown=new Map<string,string[]>();let roomKey='';
 export function expectRoom(page:string){roomKey=`${page}|${innerWidth}`;
   roomsKnown.get(roomKey)?.forEach((height,i)=>rootVar(ROOM_VARS[i],height));}
-let statusFooterStops:(()=>void)[]=[];
+const trackedFooterStops=new Map<Element,()=>void>();
+const trackedHeights=new WeakMap<Element,number>();
+type FooterTrackState={footer:HTMLElement;topbar:HTMLElement|null;bars:HTMLElement[];legends:HTMLElement[];tools:HTMLElement|null;page:string};
+let footerTrackState:FooterTrackState|null=null;
+let footerPlaceOwed=false,footerPlaceFit=false;
+const placeTrackedFooter=(footerChanged:boolean)=>{
+  const state=footerTrackState;
+  if(!state)return;
+  plannerPutBack.fit(()=>{
+    const cur=footerTrackState;
+    if(!cur)return;
+    if(footerChanged)fitLater();
+    // Resolve sticky/fixed legend after layout (never synchronously during commit) and always measure live rects.
+    const key=cur.legends.find(k=>k.isConnected&&!k.hidden&&['sticky','fixed'].includes(getComputedStyle(k).position));
+    const tall=(n:HTMLElement|null|undefined)=>n?.isConnected&&!n.hidden?n.getBoundingClientRect().height:0;
+    const heights=[tall(cur.footer),cur.topbar?tall(cur.topbar):null,Math.max(0,...cur.bars.map(tall)),tall(key),tall(cur.tools)];
+    ROOM_VARS.forEach((name,i)=>{if(heights[i]!==null)rootVar(name,`${heights[i]}px`);});
+    if(cur.page){
+      roomsKnown.set(cur.page,ROOM_VARS.map(name=>document.documentElement.style.getPropertyValue(name)));
+      cur.page='';
+    }
+    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);
+  });
+};
+const placeFooterOnce=(isFooter:boolean)=>{
+  if(isFooter)footerPlaceFit=true;
+  if(footerPlaceOwed)return;
+  footerPlaceOwed=true;
+  queueMicrotask(()=>{const fc=footerPlaceFit;footerPlaceOwed=false;footerPlaceFit=false;placeTrackedFooter(fc);});
+};
 /** One observer follows the current shell's wrapped header, footer and action bars. */
 export function trackStatusFooter(footer:HTMLElement|null){
-  for(const stop of statusFooterStops)stop();statusFooterStops=[];
   const page=roomKey;roomKey='';  // the page just shown; a shell or skeleton drawn between pages keeps nothing
-  if(!footer){for(const name of ROOM_VARS)rootVar(name,'');return;}
+  if(!footer){
+    for(const stop of trackedFooterStops.values())stop();
+    trackedFooterStops.clear();
+    footerTrackState=null;
+    for(const name of ROOM_VARS)rootVar(name,'');return;
+  }
   const topbar=document.querySelector<HTMLElement>('.topbar'),bars=[...document.querySelectorAll<HTMLElement>('.selection-bar,.auto-foot')];
-  // The Planner's key, pinned at the bottom (app.css .page-planner .view-legend): what is scrolled into view stops above it.
-  const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')]
-    .find(k=>['sticky','fixed'].includes(getComputedStyle(k).position));
+  const legends=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')];
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
-  const place=()=>plannerPutBack.fit(()=>{fitLater();
-    // Every height is read before any is written.
-    const tall=(n:HTMLElement|null|undefined)=>n?.isConnected?n.getBoundingClientRect().height:0;
-    const heights=[tall(footer),topbar?tall(topbar):null,Math.max(0,...bars.map(tall)),tall(key),tall(tools)];
-    ROOM_VARS.forEach((name,i)=>{if(heights[i]!==null)rootVar(name,`${heights[i]}px`);});
-    if(page)roomsKnown.set(page,ROOM_VARS.map(name=>document.documentElement.style.getPropertyValue(name)));
-    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);});
-  // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
-  // Several boxes report in one frame: placed once, after them all.
-  let owed=false;const placeOnce=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;place();});};
-  statusFooterStops=[footer,...bars,...(topbar?[topbar]:[]),...(key?[key]:[]),...(tools?[tools]:[])].map(node=>observeSize(node,placeOnce));
+  const nextNodes:Element[]=[footer,...bars,...(topbar?[topbar]:[]),...legends,...(tools?[tools]:[])];
+  footerTrackState={footer,topbar,bars,legends,tools,page};
+  // Keep existing observers for unchanged shell nodes so replacing a hidden #selection-bar during an in-place patch
+  // does not re-fire ResizeObserver/place across footer, topbar, legend, and toolbar, while always reading live state.
+  const nextSet=new Set(nextNodes);
+  let removedVisible=false;
+  for(const [node,stop] of [...trackedFooterStops]){
+    if(!nextSet.has(node)){
+      if((trackedHeights.get(node)??1)>0)removedVisible=true;
+      stop();
+      trackedFooterStops.delete(node);
+    }
+  }
+  for(const node of nextNodes){
+    if(trackedFooterStops.has(node))continue;
+    trackedFooterStops.set(node,observeSize(node,(el,size)=>{
+      const prev=trackedHeights.get(el);
+      trackedHeights.set(el,size.height);
+      if(prev===size.height&&(el as HTMLElement).hidden&&size.height===0)return;
+      placeFooterOnce(el===footerTrackState?.footer);
+    }));
+  }
+  if(page||removedVisible)placeFooterOnce(!!page);
 }
 // A reversible save the screen did not report: say so, with Undo.
 if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e => notify(String((e as CustomEvent).detail) + '.'));
@@ -3856,6 +3934,43 @@ const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
  *  instead of dropping it to the page. A text field keeps its caret; a cause row without controls keeps its cause. */
+function findControlFast(key:ControlKey):HTMLElement|undefined{
+  const esc=(s:string)=>typeof CSS!=='undefined'&&typeof CSS.escape==='function'?CSS.escape(s):s;
+  // Step 1: exact stable key lookup across document (O(1) vs scanning thousands of grid controls).
+  if(key.key){
+    const ek=esc(key.key);
+    const byKey=[...document.querySelectorAll<HTMLElement>(`[data-focus-key="${ek}"],[data-details="${ek}"]`)]
+      .filter(n=>n.matches?.(FOCUS_CONTROLS));
+    if(byKey.length){
+      const keys=byKey.map(controlKey);
+      const matched=keys.flatMap((k,i)=>k.kind===key.kind&&k.key===key.key?[i]:[]);
+      const keyInRow=key.row?matched.filter(i=>keys[i].row===key.row):[];
+      if(keyInRow.length===1)return byKey[keyInRow[0]];
+      if(!keyInRow.length&&matched.length===1)return byKey[matched[0]];
+    }
+  }
+  // Step 2: row-scoped lookup (data-assignment, data-shift, etc.) before full-document scan.
+  if(key.row){
+    const er=esc(key.row);
+    const rowSel=ROW_KEYS.map(k=>`[${k}="${er}"]`).join(',');
+    const rows=[...document.querySelectorAll<HTMLElement>(rowSel)];
+    if(rows.length){
+      const inRows:HTMLElement[]=[];
+      const seen=new Set<HTMLElement>();
+      for(const r of rows){
+        if(r.matches?.(FOCUS_CONTROLS)&&!seen.has(r)){seen.add(r);inRows.push(r);}
+        for(const c of r.querySelectorAll<HTMLElement>(FOCUS_CONTROLS))if(!seen.has(c)){seen.add(c);inRows.push(c);}
+      }
+      if(inRows.length){
+        const keys=inRows.map(controlKey);
+        const same=keys.flatMap((k,i)=>k.kind===key.kind&&k.name===key.name&&k.row===key.row?[i]:[]);
+        if(same.length)return inRows[same[0]];
+      }
+    }
+  }
+  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
+  return found[sameControl(key,found.map(controlKey))];
+}
 export function keepFocus(old:Element,swap:()=>void){
   const a=document.activeElement as HTMLElement|null,inside=!!a&&old.contains(a),had=inside&&a.matches?.(FOCUS_CONTROLS)?a:null;
   const causeId=inside?a.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null:null;
@@ -3863,8 +3978,7 @@ export function keepFocus(old:Element,swap:()=>void){
   swap();
   const cur=document.activeElement;
   if((!had&&!causeId)||a?.isConnected||(cur&&cur!==document.body&&cur!==a))return;
-  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
-  let next=had?found[sameControl(key!,found.map(controlKey))]:undefined;
+  let next=had?findControlFast(key!):undefined;
   if(!next&&causeId){
     const row=[...old.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId)
       ||[...document.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId);

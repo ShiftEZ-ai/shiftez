@@ -74,7 +74,7 @@ def fix_list_context(data):
         if existing is None or (p.get('revision') or 0) > (existing.get('revision') or 0):
             policies[sid] = p
     sources = {}
-    for policy in active_rules(data['policies'], context=data):
+    for policy in active_rules(data['policies'], context=data, counting=False):
         source_id = reported_rule_id(policy)
         original = policies.get(source_id) or policies.get(policy['id'], policy)
         rule = original['definition']['rule']
@@ -204,7 +204,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     Quotas share a repair per person, then compatible decisions join across their source rules.
     Coverage shares a session and diagnosis at its strongest level. Fairness is not a breach.
     """
-    from .validation import finding_observations
+    from .validation import finding_observations, not_eligible_message
     from .finding_causes import APPROVED_LEAVE_SENTENCE, COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE
     from .finding_identity import public_finding_key
     from packages.contracts.schemas import NEVER_OVERRIDDEN
@@ -307,6 +307,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             continue
         elif leave_classification(finding) == DUTIES_DURING_APPROVED_LEAVE and finding.get('person_id'):
             identity = ('leave_conflict', level, finding['person_id'], safety[i], marks[i])
+        elif finding['code'] == 'NOT_ELIGIBLE' and (prog_subkey := not_eligible_message(finding.get('detail'))):
+            identity = ('issue', level, finding.get('person_id'), finding.get('rule_id'), finding['code'], safety[i],
+                        prog_subkey, marks[i])
         elif i in identities:
             identity = identities[i]
         elif finding['code'] == 'QUOTA_STRUCTURAL_SHORTFALL':
@@ -355,6 +358,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                    ('add_sessions' if 'add_sessions' in repairs else 'open_eligibility'
                     if identity[2] == 'capacity_short' else 'autoschedule_scoped')) if family == 'coverage' else
                   'rebalance' if family == 'fairness' else 'choose_cover' if family == 'leave_conflict' else 'add_sessions' if 'add_sessions' in repairs
+                  else 'open_programmes' if 'open_programmes' in repairs
                   else 'open_eligibility' if 'open_eligibility' in repairs
                   else 'open_line' if 'open_rule' in repairs
                   else 'adjust_rota' if can_adjust_rota
@@ -366,6 +370,10 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             action = 'review_changes'
         if any(row['code'] == 'TYPE_VERSION_CHANGED' for i in indices for row in observations[i]):
             action = 'refresh_sessions'
+        if (cand_obs and any(row['code'] == 'NOT_ELIGIBLE' and 'PROGRAMME_MISSING' in (
+                (row.get('detail') or {}).get('qualification_failures') or ()) for row in cand_obs)
+                and all(row['code'] == 'NOT_ELIGIBLE' or row['code'] in COVERAGE_CODES for row in cand_obs)):
+            action = 'open_programmes'
         if family == 'coverage' and action == 'autoschedule_scoped' and any(
                 session_locks.get(sid)
                 for i in indices for row in observations[i]
@@ -542,7 +550,11 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         'including published duties outside this draft; only this draft’s days can be replanned here.')
                 session_evidence = [context['sessions'][sid] for sid in sorted(evidence_ids) if sid in context.get('sessions', {})]
                 cause = observation_cause
-                reason = observation.get('message')
+                message = observation.get('message')
+                if observation['code'] == 'NOT_ELIGIBLE':
+                    if specific := not_eligible_message(detail):
+                        message = specific
+                reason = message
                 if observation['code'] == 'CALENDAR_CLOSED' and (observation.get('display') or {}).get('closed_days'):
                     closure_messages.append(reason)
                 if observation['code'] in COVERAGE_CODES and cause:
@@ -562,8 +574,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     'rule_version': observation.get('rule_version') if observation.get('rule_version') is not None else source.get('policy_revision'),
                     'remediation_type': observation.get('remediation_type'),
                     'shift_ids': sorted(evidence_ids),
-                    'sessions': session_evidence, 'rule_name': source.get('name') or observation.get('message'),
-                    'message': observation.get('message'), 'reason': reason,
+                    'sessions': session_evidence, 'rule_name': source.get('name') or message,
+                    'message': message, 'reason': reason,
                     'issue_key': keys_for(i)[0], 'finding_key': keys_for(i)[1], 'person_name': names.get(observation.get('person_id')),
                     'rule_kind': source.get('kind'), 'catalogue_id': source.get('catalogue_id'),
                     'detail': detail, 'cause': observation.get('cause'),
@@ -704,6 +716,12 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             drift = list(dict.fromkeys(row['message'] for row in evidence
                                        if (row.get('detail') or {}).get('current_capacity') and row.get('message')))
             cause_sentence = ' '.join(drift)
+        elif codes == {'NOT_ELIGIBLE'}:
+            programme_sentences = list(dict.fromkeys(
+                msg for row in evidence if (msg := not_eligible_message(row.get('detail')))
+            ))
+            if programme_sentences:
+                cause_sentence = ' · '.join(programme_sentences)
         if late_rules:
             quoted_rules = ', '.join(f'“{rule}”' for rule in sorted(late_rules))
             fact_sentence = f'The draft assignment edit conflicts with {quoted_rules}. Fix the conflict or undo the edit.'
@@ -1044,15 +1062,28 @@ def shown_findings(findings, coverage):
     return grouped_rule_findings(grouped_findings(findings, coverage), ())
 
 
+ROUND_EVIDENCE_KEYS = frozenset({
+    'weekly_rounds', 'rejected_rounds', '_rounds_pending',
+    'ranked_turns', 'rejected_turns', '_ranked_pending',
+})
+
+
+def public_check(check):
+    """Drop internal check keys and round-allocation evidence without mutating stored validation."""
+    if not isinstance(check, dict):
+        return check
+    from .validation import INTERNAL_CHECK_KEYS
+    excluded = INTERNAL_CHECK_KEYS | ROUND_EVIDENCE_KEYS
+    return {key: value for key, value in check.items()
+            if key not in excluded and not (isinstance(key, str) and key.startswith('_'))}
+
+
 def normalized_check(check):
     """Project historical findings without changing stored validation or its safety verdict."""
     if not check:
         return check
-    from .coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, coverage_rows
-    from .validation import INTERNAL_CHECK_KEYS
-    check = {key: value for key, value in check.items()
-             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, COUNTED_SESSIONS, 'weekly_rounds', 'rejected_rounds', '_rounds_pending',
-                                                                        'ranked_turns', 'rejected_turns', '_ranked_pending')}
+    from .coverage import coverage_rows
+    check = public_check(check)
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:

@@ -1137,7 +1137,7 @@ def publication_session_flags(db, actor, publication, shifts, zone, *, team=None
     return [row for row in projected if row['id'] in ids]
 
 
-_STAFF_SAFE_DETAIL_KEYS = frozenset({'qualification_failures'})
+_STAFF_SAFE_DETAIL_KEYS = frozenset({'qualification_failures', 'required_programme_names'})
 # Explicit allowlists of strictly self-only finding codes safe for staff outputs
 # (sessions, export, print). Any unlisted code is omitted by default.
 _STAFF_SAFE_PERIOD_CODES = frozenset({

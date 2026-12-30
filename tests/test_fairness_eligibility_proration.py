@@ -36,7 +36,7 @@ def _solver_losses_for_people(data):
     solver.parameters.num_workers = 1
     solver.parameters.max_time_in_seconds = 5
     assert solver.solve(model) == cp_model.OPTIMAL
-    return [(weight, solver.value(loss) / SCORE_SCALE) for (weight, loss), present in zip(terms, presence)
+    return [(weight, solver.value(loss) / SCORE_SCALE) for (weight, loss), present in zip(terms, presence, strict=True)
             if solver.value(present)]
 
 

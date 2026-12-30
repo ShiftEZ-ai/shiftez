@@ -19,7 +19,10 @@ from functools import lru_cache, reduce
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
                          freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
-from .time import aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date, zone_info
+from .time import (
+    aware, dated_span, duration_hours, local_midnight, local_stamp, parse_date,
+    week_start_of, zone_info,
+)
 from .score_normalization import goal_cost, share_satisfaction
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
@@ -588,9 +591,7 @@ def turn_periods(data, rule):
     if kind == 'rota':
         return [(first, last)]
     if kind == 'week':
-        week_start = data['organisation'].get('week_start')
-        if week_start is None:
-            raise ValueError('Weekly turn periods require the configured department week start')
+        week_start = week_start_of(data)
         cursor, step = first - timedelta(days=(first.weekday() - week_start) % 7), lambda day: day + timedelta(days=7)
     else:
         cursor, step = first.replace(day=1), lambda day: _month_shift(day, 1)
@@ -753,7 +754,7 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
     cache_key = ('duty_profiles', id(policy), shifts_token, w['department_id'], w['starts_on'], w['ends_on'])
     if cache is not None:
         hit = cache.get(cache_key)
-        if hit is not None and hit[0] is policy and len(hit[1]) == len(shift_refs) and all(a is b for a, b in zip(hit[1], shift_refs)):
+        if hit is not None and hit[0] is policy and len(hit[1]) == len(shift_refs) and all(a is b for a, b in zip(hit[1], shift_refs, strict=True)):
             return hit[2]
 
     ctx = resolved_rule_context(data)
@@ -952,7 +953,7 @@ def eligibility_intervals(data, policy, pid, first, last, *, shifts=None):
     key = ('eligibility_intervals', id(policy), pid, first, last, shifts_token,
            w['department_id'], w['starts_on'], w['ends_on'])
     hit = cache.get(key)
-    if hit is None or hit[0] is not policy or len(hit[1]) != len(shift_refs) or not all(a is b for a, b in zip(hit[1], shift_refs)):
+    if hit is None or hit[0] is not policy or len(hit[1]) != len(shift_refs) or not all(a is b for a, b in zip(hit[1], shift_refs, strict=True)):
         hit = cache[key] = (policy, shift_refs, _eligibility_intervals(data, policy, pid, first, last, shifts=shifts))
     return hit[2]
 
@@ -975,7 +976,7 @@ def _eligibility_intervals(data, policy, pid, first, last, *, shifts=None):
     for iv_lo, iv_hi in intervals:
         a, b = local_midnight(iv_lo, zone), local_midnight(iv_hi, zone)
         points = _eligibility_change_points(data, pid, a, b, restrictions)
-        for lo, hi in zip(points, points[1:] + [b]):
+        for lo, hi in zip(points, points[1:] + [b], strict=True):
             if lo >= hi:
                 continue
             if _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
@@ -1247,7 +1248,8 @@ def _goal_context_key(data, policy):
     def inputs(source):
         # One monthly rule is a goal for each month of the rota, and only its period tells them apart.
         return ({key: source.get(key) for key in ('id', 'revision', 'name', 'definition', 'starts_on', 'ends_on',
-                 'template_line', 'count_bucket', '_count_scope', '_period_override', '_comparison_scope')},
+                 'template_line', 'count_bucket', '_count_scope', '_lines_together', '_own_scope', '_others', '_by_rank',
+                 '_period_override', '_comparison_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
 
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}
@@ -1256,7 +1258,8 @@ def _goal_context_key(data, policy):
             tuple(data['applied_planning_population']) if data.get('applied_planning_population') is not None else None,
             freeze_key(inputs(policy)),
             workspace['department_id'], str(workspace['starts_on']), str(workspace['ends_on']),
-            organisation['timezone'], organisation.get('week_start'), options.get('balance_measure', 'reserved_hours'),
+            organisation['timezone'], week_start_of(data),
+            options.get('balance_measure', 'reserved_hours'),
             focused_ids, tuple(sorted(
                 (s['id'], tuple(sorted(p['person_id'] for p in s['participants'])))
                 for s in usual)))

@@ -1170,6 +1170,10 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                         category = 'weakens_mandatory_floor'
                 elif relation == 'equal' and ((not before_values and not after_values) or all_equal_values):
                     category = 'duplicate'
+                elif predecessor_rule.get('kind') == 'minimum_cover' and relation != 'equal' and not explicit_successor:
+                    # Coverage minima are additive constraints. A narrower qualified-cover
+                    # requirement does not replace or lower the broader headcount minimum.
+                    category = 'overlap'
                 elif before_values and after_values:
                     # A broader successor still leaves the predecessor's stricter
                     # floor in force for its narrower scope. It is an overlap, not

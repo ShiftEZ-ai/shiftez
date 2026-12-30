@@ -58,6 +58,20 @@ def test_narrow_weaker_mandatory_rule_cannot_lower_broader_floor():
     assert finding['precedence_tier'] == {'predecessor': 1, 'successor': 2}
 
 
+def test_narrower_minimum_cover_is_additive_without_replacement():
+    broad = policy('broad', kind='minimum_cover', value=2, scope={'assignment_type_ids': ['clinic']})
+    qualified = policy('qualified', kind='minimum_cover', value=1,
+                      scope={'assignment_type_ids': ['clinic'], 'capability_ids': ['advanced']})
+    broad['definition']['rule'] = {'kind': 'minimum_cover', 'minimum': 2}
+    qualified['definition']['rule'] = {'kind': 'minimum_cover', 'minimum': 1}
+
+    findings = cross_policy_rule_findings([broad, qualified], candidate_id='qualified',
+                                          tenant_id='org', department_id='dept')
+
+    assert len(findings) == 1
+    assert findings[0]['category'] == 'overlap'
+
+
 def test_narrow_stricter_rule_is_allowed_and_other_tenant_is_isolated():
     floor = policy('floor', kind='min_rest', value=12)
     stricter = policy('clinic', kind='min_rest', value=14, scope={'service_ids': ['clinic']}, replaces_id='floor')

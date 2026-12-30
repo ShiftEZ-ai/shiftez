@@ -1004,7 +1004,8 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False, rea
             lifecycle = cross_policy_rule_findings(
                 [*lifecycle_rows, candidate], candidate_id=candidate['id'],
                 tenant_id=actor.organisation_id, department_id=actor.department_id,
-                workspace_id=candidate_workspace_id, replaces_ids=replaces_ids)
+                workspace_id=candidate_workspace_id,
+                replaces_ids=tuple(replaces_ids) + tuple(dumped.get('overrides') or ()))
             lifecycle = [finding for finding in lifecycle
                          if candidate['id'] in (finding['predecessor_id'], finding['successor_id'])]
             result['lifecycle_findings'] = lifecycle

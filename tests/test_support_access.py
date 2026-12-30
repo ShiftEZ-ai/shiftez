@@ -77,6 +77,17 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_opening_support_requires_recent_step_up(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    decide(admin, grant)
+    client = h.client("operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(
+            auth_assurance=None, auth_assurance_at=None))
+    assert code(client.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 403) == "PRIVILEGED_STEP_UP_REQUIRED"
+
+
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     h, organisation, admin, grant, client = inside
     me = client.get("/api/me").json()

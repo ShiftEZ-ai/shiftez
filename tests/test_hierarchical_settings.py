@@ -307,9 +307,11 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
         assert db.scalar(text("SELECT current_setting('rota.platform_write', true)")) == ""
     with transaction(engine, write=True) as db:
         bind_organisation(db, org)
-        with pytest.raises(Exception):
+        with pytest.raises(Problem) as error:
             platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
                             setting_key="timezone", value="UTC", state="override")
+        assert (error.value.status, error.value.code, error.value.message) == (
+            403, "SETTING_AUTH_REQUIRED", "A tenant-bound transaction cannot use the platform write path")
         assert db.scalar(text("SELECT count(*) FROM hierarchical_settings WHERE setting_key = 'platform-only'")) == 0
         with pytest.raises(DBAPIError) as error, db.begin_nested():
             db.execute(text("""INSERT INTO hierarchical_settings
@@ -331,11 +333,15 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
                          setting_key="timezone", value="UTC", state="locked",
                          compliance_floor_id=floor.id, updated_by=actor)
             assert row.locked_by == f"{scope_type}:{scope_id}" and len(row.locked_by) <= 120
-        with pytest.raises(Exception):
+        with pytest.raises(Problem) as error:
             upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
                    setting_key="timezone", value="Etc/GMT-2", state="override")
-        with pytest.raises(Exception):
+        assert (error.value.status, error.value.code, error.value.message) == (
+            409, "SETTING_LOCKED", "An active compliance-floor lock cannot be changed")
+        with pytest.raises(Problem) as error:
             resolve(db, org, "timezone", scopes=[Scope("system", "system"), Scope("department", pg.seed["department_id"])])
+        assert (error.value.status, error.value.code, error.value.message) == (
+            422, "SETTING_SCOPE_INVALID", "A tenant hierarchy must include its organisation scope")
     with transaction(engine) as db:
         bind_organisation(db, other["organisation_id"])
         assert resolve(db, other["organisation_id"], "timezone").value == "UTC"

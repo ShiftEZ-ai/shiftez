@@ -10781,6 +10781,7 @@ class LeadContextSegment(InstantInterval):
 class LeadContextFailure(InstantInterval):
     code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'UNAVAILABLE', 'RESTRICTION']
     message: str
+    reason_code: Literal['LEAD_CONTINUITY', 'LEAD_ORDER'] | None = Field(default=None, exclude_if=lambda value: value is None)
     sources: list[LeadSource]
     matched_tier: int | None = Field(default=None, exclude_if=lambda value: value is None)
     matched_tier_label: str | None = Field(default=None, exclude_if=lambda value: value is None)

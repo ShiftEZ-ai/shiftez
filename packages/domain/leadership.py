@@ -1409,36 +1409,39 @@ _LEAD_DIMENSION_FIELDS = {
 }
 
 
-def _failed_lead_dimensions(data, shift, pid, requirement, a, b):
-    """Return only person-level lead conditions that fail for this candidate."""
+def _failed_lead_dimensions_visit(data, shift, pid, a, b, node):
+    """Visit a lead condition tree without retaining a recursive closure."""
     from .conditions import scope_matches_throughout
 
-    source_data = requirement.get('legacy') or (requirement.get('policy') or {}).get('definition', {}).get('scope') or {}  # noqa: E501
-    def visit(node):
-        if not isinstance(node, dict):
+    if not isinstance(node, dict):
+        return True, set()
+    if 'field' in node:
+        field = node.get('field')
+        dimension = _LEAD_DIMENSION_FIELDS.get(field)
+        if field in SESSION_SCOPE_FIELDS or field not in LEAD_FIELDS or not dimension:
             return True, set()
-        if 'field' in node:
-            field = node.get('field')
-            dimension = _LEAD_DIMENSION_FIELDS.get(field)
-            if field in SESSION_SCOPE_FIELDS or field not in LEAD_FIELDS or not dimension:  # noqa: E501
-                return True, set()
-            matched = scope_matches_throughout(data, {'conditions': {'match': 'all', 'conditions': [node]}},  # noqa: E501
-                                               pid, shift, a, b)
-            return matched, set() if matched else {dimension}
-        children = [visit(child) for child in node.get('conditions', ())]
-        if not children:
+        matched = scope_matches_throughout(
+            data, {'conditions': {'match': 'all', 'conditions': [node]}}, pid, shift, a, b)
+        return matched, set() if matched else {dimension}
+    children = [_failed_lead_dimensions_visit(data, shift, pid, a, b, child)
+                for child in node.get('conditions', ())]
+    if not children:
+        return True, set()
+    if node.get('match') == 'any':
+        if any(matched for matched, _ in children):
             return True, set()
-        if node.get('match') == 'any':
-            if any(matched for matched, _ in children):
-                return True, set()
-            return False, set().union(*(dims for _, dims in children))
-        return all(matched for matched, _ in children), set().union(*(dims for matched, dims in children
-                                                                       if not matched))
+        return False, set().union(*(dims for _, dims in children))
+    return all(matched for matched, _ in children), set().union(
+        *(dims for matched, dims in children if not matched))
 
+
+def _failed_lead_dimensions(data, shift, pid, requirement, a, b):
+    """Return only person-level lead conditions that fail for this candidate."""
+    source_data = requirement.get('legacy') or (requirement.get('policy') or {}).get('definition', {}).get('scope') or {}
     conditions = source_data.get('conditions')
     found = set()
     if isinstance(conditions, dict):
-        _, found = visit(conditions)
+        _, found = _failed_lead_dimensions_visit(data, shift, pid, a, b, conditions)
     # Legacy lead lists use the same person fields but are stored beside the tree.
     for field, dimension in _LEAD_DIMENSION_FIELDS.items():
         values = source_data.get(field)
@@ -1459,7 +1462,9 @@ def lead_rejection_diagnostics(data, shift, a, b, *, requirement=None, candidate
     interval-scoped qualification checks are consulted so a finding explains the eligibility
     dimension that rejected a person while retaining no names, record IDs, or private notes.
     """
-    from .validation import effective_type_definition, qualification_failures, rule_coverage_people
+    if data.get('_skip_lead_diagnostics'):
+        return {}
+    from .validation import effective_type_definition, _cached_qualification_failures, rule_coverage_people
 
     a, b = aware(a), aware(b)
     rows = tuple(candidates if candidates is not None else shift.get('participants', ()))
@@ -1482,7 +1487,7 @@ def lead_rejection_diagnostics(data, shift, a, b, *, requirement=None, candidate
         failure_codes = {row.get('code') for row in failures if isinstance(row, dict)}
         evidence_codes = ()
         if 'NOT_ELIGIBLE' in failure_codes:
-            evidence_codes = tuple(row.get('code') for row in qualification_failures(
+            evidence_codes = tuple(row.get('code') for row in _cached_qualification_failures(
                 data, pid, candidate_shift, effective_type_definition(data, candidate_shift), a, b)
                 if isinstance(row, dict))
         codes = failure_codes | set(evidence_codes)

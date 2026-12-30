@@ -1181,7 +1181,9 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
             'FULL_ASSIGNMENT_REQUIRED', 'Staffing options must cover the complete assignment; configure a separate shorter duty when needed')
     if 'policies' in evidence:
         source['_active_policies'] = evidence['policies']
-    source = prepare_assignment_trials(source)
+    # Staffing only consumes candidate findings. Aggregate lead diagnostics belong to the
+    # full rota check and would rebuild the same duty boundaries for every candidate trial.
+    source = prepare_assignment_trials({**source, '_skip_lead_diagnostics': True})
     # Candidate trials change participants only, so what they leave alone answers from one complete check: the stored
     # one while it is current, else a fresh one. A change to a published rota narrows its focus per trial instead.
     session_cache, trial_cache = {}, {}
@@ -1316,7 +1318,10 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     """
     workspace = fill_options_workspace(db, actor, value)
     bundle = _get_staffing_bundle(db, actor, workspace)
-    source = bundle['source']
+    # Candidate trials only need their exact findings. Aggregate lead rejection
+    # diagnostics are returned by the complete rota check and would repeat the
+    # same boundary work for every candidate here.
+    source = {**bundle['source'], '_skip_lead_diagnostics': True}
     focus_ids = bundle['focus_ids']
     require(len(focus_ids) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT',
             'Narrow the planning period to use staffing options.', 409)
@@ -1360,6 +1365,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     else:
         shift = {**shift, 'closed': False, 'series_state_frozen': True}
         index = _checkout_staffing_index(bundle['base_index'], target_shift=shift, share_ro_caches=True)
+    index['fast']['_skip_lead_diagnostics'] = True
     if value.finding_key is not None:
         from packages.domain.finding_identity import names_finding
         eval_source = source if shift_was_closed else {

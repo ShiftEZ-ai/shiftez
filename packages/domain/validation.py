@@ -4803,6 +4803,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         data['_overtime_originals'] = {p['id']: p for p in raw_policies}
     causes = FindingCauses(data) if explain_findings else None
     lead_diag_cache = {}
+    # Assignment-only candidate trials need the finding outcome, while their aggregate lead
+    # rejection explanation is discarded by staffing. Avoid rebuilding diagnostic boundaries
+    # for every candidate trial. The complete rota check still emits the diagnostics.
+    skip_lead_diagnostics = bool(data.get('_skip_lead_diagnostics')
+                                 or (data.get('_partial') or {}).get('assignment_only'))
 
     def tightening_caused(shift_id, code, detail, a, b):
         if shift_id not in shifts_by_id:
@@ -5623,8 +5628,20 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     whole_eligible[id(participant)] = True
         if skip_coverage:
             continue
-        bounds.update(coverage_boundaries(data, shift, start, end, presence=presence, inputs=boundary_inputs,
-                                          restriction_cuts=participant_restriction_cuts, definition=definition))
+        simple_full_duty = (
+            data.get('_skip_lead_diagnostics')
+            and not data.get('availability')
+            and not shift_restrictions
+            and all(req.get('from_minute', 0) == 0 and req.get('to_minute') is None
+                    for req in definition['requirements'])
+            and all(presence[(sid, participant['person_id'])] == [(start, end)]
+                    for participant in shift_participants)
+        )
+        if simple_full_duty:
+            bounds.update((start, end))
+        else:
+            bounds.update(coverage_boundaries(data, shift, start, end, presence=presence, inputs=boundary_inputs,
+                                              restriction_cuts=participant_restriction_cuts, definition=definition))
         if has_lead_shift and data.get('_has_concurrent_lead', True):
             for group in leadership.concurrent_groups(data, shift, start, end):
                 bounds.update((group['start'], group['end']))
@@ -5878,9 +5895,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         scheduled_count = lead['scheduled']
                         extra = {'lead_sources': [leadership.source(requirement)]}
                     if count < requirement['minimum']:
-                        diagnostics_key = (sid, a, b, leadership.requirement_key(requirement))
-                        diagnostics = lead_diag_cache.get(diagnostics_key)
-                        if diagnostics is None:
+                        diagnostics = {}
+                        if not skip_lead_diagnostics:
+                            diagnostics_key = (sid, a, b, leadership.requirement_key(requirement))
+                            diagnostics = lead_diag_cache.get(diagnostics_key)
+                        if not skip_lead_diagnostics and diagnostics is None:
                             diagnostic_candidates = scheduled
                             if requirement.get('count_scope', 'duty') == 'concurrent_duties':  # noqa: E501
                                 # Shared lead obligations draw candidates from every duty in the  # noqa: E501

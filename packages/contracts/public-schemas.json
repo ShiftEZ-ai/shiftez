@@ -3375,6 +3375,22 @@
             "title": "Message",
             "type": "string"
           },
+          "reason_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "LEAD_CONTINUITY",
+                  "LEAD_ORDER"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason Code"
+          },
           "sources": {
             "items": {
               "$ref": "#/$defs/LeadSource"
@@ -32100,6 +32116,45 @@
         "title": "IssueCounts",
         "type": "object"
       },
+      "LeadPoolBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minimum": 0,
+            "title": "Category",
+            "type": "integer"
+          },
+          "service_eligibility": {
+            "minimum": 0,
+            "title": "Service Eligibility",
+            "type": "integer"
+          },
+          "duty_type": {
+            "minimum": 0,
+            "title": "Duty Type",
+            "type": "integer"
+          },
+          "tier": {
+            "minimum": 0,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "availability": {
+            "minimum": 0,
+            "title": "Availability",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "category",
+          "service_eligibility",
+          "duty_type",
+          "tier",
+          "availability"
+        ],
+        "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
       "LeadRejectionDimension": {
         "additionalProperties": false,
         "description": "A privacy-safe count of session candidates rejected for one eligibility dimension.",
@@ -32146,45 +32201,6 @@
           "selected"
         ],
         "title": "LeadTierSummary",
-        "type": "object"
-      },
-      "LeadPoolBreakdown": {
-        "additionalProperties": false,
-        "properties": {
-          "category": {
-            "minimum": 0,
-            "title": "Category",
-            "type": "integer"
-          },
-          "service_eligibility": {
-            "minimum": 0,
-            "title": "Service Eligibility",
-            "type": "integer"
-          },
-          "duty_type": {
-            "minimum": 0,
-            "title": "Duty Type",
-            "type": "integer"
-          },
-          "tier": {
-            "minimum": 0,
-            "title": "Tier",
-            "type": "integer"
-          },
-          "availability": {
-            "minimum": 0,
-            "title": "Availability",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "category",
-          "service_eligibility",
-          "duty_type",
-          "tier",
-          "availability"
-        ],
-        "title": "LeadPoolBreakdown",
         "type": "object"
       },
       "OpposingMaximum": {

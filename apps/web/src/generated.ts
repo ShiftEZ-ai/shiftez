@@ -3775,6 +3775,7 @@ export type LeadContextFailure = {
   "end": string;
   "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED" | "NOT_ELIGIBLE" | "EXTERNAL_ROTATION" | "UNAVAILABLE" | "RESTRICTION";
   "message": string;
+  "reason_code"?: "LEAD_CONTINUITY" | "LEAD_ORDER" | null;
   "sources": Array<LeadSource>;
   "matched_tier"?: number | null;
   "matched_tier_label"?: string | null;
@@ -3820,17 +3821,17 @@ export type LeadDecision = {
   "skipped": Array<DecisionSkippedPerson>;
 };
 
-export type LeadRejectionDimension = {
-  "code": string;
-  "count": number;
-};
-
 export type LeadPoolBreakdown = {
   "category": number;
   "service_eligibility": number;
   "duty_type": number;
   "tier": number;
   "availability": number;
+};
+
+export type LeadRejectionDimension = {
+  "code": string;
+  "count": number;
 };
 
 export type LeadSelectedPerson = {

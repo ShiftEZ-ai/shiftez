@@ -105,8 +105,16 @@ def _neutral(node):
     if not isinstance(node, dict):
         return node
     # Other parts of an answer use `classification` for something else.
-    return _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
-                             and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
+    out = _same_away_cause({
+        key: _neutral(child)
+        for key, child in node.items()
+        if key != 'leave_shift_ids'
+        and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)
+    })
+    delta = out.get('fix_list_delta')
+    if isinstance(delta, dict) and delta != node.get('fix_list_delta'):
+        out['fix_list_delta'] = {**delta, 'base': None, 'reread_required': True}
+    return out
 
 
 def _same_away_cause(cause):

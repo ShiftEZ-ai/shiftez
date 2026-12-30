@@ -6564,6 +6564,7 @@ class FixListLeanCause(Schema):
     exception_allowed: bool | None = None
     acknowledgement: dict[str, Any] | None = None
     attribution: FixListLeanAttribution | None = None
+    row_hash: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FixListLeanSummary(Schema):
@@ -6684,12 +6685,24 @@ class FixList(Schema):
     rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
+class FixListDeltaBase(Schema):
+    revision: int | None = None
+    fingerprint: str | None = None
+    checked_at: datetime | None = None
+
+
 class FixListDelta(Schema):
+    base: FixListDeltaBase | None = None
+    fingerprint: str | None = None
+    rows: list[list[str]] | None = None
     cleared: list[str]
     new: list[str]
     changed: list[str]
-    causes: list[FixListCause]
-    summary: FixListSummary | None = None
+    causes: list[dict[str, Any]]
+    patches: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    summary: FixListLeanSummary | FixListSummary | None = None
+    pending: bool = Field(default=False, exclude_if=lambda value: not value)
+    reread_required: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class RotaCauseSummary(Schema):

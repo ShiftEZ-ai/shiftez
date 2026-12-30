@@ -1,74 +1,560 @@
-"""maintenance with LEAD-SCHEDULING's confirmed payload (7 Nov 2026): fix_list.ts applyFixDelta, the one way an edit's (or
-Undo's) fix_list_delta updates the Fix list held for the footer, its popover and the panel. The real compiled module
-in Node (logic only, no DOM)."""
+"""Exact TypeScript fix_list_delta applier & row-hash parity with Python (#4305 PR 2).
+
+Runs the real compiled modules in Node (logic only, no DOM):
+- leanRowHash matches packages.domain.rota_summary.lean_row_hash across Unicode,
+  floats, optional flags, and attribution.
+- applyFixDelta applies lean rows + set/dict/list patches, derives `new`, enforces
+  exact order + every row hash, and wires the evidence loader for (revision, fp).
+- Fails closed (returns null so the page drops the held list and reads view=lean) on
+  wrong base, tampered row hash, group view / attribution, amendment, reread_required,
+  stale inputs, workspace_reread_required, or an older replayed receipt.
+"""
+
 import json
+import shutil
 import subprocess
 
+from packages.domain.rota_summary import (
+    UNASSIGNED_LEAN_ATTRIBUTION,
+    fix_list_delta,
+    lean_fix_list,
+    lean_row_hash,
+)
 
-def apply(client_modules, held, delta):
-    script = (f"const m=await import({json.dumps((client_modules/'fix_list.js').as_uri())});"
-              "const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(m.applyFixDelta(a.held,a.delta)));")
-    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps({'held': held, 'delta': delta})],
-                         capture_output=True, text=True, check=True, timeout=15)
+NODE = shutil.which("node") or "node"
+
+
+def _node(client_modules, script, payload):
+    out = subprocess.run(  # noqa: S603
+        [NODE, "--input-type=module", "-e", script, json.dumps(payload)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
     return json.loads(out.stdout)
 
 
-def cause(cid, level='must', shifts=()):
-    return {'id': cid, 'level': level, 'sentence': cid, 'shift_ids': list(shifts), 'finding_keys': [cid]}
+def _full_cause(
+    cid,
+    *,
+    level="must",
+    shifts=("s1", "s2"),
+    people=(),
+    sentence=None,
+    new=False,
+    safety=False,
+    detail_line="1 shift · needs cover",
+    session_findings=None,
+    finding_keys=None,
+    action_kind="assign",
+    shift_id=None,
+    attribution=None,
+    already_published=False,
+):
+    sids = sorted(shifts)
+    pids = sorted(people)
+    sf = dict(
+        session_findings
+        if session_findings is not None
+        else {sid: f"GAP|{cid}|{sid}" for sid in sids}
+    )
+    fkeys = list(finding_keys if finding_keys is not None else sf.values())
+    scope = {
+        "person_ids": pids,
+        "shift_ids": sids,
+        "starts_on": "2026-10-05",
+        "ends_on": "2026-10-11",
+        "classification": None,
+        "prefills": [],
+        **({"shift_id": shift_id} if shift_id else {}),
+    }
+    action = {
+        "kind": action_kind,
+        "available": True,
+        "unavailable_reason": None,
+        "scope": scope,
+    }
+    row = {
+        "id": cid,
+        "level": level,
+        "sentence": sentence or f"Cause {cid} — needs cover · “Rule”",
+        "shift_ids": sids,
+        "person_ids": pids,
+        "group": None
+        if level == "must"
+        else {"key": "fill", "label": "Fill open places", "order": 1},
+        "action": action,
+        "fixes": [action],
+        "safety": safety,
+        "acknowledgeable": not safety,
+        "new": new,
+        "detail_line": detail_line,
+        "supervisor_shortfalls": [],
+        "where": {"label": "Clinic A"},
+        "session_findings": sf,
+        "finding_keys": fkeys,
+        "rule_lines": [
+            {
+                "rule_id": "r1",
+                "line_id": "l1",
+                "line": 0,
+                "slot": "min",
+                "source_kind": "policy",
+                "policy_revision": 2,
+                "comparison": "min",
+                "catalogue_id": None,
+                "adjustable": True,
+                "exception_allowed": False,
+            }
+        ],
+        "rule_version": 2,
+        "remediation_type": "schedule",
+        "evidence": [],
+        "acknowledgement": None,
+        "attribution": attribution,
+    }
+    if already_published:
+        row["already_published"] = True
+    return row
 
 
-HELD = {'causes': [cause('a', shifts=['s1', 's2']), cause('b', shifts=['s3']), cause('c', 'could')],
-        'summary': {'must': 2, 'could': 1}}
+def _full_list(
+    causes,
+    *,
+    workspace_id="w1",
+    revision=3,
+    fingerprint="fp-1",
+    checked_at="2026-10-04T08:00:00.123456Z",
+    planning_context=None,
+):
+    must = sum(1 for c in causes if c["level"] == "must")
+    could = len(causes) - must
+    return {
+        "workspace_id": workspace_id,
+        "revision": revision,
+        "fingerprint": fingerprint,
+        "summary": {
+            "must": must,
+            "could": could,
+            "checking": False,
+            "check_status": "succeeded",
+            "check_queued_at": "2026-10-04T07:59:00Z",
+            "check_started_at": "2026-10-04T07:59:01Z",
+            "check_completed_at": "2026-10-04T07:59:05Z",
+            "population_note": None,
+            "since": {"at": checked_at, "cleared": 0, "new": 0},
+            "checked_at": checked_at,
+            "places_filled": 1,
+            "places_total": 4,
+            "places_open": 3,
+            "checks_must": must,
+            "checks_could": could,
+            "fairness_checks": 0,
+            "acknowledged": 0,
+            "submit_blocked": must > 0,
+            "submission_issue": None,
+            "score": None if must else 95.0,
+            "uncapped_score": 95.0,
+        },
+        "causes": causes,
+        "review_items": [],
+        "planning_context": planning_context,
+        "rule_notices": [],
+    }
 
 
-def test_a_transition_delta_clears_updates_and_adds_with_its_summary(client_modules):
-    now = apply(client_modules, HELD, {'cleared': ['b'], 'new': ['d'], 'changed': ['a'],
-                                       'causes': [cause('a', shifts=['s2']), cause('d', shifts=['s9'])],
-                                       'summary': {'must': 2, 'could': 1}})
-    assert [c['id'] for c in now['causes']] == ['a', 'd', 'c']
-    assert now['causes'][0]['shift_ids'] == ['s2']  # s1 left the cause: its ✓ chip
-    assert now['summary'] == {'must': 2, 'could': 1}  # counts are the summary, never the arrays' lengths
+def _apply_via_node(client_modules, held_lean, delta, opts=None):
+    mod_uri = json.dumps((client_modules / "fix_list.js").as_uri())
+    script = (
+        f"const m=await import({mod_uri});"
+        "const a=JSON.parse(process.argv[1]);"
+        "const res=m.applyFixDelta(a.held,a.delta,a.opts||{});"
+        "console.log(JSON.stringify(res));"
+    )
+    return _node(
+        client_modules, script, {"held": held_lean, "delta": delta, "opts": opts or {}}
+    )
 
 
-def test_a_delta_without_a_baseline_is_the_whole_list(client_modules):
-    # before_fix is None: cleared/new/changed empty on purpose, causes = every cause after the edit.
-    now = apply(client_modules, HELD, {'cleared': [], 'new': [], 'changed': [],
-                                       'causes': [cause('a', shifts=['s2']), cause('c', 'could'), cause('e', shifts=['s7'])],
-                                       'summary': {'must': 2, 'could': 1}})
-    assert [c['id'] for c in now['causes']] == ['a', 'c', 'e']  # b cleared (s3 ✓), e new; shown ones keep their place
-    assert sum(c['level'] == 'must' for c in now['causes']) == now['summary']['must']  # rows agree with the counts
+def test_typescript_lean_row_hash_matches_python_exactly(client_modules):
+    rows = [
+        lean_fix_list(
+            _full_list(
+                [
+                    _full_cause(
+                        "c1",
+                        shifts=("s1", "s2", "s3"),
+                        new=True,
+                        safety=True,
+                        shift_id="s1",
+                    ),
+                    _full_cause(
+                        "c2",
+                        level="could",
+                        shifts=("s4",),
+                        people=("p1",),
+                        new=False,
+                        attribution=UNASSIGNED_LEAN_ATTRIBUTION,
+                        already_published=True,
+                    ),
+                    _full_cause(
+                        "c3",
+                        shifts=("s5",),
+                        sentence="Unicode · — “quote” 100%",
+                        detail_line="2.0 shifts",
+                    ),
+                ]
+            )
+        )["causes"],
+    ][0]
+    # Also test whole-number float normalization (1.0 -> 1) and unassigned attribution.
+    rows.append(
+        {
+            **rows[0],
+            "supervisor_shortfalls": [{"display_name": "Dr A", "shortfall": 2.0}],
+        }
+    )
+    py_hashes = [lean_row_hash(row) for row in rows]
+    mod_uri = json.dumps((client_modules / "fix_list.js").as_uri())
+    script = (
+        f"const m=await import({mod_uri});"
+        "const rows=JSON.parse(process.argv[1]);"
+        "console.log(JSON.stringify(rows.map(r=>m.leanRowHash(r))));"
+    )
+    ts_hashes = _node(client_modules, script, rows)
+    assert ts_hashes == py_hashes
+    assert all(len(h) == 16 for h in ts_hashes)
 
 
-def test_an_edit_that_changed_nothing_keeps_the_list(client_modules):
-    now = apply(client_modules, HELD, {'cleared': [], 'new': [], 'changed': [], 'causes': [], 'summary': HELD['summary']})
-    assert now['causes'] == HELD['causes']
+def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
+    client_modules,
+):
+    before_full = _full_list(
+        [
+            _full_cause(
+                "a",
+                shifts=("s1", "s2", "s3"),
+                new=True,
+                shift_id="s1",
+                detail_line="3 shifts",
+            ),
+            _full_cause("b", shifts=("s4",), new=True),
+            _full_cause("c", level="could", shifts=("s5",), new=True),
+        ],
+        revision=3,
+        fingerprint="fp-1",
+        checked_at="2026-10-04T08:00:00.123456Z",
+    )
+    after_full = _full_list(
+        [
+            # Server ranks new cause 'd' ahead of 'a', clears 'b', patches 'a'
+            # via set/dict diffs, and clears stale 'new' on 'a' and 'c' (Rule 3).
+            _full_cause("d", shifts=("s9",), new=True, shift_id="s9"),
+            _full_cause(
+                "a",
+                shifts=("s2", "s3"),
+                new=False,
+                shift_id="s2",
+                detail_line="2 shifts",
+            ),
+            _full_cause("c", level="could", shifts=("s5",), new=False),
+        ],
+        revision=4,
+        fingerprint="fp-2",
+        checked_at="2026-10-04T08:01:00.654321Z",
+    )
+
+    before_lean = lean_fix_list(before_full)
+    after_lean = lean_fix_list(after_full)
+    delta = fix_list_delta(before_full, after_full)
+    delta["base"] = {**delta["base"], "revision": 3}
+    delta["fingerprint"] = "fp-2"
+
+    # Patches use set/dict diffs rather than duplicating full causes.
+    assert (
+        delta["changed"] == ["a"]
+        and delta["new"] == ["d"]
+        and delta["cleared"] == ["b"]
+    )
+    assert [c["id"] for c in delta["causes"]] == ["d"]
+    assert "new" not in delta["causes"][0] and "row_hash" not in delta["causes"][0]
+    assert "a" in delta["patches"]
+
+    # Exercise readFixList -> applyFixDelta -> loadDetail (Rule 4) with mocked fetch.
+    mod_uri = json.dumps((client_modules / "fix_list.js").as_uri())
+    script = (
+        f"const m=await import({mod_uri});"
+        "const a=JSON.parse(process.argv[1]);"
+        "const calls=[];"
+        "globalThis.fetch=async(url)=>{"
+        "  calls.push(String(url));"
+        "  const u=String(url);"
+        "  const cid=new URLSearchParams(u.split('?')[1]||'').get('cause_id');"
+        "  const det={workspace_id:'w1',revision:4,fingerprint:'fp-2',"
+        "    cause:{...a.detailById[cid],"
+        "      evidence:[{explanation:'fresh evidence '+cid}]}};"
+        "  const body=u.includes('view=detail')?det:a.beforeLean;"
+        "  return new Response(JSON.stringify(body),"
+        "    {status:200,headers:{'content-type':'application/json'}});"
+        "};"
+        "const held=await m.readFixList('w1');"
+        "const opts={workspaceId:'w1',revision:4,fingerprint:'fp-2'};"
+        "const next=m.applyFixDelta(held,a.delta,opts);"
+        "if(!next)throw new Error('delta rejected unexpectedly');"
+        "await m.loadDetail(next.causes[1]);"  # changed cause 'a' at index 1
+        "await m.loadDetail(next.causes[0]);"  # new cause 'd' at index 0
+        "console.log(JSON.stringify({"
+        "  ids:next.causes.map(c=>c.id),"
+        "  news:next.causes.map(c=>c.new),"
+        "  shiftIds:next.causes.map(c=>c.shift_ids),"
+        "  summary:next.summary,calls,"
+        "  evA:next.causes[1].evidence,evD:next.causes[0].evidence}));"
+    )
+    res = _node(
+        client_modules,
+        script,
+        {
+            "beforeLean": before_lean,
+            "delta": delta,
+            "detailById": {c["id"]: c for c in after_full["causes"]},
+        },
+    )
+    assert res["ids"] == ["d", "a", "c"]
+    assert res["news"] == [
+        True,
+        False,
+        False,
+    ]  # Rule 3: stale New cleared on 'a' and 'c'
+    assert res["shiftIds"] == [["s9"], ["s2", "s3"], ["s5"]]
+    assert res["summary"]["must"] == after_lean["summary"]["must"]
+    assert (
+        res["summary"]["check_status"] == "succeeded"
+    )  # preserved across synchronous edit
+    # Rule 4: detail loads keyed by NEW revision=4 and fingerprint=fp-2.
+    assert any(
+        "view=detail&cause_id=a&revision=4&fingerprint=fp-2" in u for u in res["calls"]
+    ), res["calls"]
+    assert any(
+        "view=detail&cause_id=d&revision=4&fingerprint=fp-2" in u for u in res["calls"]
+    ), res["calls"]
+    assert res["evA"] == [{"explanation": "fresh evidence a"}]
+    assert res["evD"] == [{"explanation": "fresh evidence d"}]
+
+
+def test_exact_delta_fails_closed_on_every_violation(client_modules):
+    before_full = _full_list(
+        [
+            _full_cause("a", shifts=("s1", "s2"), new=False),
+        ],
+        revision=3,
+        fingerprint="fp-1",
+        checked_at="2026-10-04T08:00:00Z",
+    )
+    after_full = _full_list(
+        [
+            _full_cause("a", shifts=("s2",), new=False),
+        ],
+        revision=4,
+        fingerprint="fp-2",
+        checked_at="2026-10-04T08:01:00Z",
+    )
+    held_lean = lean_fix_list(before_full)
+    delta = fix_list_delta(before_full, after_full)
+    delta["base"] = {**delta["base"], "revision": 3}
+    delta["fingerprint"] = "fp-2"
+    opts = {"workspaceId": "w1", "revision": 4, "fingerprint": "fp-2"}
+
+    # Sanity: valid delta applies cleanly.
+    assert _apply_via_node(client_modules, held_lean, delta, opts) is not None
+
+    # Rule 1: wrong base revision / fingerprint / checked_at / missing base -> null.
+    assert (
+        _apply_via_node(
+            client_modules,
+            held_lean,
+            {**delta, "base": {**delta["base"], "revision": 2}},
+            opts,
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(
+            client_modules,
+            held_lean,
+            {**delta, "base": {**delta["base"], "fingerprint": "fp-other"}},
+            opts,
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(
+            client_modules,
+            held_lean,
+            {**delta, "base": {**delta["base"], "checked_at": "2026-10-04T07:59:00Z"}},
+            opts,
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(client_modules, held_lean, {**delta, "base": None}, opts)
+        is None
+    )
+
+    # Rule 2: tampered row hash / wrong row count -> null.
+    assert (
+        _apply_via_node(
+            client_modules,
+            held_lean,
+            {**delta, "rows": [["a", "0000000000000000"]]},
+            opts,
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(client_modules, held_lean, {**delta, "rows": []}, opts) is None
+    )
+
+    # Rule 5: group view, active planning groups, attribution, amendment,
+    # reread_required, and stale inputs must all fail closed (return null).
+    assert (
+        _apply_via_node(
+            client_modules, held_lean, delta, {**opts, "groupVersionId": "gv-1"}
+        )
+        is None
+    )
+    grouped = {
+        **held_lean,
+        "planning_context": {"groups": [{"group_id": "g1", "name": "G1"}]},
+    }
+    assert _apply_via_node(client_modules, grouped, delta, opts) is None
+    attributed_row = {
+        **held_lean["causes"][0],
+        "attribution": {
+            "kind": "mine",
+            "classification": "mine",
+            "group_ids": ["g1"],
+            "responsible_group_ids": ["g1"],
+            "required_group_ids": [],
+            "complete": True,
+        },
+    }
+    attributed_row["row_hash"] = lean_row_hash(attributed_row)
+    assert (
+        _apply_via_node(
+            client_modules, {**held_lean, "causes": [attributed_row]}, delta, opts
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(
+            client_modules, held_lean, delta, {**opts, "basePublicationId": "pub-1"}
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(
+            client_modules, held_lean, delta, {**opts, "scope": "published_changes"}
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(
+            client_modules, held_lean, {**delta, "reread_required": True}, opts
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(
+            client_modules, held_lean, delta, {**opts, "rereadRequired": True}
+        )
+        is None
+    )
+    assert (
+        _apply_via_node(client_modules, held_lean, delta, {**opts, "inputsStale": True})
+        is None
+    )
+
+    # Rule 6: replayed receipt older than (or equal to) held revision -> null.
+    assert (
+        _apply_via_node(client_modules, held_lean, delta, {**opts, "revision": 3})
+        is None
+    )
+    assert (
+        _apply_via_node(client_modules, held_lean, delta, {**opts, "revision": 2})
+        is None
+    )
 
 
 def replaceable(client_modules, item, shifts, preferred=None):
-    script = (f"const m=await import({json.dumps((client_modules/'fix_list.js').as_uri())});"
-              "const a=JSON.parse(process.argv[1]);console.log(JSON.stringify(m.replaceableSession(a.item,a.shifts,a.preferred)));")
-    out = subprocess.run(['node', '--input-type=module', '-e', script,
-                          json.dumps({'item': item, 'shifts': shifts, 'preferred': preferred})],
-                         capture_output=True, text=True, check=True, timeout=15)
-    return json.loads(out.stdout)
+    mod_uri = json.dumps((client_modules / "fix_list.js").as_uri())
+    script = (
+        f"const m=await import({mod_uri});"
+        "const a=JSON.parse(process.argv[1]);"
+        "console.log(JSON.stringify(m.replaceableSession(a.item,a.shifts,a.preferred)));"
+    )
+    return _node(
+        client_modules,
+        script,
+        {"item": item, "shifts": shifts, "preferred": preferred},
+    )
 
 
 def test_replaceable_session_targets_mandatory_open_line_breach(client_modules):
     shifts = [
-        {'id': 's1', 'start': '2026-10-04T20:00:00Z', 'locked': False, 'participants': [{'id': 'a1', 'person_id': 'p1'}]},
-        {'id': 's2', 'start': '2026-10-05T08:00:00Z', 'locked': False, 'participants': [{'id': 'a2', 'person_id': 'p1'}]},
-        {'id': 's3', 'start': '2026-10-06T08:00:00Z', 'locked': True, 'participants': [{'id': 'a3', 'person_id': 'p1'}]},
+        {
+            "id": "s1",
+            "start": "2026-10-04T20:00:00Z",
+            "locked": False,
+            "participants": [{"id": "a1", "person_id": "p1"}],
+        },
+        {
+            "id": "s2",
+            "start": "2026-10-05T08:00:00Z",
+            "locked": False,
+            "participants": [{"id": "a2", "person_id": "p1"}],
+        },
+        {
+            "id": "s3",
+            "start": "2026-10-06T08:00:00Z",
+            "locked": True,
+            "participants": [{"id": "a3", "person_id": "p1"}],
+        },
     ]
-    breach = {'id': 'c1', 'level': 'must', 'safety': True, 'shift_ids': ['s1', 's2'], 'person_ids': ['p1'],
-              'session_findings': {'s2': 'f-rest'}, 'action': {'kind': 'open_line', 'scope': {'shift_ids': ['s1', 's2'], 'person_ids': ['p1']}}}
+    breach = {
+        "id": "c1",
+        "level": "must",
+        "safety": True,
+        "shift_ids": ["s1", "s2"],
+        "person_ids": ["p1"],
+        "session_findings": {"s2": "f-rest"},
+        "action": {
+            "kind": "open_line",
+            "scope": {"shift_ids": ["s1", "s2"], "person_ids": ["p1"]},
+        },
+    }
     # Prefers the session carrying the finding key, or the coordinator's focused chip when specified.
     hit = replaceable(client_modules, breach, shifts)
-    assert hit['shift']['id'] == 's2' and hit['assignment']['id'] == 'a2'
-    focused = replaceable(client_modules, breach, shifts, 's1')
-    assert focused['shift']['id'] == 's1' and focused['assignment']['id'] == 'a1'
+    assert hit["shift"]["id"] == "s2" and hit["assignment"]["id"] == "a2"
+    focused = replaceable(client_modules, breach, shifts, "s1")
+    assert focused["shift"]["id"] == "s1" and focused["assignment"]["id"] == "a1"
     # Skips locked sessions, advisory causes, and non-open_line actions.
-    locked_only = {**breach, 'shift_ids': ['s3'], 'session_findings': {'s3': 'f-locked'},
-                   'action': {'kind': 'open_line', 'scope': {'shift_ids': ['s3'], 'person_ids': ['p1']}}}
+    locked_only = {
+        **breach,
+        "shift_ids": ["s3"],
+        "session_findings": {"s3": "f-locked"},
+        "action": {
+            "kind": "open_line",
+            "scope": {"shift_ids": ["s3"], "person_ids": ["p1"]},
+        },
+    }
     assert replaceable(client_modules, locked_only, shifts) is None
-    assert replaceable(client_modules, {**breach, 'level': 'could'}, shifts) is None
-    assert replaceable(client_modules, {**breach, 'action': {'kind': 'autoschedule_scoped', 'scope': {}}}, shifts) is None
+    assert replaceable(client_modules, {**breach, "level": "could"}, shifts) is None
+    assert (
+        replaceable(
+            client_modules,
+            {**breach, "action": {"kind": "autoschedule_scoped", "scope": {}}},
+            shifts,
+        )
+        is None
+    )

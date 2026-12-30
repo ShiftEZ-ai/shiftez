@@ -8283,17 +8283,30 @@ function forgetDraftFixes(id:string,revision=Infinity){
   fixReading.delete(id);fixCache.delete(id);
   if(fixPanelRota===id)fixDraws++;
 }
-/** An edit's reply (this page's own, or another person's carried on its pulse): its fix_list_delta updates the Fix list held. */
+/** An edit's reply (this page's own, or another person's carried on its pulse): its exact fix_list_delta updates the Fix
+ *  list held only when base, order, every row hash, and reload invariants match; otherwise drop the list and read view=lean. */
 function applyFixReply(r:Row|null|undefined){
   const id:string|undefined=r?.workspace?.id;if(!id)return;
-  if(r?.workspace_reread_required===true){forgetDraftFixes(id,Number(r.workspace.revision));return;}
-  const d=fixDeltaOf(r);if(!d?.complete)return;
+  const rev=Number(r!.workspace.revision);
+  if(r?.workspace_reread_required===true){forgetDraftFixes(id,rev);return;}
+  const d=fixDeltaOf(r);
   const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
+  if(!d?.complete){forgetDraftFixes(id,rev);return;}
+  const inputs=fixInputs.get(was),replyInputs=r?.delta?.current_input_revision;
+  const inputsStale=inputs!==undefined&&((typeof replyInputs==='number'&&inputs<replyInputs)
+    ||(typeof inputsNow==='function'&&inputs<inputsNow()));
   // An Undo is one more edit with its own delta (maintenance): the same path, so its sessions come back into their causes.
-  const now={...applyFixDelta(was,d),revision:Number(r!.workspace.revision)};
-  // The delta is from the server's previous stored check, not from the list held here: a result that does not count what
-  // its summary says was applied to an older check's list (issue 2429), so the list is dropped and read again, never shown.
-  if(!agrees(now,now.summary)){fixCache.delete(id);return;}
+  const now=applyFixDelta(was,d,{
+    workspaceId:id,
+    revision:Number.isFinite(rev)?rev:null,
+    fingerprint:(r?.validation?.fingerprint??r?.delta?.current_fingerprint??d.fingerprint??null) as string|null,
+    basePublicationId:r?.workspace?.base_publication_id??null,
+    scope:r?.validation?.scope??null,
+    rereadRequired:r?.workspace_reread_required===true||d.reread_required===true,
+    inputsStale,
+  });
+  // Fail closed on any base, hash, order, group-view, amendment, review-item, or input mismatch: drop & reload view=lean.
+  if(!now||!agrees(now,now.summary)){forgetDraftFixes(id,rev);return;}
   const still=new Map(now.causes.map(c=>[c.id,new Set(causeShifts(c))]));
   // A deferred recheck keeps the cause list, but the scoped save may already have resolved this session's finding.
   const cleared=new Set<string>(r?.issues?.removed||[]);
@@ -8307,7 +8320,7 @@ function applyFixReply(r:Row|null|undefined){
   fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
     :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});
-  const inputs=fixInputs.get(was);if(inputs!==undefined)fixInputs.set(now,inputs);  // the delta says nothing about the rules' notices
+  if(inputs!==undefined)fixInputs.set(now,inputs);  // the delta says nothing about the rules' notices
 }
 /** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
 function heldAlready(c:LiveChange):boolean{

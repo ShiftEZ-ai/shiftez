@@ -1312,7 +1312,10 @@ def _finish_session_creation(db, actor, groups):
         peers = [row for sid, row in shifts.items() if sid not in created]
         _count_operations(db.info['bulk'], len(peers))
         delta = result.pop('delta', None)
-        aggregates = {key: result.pop(key) for key in ('issues', 'health', 'fix_list_delta') if key in result}
+        fix_delta = result.pop('fix_list_delta', None)
+        aggregates = {
+            key: result.pop(key) for key in ('issues', 'health') if key in result
+        }
         summary = compact_reply(result)
         for index, reply in enumerate(group['replies']):
             reply.update(summary, shifts=[shifts[reply['shift_id']]])
@@ -1320,6 +1323,8 @@ def _finish_session_creation(db, actor, groups):
                 reply['shifts'].extend(peers)
                 reply['affected_count'] += len(peers)
                 reply.update(_compact_session_evidence(aggregates))
+                if fix_delta is not None:
+                    reply['fix_list_delta'] = fix_delta
                 if delta is not None:
                     # The page draws this reply: its check brings the score, as a single save's does.
                     reply.update(compact_reply({'validation': result['validation'], 'delta': delta}))

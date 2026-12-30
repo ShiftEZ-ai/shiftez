@@ -523,7 +523,11 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     def complete(result, previous, accepted, context=None, *, reuse_fix_list=False):
         """The evidence every whole-rota check is stored and shown with."""
         from packages.domain.finding_causes import DIAGNOSTIC_VERSION
-        from packages.domain.rota_summary import checked_at, fix_list_context, remember_fix_list
+        from packages.domain.rota_summary import (
+        checked_at,
+        fix_list_context,
+        remember_fix_list,
+    )
         from packages.domain.score import score_dependencies
         from packages.domain.time import DEFAULT_TIME_ZONE
         if not amendment_scope:
@@ -919,7 +923,11 @@ def count_findings(result):
 def defer_complete_check(db, actor, workspace, previous, result, data, change):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
     from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, counted_sessions
-    from packages.domain.rota_summary import fix_list_context, remember_fix_list
+    from packages.domain.rota_summary import (
+        checked_at,
+        fix_list_context,
+        remember_fix_list,
+    )
     scope = result.pop('_command_scope')
     deferred_limits = result.pop('_assignment_settle_scope', None) is not None
     checked_scope = 'engine_version' in result
@@ -991,8 +999,30 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
         result.update(pending, counted_shift_ids=counted)
         count_findings(result)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
-        result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
-                                    'summary': {**summary, 'checking': True, 'stale': True} if summary else None}
+        has_base = bool(
+            previous and previous.get('fingerprint') and previous.get('evaluated_at')
+        )
+        base = (
+            {
+                'fingerprint': previous.get('fingerprint'),
+                'checked_at': checked_at(previous),
+            }
+            if has_base
+            else None
+        )
+        pending_summary = (
+            {**summary, 'checking': True, 'stale': True} if summary else None
+        )
+        result['fix_list_delta'] = {
+            'base': base,
+            'cleared': [],
+            'new': [],
+            'changed': [],
+            'causes': [],
+            'patches': {},
+            'pending': True,
+            'summary': pending_summary,
+        }
     else:
         result['fix_list_context'] = fix_list_context(data)
         count_findings(result)
@@ -1337,9 +1367,71 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     workspace_record = with_adjustment_names(db, actor, workspace_record)
     can_redo = (workspace.status == 'draft' and workspace.archived_at is None
                 and bool(change.before_snapshot.get('_undo_of')) and change.actor_id == actor.identity_id)
+    raw_fix_delta = result['fix_list_delta']
+    reply_fix_delta = raw_fix_delta
+    if isinstance(raw_fix_delta, dict):
+        base_revision = int(before['workspace']['revision'])
+        amendment = (
+            bool(workspace.base_publication_id)
+            or result.get('scope') == 'published_changes'
+        )
+        before_ws = before['workspace']
+        dates_changed = any(
+            before_ws.get(k) != getattr(workspace, k).isoformat()
+            for k in ('starts_on', 'ends_on')
+        )
+        review_changed = (
+            review_rejection
+            or (before_ws.get('rule_adjustments') or [])
+            != (workspace.rule_adjustments or [])
+            or (before_ws.get('target_overrides') or [])
+            != (workspace.target_overrides or [])
+            or (before_ws.get('accepted_issues') or [])
+            != (workspace.accepted_issues or [])
+        )
+        if not review_changed and workspace.accepted_issues:
+            ack_ids = {
+                row['cause_id']
+                for row in workspace.accepted_issues
+                if isinstance(row, dict) and row.get('cause_id')
+            }
+            if ack_ids:
+                patches = raw_fix_delta.get('patches') or {}
+                touched_ids = set(raw_fix_delta.get('cleared') or ()) | set(
+                    raw_fix_delta.get('new') or ()
+                )
+                review_changed = bool(ack_ids & touched_ids) or any(
+                    'acknowledgement' in (patches.get(cid) or {})
+                    or 'acknowledgement' in ((patches.get(cid) or {}).get('$d') or {})
+                    or 'acknowledgement' in ((patches.get(cid) or {}).get('$u') or ())
+                    for cid in ack_ids
+                    if cid in patches
+                )
+        delta_fp = (
+            previous.get('fingerprint') if pending_reply else result.get('fingerprint')
+        )
+        if amendment or dates_changed or review_changed:
+            reply_fix_delta = {
+                **raw_fix_delta,
+                'base': None,
+                'fingerprint': delta_fp,
+                'reread_required': True,
+            }
+        else:
+            raw_base = raw_fix_delta.get('base')
+            stamped_base = (
+                {**raw_base, 'revision': base_revision}
+                if isinstance(raw_base, dict)
+                else None
+            )
+            reply_fix_delta = {
+                **raw_fix_delta,
+                'base': stamped_base,
+                'fingerprint': delta_fp,
+            }
     reply = {"workspace": workspace_record, "validation": result,
              "shifts": changed_rows, "removed_shift_ids": sorted(set(was) - {r['id'] for r in now}),
-             'fix_list_delta': result['fix_list_delta'],
+             'fix_list_delta': reply_fix_delta,
              "issues": issue_changes(issues_before, {issue_key(f): f for f in result['findings']}),
              "can_redo": can_redo,
              "delta": delta}

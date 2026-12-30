@@ -84039,42 +84039,22 @@
   },
   "FixListDelta": {
     "$defs": {
-      "FixListAction": {
+      "FixListDeltaBase": {
         "additionalProperties": false,
         "properties": {
-          "kind": {
-            "enum": [
-              "assign",
-              "assign_supervisor",
-              "autoschedule_scoped",
-              "clash",
-              "open_line",
-              "review_targets",
-              "rebalance",
-              "choose_cover",
-              "adjust_rota",
-              "add_sessions",
-              "open_eligibility",
-              "open_programmes",
-              "open_leave",
-              "open_rotation",
-              "refresh_sessions",
-              "review_changes"
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Kind",
-            "type": "string"
+            "default": null,
+            "title": "Revision"
           },
-          "scope": {
-            "additionalProperties": true,
-            "title": "Scope",
-            "type": "object"
-          },
-          "available": {
-            "default": true,
-            "title": "Available",
-            "type": "boolean"
-          },
-          "unavailable_reason": {
+          "fingerprint": {
             "anyOf": [
               {
                 "type": "string"
@@ -84084,139 +84064,199 @@
               }
             ],
             "default": null,
-            "title": "Unavailable Reason"
-          }
-        },
-        "required": [
-          "kind",
-          "scope"
-        ],
-        "title": "FixListAction",
-        "type": "object"
-      },
-      "FixListCause": {
-        "additionalProperties": false,
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
+            "title": "Fingerprint"
           },
-          "level": {
-            "enum": [
-              "must",
-              "could"
-            ],
-            "title": "Level",
-            "type": "string"
-          },
-          "checks": {
-            "minimum": 1,
-            "title": "Checks",
-            "type": "integer"
-          },
-          "who": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Who",
-            "type": "array"
-          },
-          "person_ids": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Person Ids",
-            "type": "array"
-          },
-          "shift_ids": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Shift Ids",
-            "type": "array"
-          },
-          "safety": {
-            "title": "Safety",
-            "type": "boolean"
-          },
-          "new": {
-            "title": "New",
-            "type": "boolean"
-          },
-          "sentence": {
-            "title": "Sentence",
-            "type": "string"
-          },
-          "meta": {
-            "title": "Meta",
-            "type": "string"
-          },
-          "where": {
+          "checked_at": {
             "anyOf": [
               {
-                "$ref": "#/$defs/FixListWhere"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "missing": {
-            "items": {
-              "$ref": "#/$defs/FixListMissing"
-            },
-            "title": "Missing",
-            "type": "array"
-          },
-          "supervisor_shortfalls": {
-            "items": {
-              "$ref": "#/$defs/SupervisorShortfallItem"
-            },
-            "title": "Supervisor Shortfalls",
-            "type": "array"
-          },
-          "detail_line": {
-            "default": "",
-            "title": "Detail Line",
-            "type": "string"
-          },
-          "session_findings": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "title": "Session Findings",
-            "type": "object"
-          },
-          "action": {
-            "$ref": "#/$defs/FixListAction"
-          },
-          "fixes": {
-            "items": {
-              "$ref": "#/$defs/FixListAction"
-            },
-            "maxItems": 4,
-            "title": "Fixes",
-            "type": "array"
-          },
-          "eligible_people": {
-            "anyOf": [
-              {
-                "minimum": 0,
-                "type": "integer"
+                "format": "date-time",
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
             "default": null,
-            "title": "Eligible People"
+            "title": "Checked At"
+          }
+        },
+        "title": "FixListDeltaBase",
+        "type": "object"
+      },
+      "FixListLeanSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "must": {
+            "minimum": 0,
+            "title": "Must",
+            "type": "integer"
           },
-          "group": {
+          "could": {
+            "minimum": 0,
+            "title": "Could",
+            "type": "integer"
+          },
+          "rules_note": {
             "anyOf": [
               {
-                "$ref": "#/$defs/FixListGroup"
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
+          },
+          "checking": {
+            "default": false,
+            "title": "Checking",
+            "type": "boolean"
+          },
+          "check_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "queued",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "not_started",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Status"
+          },
+          "check_queued_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Queued At"
+          },
+          "check_started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Started At"
+          },
+          "check_completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Completed At"
+          },
+          "population_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Population Note"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Since"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checked At"
+          },
+          "places_filled": {
+            "minimum": 0,
+            "title": "Places Filled",
+            "type": "integer"
+          },
+          "places_total": {
+            "minimum": 0,
+            "title": "Places Total",
+            "type": "integer"
+          },
+          "places_open": {
+            "minimum": 0,
+            "title": "Places Open",
+            "type": "integer"
+          },
+          "checks_must": {
+            "minimum": 0,
+            "title": "Checks Must",
+            "type": "integer"
+          },
+          "checks_could": {
+            "minimum": 0,
+            "title": "Checks Could",
+            "type": "integer"
+          },
+          "fairness_checks": {
+            "minimum": 0,
+            "title": "Fairness Checks",
+            "type": "integer"
+          },
+          "acknowledged": {
+            "minimum": 0,
+            "title": "Acknowledged",
+            "type": "integer"
+          },
+          "submit_blocked": {
+            "title": "Submit Blocked",
+            "type": "boolean"
+          },
+          "submission_issue": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RotaSubmissionIssue"
               },
               {
                 "type": "null"
@@ -84224,15 +84264,7 @@
             ],
             "default": null
           },
-          "evidence": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Evidence",
-            "type": "array"
-          },
-          "score_gain": {
+          "score": {
             "anyOf": [
               {
                 "type": "number"
@@ -84242,188 +84274,34 @@
               }
             ],
             "default": null,
-            "title": "Score Gain"
+            "title": "Score"
           },
-          "score_gain_estimated": {
-            "default": false,
-            "title": "Score Gain Estimated",
-            "type": "boolean"
-          },
-          "rule_lines": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Rule Lines",
-            "type": "array"
-          },
-          "finding_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Finding Keys",
-            "type": "array"
-          },
-          "evidence_hash": {
-            "title": "Evidence Hash",
-            "type": "string"
-          },
-          "acknowledgeable": {
-            "title": "Acknowledgeable",
-            "type": "boolean"
-          },
-          "already_published": {
-            "default": false,
-            "title": "Already Published",
-            "type": "boolean"
-          },
-          "from_absence": {
-            "default": false,
-            "title": "From Absence",
-            "type": "boolean"
-          },
-          "acknowledgement": {
+          "uncapped_score": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "type": "number"
               },
               {
                 "type": "null"
               }
             ],
             "default": null,
-            "title": "Acknowledgement"
-          },
-          "attribution": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Attribution"
-          },
-          "workflow_effect": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Workflow Effect"
-          },
-          "rule_version": {
-            "anyOf": [
-              {
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Rule Version"
-          },
-          "remediation_type": {
-            "anyOf": [
-              {
-                "enum": [
-                  "data",
-                  "configuration",
-                  "override",
-                  "schedule",
-                  "code"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Remediation Type"
+            "title": "Uncapped Score"
           }
         },
         "required": [
-          "id",
-          "level",
-          "checks",
-          "who",
-          "person_ids",
-          "shift_ids",
-          "safety",
-          "new",
-          "sentence",
-          "meta",
-          "action",
-          "evidence",
-          "rule_lines",
-          "finding_keys",
-          "evidence_hash",
-          "acknowledgeable"
+          "must",
+          "could",
+          "places_filled",
+          "places_total",
+          "places_open",
+          "checks_must",
+          "checks_could",
+          "fairness_checks",
+          "acknowledged",
+          "submit_blocked"
         ],
-        "title": "FixListCause",
-        "type": "object"
-      },
-      "FixListGroup": {
-        "additionalProperties": false,
-        "properties": {
-          "key": {
-            "enum": [
-              "plan_duties",
-              "share_work",
-              "who_can_work",
-              "review_rule"
-            ],
-            "title": "Key",
-            "type": "string"
-          },
-          "label": {
-            "title": "Label",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "label"
-        ],
-        "title": "FixListGroup",
-        "type": "object"
-      },
-      "FixListMissing": {
-        "additionalProperties": false,
-        "properties": {
-          "who_label": {
-            "title": "Who Label",
-            "type": "string"
-          },
-          "have": {
-            "minimum": 0,
-            "title": "Have",
-            "type": "integer"
-          },
-          "need": {
-            "minimum": 1,
-            "title": "Need",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "who_label",
-          "have",
-          "need"
-        ],
-        "title": "FixListMissing",
+        "title": "FixListLeanSummary",
         "type": "object"
       },
       "FixListSummary": {
@@ -84659,20 +84537,6 @@
         "title": "FixListSummary",
         "type": "object"
       },
-      "FixListWhere": {
-        "additionalProperties": false,
-        "properties": {
-          "label": {
-            "title": "Label",
-            "type": "string"
-          }
-        },
-        "required": [
-          "label"
-        ],
-        "title": "FixListWhere",
-        "type": "object"
-      },
       "RotaSubmissionIssue": {
         "additionalProperties": false,
         "properties": {
@@ -84698,35 +84562,51 @@
         ],
         "title": "RotaSubmissionIssue",
         "type": "object"
-      },
-      "SupervisorShortfallItem": {
-        "additionalProperties": false,
-        "properties": {
-          "person_id": {
-            "title": "Person Id",
-            "type": "string"
-          },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
-          "shortfall": {
-            "minimum": 1,
-            "title": "Shortfall",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "person_id",
-          "display_name",
-          "shortfall"
-        ],
-        "title": "SupervisorShortfallItem",
-        "type": "object"
       }
     },
     "additionalProperties": false,
     "properties": {
+      "base": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/FixListDeltaBase"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "fingerprint": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Fingerprint"
+      },
+      "rows": {
+        "anyOf": [
+          {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rows"
+      },
       "cleared": {
         "items": {
           "type": "string"
@@ -84750,13 +84630,25 @@
       },
       "causes": {
         "items": {
-          "$ref": "#/$defs/FixListCause"
+          "additionalProperties": true,
+          "type": "object"
         },
         "title": "Causes",
         "type": "array"
       },
+      "patches": {
+        "additionalProperties": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "title": "Patches",
+        "type": "object"
+      },
       "summary": {
         "anyOf": [
+          {
+            "$ref": "#/$defs/FixListLeanSummary"
+          },
           {
             "$ref": "#/$defs/FixListSummary"
           },
@@ -84764,7 +84656,18 @@
             "type": "null"
           }
         ],
-        "default": null
+        "default": null,
+        "title": "Summary"
+      },
+      "pending": {
+        "default": false,
+        "title": "Pending",
+        "type": "boolean"
+      },
+      "reread_required": {
+        "default": false,
+        "title": "Reread Required",
+        "type": "boolean"
       }
     },
     "required": [
@@ -100534,6 +100437,18 @@
               }
             ],
             "default": null
+          },
+          "row_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Hash"
           }
         },
         "required": [

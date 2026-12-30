@@ -430,6 +430,31 @@ def _collect_score_ids(score, ids):
                         ids.add(val)
 
 
+def _collect_patch_ids(node, ids):
+    """Collect any policy/rule IDs inside a fix_list_delta patch tree."""
+    if isinstance(node, list):
+        for item in node:
+            if isinstance(item, str):
+                if pid := _issue_key_rule_id(item):
+                    ids.add(pid)
+            elif isinstance(item, (dict, list)):
+                _collect_patch_ids(item, ids)
+        return
+    if not isinstance(node, dict):
+        return
+    for key in ("rule_id", "policy_id"):
+        if val := _str(node.get(key)):
+            ids.add(val)
+    for key, val in node.items():
+        if key == "session_findings" and isinstance(val, dict):
+            _collect_patch_ids(val, ids)
+        elif isinstance(val, str):
+            if pid := _issue_key_rule_id(val):
+                ids.add(pid)
+        elif isinstance(val, (dict, list)):
+            _collect_patch_ids(val, ids)
+
+
 def _collect_validation_ids(validation, ids):
     if not isinstance(validation, dict):
         return
@@ -447,6 +472,8 @@ def _collect_validation_ids(validation, ids):
         node = validation.get(key)
         if isinstance(node, dict):
             _collect_cause_ids(node.get("causes"), ids)
+            if key == "fix_list_delta" and isinstance(node.get("patches"), dict):
+                _collect_patch_ids(node["patches"], ids)
 
 
 def _collect_cause_summary_ids(summary, ids):
@@ -919,6 +946,81 @@ def _redact_score(score, hidden, *, extra_tokens=()):
     return out if changed else score
 
 
+def _project_patch_value(node, hidden, tokens, label):
+    if isinstance(node, str):
+        stripped = _strip_hidden_issue_key(node, hidden)
+        return _replace_tokens(stripped, tokens, label)
+    if isinstance(node, list):
+        projected = [
+            _project_patch_value(item, hidden, tokens, label) for item in node
+        ]
+        changed = any(a is not b for a, b in zip(projected, node, strict=True))
+        return projected if changed else node
+    if not isinstance(node, dict):
+        return node
+    out = node
+    changed = False
+    for key, value in node.items():
+        if key in ("rule_id", "policy_id") and _str(value) in hidden:
+            if out is node:
+                out = dict(node)
+            out[key] = None
+            changed = True
+            continue
+        projected = _project_patch_value(value, hidden, tokens, label)
+        if projected is not value:
+            if out is node:
+                out = dict(node)
+            out[key] = projected
+            changed = True
+    return out if changed else node
+
+
+def _project_fix_list_delta(node, hidden, *, extra_tokens=()):
+    if not isinstance(node, dict) or not hidden:
+        return node
+    out = node
+    changed = False
+    if isinstance(node.get("causes"), list):
+        causes = [
+            _project_cause(cause, hidden, extra_tokens=extra_tokens)
+            for cause in node["causes"]
+        ]
+        if any(a is not b for a, b in zip(causes, node["causes"], strict=True)):
+            out = {**out, "causes": causes}
+            changed = True
+    if isinstance(node.get("patches"), dict) and node["patches"]:
+        tokens = sorted(
+            {
+                *(info[1] for info in hidden.values() if info[1]),
+                *(tok for tok in extra_tokens if isinstance(tok, str) and tok),
+                *hidden.keys(),
+            },
+            key=len,
+            reverse=True,
+        )
+        fallback_def = next(iter(hidden.values()))[2]
+        label = _generic_label(None, fallback_def)
+        projected_patches = {
+            cid: _project_patch_value(patch, hidden, tokens, label)
+            for cid, patch in node["patches"].items()
+        }
+        if any(
+            projected_patches[cid] is not node["patches"][cid]
+            for cid in node["patches"]
+        ):
+            out = {**out, "patches": projected_patches}
+            changed = True
+    has_foreign = any(
+        info[0] not in (None, "__unknown__") for info in hidden.values()
+    )
+    if (changed or has_foreign) and ("base" in out or "rows" in out):
+        # Redacted readers must fail closed to actor-redacted view=lean.
+        out = {**out, "base": None, "reread_required": True}
+        changed = True
+    return out if changed else node
+
+
 def _project_validation_with_hidden(validation, hidden):
     if not isinstance(validation, dict) or not hidden:
         return validation
@@ -953,7 +1055,12 @@ def _project_validation_with_hidden(validation, hidden):
             changed = True
     for key in ("fix_list", "fix_list_delta"):
         node = validation.get(key)
-        if isinstance(node, dict) and isinstance(node.get("causes"), list):
+        if key == "fix_list_delta":
+            projected = _project_fix_list_delta(node, hidden, extra_tokens=extra_names)
+            if projected is not node:
+                out = {**out, key: projected}
+                changed = True
+        elif isinstance(node, dict) and isinstance(node.get("causes"), list):
             causes = [_project_cause(cause, hidden, extra_tokens=extra_names) for cause in node["causes"]]
             if any(a is not b for a, b in zip(causes, node["causes"])):
                 out = {**out, key: {**node, "causes": causes}}
@@ -1198,8 +1305,17 @@ def redact_fix_list(db, actor, fix_list, *, cache=None, policies=None):
 
 
 def redact_fix_list_delta(db, actor, delta, *, cache=None, policies=None):
-    """Project a compact Fix-list delta payload."""
-    return redact_fix_list(db, actor, delta, cache=cache, policies=policies)
+    """Project a compact Fix-list delta payload, including changed-cause patches."""
+    if not isinstance(delta, dict):
+        return delta
+    ids = set()
+    _collect_cause_ids(delta.get("causes"), ids)
+    if isinstance(delta.get("patches"), dict):
+        _collect_patch_ids(delta["patches"], ids)
+    if not ids:
+        return delta
+    hidden = _hidden_policies(db, actor, ids, cache=cache, policies=policies)
+    return _project_fix_list_delta(delta, hidden) if hidden else delta
 
 
 def redact_cause_summary(db, actor, summary, *, cache=None, policies=None):

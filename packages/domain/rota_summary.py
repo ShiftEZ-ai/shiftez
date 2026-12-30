@@ -828,20 +828,616 @@ def checked_at(check):
     return aware(check['evaluated_at']).isoformat().replace('+00:00', 'Z') if check.get('evaluated_at') else None
 
 
+NO_CHECK_JOB_DEFAULTS = {
+    'checking': False,
+    'check_status': None,
+    'check_queued_at': None,
+    'check_started_at': None,
+    'check_completed_at': None,
+}
+UNASSIGNED_LEAN_ATTRIBUTION = {
+    'kind': 'unassigned',
+    'classification': 'unassigned',
+    'group_ids': [],
+    'responsible_group_ids': [],
+    'required_group_ids': [],
+    'complete': False,
+}
+_PATCH_MARKERS = frozenset({'$d', '$u', '$s', '$l', '$v'})
+_PRESERVED_CHECK_JOB_FIELDS = (
+    'check_status',
+    'check_queued_at',
+    'check_started_at',
+    'check_completed_at',
+)
+
+
+def _canonical_json_value(value):
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() else value
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (list, tuple)):
+        return [_canonical_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _canonical_json_value(val) for key, val in value.items()}
+    return str(value)
+
+
+def _canonical_json(value):
+    return json.dumps(
+        _canonical_json_value(value),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(',', ':'),
+    )
+
+
+def lean_row_hash(row):
+    """Deterministic 64-bit SHA-256 prefix over a lean Fix-list row."""
+    normalized = {}
+    for key, value in row.items():
+        if key == 'row_hash':
+            continue
+        if key in ('already_published', 'from_absence') and not value:
+            continue
+        if key == 'attribution' and value == UNASSIGNED_LEAN_ATTRIBUTION:
+            normalized[key] = None
+            continue
+        normalized[key] = value
+    raw = _canonical_json(normalized).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def lean_fix_list_summary(summary):
+    """Bounded FixListLeanSummary shared by view=lean and fix_list_delta."""
+    rules_note_keys = ('rules_note',) if summary.get('rules_note') else ()
+    summary_keys = (
+        'must',
+        'could',
+        *NO_CHECK_JOB_DEFAULTS,
+        'population_note',
+        *rules_note_keys,
+        'since',
+        'checked_at',
+        'places_filled',
+        'places_total',
+        'places_open',
+        'checks_must',
+        'checks_could',
+        'fairness_checks',
+        'acknowledged',
+        'submit_blocked',
+        'submission_issue',
+        'score',
+        'uncapped_score',
+    )
+    return {
+        key: summary.get(key, NO_CHECK_JOB_DEFAULTS.get(key)) for key in summary_keys
+    }
+
+
+def lean_cause_row(cause, *, include_hash=True, include_new=True):
+    """Bounded FixListLeanCause shared by view=lean and fix_list_delta."""
+    from packages.contracts.schemas import FIX_ACTION_LABELS
+
+    def action(row, cause_shift_ids):
+        full_scope = row.get('scope') or {}
+        dates = full_scope.get('dates') or {
+            'starts_on': full_scope.get('starts_on'),
+            'ends_on': full_scope.get('ends_on'),
+        }
+        scope = {
+            'person_ids': list(full_scope.get('person_ids') or []),
+            'dates': dates,
+            'classification': full_scope.get('classification'),
+            'prefills': list(full_scope.get('prefills') or []),
+        }
+        raw_shift_ids = full_scope.get('shift_ids')
+        shift_ids = (
+            list(cause_shift_ids or [])
+            if raw_shift_ids is None
+            else list(raw_shift_ids)
+        )
+        if shift_ids != list(cause_shift_ids or []):
+            scope['shift_ids'] = shift_ids
+        for key in ('shift_id', 'keep_existing'):
+            if key in full_scope:
+                scope[key] = full_scope[key]
+        return {
+            'kind': row['kind'],
+            'label': FIX_ACTION_LABELS[row['kind']],
+            'available': row.get('available', True),
+            'unavailable_reason': row.get('unavailable_reason'),
+            'scope': scope,
+        }
+
+    def attribution(item):
+        value = item.get('attribution')
+        if not value:
+            return None
+        attr_keys = (
+            'classification',
+            'group_ids',
+            'responsible_group_ids',
+            'required_group_ids',
+            'complete',
+        )
+        return {
+            'kind': value.get('kind') or value.get('classification'),
+            **{key: value.get(key) for key in attr_keys},
+        }
+
+    def first_rule(item):
+        for row in item.get('rule_lines') or ():
+            if row.get('rule_id'):
+                return row
+        for row in item.get('evidence') or ():
+            if row.get('rule_id'):
+                detail = row.get('detail') or {}
+                return {
+                    'rule_id': row['rule_id'],
+                    'line_id': row.get('line_id') or detail.get('line_id'),
+                    'slot': row.get('slot') or detail.get('slot'),
+                }
+        if item.get('rule_id') is not None:
+            return item
+        return {}
+
+    where = cause.get('where')
+    session_findings = dict(cause.get('session_findings') or {})
+    session_keys = set(session_findings.values())
+    finding_keys = []
+    seen = set()
+    for key in cause.get('finding_keys') or ():
+        if key in session_keys or key in seen:
+            continue
+        seen.add(key)
+        finding_keys.append(key)
+    rule = first_rule(cause)
+    shift_ids = list(cause.get('shift_ids') or [])
+    rule_version = (
+        cause.get('rule_version')
+        if cause.get('rule_version') is not None
+        else rule.get('policy_revision')
+    )
+    where_label = (
+        {'label': where['label']}
+        if isinstance(where, dict) and 'label' in where
+        else None
+    )
+    flags = {
+        key: True
+        for key in ('already_published', 'from_absence')
+        if cause.get(key)
+    }
+    row = {
+        'id': cause['id'],
+        'level': cause['level'],
+        'sentence': cause['sentence'],
+        'shift_ids': shift_ids,
+        'group': cause.get('group'),
+        'action': action(cause['action'], shift_ids),
+        'fixes': [action(item, shift_ids) for item in cause.get('fixes', [])],
+        'safety': cause['safety'],
+        'acknowledgeable': cause['acknowledgeable'],
+        **({'new': bool(cause.get('new'))} if include_new else {}),
+        'detail_line': cause.get('detail_line', ''),
+        'supervisor_shortfalls': list(cause.get('supervisor_shortfalls') or []),
+        'where': where_label,
+        'session_findings': session_findings,
+        'finding_keys': finding_keys,
+        'person_ids': list(cause.get('person_ids') or []),
+        'rule_id': rule.get('rule_id'),
+        'line_id': rule.get('line_id'),
+        'line': rule.get('line'),
+        'slot': rule.get('slot'),
+        'source_kind': rule.get('source_kind'),
+        'policy_revision': rule.get('policy_revision'),
+        'rule_version': rule_version,
+        'remediation_type': cause.get('remediation_type'),
+        'comparison': rule.get('comparison'),
+        'catalogue_id': rule.get('catalogue_id'),
+        'adjustable': rule.get('adjustable'),
+        'exception_allowed': rule.get('exception_allowed'),
+        'attribution': attribution(cause),
+        'acknowledgement': cause.get('acknowledgement'),
+        **flags,
+    }
+    if include_hash:
+        row_for_hash = row if include_new else {**row, 'new': bool(cause.get('new'))}
+        row['row_hash'] = lean_row_hash(row_for_hash)
+    return row
+
+
+def lean_fix_list(value):
+    """Bounded reader projection over Fix-list causes, with per-row hashes."""
+    header = {
+        key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')
+    }
+    notices = {'rule_notices': value['rule_notices']} if 'rule_notices' in value else {}
+    return {
+        **header,
+        'summary': lean_fix_list_summary(value['summary']),
+        'causes': [lean_cause_row(cause) for cause in value['causes']],
+        'review_items': value.get('review_items', []),
+        'planning_context': value.get('planning_context'),
+        **notices,
+    }
+
+
+def _wrap_raw_patch(value):
+    if isinstance(value, dict) and _PATCH_MARKERS.intersection(value):
+        return {'$v': value}
+    return value
+
+
+def _patch_encoded_len(value):
+    return len(
+        json.dumps(value, ensure_ascii=False, separators=(',', ':'), default=str)
+    )
+
+
+def _diff_lean_value(before, after):
+    if isinstance(before, dict) and isinstance(after, dict):
+        removed = sorted(key for key in before if key not in after)
+        updated = {
+            key: (
+                _diff_lean_value(before[key], after[key])
+                if key in before
+                else _wrap_raw_patch(after[key])
+            )
+            for key in after
+            if key not in before or before[key] != after[key]
+        }
+        patch = {
+            **({'$d': updated} if updated else {}),
+            **({'$u': removed} if removed else {}),
+        }
+        raw = _wrap_raw_patch(after)
+        return patch if _patch_encoded_len(patch) < _patch_encoded_len(raw) else raw
+    if isinstance(before, list) and isinstance(after, list):
+        sorted_strings = (
+            all(isinstance(item, str) for item in before)
+            and all(isinstance(item, str) for item in after)
+            and before == sorted(set(before))
+            and after == sorted(set(after))
+        )
+        if sorted_strings:
+            before_set, after_set = set(before), set(after)
+            added = sorted(after_set - before_set)
+            removed = sorted(before_set - after_set)
+            set_patch = {
+                '$s': {
+                    **({'a': added} if added else {}),
+                    **({'r': removed} if removed else {}),
+                }
+            }
+            if _patch_encoded_len(set_patch) < _patch_encoded_len(after):
+                return set_patch
+        elif len(before) == len(after) > 0:
+            pairs = enumerate(zip(before, after, strict=True))
+            item_patches = {
+                str(idx): _diff_lean_value(old_item, new_item)
+                for idx, (old_item, new_item) in pairs
+                if old_item != new_item
+            }
+            list_patch = {'$l': item_patches}
+            if _patch_encoded_len(list_patch) < _patch_encoded_len(after):
+                return list_patch
+        return after
+    return _wrap_raw_patch(after)
+
+
+_PATCH_FAILED = object()
+
+
+def _apply_lean_patch(before, patch):
+    if isinstance(patch, dict) and _PATCH_MARKERS.intersection(patch):
+        if '$v' in patch:
+            return patch['$v']
+        if '$s' in patch:
+            spec = patch['$s']
+            if not isinstance(before, list) or not isinstance(spec, dict):
+                return _PATCH_FAILED
+            added = spec.get('a') or []
+            removed = spec.get('r') or []
+            if not isinstance(added, list) or not isinstance(removed, list):
+                return _PATCH_FAILED
+            if not all(isinstance(x, str) for x in (*before, *added, *removed)):
+                return _PATCH_FAILED
+            rem = set(removed)
+            return sorted({*(x for x in before if x not in rem), *added})
+        if '$l' in patch:
+            spec = patch['$l']
+            if not isinstance(before, list) or not isinstance(spec, dict):
+                return _PATCH_FAILED
+            out = list(before)
+            for idx_str, item_patch in spec.items():
+                try:
+                    idx = int(idx_str)
+                except (TypeError, ValueError):
+                    return _PATCH_FAILED
+                if idx < 0 or idx >= len(out):
+                    return _PATCH_FAILED
+                patched_item = _apply_lean_patch(out[idx], item_patch)
+                if patched_item is _PATCH_FAILED:
+                    return _PATCH_FAILED
+                out[idx] = patched_item
+            return out
+        if '$d' in patch or '$u' in patch:
+            if not isinstance(before, dict):
+                return _PATCH_FAILED
+            out = dict(before)
+            unset = patch.get('$u') or []
+            if not isinstance(unset, list):
+                return _PATCH_FAILED
+            for key in unset:
+                out.pop(key, None)
+            updates = patch.get('$d') or {}
+            if not isinstance(updates, dict):
+                return _PATCH_FAILED
+            for key, subpatch in updates.items():
+                if key in out:
+                    patched_val = _apply_lean_patch(out.get(key), subpatch)
+                elif isinstance(subpatch, dict) and '$v' in subpatch:
+                    patched_val = subpatch['$v']
+                else:
+                    patched_val = subpatch
+                if patched_val is _PATCH_FAILED:
+                    return _PATCH_FAILED
+                out[key] = patched_val
+            return out
+        return _PATCH_FAILED
+    return patch
+
+
 def fix_list_delta(before, after):
-    """Compact upserts from the existing scoped evidence, with stable decision IDs."""
-    def compact(cause):
-        return {**cause, 'evidence': []}
-    old = {c['id']: c for c in (before or {}).get('causes', [])}
-    new = {c['id']: c for c in (after or {}).get('causes', [])}
-    common = old.keys() & new.keys()
-    changed = sorted(cid for cid in common if
-        {k: v for k, v in compact(old[cid]).items() if k != 'new'} !=
-        {k: v for k, v in compact(new[cid]).items() if k != 'new'})
-    added = sorted(new.keys() - old.keys())
-    return {'cleared': sorted(old.keys() - new.keys()), 'new': added, 'changed': changed,
-            'causes': [compact(new[cid]) for cid in sorted(set(added + changed))],
-            'summary': (after or {}).get('summary')}
+    """Exact lean-row + set-difference delta with base identity and row hashes."""
+    old = {
+        c['id']: lean_cause_row(c, include_hash=False, include_new=False)
+        for c in (before or {}).get('causes', [])
+    }
+    after_causes = (after or {}).get('causes', [])
+    new_plain = {}
+    rows = []
+    for cause in after_causes:
+        cid = cause['id']
+        full_lean = lean_cause_row(cause, include_hash=False, include_new=True)
+        rows.append([cid, lean_row_hash(full_lean)])
+        new_plain[cid] = {k: v for k, v in full_lean.items() if k != 'new'}
+    common = old.keys() & new_plain.keys()
+    changed = sorted(cid for cid in common if old[cid] != new_plain[cid])
+    added = sorted(new_plain.keys() - old.keys())
+    cleared = sorted(old.keys() - new_plain.keys())
+    patches = {cid: _diff_lean_value(old[cid], new_plain[cid]) for cid in changed}
+    before_summary = (before or {}).get('summary') or {}
+    has_base = bool(
+        before and before.get('fingerprint') and before_summary.get('checked_at')
+    )
+    base = (
+        {
+            'fingerprint': before.get('fingerprint'),
+            'checked_at': before_summary.get('checked_at'),
+        }
+        if has_base
+        else None
+    )
+    after_summary = (after or {}).get('summary')
+    summary = (
+        lean_fix_list_summary(after_summary)
+        if isinstance(after_summary, dict)
+        else None
+    )
+    return {
+        'base': base,
+        'rows': rows,
+        'cleared': cleared,
+        'new': added,
+        'changed': changed,
+        'causes': [new_plain[cid] for cid in added],
+        'patches': patches,
+        'summary': summary,
+    }
+
+
+def apply_fix_list_delta(
+    held,
+    delta,
+    *,
+    workspace_id=None,
+    revision=None,
+    fingerprint=None,
+    base_publication_id=None,
+    scope=None,
+    reread_required=False,
+    inputs_stale=False,
+    group_version_id=None,
+):
+    """Apply an exact fix_list_delta to held view=lean; None on any mismatch."""
+    if not isinstance(held, dict) or not isinstance(delta, dict):
+        return None
+    blocked = (
+        reread_required
+        or delta.get('reread_required')
+        or base_publication_id
+        or scope == 'published_changes'
+        or inputs_stale
+        or group_version_id
+    )
+    if blocked:
+        return None
+    planning_context = held.get('planning_context')
+    if isinstance(planning_context, dict) and planning_context.get('groups'):
+        return None
+    held_causes = held.get('causes')
+    if not isinstance(held_causes, list):
+        return None
+    if any(
+        c.get('attribution') not in (None, UNASSIGNED_LEAN_ATTRIBUTION)
+        for c in held_causes
+    ):
+        return None
+    if workspace_id is not None and held.get('workspace_id') not in (
+        None,
+        workspace_id,
+    ):
+        return None
+    base = delta.get('base')
+    held_summary = held.get('summary') or {}
+    if (
+        not isinstance(base, dict)
+        or not isinstance(base.get('revision'), int)
+        or not isinstance(base.get('fingerprint'), str)
+        or not base['fingerprint']
+        or not isinstance(base.get('checked_at'), str)
+        or not base['checked_at']
+    ):
+        return None
+    if (
+        held.get('revision') != base['revision']
+        or held.get('fingerprint') != base['fingerprint']
+        or not held_summary.get('checked_at')
+        or aware(held_summary['checked_at']) != aware(base['checked_at'])
+    ):
+        return None
+    if (
+        revision is not None
+        and held.get('revision') is not None
+        and revision <= held['revision']
+    ):
+        return None
+
+    cleared = delta.get('cleared') or []
+    added_ids = delta.get('new') or []
+    changed_ids = delta.get('changed') or []
+    added_causes = delta.get('causes') or []
+    patches = delta.get('patches')
+    if patches is None:
+        patches = {}
+    summary = delta.get('summary')
+    if not isinstance(summary, dict):
+        return None
+
+    if delta.get('pending'):
+        if cleared or added_ids or changed_ids or added_causes or patches:
+            return None
+        return {
+            **held,
+            'revision': revision if revision is not None else held.get('revision'),
+            'summary': {**held_summary, **summary},
+        }
+
+    if held_summary.get('checking'):
+        return None
+    rows = delta.get('rows')
+    if not isinstance(rows, list) or not isinstance(patches, dict):
+        return None
+
+    use_unassigned_attribution = isinstance(planning_context, dict) or any(
+        c.get('attribution') == UNASSIGNED_LEAN_ATTRIBUTION for c in held_causes
+    )
+    cleared_set = set(cleared)
+    new_set = set(added_ids)
+    changed_set = set(changed_ids)
+    if set(patches.keys()) != changed_set:
+        return None
+
+    by_id = {}
+    for cause in held_causes:
+        cid = cause.get('id')
+        if not isinstance(cid, str) or cid in cleared_set:
+            continue
+        plain = {k: v for k, v in cause.items() if k not in ('new', 'row_hash')}
+        if plain.get('attribution') == UNASSIGNED_LEAN_ATTRIBUTION:
+            plain['attribution'] = None
+        by_id[cid] = plain
+
+    for cid in changed_ids:
+        if cid not in by_id:
+            return None
+        patched = _apply_lean_patch(by_id[cid], patches[cid])
+        if (
+            patched is _PATCH_FAILED
+            or not isinstance(patched, dict)
+            or patched.get('id') != cid
+        ):
+            return None
+        by_id[cid] = patched
+
+    added_seen = set()
+    for cause in added_causes:
+        if not isinstance(cause, dict) or not isinstance(cause.get('id'), str):
+            return None
+        cid = cause['id']
+        if cid not in new_set or cid in added_seen:
+            return None
+        added_seen.add(cid)
+        by_id[cid] = {k: v for k, v in cause.items() if k not in ('new', 'row_hash')}
+    if added_seen != new_set:
+        return None
+
+    if len(rows) != len(by_id):
+        return None
+    next_causes = []
+    seen = set()
+    for entry in rows:
+        if (
+            not isinstance(entry, (list, tuple))
+            or len(entry) != 2
+            or not isinstance(entry[0], str)
+            or not isinstance(entry[1], str)
+            or entry[0] in seen
+            or entry[0] not in by_id
+        ):
+            return None
+        cid, expected_hash = entry
+        seen.add(cid)
+        row = {**by_id[cid], 'new': cid in new_set}
+        if use_unassigned_attribution and row.get('attribution') is None:
+            row['attribution'] = dict(UNASSIGNED_LEAN_ATTRIBUTION)
+        if lean_row_hash(row) != expected_hash:
+            return None
+        row['row_hash'] = expected_hash
+        next_causes.append(row)
+
+    next_summary = dict(summary)
+    for key in _PRESERVED_CHECK_JOB_FIELDS:
+        if next_summary.get(key) is None and held_summary.get(key) is not None:
+            next_summary[key] = held_summary[key]
+
+    must_count = sum(1 for c in next_causes if c.get('level') == 'must')
+    could_count = sum(1 for c in next_causes if c.get('level') == 'could')
+    if must_count != next_summary.get('must') or could_count != next_summary.get(
+        'could'
+    ):
+        return None
+
+    next_context = planning_context
+    if isinstance(planning_context, dict) and isinstance(
+        planning_context.get('counts'), dict
+    ):
+        next_context = {
+            **planning_context,
+            'counts': {**planning_context['counts'], 'unassigned': len(next_causes)},
+        }
+
+    next_workspace = (
+        workspace_id if workspace_id is not None else held.get('workspace_id')
+    )
+    next_revision = revision if revision is not None else held.get('revision')
+    next_fp = delta.get('fingerprint') or fingerprint or held.get('fingerprint')
+    return {
+        **held,
+        'workspace_id': next_workspace,
+        'revision': next_revision,
+        'fingerprint': next_fp,
+        'summary': next_summary,
+        'causes': next_causes,
+        'planning_context': next_context,
+    }
 
 
 def fix_list_effect_projection(before_data, before_validation, after_data, after_validation):

@@ -79,6 +79,7 @@ _COMMAND_RECEIPT = (
 # protocol state but do not change business data.
 _NON_BUSINESS = (
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
+           "/api/ui-preference",
            "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
            "/api/eligibilities/{credential_id}/published-impact", "/api/planner/staffing-suggestions",
            "/api/planner/fill-options", "/api/planner/issues/replace-preview", "/api/planner/why",
@@ -118,6 +119,9 @@ def _reason(key: RouteKey) -> str:
                 "leases; it does not mutate tenant business data.")
     if path == "/mcp":
         return _NON_BUSINESS_REASON["transport"]
+    if path == "/api/ui-preference":
+        return ("The preference only stores the browser's selected shell for this identity; it does not change tenant "
+                "business data or operational records.")
     return _NON_BUSINESS_REASON["preview"]
 
 

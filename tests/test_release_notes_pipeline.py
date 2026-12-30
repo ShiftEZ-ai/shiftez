@@ -13,9 +13,11 @@ from sqlalchemy import select
 from apps.api import main as api_main, models as m
 from apps.api.db import transaction
 from apps.api.services import releases
+from apps.api.settings import Settings
 from apps.api.version import __version__
-from packages.contracts import schemas as s
+from packages.contracts import release_version as rv, schemas as s
 from scripts import generate_release_notes as gen
+import pytest
 from .test_client_app_fragments import node
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
@@ -162,14 +164,517 @@ def test_lifespan_startup_and_manage_cli_sync_release_notes(h):
 
 
 def test_release_seen_semver_and_per_account_storage(client_modules):
-    got = node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
-const map=new Map(),storage={getItem:k=>map.has(k)?map.get(k):null,setItem:(k,v)=>map.set(k,String(v)),removeItem:k=>map.delete(k)};
-const {compareSemver,hasUnreadRelease,markReleaseSeen,readSeenRelease,maxSemver}=await import(base+'release_seen.js');
-const cmp=[compareSemver('0.1.10','0.1.9'),compareSemver('0.1.9','0.1.9'),compareSemver('0.1.8','0.1.9')];
-const beforeA=hasUnreadRelease('acct-a','0.1.9',storage),emptyLatest=hasUnreadRelease('acct-a',null,storage);
-const markedA=markReleaseSeen('acct-a','0.1.9',storage),afterA=hasUnreadRelease('acct-a','0.1.9',storage);
-const newerForA=hasUnreadRelease('acct-a','0.1.10',storage),downgradeIgnored=markReleaseSeen('acct-a','0.1.8',storage);
-const seenA=readSeenRelease('acct-a',storage),stillUnreadB=hasUnreadRelease('acct-b','0.1.9',storage);
-console.log(JSON.stringify({cmp,beforeA,emptyLatest,markedA,afterA,newerForA,downgradeIgnored,seenA,stillUnreadB,max:maxSemver('0.1.9','0.1.10')}));""")
-    assert got == {"cmp": [1, 0, -1], "beforeA": True, "emptyLatest": False, "markedA": True, "afterA": False,
-                   "newerForA": True, "downgradeIgnored": False, "seenA": "0.1.9", "stillUnreadB": True, "max": "0.1.10"}
+    script = (
+        f"const base={json.dumps(client_modules.as_uri() + '/')};"
+        + r"""
+const map=new Map(),storage={
+  getItem:k=>map.has(k)?map.get(k):null,
+  setItem:(k,v)=>map.set(k,String(v)),
+  removeItem:k=>map.delete(k)
+};
+const {
+  compareSemver,hasUnreadRelease,markReleaseSeen,readSeenRelease,maxSemver,
+  parseReleaseVersion,compareReleaseVersion,formatCompactReleaseLabel,
+  formatBuildIdentity,hasBuildCommitSkew
+}=await import(base+'release_seen.js');
+const cmp=[
+  compareSemver('0.1.10','0.1.9'),
+  compareSemver('0.1.9','0.1.9'),
+  compareSemver('0.1.8','0.1.9')
+];
+const calverCmp=[
+  compareReleaseVersion('2026.12.30.0','0.1.9'),
+  compareReleaseVersion('2026.12.30.1','2026.12.30.0'),
+  compareReleaseVersion('2026.12.30.10','2026.12.30.2'),
+  compareReleaseVersion('2026.12.31.1','2026.12.30.99'),
+];
+const invalidCalver=parseReleaseVersion('2026.02.31.1');
+const beforeA=hasUnreadRelease('acct-a','0.1.9',storage);
+const emptyLatest=hasUnreadRelease('acct-a',null,storage);
+const markedA=markReleaseSeen('acct-a','0.1.9',storage);
+const afterA=hasUnreadRelease('acct-a','0.1.9',storage);
+const newerForA=hasUnreadRelease('acct-a','0.1.10',storage);
+const downgradeIgnored=markReleaseSeen('acct-a','0.1.8',storage);
+const seenA=readSeenRelease('acct-a',storage);
+const stillUnreadB=hasUnreadRelease('acct-b','0.1.9',storage);
+const calverUnreadA=hasUnreadRelease('acct-a','2026.12.30.1',storage);
+const calverMarkedA=markReleaseSeen('acct-a','2026.12.30.1',storage);
+const calverAfterA=hasUnreadRelease('acct-a','2026.12.30.1',storage);
+const labels=[
+  formatCompactReleaseLabel('2026.12.30.1'),
+  formatCompactReleaseLabel('2026.01.05.2'),
+  formatCompactReleaseLabel('0.1.9')
+];
+const ids=[
+  formatBuildIdentity('2026.12.30.1','abc1234'),
+  formatBuildIdentity('0.1.9','abc1234'),
+  formatBuildIdentity('2026.12.30.1',null)
+];
+const skew=[
+  hasBuildCommitSkew('abc1234','def5678'),
+  hasBuildCommitSkew('abc1234','ABC1234'),
+  hasBuildCommitSkew('','def5678')
+];
+console.log(JSON.stringify({
+  cmp,calverCmp,invalidCalver,beforeA,emptyLatest,markedA,afterA,newerForA,
+  downgradeIgnored,seenA,stillUnreadB,calverUnreadA,calverMarkedA,calverAfterA,
+  labels,ids,skew,max:maxSemver('0.1.9','2026.12.30.1')
+}));"""
+    )
+    got = node(script)
+    assert got == {
+        "cmp": [1, 0, -1],
+        "calverCmp": [1, 1, 1, 1],
+        "invalidCalver": None,
+        "beforeA": True,
+        "emptyLatest": False,
+        "markedA": True,
+        "afterA": False,
+        "newerForA": True,
+        "downgradeIgnored": False,
+        "seenA": "0.1.9",
+        "stillUnreadB": True,
+        "calverUnreadA": True,
+        "calverMarkedA": True,
+        "calverAfterA": False,
+        "labels": ["Dec 30", "Jan 5", "v0.1.9"],
+        "ids": ["2026.12.30.1 · abc1234", "v0.1.9 · abc1234", "2026.12.30.1"],
+        "skew": [True, False, False],
+        "max": "2026.12.30.1",
+    }
+
+
+def test_calver_and_semver_version_contract_ordering_and_validation():
+    assert rv.parse_release_version("0.1.9") == (0, 0, 1, 9, 0)
+    assert rv.parse_release_version("2026.12.30.0") == (1, 2026, 12, 30, 0)
+    assert rv.parse_release_version("2026.12.30.1") == (1, 2026, 12, 30, 1)
+    assert rv.parse_release_version("2028.02.29.1") == (1, 2028, 2, 29, 1)
+    order = rv.release_version_order
+    assert order("0.1.9") < order("999.999.999")
+    assert order("999.999.999") < order("2026.12.30.0")
+    assert order("2026.12.30.0") < order("2026.12.30.1")
+    assert order("2026.12.30.2") < order("2026.12.30.10")
+    assert order("2026.12.30.10") < order("2026.12.31.1")
+
+    invalid_versions = (
+        "2026.02.31.1",
+        "2026.02.29.1",
+        "2026.04.31.1",
+        "2026.13.01.1",
+        "0000.01.01.1",
+        "2026.12.30.01",
+        "2026.1.05.1",
+        "v2026.12.30.1",
+        "2026.12.30.1\n",
+    )
+    for invalid in invalid_versions:
+        assert not rv.is_valid_release_version(invalid), invalid
+        with pytest.raises(ValueError):
+            rv.parse_release_version(invalid)
+
+    # Sequence .0 is allowed on read/order parsing, rejected on write/publish paths.
+    assert rv.validate_release_version("2026.12.30.0") == "2026.12.30.0"
+    with pytest.raises(ValueError, match="at least 1"):
+        rv.validate_write_release_version("2026.12.30.0")
+    assert rv.validate_write_release_version("2026.12.30.1") == "2026.12.30.1"
+
+
+def test_runtime_release_identity_env_validation_and_api_exposure(h, monkeypatch):
+    sha = "a1b2c3d4" + "0" * 32
+    monkeypatch.setenv("SHIFTEZ_RELEASE_ID", "2026.12.30.1")
+    monkeypatch.setenv("SHIFTEZ_RELEASE_COMMIT", sha.upper())
+    monkeypatch.delenv("ROTA_BUILD_COMMIT", raising=False)
+
+    settings = Settings.from_env()
+    settings.check(require_authentication=False)
+    assert settings.release_id == "2026.12.30.1"
+    assert settings.release_commit == sha.upper()
+
+    me = h.get("staff", "/api/me")
+    assert me["version"] == __version__
+    assert me["deployed_release_id"] == "2026.12.30.1"
+    assert me["deployed_release_commit"] == "a1b2c3d"
+    about = h.get("staff", "/api/about")
+    assert about["version"] == __version__
+    assert about["deployed_release_id"] == "2026.12.30.1"
+    assert about["deployed_release_commit"] == "a1b2c3d"
+
+    # CalVer note is not filtered out against SemVer __version__.
+    res = releases.publish_release_notes_for_engine(
+        h.app.state.engine,
+        release_id="2026.12.30.1",
+        commit_sha=sha,
+        title="Year-end update",
+        summary="Faster checks.",
+        items=[{"kind": "improved", "text": "Schedule checks finish faster."}],
+        published_at="2026-12-30T09:00:00Z",
+    )
+    assert res["status"] == "created"
+    assert h.get("staff", "/api/me")["latest_release_version"] == "2026.12.30.1"
+    listing = h.get("staff", "/api/releases")
+    assert listing["version"] == "2026.12.30.1"
+    first = listing["releases"][0]
+    assert first["version"] == "2026.12.30.1" and first["upcoming"] is False
+
+    # Future CalVer stays upcoming for staff while current stays latest.
+    future_put = h.client("operator").put(
+        "/api/releases/2026.12.31.1",
+        json={
+            "title": "Next day",
+            "summary": "Tomorrow.",
+            "items": [{"kind": "new", "text": "Tomorrow."}],
+            "published": True,
+        },
+    )
+    assert future_put.status_code == 200
+    assert h.get("staff", "/api/me")["latest_release_version"] == "2026.12.30.1"
+    staff_releases = h.get("staff", "/api/releases")["releases"]
+    staff_versions = [row["version"] for row in staff_releases]
+    assert "2026.12.31.1" not in staff_versions
+
+    # Invalid runtime env fails closed at Settings.check().
+    monkeypatch.setenv("SHIFTEZ_RELEASE_ID", "2026.02.31.1")
+    with pytest.raises(RuntimeError, match="SHIFTEZ_RELEASE_ID"):
+        Settings.from_env().check(require_authentication=False)
+    monkeypatch.setenv("SHIFTEZ_RELEASE_ID", "2026.12.30.1")
+    monkeypatch.setenv("SHIFTEZ_RELEASE_COMMIT", "abc1234")
+    with pytest.raises(RuntimeError, match="SHIFTEZ_RELEASE_COMMIT"):
+        Settings.from_env().check(require_authentication=False)
+
+
+def test_strict_changelog_mode_and_json_output_filter_internal_noise(tmp_path):
+    digest_and_sha = "sha256:" + "a" * 64 + ", " + "b" * 40
+    prs = [
+        {
+            "title": "feat(ui): missing changelog falls back only in non-strict",
+            "body": "What: no changelog line",
+            "labels": ["kind:gap"],
+            "author": "alice",
+        },
+        {
+            "title": "fix(api): explicit none",
+            "body": "Changelog: none",
+            "labels": ["kind:bug"],
+            "author": "alice",
+        },
+        {
+            "title": "perf(db): explicit internal",
+            "body": "Changelog: internal",
+            "labels": ["kind:perf"],
+            "author": "alice",
+        },
+        {
+            "title": "ci: fast shard",
+            "body": "Changelog: Faster CI",
+            "labels": ["kind:ci"],
+            "author": "alice",
+        },
+        {
+            "title": "test: coverage",
+            "body": "Changelog: More tests",
+            "labels": ["kind:test"],
+            "author": "alice",
+        },
+        {
+            "title": "fix: ignored",
+            "body": "Changelog: Do not publish",
+            "labels": ["ignore-for-release", "kind:bug"],
+            "author": "alice",
+        },
+        {
+            "title": "fix: bot bump",
+            "body": "Changelog: Bot change",
+            "labels": ["kind:security"],
+            "author": "dependabot[bot]",
+        },
+        {
+            "title": "feat(schedule): export",
+            "body": (
+                "Changelog: Export schedules faster by @alice "
+                f"(`deadbeef1`, commit a1b2c3d4, {digest_and_sha})."
+            ),
+            "labels": ["kind:gap"],
+            "author": "alice",
+        },
+        {
+            "title": "perf(rules): faster",
+            "body": "Changelog: Rule checks run faster.",
+            "labels": ["kind:perf"],
+            "author": "bob",
+        },
+        {
+            "title": "fix(safety): rest",
+            "body": "Changelog: Rest checks stay strict across DST.",
+            "labels": ["kind:safety"],
+            "author": "carol",
+        },
+        {
+            "title": "fix(privacy): redact",
+            "body": "Changelog: Redacted internal tokens in exports.",
+            "labels": ["kind:privacy"],
+            "author": "dave",
+        },
+    ]
+    entry = gen.entry_from_prs(
+        "2026.12.30.1",
+        prs,
+        published_at="2026-12-30T10:00:00Z",
+        strict_changelog=True,
+    )
+    assert [(i["kind"], i["text"]) for i in entry["items"]] == [
+        ("new", "Export schedules faster."),
+        ("improved", "Rule checks run faster."),
+        ("fixed", "Rest checks stay strict across DST."),
+        ("security", "Redacted internal tokens in exports."),
+    ]
+    for item in entry["items"]:
+        assert "@alice" not in item["text"] and "deadbeef1" not in item["text"]
+        assert "sha256:" not in item["text"] and ("b" * 40) not in item["text"]
+
+    # Internal-only deploy produces 0 items in strict --json mode.
+    prs_path = tmp_path / "internal-prs.json"
+    json_out = tmp_path / "out.json"
+    internal_prs = [
+        {
+            "title": "feat: undocumented tweak",
+            "body": "What: no changelog",
+            "labels": ["kind:gap"],
+            "author": "alice",
+        },
+        {
+            "title": "chore: internal cleanup",
+            "body": "Changelog: internal",
+            "labels": ["kind:perf"],
+            "author": "alice",
+        },
+    ]
+    prs_path.write_text(json.dumps(internal_prs), encoding="utf-8")
+    assert gen.main([
+        "render-markdown",
+        "--tag", "v2026.12.30.1",
+        "--prs-json", str(prs_path),
+        "--strict-changelog",
+        "--json",
+        "--published-at", "2026-12-30T10:00:00Z",
+        "--output", str(json_out),
+    ]) == 0
+    doc = json.loads(json_out.read_text(encoding="utf-8"))
+    assert doc["version"] == "2026.12.30.1"
+    assert doc["items"] == [] and doc["summary"] == "" and "markdown" in doc
+
+
+def test_publish_release_notes_cli_idempotent_and_preserves_developer_edits(
+    h, tmp_path
+):
+    sha = "1234567890abcdef" * 2 + "12345678"
+    empty_file = tmp_path / "empty.json"
+    empty_file.write_text(json.dumps({"items": []}), encoding="utf-8")
+
+    # Internal deploy with 0 user-facing items skips creating any DB row.
+    res_empty = subprocess.run(  # noqa: S603
+        [
+            sys.executable, "scripts/manage.py", "publish-release-notes",
+            "--release-id", "2026.12.30.1",
+            "--commit-sha", sha,
+            "--title", "Internal deploy",
+            "--summary", "",
+            "--items-json", str(empty_file),
+            "--database-url", h.settings.database_url,
+        ],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    assert json.loads(res_empty.stdout)["status"] == "skipped_empty"
+    with transaction(h.app.state.engine) as db:
+        found = db.scalar(
+            select(m.ReleaseNote).where(m.ReleaseNote.version == "2026.12.30.1")
+        )
+        assert found is None
+
+    # Sequence .0 is rejected on publish path.
+    items_file = tmp_path / "items.json"
+    items_file.write_text(
+        json.dumps([{"kind": "new", "text": "Faster schedule view."}]),
+        encoding="utf-8",
+    )
+    res_zero = subprocess.run(  # noqa: S603
+        [
+            sys.executable, "scripts/manage.py", "publish-release-notes",
+            "--release-id", "2026.12.30.0",
+            "--commit-sha", sha,
+            "--title", "Zero seq",
+            "--items-json", str(items_file),
+            "--database-url", h.settings.database_url,
+        ],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert res_zero.returncode != 0
+
+    # User-facing publish creates automation-owned row; rerun is unchanged.
+    cmd = [
+        sys.executable, "scripts/manage.py", "publish-release-notes",
+        "--release-id", "2026.12.30.1",
+        "--commit-sha", sha,
+        "--title", "December update",
+        "--summary", "Speed improvements.",
+        "--items-json", str(items_file),
+        "--database-url", h.settings.database_url,
+    ]
+    out1 = subprocess.run(  # noqa: S603
+        cmd, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    created = json.loads(out1)
+    assert created["status"] == "created" and created["revision"] == 1
+    out2 = subprocess.run(  # noqa: S603
+        cmd, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    unchanged = json.loads(out2)
+    assert unchanged["status"] == "unchanged" and unchanged["revision"] == 1
+
+    # Updated automation payload updates automation-owned row cleanly.
+    items_file.write_text(
+        json.dumps([
+            {"kind": "new", "text": "Faster schedule view."},
+            {"kind": "fixed", "text": "Fixed swap display."},
+        ]),
+        encoding="utf-8",
+    )
+    out3 = subprocess.run(  # noqa: S603
+        cmd, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    updated = json.loads(out3)
+    assert updated["status"] == "updated" and updated["revision"] == 2
+
+    # Developer edit sets updated_by and is preserved across automation reruns.
+    edited = h.client("operator").put(
+        "/api/releases/2026.12.30.1",
+        json={
+            "expected_revision": 2,
+            "title": "Curated by developer",
+            "summary": "Hand-edited.",
+            "items": [{"kind": "new", "text": "Curated highlight."}],
+            "published": True,
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    out4 = subprocess.run(  # noqa: S603
+        cmd, cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+    preserved = json.loads(out4)
+    assert preserved["status"] == "preserved"
+    assert preserved["revision"] == edited.json()["revision"]
+    with transaction(h.app.state.engine) as db:
+        row = db.scalar(
+            select(m.ReleaseNote).where(m.ReleaseNote.version == "2026.12.30.1")
+        )
+        assert row.title == "Curated by developer" and row.updated_by is not None
+
+
+def test_publish_release_notes_cli_stdin_mode_validation_and_bounds(h):
+    sha = "abcdef1234567890" * 2 + "abcdef12"
+    base_cmd = [
+        sys.executable,
+        "scripts/manage.py",
+        "publish-release-notes",
+        "--stdin",
+        "--database-url",
+        h.settings.database_url,
+    ]
+
+    def run_stdin(payload: str, *, extra: list[str] | None = None):
+        return subprocess.run(  # noqa: S603
+            [*base_cmd, *(extra or [])],
+            input=payload,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # Empty items cleanly no-op (exit 0, skip DB write).
+    empty_res = run_stdin(json.dumps({
+        "release_id": "2026.12.30.2",
+        "commit_sha": sha,
+        "title": "Internal deploy",
+        "summary": "",
+        "items": [],
+    }))
+    assert empty_res.returncode == 0, empty_res.stderr
+    assert json.loads(empty_res.stdout)["status"] == "skipped_empty"
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(
+            select(m.ReleaseNote).where(m.ReleaseNote.version == "2026.12.30.2")
+        ) is None
+
+    # Invalid sequence .0, invalid calendar date, bad commit SHA, extra keys,
+    # mixed flags, and >256 KiB payload all fail closed.
+    bad_cases = [
+        json.dumps({
+            "release_id": "2026.12.30.0",
+            "commit_sha": sha,
+            "title": "Bad seq",
+            "summary": "",
+            "items": [],
+        }),
+        json.dumps({
+            "release_id": "2026.02.31.1",
+            "commit_sha": sha,
+            "title": "Bad date",
+            "summary": "",
+            "items": [],
+        }),
+        json.dumps({
+            "release_id": "2026.12.30.2",
+            "commit_sha": "shortsha",
+            "title": "Bad sha",
+            "summary": "",
+            "items": [],
+        }),
+        json.dumps({
+            "release_id": "2026.12.30.2",
+            "commit_sha": sha,
+            "title": "Extra",
+            "summary": "",
+            "items": [],
+            "unknown": True,
+        }),
+        json.dumps({
+            "release_id": "2026.12.30.2",
+            "commit_sha": sha,
+            "title": "Too big",
+            "summary": "x" * (256 * 1024 + 16),
+            "items": [],
+        }),
+    ]
+    for raw in bad_cases:
+        assert run_stdin(raw).returncode != 0
+    assert run_stdin("{}", extra=["--release-id", "2026.12.30.2"]).returncode != 0
+
+    # User-facing stdin publish creates, reruns idempotently, updates, and
+    # preserves Developer-edited rows.
+    first_payload = json.dumps({
+        "release_id": "2026.12.30.2",
+        "commit_sha": sha,
+        "title": "Continuous release",
+        "summary": "Faster schedule loads.",
+        "items": [{"kind": "improved", "text": "Schedules open faster."}],
+    })
+    created = run_stdin(first_payload)
+    assert created.returncode == 0, created.stderr
+    assert json.loads(created.stdout)["status"] == "created"
+    rerun = run_stdin(first_payload)
+    assert rerun.returncode == 0 and json.loads(rerun.stdout)["status"] == "unchanged"
+
+    edited = h.client("operator").put(
+        "/api/releases/2026.12.30.2",
+        json={
+            "expected_revision": 1,
+            "title": "Developer curated",
+            "summary": "Edited.",
+            "items": [{"kind": "new", "text": "Curated item."}],
+            "published": True,
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    preserved = run_stdin(first_payload)
+    assert preserved.returncode == 0
+    assert json.loads(preserved.stdout)["status"] == "preserved"

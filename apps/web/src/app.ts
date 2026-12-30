@@ -10,7 +10,7 @@ import {noLimitNote,releasesCode,dimsCode,layoutsCode,yearCode,twoCode,billingCo
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {watchJob,watchedJobs,ownChange,serverNow,checkSessionOnReturn,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
-import {hasUnreadRelease,markReleaseSeen,maxSemver} from './release_seen.js';
+import {formatBuildIdentity,formatCompactReleaseLabel,hasBuildCommitSkew,hasUnreadRelease,isCalVer,markReleaseSeen,maxReleaseVersion} from './release_seen.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,summaryWaits,checkHolds,gateWarns,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
@@ -1520,7 +1520,7 @@ function shortcutsDialog(){
     ...(allowed('schedule')?SCHED_VIEWS.map(v=>[el('kbd',{},v.letter),`Schedule: ${v.label} view`]):[]),
     ...(allowed('schedule')?[[el('kbd',{},'J'),'Fix list focus: next cause'],[el('kbd',{},'K'),'Fix list focus: previous cause']]:[])])));
 }
-type About={version:string;release:string;commit:string|null;build_date:string|null;image_digest:string|null;dev_build?:string|null;deployment:string;migration:string;
+type About={version:string;release:string;commit:string|null;deployed_release_id?:string|null;deployed_release_commit?:string|null;build_date:string|null;image_digest:string|null;dev_build?:string|null;deployment:string;migration:string;
   engines:Record<'compiler'|'validator'|'greedy'|'score'|'fairness',string>;worker:{release:string|null;last_seen_at:string}|null};
 /** Reload, pressed: an own save still open ends first (the button is busy meanwhile). One that was not saved keeps the page
  *  and its reason; the next press reloads. After the wait, with something unsaved, the page's own question: Discard changes
@@ -1539,20 +1539,23 @@ function aboutDialog(){
     body.append(skeleton('lines'));
     get<About>('/api/about').then(a=>{
       const when=(iso:string|null)=>iso?`${formatDate(iso,zone())} ${formatTime(iso,zone())}`:'Not recorded';
+      const displayRelease=a.deployed_release_id&&isCalVer(a.deployed_release_id)?a.deployed_release_id:a.version;
+      const deployedCommit=a.deployed_release_commit||a.commit;
+      const buildIdentity=formatBuildIdentity(displayRelease,deployedCommit);
       const workerRelease=a.worker?(a.worker.release||'release not reported'):'not seen yet';
-      const stale=WEB_RELEASE!==a.release;
+      const stale=WEB_RELEASE!==a.release||hasBuildCommitSkew(WEB_COMMIT,a.deployed_release_commit);
       const problems=[stale?`This page is ${WEB_RELEASE}; the server runs ${a.release}`:'',
         !a.worker?`The worker has not been seen yet; the server runs ${a.release}`
           :!a.worker.release?`The worker has not reported its release; the server runs ${a.release}`
           :a.worker.release!==a.release?`The worker runs ${workerRelease}; the server runs ${a.release}`:''].filter(Boolean);
-      const facts:[string,string][]=[['Commit',a.commit||'Not recorded'],['Built',when(a.build_date)],
+      const facts:[string,string][]=[['Build',buildIdentity],['Commit',deployedCommit||'Not recorded'],['Built',when(a.build_date)],
         ['Image',a.image_digest||'Not recorded'],['Environment',a.deployment==='production'?'Production':'Test'],['Database schema',a.migration],
         ['Web page',WEB_RELEASE],['Worker',a.worker?`${workerRelease} · seen ${when(a.worker.last_seen_at)}`:'Not seen yet'],
         ['Solver',a.engines.compiler],['Validator',a.engines.validator],['Greedy fill',a.engines.greedy],['Score',a.engines.score],['Fairness',a.engines.fairness]];
       const copy=button('Copy details',async()=>{
         try{await navigator.clipboard.writeText(`${brand().app_name} ${a.release}\n`+facts.map(([k,v])=>`${k}: ${v}`).join('\n'));notify('Details copied.');}
         catch{notify('Copying is blocked here. Select the details and press Ctrl+C.','info');}});
-      body.replaceChildren(el('p',{class:'about-release'},a.version),
+      body.replaceChildren(el('p',{class:'about-release'},displayRelease),
         a.dev_build?el('p',{class:'muted about-dev-build'},a.dev_build):'',
         el('div',{class:'about-status'},...(problems.length?problems.map(p=>badge(p,'warn','',{icon:'alert'})):[badge('Frontend and backend run the same release','ok','',{icon:'check'})])),
         stale?el('div',{class:'about-actions'},button('Reload to update',()=>reloadToUpdate(),'primary')):'',
@@ -1738,13 +1741,19 @@ function feedbackButton(){
   return b;
 }
 /** Top bar, right: always-visible release version pill with unread dot; 1 click opens What’s new (#releases). */
+const runningReleaseId=()=>me?.deployed_release_id||me?.version||APP_VERSION;
+const runningReleaseCommit=()=>me?.deployed_release_commit||WEB_COMMIT||null;
 function paintVersionPill(pill:HTMLElement){
-  const label=`v${APP_VERSION}`,unread=!!me&&hasUnreadRelease(me.identity_id,me.latest_release_version);
+  const releaseId=runningReleaseId(),label=formatCompactReleaseLabel(releaseId,APP_VERSION);
+  const identity=formatBuildIdentity(releaseId,runningReleaseCommit());
+  const unread=!!me&&hasUnreadRelease(me.identity_id,me.latest_release_version);
+  const labelEl=pill.querySelector<HTMLElement>('.version-pill-label');
+  if(labelEl)labelEl.textContent=label;
   pill.classList.toggle('has-unread',unread);
   if(unread)pill.dataset.unread='true';else delete pill.dataset.unread;
   if(view==='releases')pill.setAttribute('aria-current','page');else pill.removeAttribute('aria-current');
-  pill.setAttribute('aria-label',unread?`${label} · What’s new (unread updates)`:`${label} · What’s new`);
-  pill.dataset.tip=unread?`What’s new in ${label} · Unread updates`:`What’s new in ${label}`;
+  pill.setAttribute('aria-label',unread?`${label} · What’s new (${identity}, unread updates)`:`${label} · What’s new (${identity})`);
+  pill.dataset.tip=unread?`What’s new (${identity}) · Unread updates`:`What’s new (${identity})`;
   const dot=pill.querySelector<HTMLElement>('.version-pill-dot');
   if(dot)dot.hidden=!unread;
 }
@@ -1752,7 +1761,7 @@ function syncVersionPill(){
   document.querySelectorAll<HTMLElement>('.version-pill[data-version-pill]').forEach(paintVersionPill);
 }
 function versionPill(){
-  const label=`v${APP_VERSION}`;
+  const label=formatCompactReleaseLabel(runningReleaseId(),APP_VERSION);
   const pill=el('button',{type:'button',class:'version-pill mono','data-version-pill':''},
     el('span',{class:'version-pill-label'},label),el('span',{class:'version-pill-dot','aria-hidden':'true',hidden:true}));
   pill.addEventListener('click',()=>navigate('releases'));
@@ -1761,12 +1770,17 @@ function versionPill(){
 }
 function markSeenRelease(version?:string|null){
   if(!me)return;
-  const seen=maxSemver(me.latest_release_version,version);
+  const seen=maxReleaseVersion(me.latest_release_version,version);
   if(seen){
     me.latest_release_version=seen;
     markReleaseSeen(me.identity_id,seen);
   }
   syncVersionPill();
+}
+function checkBuildSkew(account:Me){
+  if(WEB_COMMIT&&account.deployed_release_commit){
+    if(hasBuildCommitSkew(WEB_COMMIT,account.deployed_release_commit))newVersion(undefined,'New update ready — refresh');
+  }else if(account.release&&account.release!==WEB_RELEASE)newVersion();
 }
 /** Footer, left: "Updating…" while a background read is slow (api.ts updatingNow): neutral, never the connection's. */
 const paintUpdating=(n:HTMLElement)=>{const on=updatingNow()||behindShown&&!ownSavingNow();n.hidden=!on;
@@ -2174,7 +2188,7 @@ function shell(){
   // whatever it ends up nested in.
   const footer=el('footer',{class:'app-footer',role:'contentinfo','aria-label':'Status'},updatingState(),el('div',{class:'page-status'}),
     el('div',{class:'service-status'},allowed('feedback')?feedbackButton():null,saveState(),el('span',{id:'connection',role:'status'}),
-      deploymentBadge(me.deployment,`Release ${me.version}`)));
+      deploymentBadge(me.deployment,`Release ${runningReleaseId()}`)));
   const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},globalStatusStrip(me,zone(),me.support?leaveSupportSession:movedSession),top,content,footer));
   const refocus=keepDock(shellRoot);root.replaceChildren(shellRoot);refocus();
   frame={key,root:shellRoot,nav,drawer,sidebar,top,actions,footer};
@@ -2694,7 +2708,8 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   try{const session=sessionKey(),account=touches(ME_SCOPES)?await background<Me>('/api/me'):me;
     if(session!==sessionKey()||over())return;
     if(account!==me&&followAccess(account))return;
-    const shownFor=frameKey();me=account;manualAccessRead();applyDisplay();
+    const shownFor=frameKey(),meChanged=account!==me;me=account;manualAccessRead();applyDisplay();
+    if(meChanged&&me){syncVersionPill();checkBuildSkew(me);}
     if(touches(LIST_SCOPES))await loadCatalogues();
     if(session!==sessionKey()||over())return;
     if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
@@ -2774,7 +2789,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     if(shown?.childElementCount){main.className=shown.className;setEarlier([...shown.children] as HTMLElement[]);main.append(...shown.childNodes);}
     else main.append(el('div',{},pageSkeleton()));
     // A page cached from an earlier release talks to a newer server: say so (About Rota shows the same).
-    if(me.release&&me.release!==WEB_RELEASE)newVersion();
+    checkBuildSkew(me);
     // The live baseline is read before the page: a change after it moves the next pulse (one refresh), one before it is
     // in the page's own read. Without it the first pulse cannot tell and would redraw the page for nothing.
     // Pages that need deferred lists load them in one read (not the lean set and then the rest, maintenance):
@@ -15104,13 +15119,13 @@ const reloadLoses=()=>unsavedNow()||guardedDirty()||heldChanges()>0||[...documen
 let reloadWaiting:(()=>void)|null=null;
 staleHooks({unsaved:()=>reloadLoses()||ownUnconfirmedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion(),
   waiting:on=>{reloadWaiting?.();reloadWaiting=on?notify('The page reloads once your last change is saved.','info',undefined,undefined,undefined,{stay:true})||null:null;}});
-function newVersion(later=()=>{}){
+function newVersion(later=()=>{},headline?:string){
   const shown=document.querySelector<HTMLElement>('.update-bar .update-detail');
   if(shown)return shown;
   const unsaved=reloadLoses();
   const detail=el('span',{class:'update-detail'});
   const reload=button('Reload',()=>reloadToUpdate(),'primary small'),dismiss=button('Later',()=>{later();bar.remove();},'ghost small');
-  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':'',detail),reload,dismiss);
+  const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},headline||`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':'',detail),reload,dismiss);
   document.body.append(bar);
   return detail;
 }

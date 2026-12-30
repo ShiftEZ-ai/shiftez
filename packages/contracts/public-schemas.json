@@ -3942,6 +3942,30 @@
         "title": "Release",
         "type": "string"
       },
+      "deployed_release_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Deployed Release Id"
+      },
+      "deployed_release_commit": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Deployed Release Commit"
+      },
       "latest_release_version": {
         "anyOf": [
           {

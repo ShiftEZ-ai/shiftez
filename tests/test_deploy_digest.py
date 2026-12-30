@@ -914,6 +914,10 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "promote_production" in dispatch_inputs
     assert "rollback_digest" in dispatch_inputs
     assert "attested_digest" in dispatch_inputs and "release_tag" in dispatch_inputs
+    assert "release_notes" in dispatch_inputs
+    assert dispatch_inputs["release_notes"]["type"] == "string"
+    assert dispatch_inputs["release_notes"]["required"] is False
+    assert dispatch_inputs["release_notes"]["default"] == ""
     assert dispatch_inputs["rollback_digest"]["type"] == "string"
     assert dispatch_inputs["rollback_digest"]["required"] is False
     assert dispatch_inputs["rollback_digest"]["default"] == ""
@@ -1233,6 +1237,16 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
         assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
     assert dispatch not in running("workflow_dispatch", skip_deploy=True, targets="dev stg prod")
+
+    # CalVer post-live tags are a strict no-op: only plan-release runs.
+    calver_noop = running(
+        "push",
+        ref="refs/tags/v2026.12.30.1",
+        mode="calver_tag_noop",
+        targets="",
+        build_res="skipped",
+    )
+    assert calver_noop == [plan]
 
     # A Tier 0 rollback skips the build and needs only one target.
     rollback = {"event_name": "workflow_dispatch", "mode": "rollback", "rollback_digest": PRIOR_DIGEST, "build_res": "skipped"}
@@ -2024,6 +2038,99 @@ exit 0
     assert kv_rc["run_stg"] == "true"
     assert kv_rc["run_prod"] == "false"
 
+    # 4b. Post-live CalVer tag (vYYYY.MM.DD.N): no-op guard skips build/deploy/release.
+    _, kv_calver, sum_calver = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "push",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/tags/v2026.12.30.1",
+            "GITHUB_REF_NAME": "v2026.12.30.1",
+            "EXPECTED_CI_HEAD_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_calver["mode"] == "calver_tag_noop"
+    assert kv_calver["deployable_changed"] == "false"
+    assert kv_calver["change_reason"] == "calver_tag_noop"
+    assert kv_calver["run_dev"] == "false"
+    assert kv_calver["run_stg"] == "false"
+    assert kv_calver["run_prod"] == "false"
+    assert "CalVer Release Tag (No-Op)" in sum_calver
+
+    # 4c. workflow_dispatch(attested_digest) accepts CalVer vYYYY.MM.DD.N (N >= 1)
+    # and rejects invalid CalVer calendar dates, seq 0, and stray release_notes.
+    _, kv_calver_disp, sum_calver_disp = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/heads/main",
+            "EXPECTED_CI_HEAD_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ATTESTED_DIGEST": PRIOR_DIGEST,
+            "RELEASE_TAG": "v2026.12.30.1",
+            "RELEASE_NOTES": "",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_calver_disp["mode"] == "digest_release"
+    assert kv_calver_disp["deployable_changed"] == "false"
+    assert kv_calver_disp["release_tag"] == "v2026.12.30.1"
+    assert kv_calver_disp["target_commit_sha"] == sha1
+    assert kv_calver_disp["run_dev"] == "false"
+    assert kv_calver_disp["run_stg"] == "false"
+    assert kv_calver_disp["run_prod"] == "false"
+    assert "v2026.12.30.1" in sum_calver_disp
+
+    for bad_tag in ("v2026.02.31.1", "v2026.12.30.0", "2026.12.30.1"):
+        bad_disp, _, _ = run_bash(
+            plan_script,
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "GITHUB_SHA": sha3,
+                "GITHUB_REF": "refs/heads/main",
+                "EXPECTED_CI_HEAD_SHA": "",
+                "SKIP_DEPLOY": "false",
+                "PROMOTE_PRODUCTION": "false",
+                "ATTESTED_DIGEST": PRIOR_DIGEST,
+                "RELEASE_TAG": bad_tag,
+                "RELEASE_NOTES": "",
+                "ROLLBACK_DIGEST": "",
+                "ROLLBACK_TARGET": "stg",
+                "PRIOR_LKGR_JSON": lkgr3_text,
+            },
+            check=False,
+        )
+        assert bad_disp.returncode != 0, bad_tag
+
+    stray_notes, _, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/heads/main",
+            "EXPECTED_CI_HEAD_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ATTESTED_DIGEST": "",
+            "RELEASE_TAG": "",
+            "RELEASE_NOTES": "### New\n- Stray note",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+        check=False,
+    )
+    assert stray_notes.returncode != 0
+
     # 5. Manual workflow_dispatch on main vs non-main branch (non-rollback)
     _, kv_disp_main, _ = run_bash(
         plan_script,
@@ -2165,3 +2272,165 @@ exit 0
 
     gh_calls = gh_log.read_text(encoding="utf-8")
     assert f"attestation verify oci://{REPO}@{PRIOR_DIGEST} --repo ShiftEZ-ai/shiftez" in gh_calls
+
+
+@pytest.mark.skipif(not BASH, reason="bash required to execute workflow step scripts")
+def test_publish_attested_release_calver_tag_and_notes_execution(tmp_path):
+    """Execute publish-attested-release step with stub docker/gh to verify
+    read-before-create annotated CalVer tags, mismatch fail-closed guards,
+    idempotent release reuse, and strict/fallback markdown notes."""
+    jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["github-release"]["permissions"] == {"contents": "write"}
+    pub_job = jobs["publish-attested-release"]
+    step = next(
+        s for s in pub_job["steps"]
+        if s.get("name") == "Tag the already-attested image and create the release"
+    )
+    script = step["run"]
+    tag_obj_sha = "d" * 40
+    other_commit = "e" * 40
+
+    def run_case(
+        *,
+        ref_mode: str = "missing",
+        rel_exists: bool = False,
+        release_notes: str = "",
+        release_tag: str = "v2026.12.30.1",
+    ):
+        case = Path(tempfile.mkdtemp(dir=tmp_path))
+        calls_file = case / "gh_calls"
+        notes_copy = case / "notes.md"
+        _write_executable(case / "docker", "#!/usr/bin/env bash\nexit 0\n")
+        _write_executable(
+            case / "git",
+            """#!/usr/bin/env bash
+case "$1" in
+  tag) echo "v0.1.9"; exit 0 ;;
+  merge-base) exit 0 ;;
+  log) echo "chore: internal maintenance"; exit 0 ;;
+esac
+exit 0
+""",
+        )
+        _write_executable(
+            case / "gh",
+            f"""#!/usr/bin/env bash
+printf '%s\\0' "$@" >> "{calls_file}"
+printf '\\n\\0' >> "{calls_file}"
+if [[ "$1" == "api" ]]; then
+  if [[ "$2" == "--method" ]]; then
+    if [[ "$4" == *"/git/tags" ]]; then
+      echo '{{"sha":"{tag_obj_sha}"}}'
+      exit 0
+    fi
+    if [[ "$4" == *"/git/refs" ]]; then
+      echo '{{"ref":"refs/tags/{release_tag}"}}'
+      exit 0
+    fi
+  elif [[ "$2" == *"/git/ref/tags/"* ]]; then
+    case "{ref_mode}" in
+      missing)
+        echo "gh: Not Found (HTTP 404)" >&2
+        exit 1
+        ;;
+      same_annotated)
+        echo '{{"object":{{"type":"tag","sha":"{tag_obj_sha}"}}}}'
+        exit 0
+        ;;
+      wrong_commit)
+        echo '{{"object":{{"type":"tag","sha":"{tag_obj_sha}"}}}}'
+        exit 0
+        ;;
+      lightweight)
+        echo '{{"object":{{"type":"commit","sha":"{COMMIT_SHA}"}}}}'
+        exit 0
+        ;;
+    esac
+  elif [[ "$2" == *"/git/tags/"* ]]; then
+    if [[ "{ref_mode}" == "wrong_commit" ]]; then
+      echo '{{"object":{{"type":"commit","sha":"{other_commit}"}}}}'
+    else
+      echo '{{"object":{{"type":"commit","sha":"{COMMIT_SHA}"}}}}'
+    fi
+    exit 0
+  fi
+fi
+if [[ "$1" == "release" && "$2" == "view" ]]; then
+  if [[ "{1 if rel_exists else 0}" == "1" ]]; then
+    echo '{{"tagName":"{release_tag}"}}'
+    exit 0
+  fi
+  echo "release not found" >&2
+  exit 1
+fi
+if [[ "$1" == "release" && "$2" == "create" ]]; then
+  prev=""
+  for arg in "$@"; do
+    if [[ "$prev" == "--notes-file" ]]; then cp "$arg" "{notes_copy}"; fi
+    prev="$arg"
+  done
+  exit 0
+fi
+echo "Unexpected gh args: $*" >&2
+exit 1
+""",
+        )
+        env = {
+            **os.environ,
+            "PATH": f"{case}{os.pathsep}{os.environ['PATH']}",
+            "IMAGE_NAME": REPO,
+            "DIGEST": TARGET_DIGEST,
+            "RELEASE_TAG": release_tag,
+            "RELEASE_NOTES": release_notes,
+            "GH_REPO": "synthetic/repo",
+            "GH_TOKEN": "synthetic",
+            "COMMIT_SHA": COMMIT_SHA,
+        }
+        res = subprocess.run(
+            [BASH or "bash", "-c", script],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        raw = calls_file.read_text(encoding="utf-8").split("\n\0")[:-1] if calls_file.exists() else []
+        calls = [line.split("\0")[:-1] for line in raw]
+        notes = notes_copy.read_text(encoding="utf-8") if notes_copy.exists() else ""
+        return res, calls, notes
+
+    # 1. Missing tag + empty release_notes -> creates annotated tag + fallback notes.
+    res1, calls1, notes1 = run_case(ref_mode="missing", release_notes="")
+    assert res1.returncode == 0, res1.stderr
+    assert any(c[:4] == ["api", "--method", "POST", "repos/synthetic/repo/git/tags"] for c in calls1)
+    assert any(c[:4] == ["api", "--method", "POST", "repos/synthetic/repo/git/refs"] for c in calls1)
+    create1 = next(c for c in calls1 if c[:2] == ["release", "create"])
+    assert "--verify-tag" in create1 and "--prerelease" not in create1
+    assert f"**Image:** `{REPO}@{TARGET_DIGEST}`" in notes1
+    assert f"**Commit:** `{COMMIT_SHA}`" in notes1
+    assert "Maintenance and reliability updates." in notes1
+
+    # 2. Missing tag + custom strict release_notes -> preserves notes with provenance.
+    res2, _, notes2 = run_case(
+        ref_mode="missing", release_notes="### New\n\n- Faster schedules."
+    )
+    assert res2.returncode == 0, res2.stderr
+    assert f"**Image:** `{REPO}@{TARGET_DIGEST}`" in notes2
+    assert "### New\n\n- Faster schedules." in notes2
+
+    # 3. Existing annotated tag at matching commit -> reuses tag, creates release.
+    res3, calls3, _ = run_case(ref_mode="same_annotated", rel_exists=False)
+    assert res3.returncode == 0, res3.stderr
+    assert not any(c[:2] == ["api", "--method"] for c in calls3)
+    assert any(c[:2] == ["release", "create"] for c in calls3)
+
+    # 4. Existing annotated tag at matching commit + existing release -> idempotent.
+    res4, calls4, _ = run_case(ref_mode="same_annotated", rel_exists=True)
+    assert res4.returncode == 0, res4.stderr
+    assert not any(c[:2] == ["release", "create"] for c in calls4)
+
+    # 5. Existing tag pointing to different commit or lightweight tag -> fail closed.
+    for bad_mode in ("wrong_commit", "lightweight"):
+        res_bad, calls_bad, _ = run_case(ref_mode=bad_mode)
+        assert res_bad.returncode != 0, bad_mode
+        assert not any(c[:2] == ["release", "create"] for c in calls_bad)

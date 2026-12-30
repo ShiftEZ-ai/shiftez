@@ -40,7 +40,12 @@ on:
         type: string
         default: ''
       release_tag:
-        description: 'SemVer tag for an attested digest snapshot, for example v1.2.3'
+        description: 'SemVer or CalVer tag for an attested digest snapshot, for example v1.2.3 or v2026.12.30.1'
+        required: false
+        type: string
+        default: ''
+      release_notes:
+        description: 'Optional strict release notes markdown for an attested digest snapshot; rendered automatically when empty'
         required: false
         type: string
         default: ''
@@ -167,6 +172,7 @@ jobs:
           ROLLBACK_DIGEST: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_digest || '' }}
           ATTESTED_DIGEST: ${{ github.event_name == 'workflow_dispatch' && inputs.attested_digest || '' }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
+          RELEASE_NOTES: ${{ github.event_name == 'workflow_dispatch' && inputs.release_notes || '' }}
           ROLLBACK_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_target || 'stg' }}
           PRIOR_LKGR_JSON: ${{ vars.SHIFTEZ_LKGR_STATE }}
           GH_TOKEN: ${{ github.token }}
@@ -280,13 +286,42 @@ jobs:
 
           attested_digest="${ATTESTED_DIGEST:-}"
           requested_release_tag="${RELEASE_TAG:-}"
+          requested_release_notes="${RELEASE_NOTES:-}"
           if [[ -n "${requested_release_tag}" && -z "${attested_digest}" ]]; then
             echo "release_tag requires attested_digest." >&2
             exit 1
           fi
+          if [[ -n "${requested_release_notes}" && -z "${attested_digest}" ]]; then
+            echo "release_notes requires attested_digest." >&2
+            exit 1
+          fi
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${attested_digest}" ]]; then
             [[ "${attested_digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid attested_digest." >&2; exit 1; }
-            [[ "${requested_release_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || { echo "release_tag must be SemVer vX.Y.Z (optionally prerelease/build metadata)." >&2; exit 1; }
+            if [[ "${requested_release_tag}" =~ ^v[0-9]{4}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.[0-9]+$ ]]; then
+              TAG_CHECK="${requested_release_tag}" python3 - <<'PY'
+          import datetime, os, re, sys
+
+          tag = os.environ["TAG_CHECK"]
+          match = re.fullmatch(
+              r"v([0-9]{4})\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.([1-9][0-9]{0,6})",
+              tag,
+          )
+          if not match:
+              print(
+                  f"release_tag must be SemVer vX.Y.Z or CalVer vYYYY.MM.DD.N (N >= 1): {tag}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          try:
+              datetime.date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+          except ValueError:
+              print(f"release_tag has an invalid calendar date: {tag}", file=sys.stderr)
+              sys.exit(1)
+          PY
+            elif ! [[ "${requested_release_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+              echo "release_tag must be SemVer vX.Y.Z or CalVer vYYYY.MM.DD.N (N >= 1)." >&2
+              exit 1
+            fi
             [[ -z "${ROLLBACK_DIGEST}" ]] || { echo "attested_digest and rollback_digest are mutually exclusive." >&2; exit 1; }
             target_ref="${IMAGE_NAME}@${attested_digest}"
             actual_digest="$(docker buildx imagetools inspect "${target_ref}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
@@ -427,17 +462,35 @@ jobs:
               run_prod="false"
             fi
           elif [[ "${EVENT_NAME}" == "push" ]]; then
-            # Protect dev >= stg >= prod monotonicity: version & Tier 2 backport tags
-            # (vX.Y.Z / vX.Y.(Z+1)) never request dev; they request stg -> owner-approved prod.
-            mode="build"
-            deployable_changed="true"
-            change_reason="version_tag_release"
-            run_dev="false"
-            run_stg="true"
-            if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${GITHUB_REF_NAME:-}" != *-rc.* ]]; then
-              run_prod="true"
-            else
+            if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${GITHUB_REF_NAME:-}" =~ ^v[0-9]{4}\.(0[1-9]|1[0-2])\.(0[1-9]|[12][0-9]|3[01])\.(0|[1-9][0-9]{0,6})$ ]]; then
+              # Post-live CalVer release tags label an already-built, already-deployed immutable digest.
+              # Never trigger an image rebuild, deploy dispatch, or duplicate GitHub Release from them.
+              mode="calver_tag_noop"
+              deployable_changed="false"
+              change_reason="calver_tag_noop"
+              run_dev="false"
+              run_stg="false"
               run_prod="false"
+              cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
+          ### CalVer Release Tag (No-Op)
+
+          - **Mode:** \`calver_tag_noop\` (post-live CalVer tag; skipped image build and deploy dispatch)
+          - **Tag:** \`${GITHUB_REF_NAME}\`
+          - **Commit:** \`${commit_sha}\`
+          EOF
+            else
+              # Protect dev >= stg >= prod monotonicity: version & Tier 2 backport tags
+              # (vX.Y.Z / vX.Y.(Z+1)) never request dev; they request stg -> owner-approved prod.
+              mode="build"
+              deployable_changed="true"
+              change_reason="version_tag_release"
+              run_dev="false"
+              run_stg="true"
+              if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${GITHUB_REF_NAME:-}" != *-rc.* ]]; then
+                run_prod="true"
+              else
+                run_prod="false"
+              fi
             fi
           else
             mode="build"
@@ -744,6 +797,11 @@ jobs:
       packages: write
       attestations: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan-release.outputs.target_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
@@ -755,14 +813,94 @@ jobs:
           IMAGE_NAME: ${{ env.IMAGE_NAME }}
           DIGEST: ${{ needs.plan-release.outputs.digest }}
           RELEASE_TAG: ${{ needs.plan-release.outputs.release_tag }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ needs.plan-release.outputs.target_commit_sha }}
         run: |
           set -euo pipefail
-          docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid attested digest." >&2; exit 1; }
           [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Attested image has no valid commit revision" >&2; exit 1; }
-          release_args=("${RELEASE_TAG}" --repo "${GH_REPO}" --title "${RELEASE_TAG}" --target "${COMMIT_SHA}" --generate-notes)
+          [[ "${RELEASE_TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
+          docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
+
+          # Read-before-create annotated tag at the verified commit; fail closed on mismatch.
+          ref_code=0
+          ref_body="$(gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" 2>&1)" || ref_code=$?
+          if (( ref_code == 0 )); then
+            obj_type="$(REF_JSON="${ref_body}" python3 -c 'import json, os; print(json.loads(os.environ["REF_JSON"]).get("object", {}).get("type", ""))')"
+            obj_sha="$(REF_JSON="${ref_body}" python3 -c 'import json, os; print(json.loads(os.environ["REF_JSON"]).get("object", {}).get("sha", ""))')"
+            if [[ "${obj_type}" != "tag" ]]; then
+              echo "::error::Existing tag ${RELEASE_TAG} is ${obj_type:-unknown}, not an annotated tag." >&2
+              exit 1
+            fi
+            tag_body="$(gh api "repos/${GH_REPO}/git/tags/${obj_sha}")"
+            target_type="$(TAG_JSON="${tag_body}" python3 -c 'import json, os; print(json.loads(os.environ["TAG_JSON"]).get("object", {}).get("type", ""))')"
+            target_sha="$(TAG_JSON="${tag_body}" python3 -c 'import json, os; print(json.loads(os.environ["TAG_JSON"]).get("object", {}).get("sha", ""))')"
+            if [[ "${target_type}" != "commit" || "${target_sha}" != "${COMMIT_SHA}" ]]; then
+              echo "::error::Existing tag ${RELEASE_TAG} points to ${target_type:-unknown}:${target_sha:-missing}, expected commit:${COMMIT_SHA}." >&2
+              exit 1
+            fi
+            echo "Annotated tag ${RELEASE_TAG} already points to ${COMMIT_SHA}."
+          elif [[ "${ref_body}" == *"404"* && "${ref_body}" == *"Not Found"* ]]; then
+            tag_created="$(gh api --method POST "repos/${GH_REPO}/git/tags" \
+              -f tag="${RELEASE_TAG}" \
+              -f message="Release ${RELEASE_TAG} (${IMAGE_NAME}@${DIGEST})" \
+              -f object="${COMMIT_SHA}" \
+              -f type="commit")"
+            tag_sha="$(TAG_JSON="${tag_created}" python3 -c 'import json, os; print(json.loads(os.environ["TAG_JSON"])["sha"])')"
+            [[ "${tag_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected tag object SHA." >&2; exit 1; }
+            gh api --method POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/tags/${RELEASE_TAG}" \
+              -f sha="${tag_sha}" >/dev/null
+            echo "Created annotated tag ${RELEASE_TAG} -> ${COMMIT_SHA}."
+          else
+            echo "::error::Could not inspect tag ${RELEASE_TAG} (gh exit ${ref_code})." >&2
+            printf '%s\n' "${ref_body}" >&2
+            exit 1
+          fi
+
+          # Create the GitHub Release idempotently (fail closed on unexpected API errors).
+          rel_code=0
+          rel_answer="$(gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" 2>&1 >/dev/null)" || rel_code=$?
+          if (( rel_code == 0 )); then
+            echo "Release ${RELEASE_TAG} already exists, so it stays as it is."
+            exit 0
+          fi
+          if (( rel_code != 1 )) || [[ "${rel_answer}" != "release not found" ]]; then
+            echo "::error::Could not tell whether release ${RELEASE_TAG} exists (gh exit ${rel_code}), so none was created." >&2
+            printf '%s\n' "${rel_answer}" >&2
+            exit 1
+          fi
+
+          notes_file="$(mktemp)"
+          trap 'rm -f "${notes_file}"' EXIT
+          if [[ -n "${RELEASE_NOTES//[$' \t\r\n']/}" ]]; then
+            NOTES_OUT="${notes_file}" python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          body = os.environ["RELEASE_NOTES"].strip()
+          image_ref = f'{os.environ["IMAGE_NAME"]}@{os.environ["DIGEST"]}'
+          commit_sha = os.environ["COMMIT_SHA"]
+          blocks = []
+          if image_ref not in body:
+              blocks.append(f"**Image:** `{image_ref}`")
+          if commit_sha not in body:
+              blocks.append(f"**Commit:** `{commit_sha}`")
+          blocks.append(body)
+          Path(os.environ["NOTES_OUT"]).write_text("\n\n".join(blocks) + "\n", encoding="utf-8")
+          PY
+          else
+            python3 scripts/generate_release_notes.py render-markdown \
+              --tag "${RELEASE_TAG}" \
+              --image-ref "${IMAGE_NAME}@${DIGEST}" \
+              --commit-sha "${COMMIT_SHA}" \
+              --fetch-prs \
+              --strict-changelog \
+              --output "${notes_file}"
+          fi
+          release_args=("${RELEASE_TAG}" --repo "${GH_REPO}" --verify-tag --title "${RELEASE_TAG}" --notes-file "${notes_file}")
           [[ "${RELEASE_TAG}" == *-* ]] && release_args+=(--prerelease)
           gh release create "${release_args[@]}"
 

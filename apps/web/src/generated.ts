@@ -4057,6 +4057,8 @@ export type Me = {
   "production_qualified": boolean;
   "version": string;
   "release": string;
+  "deployed_release_id"?: string | null;
+  "deployed_release_commit"?: string | null;
   "latest_release_version"?: string | null;
   "bulk_staged_count": number;
   "bulk_review_count": number;
@@ -9562,7 +9564,7 @@ export const SWAP_LIMITS = {"minimum": 1, "maximum": 2147483647, "offer_window_d
 export const ACCOUNT_ONBOARDING_LIMITS = {"rows": 200, "wave": 25} as const;
 export const FEATURE_FLAG_KEY_PATTERN = "^[a-z][a-z0-9]*(_[a-z0-9]+)*$" as const;
 export const RELEASE_LIMITS = {"title": 120, "summary": 1000, "items": 50, "item": 500, "feature_name": 80, "feature_description": 300, "organisations": 1000} as const;
-export const RELEASE_VERSION_PATTERN = "^(0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})[.](0|[1-9][0-9]{0,5})$" as const;
+export const RELEASE_VERSION_PATTERN = "^(?:(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})\\.(0|[1-9][0-9]{0,5})|[0-9]{4}\\.(0[1-9]|1[0-2])\\.(0[1-9]|[12][0-9]|3[01])\\.(0|[1-9][0-9]{0,6}))$" as const;
 export const RELEASE_ITEM_KINDS = ["new", "improved", "fixed", "security"] as const;
 export const ROLLOUT_STAGES = ["off", "gradual", "everyone"] as const;
 export const FEATURE_FLAG_LIMITS = {"key": 64, "note": 200} as const;

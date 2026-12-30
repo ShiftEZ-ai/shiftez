@@ -72,7 +72,8 @@ function contextNow(error?:string):Context{
   const route=redactCredentials(location.hash.length>1?location.hash:'#home');  // as recordRoute keeps the earlier ones
   // The pages before this one: the current page is already the report's Page.
   const before=recentRoutes();if(before.at(-1)?.split('?')[0]===route.split('?')[0])before.pop();
-  return {route:route.slice(0,FEEDBACK_LIMITS.route),recent_routes:before.slice(-FEEDBACK_LIMITS.recent_routes),view_state:viewState(),page_title:document.title.slice(0,160),app_version:APP_VERSION,build_commit:WEB_COMMIT||'',
+  return {route:route.slice(0,FEEDBACK_LIMITS.route),recent_routes:before.slice(-FEEDBACK_LIMITS.recent_routes),view_state:viewState(),page_title:document.title.slice(0,160),
+    app_version:me.deployed_release_id||me.version||APP_VERSION,build_commit:me.deployed_release_commit||WEB_COMMIT||'',
     environment:me.deployment==='production'?'production':'dev',role_names:me.roles as Context['role_names'],
     viewport:{w:innerWidth,h:innerHeight},theme:theme(),user_agent:navigator.userAgent.slice(0,300),
     recent_errors:errors.slice(0,FEEDBACK_LIMITS.recent_errors),request_ids:recentRequests().reverse().slice(0,FEEDBACK_LIMITS.request_ids)};

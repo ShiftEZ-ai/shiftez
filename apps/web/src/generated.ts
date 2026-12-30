@@ -2268,6 +2268,11 @@ export type DutyTurnaround = {
   "tight_turnaround"?: boolean;
 };
 
+export type EffectiveRecordInterval = {
+  "starts_at"?: string | null;
+  "ends_at"?: string | null;
+};
+
 export type EligibilityInput = {
   "person_id": string;
   "service_id": string;
@@ -2864,6 +2869,7 @@ export type FindingCause = {
   "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "maximum_below_minimum" | "allocation_order_skipped";
   "maximum"?: OpposingMaximum | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
+  "eligible_people_breakdown"?: LeadPoolBreakdown | null;
   "sessions_found": number;
   "eligible_people": number;
   "places_available"?: number | null;
@@ -3810,6 +3816,14 @@ export type LeadDecision = {
   "rule_ids": Array<string>;
   "selected": Array<LeadSelectedPerson>;
   "skipped": Array<DecisionSkippedPerson>;
+};
+
+export type LeadPoolBreakdown = {
+  "category": number;
+  "service_eligibility": number;
+  "duty_type": number;
+  "tier": number;
+  "availability": number;
 };
 
 export type LeadSelectedPerson = {
@@ -5186,6 +5200,9 @@ export type PlanningContextInput = {
 export type PlanningExclusion = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
   "failure_class"?: "data" | "configuration" | "code";
   "service_id"?: string | null;
   "rule_id"?: string | null;
@@ -5942,6 +5959,9 @@ export type ReadinessGroup = {
   "rule_id"?: string | null;
   "people": number;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
   "assignment_type_id": string;
   "start": string;
   "end": string;
@@ -5955,6 +5975,10 @@ export type ReadinessRecordIssue = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "finding_key"?: string | null;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
+  "effective_state_counts"?: Partial<Record<"current" | "future" | "historical" | "inactive" | "missing", number>>;
   "failure_class"?: "data" | "configuration" | "code";
   "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code";
   "service_id"?: string | null;
@@ -6514,6 +6538,7 @@ export type RotaSummary = {
   "workspace_id": string;
   "revision": number;
   "fingerprint": string;
+  "release_evidence"?: Record<string, unknown>;
   "as_of": string;
   "checked": boolean;
   "valid": boolean | null;
@@ -6538,6 +6563,8 @@ export type RotaSummary = {
 export type RotationBlock = {
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "length"?: number;
   "unit"?: "weeks" | "months";
   "department_available"?: boolean;
@@ -6570,6 +6597,8 @@ export type RotationChangeInput = {
   "rotation_id": string;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "starts_on": string;
   "ends_on": string;
   "private_reason": string;
@@ -6610,6 +6639,8 @@ export type RotationInput = {
   "person_id": string;
   "cohort_id": string;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id"?: string | null;
   "department_available"?: boolean;
   "starts_on": string;
@@ -6636,6 +6667,8 @@ export type RotationRecord = {
   "person_id": string;
   "cohort_id": string;
   "service_id": string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id": string | null;
   "department_available": boolean;
   "starts_on": string;
@@ -8855,6 +8888,8 @@ export type TimelineRotationInput = {
   "ends_on"?: string | null;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "cohort_id"?: string | null;
   "mentor_id"?: string | null;
   "department_available"?: boolean;

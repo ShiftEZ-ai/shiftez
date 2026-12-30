@@ -151,6 +151,74 @@ def test_expired_export_artifact_cannot_be_reopened_by_extending_expiry(monkeypa
         open_export_artifact(None, actor, settings, artifact)
 
 
+def test_same_organisation_artifact_can_be_opened_and_restored(monkeypatch):
+    metadata, inventory = _schema()
+    source_engine = create_engine("sqlite://")
+    metadata.create_all(source_engine)
+    with source_engine.begin() as source_db:
+        source_db.execute(metadata.tables["organisations"].insert(), {"id": "org-a", "name": "A"})
+        source_db.execute(metadata.tables["departments"].insert(),
+                          {"id": "dept-a", "organisation_id": "org-a", "name": "A"})
+        bundle = export_organisation_bundle(source_db, "org-a", metadata=metadata, inventory=inventory)
+
+    actor = SimpleNamespace(organisation_id="org-a", permits=lambda *roles: "admin" in roles)
+    settings = SimpleNamespace(fmuc_data_key="11" * 32)
+    monkeypatch.setattr(export_service, "export_organisation_bundle", lambda *_args, **_kwargs: bundle)
+    monkeypatch.setattr(export_service, "_audit", lambda *_args, **_kwargs: None)
+    artifact = export_service.create_export_artifact(None, actor, settings)
+
+    target_engine = create_engine("sqlite://")
+    metadata.create_all(target_engine)
+    with target_engine.begin() as target_db:
+        opened = open_export_artifact(target_db, actor, settings, artifact)
+        result = restore_organisation(target_db, opened, metadata=metadata, inventory=inventory, actor=actor)
+        assert result["organisation_id"] == "org-a"
+        assert target_db.scalar(select(metadata.tables["organisations"].c.name)) == "A"
+
+
+def test_operator_can_open_and_restore_another_organisation_artifact(monkeypatch):
+    metadata, inventory = _schema()
+    source_engine = create_engine("sqlite://")
+    metadata.create_all(source_engine)
+    with source_engine.begin() as source_db:
+        source_db.execute(metadata.tables["organisations"].insert(), {"id": "org-a", "name": "A"})
+        source_db.execute(metadata.tables["departments"].insert(),
+                          {"id": "dept-a", "organisation_id": "org-a", "name": "A"})
+        bundle = export_organisation_bundle(source_db, "org-a", metadata=metadata, inventory=inventory)
+
+    source_actor = SimpleNamespace(organisation_id="org-a", permits=lambda *roles: "admin" in roles)
+    operator = SimpleNamespace(organisation_id="org-b", permits=lambda *roles: "operator" in roles)
+    settings = SimpleNamespace(fmuc_data_key="11" * 32)
+    monkeypatch.setattr(export_service, "export_organisation_bundle", lambda *_args, **_kwargs: bundle)
+    monkeypatch.setattr(export_service, "_audit", lambda *_args, **_kwargs: None)
+    artifact = export_service.create_export_artifact(None, source_actor, settings)
+
+    target_engine = create_engine("sqlite://")
+    metadata.create_all(target_engine)
+    with target_engine.begin() as target_db:
+        opened = open_export_artifact(target_db, operator, settings, artifact)
+        result = restore_organisation(target_db, opened, target_organisation_id="org-b",
+                                      metadata=metadata, inventory=inventory, actor=operator)
+        assert result["organisation_id"] == "org-b"
+        assert target_db.scalar(select(metadata.tables["organisations"].c.name)) == "A"
+
+
+def test_non_operator_cannot_open_another_organisation_artifact(monkeypatch):
+    bundle = {"format": 1, "organisation_id": "org-a", "created_at": clock_now().isoformat(),
+              "tables": {}, "files": []}
+    bundle["content_sha256"] = _digest({"organisation_id": bundle["organisation_id"],
+                                        "tables": bundle["tables"], "files": bundle["files"]})
+    source_actor = SimpleNamespace(organisation_id="org-a", permits=lambda *roles: "admin" in roles)
+    other_admin = SimpleNamespace(organisation_id="org-b", permits=lambda *roles: "admin" in roles)
+    settings = SimpleNamespace(fmuc_data_key="11" * 32)
+    monkeypatch.setattr(export_service, "export_organisation_bundle", lambda *_args, **_kwargs: bundle)
+    monkeypatch.setattr(export_service, "_audit", lambda *_args, **_kwargs: None)
+    artifact = export_service.create_export_artifact(None, source_actor, settings)
+
+    with pytest.raises(ValueError, match="belongs to another organisation"):
+        open_export_artifact(None, other_admin, settings, artifact)
+
+
 def test_dsar_erasure_uses_server_hold_state_when_payload_claims_no_hold(monkeypatch):
     actor = SimpleNamespace(organisation_id="org-a")
     db = SimpleNamespace(info={})

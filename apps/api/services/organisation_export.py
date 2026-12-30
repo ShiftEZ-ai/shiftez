@@ -560,7 +560,10 @@ def create_export_artifact(db, actor, settings, *, expires_in=timedelta(days=7),
                 "content_sha256": bundle["content_sha256"]}
     sealed = {"format": EXPORT_FORMAT, **artifact, "bundle": bundle}
     from apps.api.data_crypto import encrypt_secret
-    context = f"organisation-export:{actor.organisation_id}:{artifact_id}"
+    # The artifact id is the stable lookup key.  Organisation identity is
+    # authenticated inside the sealed metadata, so caller tenancy never
+    # becomes part of the decryption context for an operator restore.
+    context = f"organisation-export:{artifact_id}"
     artifact["envelope"] = encrypt_secret(_canonical(sealed).decode("utf-8"), context, settings)
     return artifact
 
@@ -577,7 +580,7 @@ def open_export_artifact(db, actor, settings, artifact, *, correlation_id=None):
         if expires <= clock_now():
             raise OrganisationExportError("Export artifact has expired")
         from apps.api.data_crypto import decrypt_secret
-        context = f"organisation-export:{actor.organisation_id}:{artifact['artifact_id']}"
+        context = f"organisation-export:{artifact['artifact_id']}"
         sealed = json.loads(decrypt_secret(artifact["envelope"], context, settings))
         if (not isinstance(sealed, dict) or sealed.get("format") != EXPORT_FORMAT
                 or any(sealed.get(key) != artifact.get(key) for key in _ARTIFACT_METADATA)):
@@ -589,7 +592,8 @@ def open_export_artifact(db, actor, settings, artifact, *, correlation_id=None):
         raise OrganisationExportError("Export artifact cannot be opened") from exc
     if bundle["content_sha256"] != artifact.get("content_sha256"):
         raise OrganisationExportError("Export artifact checksum mismatch")
-    _audit(db, actor, "organisation.export.access", actor.organisation_id, bundle, "Organisation export accessed", correlation_id)
+    _audit(db, actor, "organisation.export.access", bundle["organisation_id"], bundle,
+           "Organisation export accessed", correlation_id)
     return bundle
 
 

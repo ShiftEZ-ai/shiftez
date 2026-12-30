@@ -2,7 +2,7 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
@@ -151,7 +151,13 @@ def enqueue_due(db, organisation_id: str, *, now=None):
     current = effective_state(row)
     if row is None or current not in {"past_due", "restricted", "read_only", "suspended"}:
         return 0
-    entered = row.lifecycle_changed_at or row.created_at
+    # Keep the occurrence anchored to the latest entry into past_due.  Later
+    # dunning transitions update lifecycle_changed_at, but they are part of the
+    # same occurrence and must not reopen every reminder.
+    entered = db.scalar(select(m.SubscriptionTransition.occurred_at).where(
+        m.SubscriptionTransition.subscription_id == row.id,
+        m.SubscriptionTransition.to_state == "past_due").order_by(
+            m.SubscriptionTransition.sequence.desc()).limit(1)) or row.lifecycle_changed_at or row.created_at
     schedules = db.scalars(select(m.SubscriptionDunningSchedule).where(
         m.SubscriptionDunningSchedule.organisation_id == organisation_id,
         m.SubscriptionDunningSchedule.enabled.is_(True)).order_by(
@@ -162,7 +168,10 @@ def enqueue_due(db, organisation_id: str, *, now=None):
         if due > current_time:
             continue
         current = effective_state(row)
-        key = f"{row.id}:{row.lifecycle_sequence}:{schedule.id}"
+        # A schedule is one occurrence relative to entering the dunning state.  The
+        # lifecycle sequence changes when a schedule itself advances the state, so
+        # including it here would create the same reminder again after every step.
+        key = f"{row.id}:{entered.isoformat()}:{schedule.id}"
         item = m.SubscriptionDunningOutbox(id=m.uid(), organisation_id=organisation_id, subscription_id=row.id,
                                            schedule_id=schedule.id, dedupe_key=key,
                                            payload={"state": current, "target_state": schedule.target_state,
@@ -181,8 +190,58 @@ def enqueue_due(db, organisation_id: str, *, now=None):
     return created
 
 
+def _dunning_departments(db, organisation_id):
+    """Return all department boundaries through which org notifications are delivered."""
+    return list(db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+                          .order_by(m.Department.id)))
+
+
+def _billing_recipients(db, department_id, day):
+    """Return active billing managers for one department without leaking another tenant."""
+    return list(db.scalars(select(m.RoleBinding.identity_id).join(
+        m.Identity, m.Identity.id == m.RoleBinding.identity_id).where(
+        m.RoleBinding.department_id == department_id,
+        m.RoleBinding.role == "billing",
+        m.RoleBinding.revoked.is_(False),
+        m.RoleBinding.starts_on <= day,
+        or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > day),
+        m.Identity.disabled.is_(False))))
+
+
+def _enqueue_dunning_delivery(db, item):
+    """Bridge one dunning item into the durable notification/email outbox."""
+    departments = _dunning_departments(db, item.organisation_id)
+    if not departments:
+        raise RuntimeError("DUNNING_NO_DELIVERY_BOUNDARY")
+    day = m.now().date()
+    for department_id in departments:
+        key = f"subscription-dunning:{item.dedupe_key}:{department_id}"
+        if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)) is not None:
+            continue
+        recipient_ids = _billing_recipients(db, department_id, day)
+        db.add(m.Outbox(
+            id=m.uid(), department_id=department_id, event_key=key,
+            kind="subscription_dunning", payload={
+                "recipient_ids": recipient_ids,
+                "subscription_id": item.subscription_id,
+                "schedule_id": item.schedule_id,
+                "dedupe_key": item.dedupe_key,
+                "state": item.payload.get("state"),
+                "target_state": item.payload.get("target_state"),
+                "channel": item.payload.get("channel", "in_app"),
+                "title": "Subscription payment reminder",
+                "message": "Your organisation's subscription needs attention. Open Billing to review it.",
+            }, next_attempt_at=m.now()))
+    db.flush()
+    return len(departments)
+
+
 def process_outbox(db, *, now=None, limit=100, organisation_id=None):
-    """Mark due dunning work sent. Delivery adapters can consume the immutable payload later."""
+    """Hand due dunning work to the normal notification/email outbox.
+
+    The dunning row is marked sent only after the durable handoff succeeds. Any
+    bridge failure retains a bounded retry schedule and an actionable error code.
+    """
     current_time = now or m.now()
     query = select(m.SubscriptionDunningOutbox).where(
         m.SubscriptionDunningOutbox.state.in_(("queued", "failed")),
@@ -191,9 +250,19 @@ def process_outbox(db, *, now=None, limit=100, organisation_id=None):
         query = query.where(m.SubscriptionDunningOutbox.organisation_id == organisation_id)
     rows = db.scalars(query.order_by(
         m.SubscriptionDunningOutbox.next_attempt_at, m.SubscriptionDunningOutbox.id).limit(limit).with_for_update()).all()
+    processed = 0
     for row in rows:
-        row.state, row.attempts = "sent", row.attempts + 1
-    return len(rows)
+        try:
+            with db.begin_nested():
+                _enqueue_dunning_delivery(db, row)
+            row.state, row.attempts, row.last_error = "sent", row.attempts + 1, None
+        except Exception as exc:
+            row.attempts += 1
+            row.state = "failed"
+            row.last_error = type(exc).__name__[:500]
+            row.next_attempt_at = current_time + timedelta(seconds=min(3600, 2 ** min(row.attempts, 12)))
+        processed += 1
+    return processed
 
 
 def process_due(db, *, now=None, limit=100, organisation_id=None):

@@ -216,6 +216,8 @@ def queue(db, parent):
 def queue_notifications(db, parent):
     if parent.kind in ('announcement', 'event', 'email', 'push'):
         return 0
+    if parent.kind == 'subscription_dunning' and parent.payload.get('channel') != 'email':
+        return 0
     config = s.EmailSettings.model_validate(db.get(m.Department, parent.department_id).email_settings)
     if not config.sender_enabled(config.default_sender) or _switches_at_enqueue(db, parent).get(config.default_sender) is not True:
         return 0
@@ -238,8 +240,9 @@ def queue_notifications(db, parent):
         event_id = pwa.classify_event(parent, identity, roles.get(identity.id, ()))
         pref = prefs.get(identity.id)
         pref_value = pwa.preference_value(pref.definition if pref else {})
-        if identity.disabled or identity.id in done or not pwa.channel_allowed(db, parent.department_id, identity.id,
-                event_id, 'email', policy_value=policy, pref_value=pref_value):
+        allowed = parent.kind == 'subscription_dunning' or pwa.channel_allowed(
+            db, parent.department_id, identity.id, event_id, 'email', policy_value=policy, pref_value=pref_value)
+        if identity.disabled or identity.id in done or not allowed:
             continue
         child = m.Outbox(department_id=parent.department_id, kind='email', event_key=f'notification-email:{note.id}',
                          payload={'notification_id': note.id, 'event_id': event_id})
@@ -272,8 +275,12 @@ def _eligible_notification(db, delivery, parent, child):
 def _notification_message(db, child, identity, config, settings):
     from email.utils import formataddr
     from packages.domain.email import build_message
-    title = pwa.CATALOGUE[child.payload['event_id']]['label']
+    note = db.get(m.Notification, child.payload['notification_id'])
+    title = (pwa.CATALOGUE.get(child.payload['event_id'], {}).get('label')
+             or (note.title if note else 'Notification'))
     generic = pwa.policy(db, child.department_id)[0]['generic_message']
+    if note is not None and child.payload['event_id'] == 'subscription_dunning':
+        generic = note.message
     return build_message(heading=title, details=generic,
         acknowledge_url=settings.public_origin + '/n/' + child.payload['notification_id'],
         recipients=[email_messages.address_for(db, identity, child.department_id)],

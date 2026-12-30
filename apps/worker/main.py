@@ -163,6 +163,9 @@ def _get(db, model, ident):
 
 def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None, review_workspace=None):
     """Plain notification text: what happened, to whom, and where to look. Never private reasons."""
+    if event.kind == "subscription_dunning":
+        return event.payload.get("title", "Subscription payment reminder"), event.payload.get(
+            "message", "Your organisation's subscription needs attention. Open Billing to review it.")
     own = identity.person_id and identity.person_id == event.payload.get("person_id")
     if event.kind == "rule":
         return "Rule proposal or decision", "Open Rules to review the current version."
@@ -487,6 +490,11 @@ def swaps_summary(publication, assignment_id):
 
 def recipients_of(db, event, publication, roles, identities=None):
     """Who is told about an event. Planners hear about everything; staff only about what involves them."""
+    if event.kind == "subscription_dunning":
+        targets = set(event.payload.get("recipient_ids", ()))
+        if identities is not None:
+            targets &= set(identities)
+        return {iid for iid in targets if "billing" in roles.get(iid, ())}
     if event.kind == duty_reminders.KIND:
         iid = event.payload['recipient_id']
         return {iid} if 'staff' in roles.get(iid, ()) and (identities is None or iid in identities) else set()

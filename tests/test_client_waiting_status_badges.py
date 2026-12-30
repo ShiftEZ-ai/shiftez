@@ -324,3 +324,15 @@ def test_callers_and_css_keep_waiting_states_informational_with_clock():
     assert re.search(r'\.home-bar>\.fill\.outdated\{[^}]*--warn', css)
     assert '.bulk-tile.info .icon{color:var(--info)}' in css
     assert '.bulk-tile.info[aria-pressed=true]{background:var(--info-soft)}' in css
+
+
+def test_pending_retirement_status_and_withdraw_control_survive_catalogue_reload(client_modules):
+    """The live rule projection keeps the pending state available to every Rules page session."""
+    catalogue = (WEB_SRC / 'rule_catalogue.ts').read_text(encoding='utf-8')
+    tree = (WEB_SRC / 'wb_rules.ts').read_text(encoding='utf-8')
+    compiled = (client_modules / 'rule_catalogue.js').read_text(encoding='utf-8')
+    assert 'live?.pending_approval' in catalogue
+    assert "command('policy.withdraw_approval'" in catalogue
+    assert 'Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals' in catalogue
+    assert 'e.rule?.pending_approval' in tree
+    assert 'Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals' in compiled

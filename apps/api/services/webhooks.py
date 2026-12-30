@@ -186,7 +186,9 @@ def _project_public_data(value, schema):
     if isinstance(value, dict):
         properties = schema.get("properties")
         if not isinstance(properties, dict):
-            return value if schema.get("additionalProperties") is True else {}
+            # JSON Schema permits additional properties by default. A catalog entry
+            # without a property map therefore remains an explicit, open contract.
+            return value if schema.get("additionalProperties") is not False else {}
         projected = {key: _project_public_data(value[key], child)
                      for key, child in properties.items() if key in value}
         if schema.get("additionalProperties") is True:

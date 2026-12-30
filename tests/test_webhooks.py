@@ -81,6 +81,7 @@ def test_webhook_public_projection_drops_internal_fields_and_projects_nested_val
     assert webhooks._project_public_data(value, schema) == {
         "request_id": "request-1", "person": {"id": "person-1"}, "items": [{"id": "item-1"}],
     }
+    assert webhooks._project_public_data({"open": True}, {"type": "object"}) == {"open": True}
 
 
 def test_webhook_worker_binds_each_discovered_organisation_before_pass(monkeypatch):

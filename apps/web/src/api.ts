@@ -300,7 +300,7 @@ function waitForSafeRead(ms:number,signal?:AbortSignal|null):Promise<void>{
     if(signal?.aborted){abort();return;}timer=setTimeout(done,ms);signal?.addEventListener('abort',abort,{once:true});
   });
 }
-function apiStatus(detail:Record<string,unknown>){if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('api-status',{detail}));}
+function apiStatus(detail:Record<string,unknown>){if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status',{detail}));}
 /** `stop` ends with `own` (the page's, or a form's) until the request is over: a page's signal lives as long as the page,
  *  so a listener left on it would keep every finished request's options and reply path. */
 function endsWith(own:AbortSignal|null|undefined,stop:AbortController):()=>void{
@@ -466,11 +466,14 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // Busy reads show the server's explanation and Retry without changing the overall connection status.
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
   answered(busyRead?null:[502,503,504].includes(response.status));
-  // Retry only safe reads, and only twice. A missing header gets a small bounded backoff, while malformed or stale
+  // Retry only safe reads with an explicit server contract, and only twice. Malformed or stale
   // headers are surfaced immediately so a proxy cannot turn a bad value into an unbounded client loop.
-  if(safeRead&&[429,503].includes(response.status)&&retryAttempt<SAFE_READ_RETRIES){
+  if(safeRead&&!busyRead&&[429,503].includes(response.status)&&retryAttempt<SAFE_READ_RETRIES){
     const header=response.headers.get('Retry-After');
-    const delay=header===null?Math.min(1000*2**retryAttempt,SAFE_READ_MAX_DELAY):retryAfterMs(header);
+    // Preserve the existing one-shot read failure when the server gives no retry
+    // contract. A retry is safe only when the response explicitly supplies a
+    // valid Retry-After value.
+    const delay=header===null?null:retryAfterMs(header);
     if(delay!==null){unread(response);answered(null);await waitForSafeRead(delay,options.signal);
       return sent<T>(path,{...options,retryAttempt:retryAttempt+1},answered,catalogueAttempt,replayed,onSession);}
   }
@@ -536,7 +539,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const digest=tag?undefined:textDigest(text);
   if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
-  if(response.ok&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('api-status-clear'));
+  if(response.ok&&typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('api-status-clear'));
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:asked,epoch});
   noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;

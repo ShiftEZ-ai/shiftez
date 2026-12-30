@@ -83,6 +83,17 @@ def fix_list_context(data):
         line = policy.get('template_line') or {}
         if entry is None:
             entry = next((e for e in RULE_CATALOGUE_V2 if rule['kind'] in entry_kinds(e)), None)
+        # Expanded copies normally keep only template metadata. Scope-less fact
+        # projections still retain their source line in the original catalogue.
+        if not any(key in line for key in ('who', 'where', 'weekdays', 'start_time', 'end_time')):
+            source_lines = rule.get('lines') or []
+            line_index = line.get('line')
+            source_line = next((candidate for candidate in source_lines
+                                if candidate.get('_source_identity', candidate.get('id')) == line.get('id')), None)
+            if source_line is None and isinstance(line_index, int) and 0 <= line_index < len(source_lines):
+                source_line = source_lines[line_index]
+            if source_line is not None:
+                line = {**source_line, **line}
         # Approved scheduling facts are valid catalogue sources whose definition has no
         # top-level scope. Expanded copies retain the authoritative line in
         # ``template_line``. Derive presentation scope from that line without changing

@@ -1839,13 +1839,23 @@ def test_new_request_disabled_send_explains_missing_kind(browser, live_server, h
         context.close()
 
 
-def test_new_request_kind_picker_has_one_reading_column_on_small_phones(browser, live_server, h):
-    """The first decision stays scannable when a phone is narrower than the two-column tablet layout."""
+def test_new_request_kind_picker_has_one_reading_column_on_small_phones(
+    browser, live_server, h
+):
+    """The first decision stays scannable when a phone is narrower than the two-column
+    tablet layout."""
     context, page = sign_in(browser, live_server, 'staff', PHONE, route='requests')
     try:
-        page.locator('#main .empty-state').get_by_role('button', name='New request', exact=True).click()
-        picker = page.get_by_role('dialog', name='New request').locator('.request-kinds')
-        columns = page.evaluate("node => getComputedStyle(node).gridTemplateColumns", picker.element_handle())
+        page.locator('#main .empty-state').get_by_role(
+            'button', name='New request', exact=True
+        ).click()
+        picker = page.get_by_role('dialog', name='New request').locator(
+            '.request-kinds'
+        )
+        columns = page.evaluate(
+            "node => getComputedStyle(node).gridTemplateColumns",
+            picker.element_handle(),
+        )
         assert columns.count('minmax(') == 1, columns
         expect(picker.locator('.request-kind').first).to_be_visible()
     finally:

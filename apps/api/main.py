@@ -4015,20 +4015,27 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/calendar/{token}.ics")
     def calendar_subscription(token: str, request: Request):
         """Read by calendar apps, which cannot sign in: the private link itself is the permission."""
-        from .services.calendar_feeds import feed_calendar
+        from .services.calendar_feeds import authorize_feed, feed_calendar, record_feed_use
         message = "This calendar link is being refreshed too often; your calendar app will retry later"
         # Address first: guessed tokens from one address stop before each adds its own counter row.
         enforce(engine, "feed-address", [peer_key(request)], settings.rate_feed_address_per_hour, 3600, message)
         enforce(engine, "feed", [digest(token)], settings.rate_feed_per_hour, 3600, message)
-        with transaction(engine, write=True) as db:
-            body = feed_calendar(db, token).encode("utf-8")
+        postgres = engine.dialect.name == 'postgresql'
+        reader = engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True) if postgres else engine
+        with transaction(reader) as db:
+            feed, department, organisation = authorize_feed(db, token)
+            body = feed_calendar(db, feed, department=department, organisation=organisation).encode("utf-8")
         # Hash the actual representation, including the calendar name and stable publication timestamps.
         tag = '"' + hashlib.sha256(body).hexdigest() + '"'
         headers = {"ETag": tag, "Cache-Control": "private, no-cache"}
         known = ",".join(request.headers.getlist("if-none-match"))
         if known.strip() == "*" or any(value.strip().removeprefix("W/") == tag for value in known.split(",")):
-            return Response(status_code=304, headers=headers)
-        return Response(body, media_type="text/calendar", headers=headers)
+            response = Response(status_code=304, headers=headers)
+        else:
+            response = Response(body, media_type="text/calendar", headers=headers)
+        request.state.database.after_response(record_feed_use, engine, feed.id, organisation.id,
+                                              observed_last_used_at=feed.last_used_at)
+        return response
 
     @app.get("/api/requests/overtime-eligibility")
     def overtime_eligibility(request: Request, starts_on: date, ends_on: date, person_id: s.ID | None = None):

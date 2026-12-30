@@ -227,10 +227,32 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        session_scope = or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')),
-                             owner == actor.identity_id)
+        auth_actions = (*SESSION_EVENT_REASONS, 'account.first_sign_in')
+        paired = aliased(m.AuditEvent)
+        paired_session_owner = select(paired.id).where(
+            paired.department_id == e.department_id,
+            paired.action == 'auth.session_revoke',
+            paired.correlation_id == e.correlation_id,
+            paired.detail['identity_id'].as_string() == actor.identity_id,
+        ).exists()
+        stored_session_owner = select(m.Session.id).where(
+            m.Session.id == e.target_id,
+            m.Session.department_id == e.department_id,
+            m.Session.identity_id == actor.identity_id,
+        ).exists()
+        session_revoke_scope = or_(
+            e.detail['identity_id'].as_string() == actor.identity_id,
+            stored_session_owner,
+            paired_session_owner,
+        )
+        session_scope = or_(
+            ~e.action.in_((*auth_actions, 'session.revoke')),
+            and_(e.action == 'session.revoke', session_revoke_scope),
+            owner == actor.identity_id,
+        )
         account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
-                                           'account.password_change')),
+                                           'account.password_change', 'account.reset_link',
+                                           'account.end_other_sessions')),
                           e.actor_id == actor.identity_id)
         return and_(session_scope, account_scope)
     return true()

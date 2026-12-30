@@ -5360,6 +5360,20 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return billing.overview(db, actor_for(request, db))
 
+    @app.get("/api/billing/usage", response_model=s.OrganisationUsage)
+    def billing_usage(request: Request, start: date | None = Query(None, alias="from"),
+                      end: date | None = Query(None, alias="to"),
+                      limit: int = Query(100, ge=1, le=100), offset: int = Query(0, ge=0, le=1_000_000)):
+        from .services import organisation_usage
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, 'billing.manage')
+            try:
+                return organisation_usage.organisation_usage(
+                    db, actor.organisation_id, starts=start, ends=end, limit=limit, offset=offset)
+            except ValueError as error:
+                raise Problem(422, 'USAGE_PERIOD_INVALID', str(error)) from None
+
     @app.get("/api/billing/plans", response_model=s.BillingPlanList)
     def billing_plans(request: Request):
         from .services import billing

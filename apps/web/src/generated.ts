@@ -5059,6 +5059,9 @@ export type PlanChoiceInput = {
 export type PlanLimitValues = {
   "people"?: number | null;
   "departments"?: number | null;
+  "solver_jobs"?: number | null;
+  "ai_jobs"?: number | null;
+  "api_jobs"?: number | null;
 };
 
 export type PlanTerms = {

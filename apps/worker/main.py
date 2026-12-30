@@ -924,6 +924,10 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.attempts += 1
             event.state = "failed" if event.attempts >= 5 else "retry"
             event.last_error = type(exc).__name__
+            if event.state == "failed":
+                event.first_failed_at = event.first_failed_at or m.now()
+                event.dead_lettered_at = m.now()
+                event.dead_letter_reason = event.last_error
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})
@@ -1752,6 +1756,11 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
     resolved_completed = job.completed_at if completed_at is ... else completed_at
     resolved_status = job.status if status is None else status
     resolved_error = job.error_code if error_code is ... else error_code
+    if resolved_status == 'failed':
+        failed_at = resolved_completed or m.now()
+        job.first_failed_at = job.first_failed_at or failed_at
+        job.dead_lettered_at = job.dead_lettered_at or failed_at
+        job.terminal_failure_code = resolved_error or job.error_code or 'JOB_FAILED'
     entry = {
         "attempt": int(job.attempts or 0),
         "worker_id": resolved_worker,

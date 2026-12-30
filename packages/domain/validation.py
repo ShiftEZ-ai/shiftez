@@ -16,8 +16,12 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, for_the_whole_duty, local_clock, local_midnight, overlaps, parse_date, union_hours,
-                   within_duty_duration_limit, zone_info)
+from .time import (
+    DEFAULT_WEEK_START, aware, configured_duration_matches, duration_hours,
+    duration_refusal, duty_minutes, for_the_whole_duty, local_clock,
+    local_midnight, overlaps, parse_date, union_hours, week_start_of,
+    within_duty_duration_limit, zone_info,
+)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -1626,7 +1630,7 @@ def week_parts(data, policy, entries):
     if (rule['kind'] != 'max_hours' or rule['window'] != 'week'
             or not has_session_lines(scope_tree(policy['definition']['scope']), {OUTRANKED, INHERITED_LEVEL})):
         return entries
-    zone, week_start = data['organisation']['timezone'], data['organisation']['week_start']
+    zone, week_start = data['organisation']['timezone'], week_start_of(data)
     cache = data.get('_line_index_cache')
     kept = {} if cache is None else cache.setdefault('week_parts', {})
     rows, split = [], False
@@ -2432,9 +2436,12 @@ def workload_matches(data, policy, person_id, shift, a, b):
     return matched
 
 
-def workload_windows(a, b, rule, zone, week_start):
+def workload_windows(a, b, rule, zone, week_start=DEFAULT_WEEK_START):
     """Canonical limit windows contributed by one reserved duty."""
-    return _workload_windows(aware(a), aware(b), rule['window'], rule.get('window_days'), zone, week_start)
+    ws = DEFAULT_WEEK_START if week_start is None else week_start
+    return _workload_windows(
+        aware(a), aware(b), rule['window'], rule.get('window_days'), zone, ws,
+    )
 
 
 def outrank_window(data, rule, start, end):
@@ -2446,7 +2453,7 @@ def outrank_window(data, rule, start, end):
         last = _midnight(rule['ends_on'], zone) if rule.get('ends_on') else end
         return (first, last) if first < last else None
     if kind in {'max_duties', 'max_hours'}:
-        windows = workload_windows(start, end, rule, zone, data['organisation']['week_start'])
+        windows = workload_windows(start, end, rule, zone, week_start_of(data))
         if not windows:
             return None
         for first, last in windows:
@@ -2464,7 +2471,7 @@ def outrank_window(data, rule, start, end):
 
 
 def _focal_workload_windows(data, rule, selected, focal, zone):
-    week_start = data['organisation']['week_start']
+    week_start = week_start_of(data)
     windows = {window for _, _, a, b in selected
                for window in workload_windows(a, b, rule, zone, week_start)}
     if rule.get('kind') == 'max_duties':
@@ -2493,7 +2500,7 @@ def _focal_workload_windows(data, rule, selected, focal, zone):
 def _max_hours_observations(data, rule, selected, focal, zone, cache):
     if cache is not None:
         # Applicability and the selected duties are resolved afresh before reusing this arithmetic.
-        key = (zone, data['organisation']['week_start'], rule['window'], rule.get('window_days'),
+        key = (zone, week_start_of(data), rule['window'], rule.get('window_days'),
                tuple((a, b) for _, _, a, b in selected), tuple((a, b) for _, _, a, b in focal))
         if key in cache:
             return cache[key]
@@ -3324,7 +3331,7 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
     limits = [p for p in policies if p['definition']['rule']['kind'] == 'supervision_limit']
     zone = data['organisation']['timezone']
     local = zone_info(zone)
-    week_start = data['organisation']['week_start']
+    week_start = week_start_of(data)
 
     def week_of(shift):
         day = aware(shift['start']).astimezone(local).date()

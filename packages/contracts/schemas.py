@@ -14692,6 +14692,7 @@ class BulkPreviewItem(Schema):
     before: dict[str, Any] = Field(default_factory=dict)
     after: dict[str, Any] = Field(default_factory=dict)
     issues: list[BulkIssue] = Field(default_factory=list)
+    leavers: RuleLeavers | None = None
     record: dict[str, Any] = Field(default_factory=dict)
     results: list[dict[str, Any]] = Field(default_factory=list, description=
         'Session-creation children include their saved session and final draft/check summary. '

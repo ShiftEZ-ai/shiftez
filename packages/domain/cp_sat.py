@@ -3663,7 +3663,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['loosened_constraints'] = keep_no_worse(model, {'duty:' + sid for sid in selected & editable}, strict_constraints)
     invalid = model.validate()
     if invalid:
-        return {**result, 'status': 'model_invalid', 'message': invalid}
+        return {
+            **result, 'status': 'model_invalid',
+            'solver_status': 'MODEL_INVALID', 'message': invalid,
+        }
     if deterministic:
         from .cp_sat_determinism import observe_deterministic_build
         build_summary, drift = observe_deterministic_build(
@@ -4524,9 +4527,15 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             # need another completion after the bounded attempt to finish the saved assignments.
             split_coverage = False
         else:
-            return {**result, 'status': 'model_invalid' if completion_status == cp_model.MODEL_INVALID else
-                    'unknown_time_limit' if feasibility_only else 'needs_more_time', 'weighted_status': 'UNKNOWN',
-                    'candidate_evidence': evidence}
+            invalid_model = completion_status == cp_model.MODEL_INVALID
+            return {
+                **result,
+                'status': ('model_invalid' if invalid_model else
+                           'unknown_time_limit' if feasibility_only
+                           else 'needs_more_time'),
+                'solver_status': 'MODEL_INVALID' if invalid_model else 'UNKNOWN',
+                'weighted_status': 'UNKNOWN', 'candidate_evidence': evidence,
+            }
 
     if (values is None and saved_staffing and not saved_staffing.isdisjoint(choices)
             and available_search() > 0 and not control.clock_stop_due()):
@@ -4973,7 +4982,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     fill_spent += fill_elapsed
                     pass_fill_spent += fill_elapsed
                 if status == cp_model.MODEL_INVALID:
-                    return {**result, 'status': 'model_invalid', 'weighted_status': 'UNKNOWN', 'optimality_proven': False}
+                    return {
+                        **result, 'status': 'model_invalid',
+                        'solver_status': 'MODEL_INVALID',
+                        'weighted_status': 'UNKNOWN', 'optimality_proven': False,
+                    }
                 if search_model is not model and status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                     solution = solver.response_proto.solution
                     evaluator, completion_status = complete_score(
@@ -4982,7 +4995,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         return {**result, 'status': 'translation_error', 'weighted_status': 'UNKNOWN', 'optimality_proven': False,
                                 'message': 'A coverage candidate could not be evaluated by the compiled score.'}
                     if completion_status == cp_model.MODEL_INVALID:
-                        return {**result, 'status': 'model_invalid', 'weighted_status': 'UNKNOWN', 'optimality_proven': False}
+                        return {
+                            **result, 'status': 'model_invalid',
+                            'solver_status': 'MODEL_INVALID',
+                            'weighted_status': 'UNKNOWN', 'optimality_proven': False,
+                        }
                     if completion_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                         status = completion_status
                         if values is None:
@@ -5119,13 +5136,25 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     control.context['checks_started_seconds'] = solved - control.started
     control.stall_seconds = None  # a conflict explanation runs to its own budget
     weighted_row = next((row for row in tiers if row['name'] == 'weighted'), None)
-    result['weighted_status'] = ('UNKNOWN' if coverage_gate_blocked else
-                                 'OPTIMAL' if weighted_row and weighted_row['proven_optimal']
-                                 and all(row['proven_optimal'] for row in tiers) else
-                                 'FEASIBLE' if values is not None else
-                                 'INFEASIBLE' if status == cp_model.INFEASIBLE else 'UNKNOWN')
-    if control.stopped and values is not None and result['weighted_status'] == 'UNKNOWN':
-        result['solver_status'] = 'FEASIBLE'
+
+    def raw_weighted_status():
+        return ('UNKNOWN' if coverage_gate_blocked else
+                'OPTIMAL' if weighted_row and weighted_row['proven_optimal']
+                and all(row['proven_optimal'] for row in tiers) else
+                'FEASIBLE' if values is not None else
+                'INFEASIBLE' if status == cp_model.INFEASIBLE else 'UNKNOWN')
+
+    def sync_raw_solver_status():
+        result['weighted_status'] = raw_weighted_status()
+        if values is None and status == cp_model.MODEL_INVALID:
+            result['solver_status'] = 'MODEL_INVALID'
+        elif (control.stopped and values is not None
+              and result['weighted_status'] == 'UNKNOWN'):
+            result['solver_status'] = 'FEASIBLE'
+        else:
+            result['solver_status'] = result['weighted_status']
+
+    sync_raw_solver_status()
     result.update(objectives=tiers, phase_timings={'preparation_seconds': prepared - started,
                   'search_seconds': solved - prepared}, candidate_evidence=evidence)
     if fair_share_active and not feasibility_only and values is not None:
@@ -5255,6 +5284,16 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             coverage_tier = next(index for index, row in enumerate(tiers) if row is coverage_row)
             coverage_row['solver_inconsistency'] = True
             coverage_row['proven_optimal'] = False
+            previous_weighted_status = result['weighted_status']
+            sync_raw_solver_status()
+            if (result['weighted_status'] != previous_weighted_status
+                    and fair_share_active and not feasibility_only):
+                from .solver_diagnostics import fair_share_search_notice
+                result['fair_share_search'], notice = fair_share_search_notice(
+                    weighted_row, options.fairness_plateau_seconds,
+                    result['weighted_status'])
+                if notice:
+                    result.setdefault('warnings', []).append(notice)
             solver_warning(coverage_tier, 'required_cover_mismatch',
                            f'Solver inconsistency in {stage_label(coverage_row["name"])}: validator required-cover '
                            f'deficit was {validator_deficit} seat-minutes, but the CP-SAT coverage stage reported '

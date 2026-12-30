@@ -1740,7 +1740,7 @@ export type ContactVisibility = {
 
 export type ContinuationPreview = {
   "status": "feasible" | "requirements_conflict" | "inconclusive";
-  "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN";
+  "solver_status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID";
   "earlier_revision": number;
   "later_revision": number;
 };
@@ -3300,7 +3300,7 @@ export type GenerationOptions = {
 };
 
 export type GenerationOutcome = {
-  "status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN";
+  "status": "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID";
   "candidate": "valid" | "with_gaps" | "none";
   "strict_status"?: "INFEASIBLE" | null;
   "optimality_proven"?: boolean;
@@ -3682,7 +3682,7 @@ export type JobRecovery = {
 
 export type JobResult = {
   "status": string;
-  "solver_status"?: "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN";
+  "solver_status"?: "OPTIMAL" | "FEASIBLE" | "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID";
   "score"?: number | null;
   "generation_outcome"?: GenerationOutcome | null;
   "summary"?: GenerationSummary | null;
@@ -9680,6 +9680,7 @@ export const WHEREABOUTS_DEFAULTS = {"area_share": 25, "max_areas": 2} as const;
 export const WHEREABOUTS_LIMITS = {"area_share": [1, 100], "max_areas": [1, 5]} as const;
 export const TIMES_OF_DAY_DEFAULTS = [{"name": "Morning", "code": "M", "start": "06:00", "colour": "blue"}, {"name": "Afternoon", "code": "A", "start": "12:00", "colour": "amber"}, {"name": "Evening", "code": "E", "start": "17:00", "colour": "coral"}, {"name": "Night", "code": "N", "start": "21:00", "colour": "indigo"}] as const;
 export const TIMES_OF_DAY_LIMIT = 12 as const;
+export const SOLVER_STATUSES = ["OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN", "MODEL_INVALID"] as const;
 export const ENDED_REASON = "Ended: its dates are past and no rota covers them";
 export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "min_rest", "restriction", "supervision_continuity"];
 export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_continuity", "supervision_limit"];

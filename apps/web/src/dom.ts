@@ -745,9 +745,9 @@ export const agree=(n:number,one='needs',many='need')=>n===1?one:many;
  *  before the words, `tip` (the shared tooltip), `as:'button'` for a badge that opens something (pass `onclick`), and
  *  any other attribute (`data-*`, `aria-*`, `id`). */
 export type BadgeTone=Tone|''|`duty-${string}`;
-export type BadgeOptions={icon?:IconName|null;tip?:string;as?:'button'}&Record<string,unknown>;
-export const badge=(value:string,tone:BadgeTone='',cls='',{icon:glyph,tip,as,...attrs}:BadgeOptions={})=>
-  el(as||'span',{...(as?{type:'button'}:{}),...attrs,class:['badge',tone,cls].filter(Boolean).join(' '),'data-tip':tip||undefined},glyph?icon(glyph):null,value.replaceAll('_',' '));
+export type BadgeOptions={icon?:IconName|null;tip?:string;as?:'button';verbatim?:boolean}&Record<string,unknown>;
+export const badge=(value:string,tone:BadgeTone='',cls='',{icon:glyph,tip,as,verbatim,...attrs}:BadgeOptions={})=>
+  el(as||'span',{...(as?{type:'button'}:{}),...attrs,class:['badge',tone,cls].filter(Boolean).join(' '),'data-tip':tip||undefined},glyph?icon(glyph):null,verbatim?value:value.replaceAll('_',' '));
 export const selfApprovedBadge=()=>badge('Self-approved','warn','audit-self');
 /** Explicit read-only marker for a screen or tab where this role holds no write actions. */
 export const viewOnlyBadge=(tip?:string)=>badge('View only','neutral','view-only-badge',{icon:'eye',...(tip?{tip}:{}),'data-view-only':''});

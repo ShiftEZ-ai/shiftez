@@ -1250,13 +1250,9 @@ def create_session(db, actor, workspace, value):
                                override_refusal=planning.BULK_OVERRIDE_REFUSAL,
                                override_blockers=planning.BULK_PLACEMENT_BLOCKERS)
     if value.participants and row.type_snapshot['definition'].get('supervision'):
-        # Automatic pair selection must still see exactly the sessions preceding this row.
-        planning.flush_shift_batch(db, group)
-        saved = db.get(m.Shift, row.id)
-        if named := planning.name_attached_supervisors(db, workspace, saved):
-            # Automatically named pairs are new too: strict authority on the session's local start day.
-            planning.require_pairing_authority(db, actor, workspace, [shift_record(db, saved)], lambda _: None,
-                                               {saved.id: named})
+        # Defer naming until every rota in the bulk batch has been written. A
+        # linked context rota must be visible when its supervisor limit is read.
+        group.setdefault('pending_supervisor_ids', []).append(row.id)
     workspace.revision += 1
     workspace.content_revision += 1
     reply = {'workspace': record(workspace, exclude=('validation',)), 'shift_id': row.id,
@@ -1300,7 +1296,16 @@ def _finish_session_creation(db, actor, groups):
     from . import planning
     from apps.api.serialization import compact_reply
     # A check reads its context draft's sessions: every rota's new rows are written before the first check.
-    for group in _written_rotas(db, groups, planning.flush_shift_batch):
+    ordered = _written_rotas(db, groups, planning.flush_shift_batch)
+    for group in ordered:
+        workspace = group['workspace']
+        for shift_id in group.pop('pending_supervisor_ids', ()):
+            saved = db.get(m.Shift, shift_id)
+            named = planning.name_attached_supervisors(db, workspace, saved)
+            if named:
+                planning.require_pairing_authority(db, actor, workspace, [shift_record(db, saved)], lambda _: None,
+                                                   {saved.id: named})
+    for group in ordered:
         workspace = group['workspace']
         # changed supplies the last revision increment and the one ChangeSet/Undo for the whole draft.
         workspace.revision -= 1

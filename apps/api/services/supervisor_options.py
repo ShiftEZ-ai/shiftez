@@ -44,6 +44,9 @@ MESSAGES = {
     'RANK_NOT_SUPERVISED': 'A rule stops them supervising this rank.',
     'ATTACHMENT_ELSEWHERE': 'This trainee is attached to another supervisor on this session.',
     'CAPACITY_FULL': 'Already supervising as many trainees as allowed.',
+    'MIN_REST': 'Mandatory rest between duties would be too short.',
+    'REST_AFTER_DUTY_RUN': 'Mandatory rest after a duty run would be too short.',
+    'CONSECUTIVE_DUTY_DAYS': 'Mandatory consecutive-duty limit would be exceeded.',
     'PAIRING_REFUSED': 'Naming them would add a mandatory problem to the rota.',
 }
 RESTRICTED = {'code': 'RESTRICTED', 'message': 'Not available to supervise; the details are restricted.',
@@ -416,6 +419,10 @@ def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pic
                                                include_objectives=False, include_manifest=False)
                 able = pick_order(data, shift, seat, able)
             seat['supervisor_person_id'] = able[0]
+        elif able and not ask:
+            data = data or domain_snapshot(db, workspace, own_shifts=proposed['shifts'], include_fairness=False,
+                                           include_objectives=False, include_manifest=False)
+            seat['supervisor_person_id'] = pick_order(data, shift, seat, able)[0]
         elif able:
             open_choices.append({'shift_id': shift_id, 'person_id': person_id, 'supervisor_person_ids': able})
         else:
@@ -427,16 +434,28 @@ def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pic
 
 
 def pick_order(data, shift, trainee, supervisors):
-    """Who supervises this trainee when nobody is asked: whom the rules attach them to, required before preferred, then the
-    one with the fewest trainees on this duty, then a fixed order, so that the same data always gives the same person."""
+    """Who supervises this trainee when nobody is asked.
+
+    Required attachments win first. Among the remaining candidates, the current
+    named-pair load across the complete snapshot is minimised, then the load on
+    this duty, then the stable person id breaks ties. The snapshot includes a
+    linked context rota, so automatic naming cannot systematically favour a
+    supervisor already carrying more pairings there.
+    """
     from packages.domain.validation import attached_to, presence_intervals
     links = [attached_to(data, trainee['person_id'], shift, a, b) for a, b in presence_intervals(trainee)]
     taken = [p.get('supervisor_person_id') for p in shift['participants'] if p['person_id'] != trainee['person_id']]
+    loads = {pid: 0 for pid in supervisors}
+    for row in data.get('shifts', ()):
+        for participant in row.get('participants', ()):
+            supervisor = participant.get('supervisor_person_id')
+            if supervisor in loads and participant.get('person_id') != trainee['person_id']:
+                loads[supervisor] += 1
 
     def order(pid):
         attached = [link.get(pid) for link in links]
         rank = 2 if None in attached else 0 if 'required' in attached else 1
-        return rank, taken.count(pid), pid
+        return rank, loads[pid], taken.count(pid), pid
     return sorted(supervisors, key=order)
 
 

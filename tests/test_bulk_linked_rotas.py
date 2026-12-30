@@ -209,6 +209,48 @@ def test_an_automatic_supervisor_counts_the_batch_s_earlier_edit_of_the_context_
 
 
 @both_databases
+def test_bulk_created_linked_rotas_name_after_all_rows_are_visible(h):
+    """Automatic naming sees an earlier created pairing before applying a cross-rota supervisor cap."""
+    from .test_attachments import setup
+
+    trainee, other, mentor, typ = setup(h, 'preferred')
+    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'rolling', 'window_days': 14,
+              'group_by': 'supervisor'}, {'person_id': trainee})
+    earlier, _ = rota(h, 0, lambda w: [duty(h, w, 10, [], typ=typ)])
+    later, _ = rota(h, 1, lambda w: [duty(h, w, 17, [], typ=typ)], context=earlier)
+    first_start, first_end = EVENING
+    second_start, second_end = MORNING
+
+    def created(workspace, start, end, supervisor=None):
+        return {'item_kind': 'shift.create', 'target_id': workspace['id'],
+                'expected_revision': workspace['revision'], 'payload': {
+                    'workspace_id': workspace['id'], 'assignment_type_id': typ,
+                    'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
+                    'start': f'2026-10-{18 if supervisor else 19}{start}',
+                    'end': f'2026-10-{18 if supervisor else 19}{end}', 'attributes': {},
+                    'participants': [
+                        {'person_id': trainee, 'start': f'2026-10-{18 if supervisor else 19}{start}',
+                         'end': f'2026-10-{18 if supervisor else 19}{end}', 'participation': 'trainee',
+                         **({'supervisor_person_id': supervisor} if supervisor else {})},
+                        {'person_id': other, 'start': f'2026-10-{18 if supervisor else 19}{start}',
+                         'end': f'2026-10-{18 if supervisor else 19}{end}', 'participation': 'supervisor'},
+                        {'person_id': mentor, 'start': f'2026-10-{18 if supervisor else 19}{start}',
+                         'end': f'2026-10-{18 if supervisor else 19}{end}', 'participation': 'supervisor'},
+                    ]}}
+
+    payload = sent(later, [created(earlier, first_start, first_end, mentor),
+                          created(later, second_start, second_end)])
+    status, preview = post(h, '/api/commands/preview', {'payload': payload})
+    assert status == 200, preview
+    status, reply = post(h, '/api/commands', {'payload': payload, 'expected_fingerprint': preview['fingerprint']})
+    assert status == 200, reply
+
+    named = [p.get('supervisor_person_id') for workspace in (earlier, later)
+             for row in h.detail(workspace)['shifts'] for p in row['participants'] if p['person_id'] == trainee]
+    assert named[0] == mentor and named[1] != mentor
+
+
+@both_databases
 def test_a_batch_with_a_group_editor_s_rota_is_checked_after_every_duty(h, monkeypatch):
     """This editor may change one group of the period's rota, and everything in their ordinary draft beside it."""
     from .test_p2_groups import _build_integrated

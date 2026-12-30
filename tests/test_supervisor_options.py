@@ -162,6 +162,26 @@ def test_partial_grant_marks_each_day_of_an_overnight_duty(h):
     assert first['end'] == second['start']
 
 
+def test_candidate_trace_reports_mandatory_rest_without_private_details(h):
+    case = supervised(h, grant={})
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    w = fast_workspace(h)
+    prior = ('2026-10-04T00:00:00+02:00', '2026-10-04T04:00:00+02:00')
+    fast_shift(h, w, *prior, typ=case.typ, people=[seat(case.supervisor, prior, participation='supervisor')])
+    w = h.detail(w)['workspace']
+    target = fast_shift(h, w, *DAY, typ=case.typ, people=[
+        seat(case.trainee, participation='trainee'), seat(case.supervisor), seat(case.other)])
+    w, target = target['workspace'], next(row for row in h.detail(target['workspace'])['shifts']
+                                          if row['id'] == target['shift_id'])
+
+    result = ask(h, body(h, w, case.typ, inputs(target), case.trainee, shift_id=target['id']))
+
+    trace = decision(result, case.supervisor)
+    assert 'MIN_REST' in codes(trace)
+    assert all('display_name' not in reason and 'private' not in reason['message'].lower()
+               for interval in trace['intervals'] for reason in interval['reasons'])
+
+
 def test_trainee_classification_is_separate_from_the_exact_choice(h):
     case = supervised(h, grant={})
     w = fast_workspace(h)
@@ -308,12 +328,39 @@ def test_reasons_disclose_credentials_only_to_readers(code, disclosed):
         assert restricted == shown
 
 
+def test_automatic_naming_chooses_the_lowest_loaded_supervisor(monkeypatch):
+    """ask=False names a deterministic fair choice instead of leaving an ambiguous trainee open."""
+    shift = {
+        'id': 'shift', 'type_snapshot': {'definition': {'supervision': {'require_pairing': True}}},
+        'participants': [
+            {'id': 'trainee-seat', 'person_id': 'trainee', 'start': DAY[0], 'end': DAY[1]},
+            {'id': 'busy-seat', 'person_id': 'busy', 'start': DAY[0], 'end': DAY[1],
+             'supervisor_person_id': 'busy'},
+        ],
+    }
+    proposed = {'shifts': [shift]}
+    monkeypatch.setattr(supervisor_options, 'supervisor_choices',
+                        lambda *_args, **_kwargs: {'is_trainee': True, 'eligible_ids': ['busy', 'free']})
+    monkeypatch.setattr(supervisor_options, 'domain_snapshot',
+                        lambda *_args, **_kwargs: {'shifts': [shift]})
+    monkeypatch.setattr('packages.domain.validation.attached_to', lambda *_args, **_kwargs: {})
+    monkeypatch.setattr('packages.domain.validation.presence_intervals',
+                        lambda participant: [(participant['start'], participant['end'])])
+
+    returned = supervisor_options.name_supervisors(
+        None, None, None, proposed, [('shift', 'trainee')], ask=False)
+
+    assert returned == []
+    assert shift['participants'][0]['supervisor_person_id'] == 'free'
+
+
 def test_every_reason_code_has_safe_wording():
     from packages.domain import supervisor_reasons
     produced = {'NOT_PRESENT', 'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING',
                 'OVERLAPPING_DUTY', 'SUPERVISOR_IS_TRAINEE', 'SKILL_NOT_CURRENT', 'NOT_QUALIFIED',
                 'RANK_NOT_SUPERVISED', 'ATTACHMENT_ELSEWHERE', 'CAPACITY_FULL', 'PAIRING_REFUSED',
-                *supervisor_reasons.GRANT_CODES, *supervisor_reasons.ATTENDANCE_CODES}
+                *supervisor_reasons.GRANT_CODES, *supervisor_reasons.ATTENDANCE_CODES,
+                *supervisor_reasons.REST_CODES}
     assert produced <= set(supervisor_options.MESSAGES)
 
 

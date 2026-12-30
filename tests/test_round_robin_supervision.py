@@ -4,7 +4,12 @@ import pytest
 from pydantic import ValidationError
 
 from packages.contracts.schemas import SpreadEvenly
+from packages.domain.cp_sat import generate as cp_sat_generate
+from packages.domain.score import schedule_score
 from packages.domain.supervision_levelling import round_robin_finding, round_robin_pairing  # noqa: E501
+from packages.domain.validation import evaluate
+from tests.scheduler_departments import apply
+from tests.test_supervision_distribution_and_outputs import _multi_session_supervision_data
 
 
 def test_round_robin_contract_supports_week_rota_filters_and_tie_breaker():
@@ -63,3 +68,52 @@ def test_round_robin_weekly_model_deduplicates_occurrences_and_rejects_no_superv
                                                   (1, {'a': ((), 1)}, ('s', 't'))],
                        {'a': {('s', 't'): 1}}, None, None, lambda: None)
     assert cp_model.CpSolver().solve(model) == cp_model.OPTIMAL
+
+
+def test_advisory_session_spread_scopes_supervisor_conditions_in_cp_sat(h):
+    data, supervisors, trainees, trainee_category = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=1, sessions=1, trainees_per_supervisor=1,
+    )
+    spread_policy = {
+        'id': 'advisory-session-spread-supervisor-scope',
+        'name': 'Scoped advisory session spread',
+        'revision': 1,
+        'department_id': data['workspace']['department_id'],
+        'status': 'active',
+        'active': True,
+        'starts_on': '2020-01-01',
+        'ends_on': None,
+        'definition': {
+            'severity': 'advisory',
+            'strength': 'high',
+            'scope': {'conditions': {'conditions': [
+                {'field': 'category_ids', 'values': [trainee_category]},
+            ]}},
+            'rule': {
+                'kind': 'spread_evenly',
+                'holder': 'supervisors',
+                'within': 'session',
+                'mode': 'levelled',
+                'maximum_gap': 1,
+                'supervisor_conditions': {
+                    'conditions': [{'field': 'person_ids', 'values': [supervisors[0]]}],
+                },
+            },
+        },
+    }
+    data['policies'] = [spread_policy]
+    data['generation_options'] = {
+        'mode': 'fill_gaps', 'shortlist_width': 0, 'supervision_spread_tiebreak': False,
+    }
+
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    draft = apply(data, result)
+    check = evaluate(draft)
+    assert check['valid']
+    trainee_pairs = [p for p in draft['shifts'][0]['participants'] if p['person_id'] in trainees]
+    assert [p['supervisor_person_id'] for p in trainee_pairs] == [supervisors[0]]
+    scored = schedule_score(draft, check, data['generation_options'])
+    assert result['compiled_component_values']['rules'] == pytest.approx(
+        scored['components']['rules']['value'], abs=1e-4,
+    )

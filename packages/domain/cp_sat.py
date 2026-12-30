@@ -3164,7 +3164,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                           else [])
                                 )
                             ])
-                            for supervisor in supervisors
+                            for supervisor in spread_supervisors
                         }
                         paired_total = cp_model.LinearExpr.sum(list(eligible_pairs.values()))
                         unpaired_diff = total_members - paired_total
@@ -3177,7 +3177,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             model.add(unpaired_diff <= 0).only_enforce_if(unpaired.Not())
                             breach_flags.append(unpaired)
                         if len(eligible_pairs) > 1:
-                            max_load, min_load, _ = _session_spread_bounds(members, eligible_pairs, supervisors)
+                            max_load, min_load, _ = _session_spread_bounds(members, eligible_pairs, spread_supervisors)
                             if max_load is not None:
                                 spread_diff = max_load - min_load
                                 if isinstance(spread_diff, int):

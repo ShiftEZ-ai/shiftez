@@ -3797,7 +3797,7 @@ def answers_for_rest(between, one, two, names):
     return names(between) or names(one) and names(two)
 
 
-def hidden_rest_gaps(rule, selected, names):
+def hidden_rest_gaps(rule, selected, names, pair_match=None):
     """Pairs too close for a rest limit that stand behind work which does not answer for them (`answers_for_rest`).
 
     `workload_predecessors` compares each duty with the work that ends last before it. When the limit does not name that
@@ -3806,14 +3806,20 @@ def hidden_rest_gaps(rule, selected, names):
     for current in selected:
         while recent and duration_hours(recent[0][3], current[2]) >= rule['hours']:
             recent.pop(0)
-        if len(recent) > 1 and not names(recent[-1]):
+        if len(recent) > 1 and (pair_match is not None or not names(recent[-1])):
             named = names(current)
             for previous in reversed(recent[:-1]):
-                last = names(previous)
-                if last != named:
-                    yield previous, current
-                if last:
-                    break
+                if pair_match is not None:
+                    if pair_match(previous, current):
+                        yield previous, current
+                    if pair_match(previous, recent[-1]) and pair_match(recent[-1], current):
+                        break
+                else:
+                    last = names(previous)
+                    if last != named:
+                        yield previous, current
+                    if last:
+                        break
         insort(recent, current, key=lambda row: row[3])
 
 
@@ -3852,7 +3858,7 @@ def pair_matches(data, policy, pid, prev_row, next_row):
     rule = policy['definition']['rule']
     prev, _, prev_start, prev_end = _pair_parts(prev_row)
     nxt, _, next_start, next_end = _pair_parts(next_row)
-    if not prev or not nxt or prev.get('assignment_type_id') is None or nxt.get('assignment_type_id') is None:
+    if not prev or not nxt:
         return False
     directional = 'from_where' in rule or 'to_where' in rule
     if not directional:
@@ -3861,18 +3867,19 @@ def pair_matches(data, policy, pid, prev_row, next_row):
 
     base_policy = _pair_base_policy(policy)
 
-    def matches(where, shift, start, end, *, source_scope=False):
-        scoped_policy = policy if source_scope else base_policy
-        if not policy_applies(data, scoped_policy, pid, shift, start, end):
-            return False
-        if where is None:
-            return True
-        return session_matches(data, {'conditions': where}, shift)
-
     from_where = rule.get('from_where') if 'from_where' in rule else None
     to_where = rule.get('to_where') if 'to_where' in rule else None
-    return matches(from_where, prev, prev_start, prev_end, source_scope=from_where is None) \
-        and matches(to_where, nxt, next_start, next_end)
+    if from_where is None:
+        source_matches = policy_applies(data, policy, pid, prev, prev_start, prev_end)
+    else:
+        source_matches = (policy_applies(data, base_policy, pid, prev, prev_start, prev_end)
+                          and session_matches(data, {'conditions': from_where}, prev))
+    if not source_matches:
+        return False
+    if to_where is None:
+        return True
+    return (policy_applies(data, base_policy, pid, nxt, next_start, next_end)
+            and session_matches(data, {'conditions': to_where}, nxt))
 
 
 def pair_scope(data, policy, pid):
@@ -3935,8 +3942,10 @@ def workload_gaps(data, rule, selected, focus, names=None, *, policy=None, pid=N
     # Rest looks behind work the limit does not name; travel does not. After an unnamed short duty C between the named
     # places A and B the person sets out from C, not from A, so A-C-B holds no journey A-B and gives no finding for it.
     directional = policy is not None and ('from_where' in rule or 'to_where' in rule)
-    if names is not None and kind == 'min_rest' and not directional:
-        pairs = chain(pairs, hidden_rest_gaps(rule, selected, names))
+    if names is not None and kind == 'min_rest':
+        pairs = chain(pairs, hidden_rest_gaps(
+            rule, selected, names,
+            (lambda previous, current: pair_matches(data, policy, pid, previous, current)) if directional else None))
     for previous, current in pairs:
         s, _, _, b = previous
         t, _, c, _ = current
@@ -5871,11 +5880,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     if external['kind'] != 'external_commitment':
                         continue
                     day = participation_start_day(external, zone)
+                    external_row = ({'id': 'external:' + external['id']}, {}, aware(external['start']), aware(external['end']))
                     candidates = entries if ('from_where' in rule or 'to_where' in rule) else focal
                     for s, participant, a, b in candidates:
                         target_day = participation_start_day(participant, zone)
-                        if ((s['assignment_type_id'] in rule['to_type_ids'] and (target_day - day).days == 1)
-                                or (s['assignment_type_id'] in rule['from_type_ids'] and (day - target_day).days == 1)):
+                        is_to = (s.get('assignment_type_id') in rule['to_type_ids'] and (target_day - day).days == 1
+                                 and pair_matches(data, policy, pid, external_row, (s, participant, a, b)))
+                        is_from = (s.get('assignment_type_id') in rule['from_type_ids'] and (day - target_day).days == 1
+                                   and pair_matches(data, policy, pid, (s, participant, a, b), external_row))
+                        if is_to or is_from:
                             add('EXTERNAL_CLASSIFICATION_UNKNOWN', 'External duty type is required to check the next-day combination',
                                 s['id'], pid, a, b, severity, policy)
                 return

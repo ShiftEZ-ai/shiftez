@@ -199,7 +199,12 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         elif kind == 'shift_succession':
             mode, first = rule['mode'], rule['from_type_ids']
             if directional_rows is not None:
-                if mode == 'avoid':
+                if mode == 'forward':
+                    order = rule['type_order']
+                    for day in sorted({row[0] for row in directional_rows}):
+                        emit(*[([T([order[i]], day), T([order[j]], day + ONE)], [], 1)
+                               for i in range(len(order)) for j in range(i)], span=(day, day + ONE))
+                elif mode == 'avoid':
                     for day, source, source_participant, source_start, source_end, source_x in directional_rows:
                         if source['assignment_type_id'] not in rule['from_type_ids']:
                             continue
@@ -210,7 +215,7 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                                                      (source, source_participant, source_start, source_end),
                                                      (target, target_participant, target_start, target_end))):
                                 emit(([source_x, target_x], [], 1), span=(day, target_day))
-                else:
+                elif mode == 'rest_after_series':
                     n, rest_days = rule['series_length'], rule['rest_days']
                     by_date = defaultdict(list)
                     for row in directional_rows:
@@ -226,8 +231,10 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                         for offset in range(1, rest_days + 1):
                             for target in by_date.get(day + offset * ONE, ()):
                                 if pair_matches(data, policy, person, source[1:], target[1:]):
-                                    emit(([row[5] for i in range(n) for row in by_date[day - i * ONE] if row[1]['assignment_type_id'] in rule['from_type_ids']]
-                                          + [target[5]], [source[5]], n),
+                                    continuations = [row[5] for row in by_date.get(day + ONE, ())]
+                                    emit(([row[5] for i in range(n) for row in by_date[day - i * ONE]
+                                           if row[1]['assignment_type_id'] in rule['from_type_ids']] + [target[5]],
+                                          continuations, n),
                                          span=(day - (n - 1) * ONE, day + rest_days * ONE))
                                     break
                             else:

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from packages.domain import validation
 from packages.contracts.schemas import Conditions
@@ -6,7 +6,7 @@ from packages.contracts.schemas import Conditions
 
 def row(sid, service):
     shift = {'id': sid, 'assignment_type_id': 'type', 'service_ids': [service]}
-    return shift, {'overtime': False}, datetime(2026, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 1, 16, tzinfo=timezone.utc)
+    return shift, {'overtime': False}, datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, 16, tzinfo=UTC)
 
 
 def policy(**rule):
@@ -38,3 +38,61 @@ def test_directional_match_can_narrow_target_scope(monkeypatch):
     service_a = row('to-a', 'service-a')
     assert not validation.pair_matches(data, policy(from_where=target, to_where=target), 'person', previous, service_c)
     assert validation.pair_matches(data, policy(from_where=target, to_where=target), 'person', previous, service_a)
+
+
+def test_directional_match_keeps_external_and_next_day_target_unrestricted(monkeypatch):
+    monkeypatch.setattr(validation, 'policy_applies', lambda data, pol, pid, shift, start, end: True)
+    monkeypatch.setattr(validation, 'session_matches', lambda data, scope, shift: True)
+    data = {'organisation': {'timezone': 'UTC'}}
+    source = row('source', 'service-a')
+    external = ({'id': 'external:e1'}, {}, datetime(2026, 1, 2, 4, tzinfo=UTC), datetime(2026, 1, 2, 12, tzinfo=UTC))
+    assert validation.pair_matches(data, policy(from_where={'match': 'all', 'conditions': []}), 'person', source, external)
+
+
+def test_directional_schema_rejects_person_conditions():
+    bad = {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': ['p1']}]}
+    from packages.contracts.schemas import MinRest
+    try:
+        MinRest.model_validate({'kind': 'min_rest', 'hours': 11, 'from_where': bad})
+    except ValueError:
+        return
+    raise AssertionError('person conditions must not be accepted in directional scopes')
+
+
+def test_directional_rest_after_series_uses_four_tuple_pairs(monkeypatch):
+    from datetime import date, timedelta
+    from packages.domain.patterns import breaches
+    monkeypatch.setattr(validation, 'pair_matches', lambda *args: True)
+    shift = lambda sid, kind: {'id': sid, 'assignment_type_id': kind, 'service_ids': ['service-a']}
+    participant = {'overtime': False}
+    rows = [(date(2026, 1, 1), shift('a', 'from'), participant, datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, 8, tzinfo=UTC)),
+            (date(2026, 1, 3), shift('b', 'to'), participant, datetime(2026, 1, 3, tzinfo=UTC), datetime(2026, 1, 3, 8, tzinfo=UTC))]
+    rule = {'kind': 'shift_succession', 'mode': 'rest_after_series', 'from_type_ids': ['from'],
+            'series_length': 1, 'rest_days': 2}
+    assert breaches(rule, {date(2026, 1, 1): {'from'}, date(2026, 1, 3): {'to'}},
+                    pair_rows=rows, data={'organisation': {'timezone': 'UTC'}},
+                    policy={'definition': {'rule': rule}}, pid='p')
+
+
+def test_directional_hidden_gap_does_not_let_intermediate_duty_hide_rest(monkeypatch):
+    from packages.domain.validation import workload_gaps
+    monkeypatch.setattr(validation, 'safety_scope_inputs', lambda data, rule: data)
+    monkeypatch.setattr(validation, 'policy_applies', lambda data, pol, pid, shift, start, end: True)
+    monkeypatch.setattr(validation, 'session_matches', lambda data, scope, shift: (
+        shift.get('service_ids', [None])[0] == next(iter(scope['conditions']['conditions'][0]['values']))))
+    def duty(sid, service, start, end):
+        return ({'id': sid, 'assignment_type_id': sid, 'service_ids': [service], 'location_id': None},
+                {'overtime': False}, start, end)
+    a = duty('a', 'service-a', datetime(2026, 1, 1, 0, tzinfo=UTC), datetime(2026, 1, 1, 8, tzinfo=UTC))
+    c = duty('c', 'service-c', datetime(2026, 1, 1, 8, 30, tzinfo=UTC), datetime(2026, 1, 1, 9, tzinfo=UTC))
+    b = duty('b', 'service-b', datetime(2026, 1, 1, 10, tzinfo=UTC), datetime(2026, 1, 1, 18, tzinfo=UTC))
+    rule = {'kind': 'min_rest', 'hours': 11, 'from_where': {'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'any', 'values': ['service-a']}]},
+        'to_where': {'match': 'all', 'conditions': [
+            {'field': 'service_ids', 'op': 'any', 'values': ['service-b']}]}}
+    policy_data = {'organisation': {'timezone': 'UTC'}, 'policies': [], 'shifts': []}
+    policy_data['policies'] = []
+    policy_obj = {'definition': {'scope': {}, 'rule': rule}}
+    gaps = list(workload_gaps(policy_data, rule, [a, c, b], {'a'}, lambda row: True,
+                              policy=policy_obj, pid='p'))
+    assert [(gap['previous']['id'], gap['current']['id']) for gap in gaps] == [('a', 'b')]

@@ -131,7 +131,14 @@ def breaches(rule, types, *, pair_rows=None, data=None, policy=None, pid=None):
     elif kind == 'shift_succession':
         if pair_rows is not None:
             from .validation import pair_matches
-            if rule['mode'] == 'avoid':
+            if rule['mode'] == 'forward':
+                rank = {t: i for i, t in enumerate(rule['type_order'])}
+                for d in days:
+                    now = [rank[t] for t in types[d] if t in rank]
+                    later = [rank[t] for t in types.get(d + ONE, ()) if t in rank]
+                    if now and later and min(later) < max(now):
+                        out.append((d, d + ONE, 'SHIFT_ORDER', 'an earlier duty the day after a later one'))
+            elif rule['mode'] == 'avoid':
                 for day, shift, participant, a, b in pair_rows:
                     if shift.get('assignment_type_id') not in rule['from_type_ids']:
                         continue
@@ -141,7 +148,7 @@ def breaches(rule, types, *, pair_rows=None, data=None, policy=None, pid=None):
                                 and pair_matches(data, policy, pid, (shift, participant, a, b), (other, other_participant, c, d))):
                             out.append((day, day + rule['within_days'] * ONE, 'SHIFT_SUCCESSION', 'a duty that should not follow so soon'))
                             break
-            else:
+            elif rule['mode'] == 'rest_after_series':
                 n, r = rule['series_length'], rule['rest_days']
                 by_day = defaultdict(list)
                 for row in pair_rows:
@@ -150,7 +157,7 @@ def breaches(rule, types, *, pair_rows=None, data=None, policy=None, pid=None):
                     series = [by_day.get(day - i * ONE) for i in range(n)]
                     if not all(rows for rows in series):
                         continue
-                    from_row = next((row for rows in by_day[day]
+                    from_row = next((row for row in by_day[day]
                                      if row[1].get('assignment_type_id') in rule['from_type_ids']), None)
                     if from_row is None or any(row[1].get('assignment_type_id') in rule['from_type_ids'] for row in by_day.get(day + ONE, ())):
                         continue
@@ -510,7 +517,7 @@ def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None
                 continue
             rows = shape_duties(data, policy, pid, entries)
             pair_rows = shape_pair_rows(data, policy, pid, entries)
-            if rows:
+            if rows or pair_rows:
                 counted[pid] = rows
                 focal[pid] = [(day_of(a, zone), s) for s, _, a, b in entries if s['id'] in focus
                               and policy_applies(data, policy, pid, s, a, b)]
@@ -540,7 +547,7 @@ def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None
             continue
         for pid, rows in counted.items():
             types = shape_types(rows)
-            for a, b, code, words in breaches(rule, types, pair_rows=pair_rows, data=data, policy=policy, pid=pid):
+            for a, b, code, words in breaches(rule, types, pair_rows=shape_pair_rows(data, policy, pid, commitments[pid]), data=data, policy=policy, pid=pid):
                 report(pid, a, b, code, words)
 
     shape_wishes = data.get('wishes') if wishes is None else wishes

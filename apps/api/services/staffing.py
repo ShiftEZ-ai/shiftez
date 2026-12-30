@@ -2808,7 +2808,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     from packages.domain.time import aware, week_start_of, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
-        pair_scope, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
+        pair_scope, pair_matches, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
         workload_selected, workload_gaps, workload_weekend_violations, exception_for,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
@@ -3263,7 +3263,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                         selected = rest_selected
                     else:
                         selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
-                    for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}, names):
+                    for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}, names,
+                                             policy=policy, pid=pid):
                         if gap['actual_hours'] < gap['required_hours']:
                             previous, current = gap['previous'], gap['current']
                             return {'code': 'MIN_REST' if kind == 'min_rest' else 'TRAVEL_BUFFER',
@@ -3274,7 +3275,9 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                                                'previous_shift_id': previous['id'],
                                                'next_shift_id': current['id']}}
                 else:
-                    for i, j in forbidden_transition_pairs(rule, cand_entries, local_zone, {shift['id']}, names):
+                    for i, j in forbidden_transition_pairs(
+                            rule, cand_entries, local_zone, {shift['id']}, names,
+                            lambda previous, current: pair_matches(index['fast'], policy, pid, previous, current)):
                         (earlier, _, detail_start, _), (later, _, _, detail_end) = cand_entries[i], cand_entries[j]
                         return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
                                 'start': detail_start.isoformat(), 'end': detail_end.isoformat(),

@@ -3508,6 +3508,12 @@ class MinRest(Schema):
     to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
                                         json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
 
+    @model_validator(mode='after')
+    def directional_fields(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Min-rest from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Min-rest to scope')
+        return self
+
 
 class DutyRun(Schema):
     assignment_type_ids: list[ID] = Field(min_length=1, max_length=32)
@@ -3564,6 +3570,12 @@ class ForbiddenTransition(Schema):
                                           json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
     to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
                                         json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+
+    @model_validator(mode='after')
+    def directional_fields(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Forbidden-transition from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Forbidden-transition to scope')
+        return self
 
     @field_validator('from_type_ids', 'to_type_ids')
     @classmethod
@@ -4334,6 +4346,8 @@ class ShiftSuccession(Schema):
 
     @model_validator(mode='after')
     def configured(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Shift-succession from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Shift-succession to scope')
         lists = (self.type_order, self.from_type_ids, self.to_type_ids)
         if any(len(v) != len(set(v)) for v in lists):
             raise ValueError('Select each duty type once')
@@ -5786,7 +5800,7 @@ def validate_blueprint_definition(rule_kind: str, definition_json: dict) -> dict
         value = getattr(rule, field, None)
         if value:
             raise ValueError(f'Organisation policy blueprints cannot bind department-local rule field {field!r}')
-    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within'):
+    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within', 'from_where', 'to_where'):
         _check_blueprint_conditions(getattr(rule, attr, None), attr)
     for attr in ('selection_order', 'groups', 'priority_groups', 'tiers'):
         for item in getattr(rule, attr, None) or ():

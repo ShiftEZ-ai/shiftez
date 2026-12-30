@@ -109,7 +109,8 @@ SESSIONS = {'idle_minutes': 60, 'max_hours': 24, 'idle_unlimited': False, 'max_u
             'inherited': dict.fromkeys(('idle_minutes', 'max_hours', 'agent_idle_days', 'agent_max_days'), True),
             'defaults': {'idle_minutes': 60, 'max_hours': 24, 'agent_idle_days': 14, 'agent_max_days': 90},
             'limits': {'idle_minutes': {'min': 5, 'max': 1440}, 'max_hours': {'min': 1, 'max': 720}}}
-BULK = {'bulk_max_items': 500, 'bulk_direct_max': 25, 'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30}
+BULK = {'bulk_max_items': 500, 'bulk_direct_max': 25, 'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30,
+        'bulk_resolve_max': 50000, 'bulk_page_size': 200, 'bulk_chunk_size': 250, 'bulk_async_threshold': 1000}
 # What Department settings sent for an untouched department before its tabs became sections.
 UNTOUCHED = {
     'department_name': 'Clinical Unit', 'department_revision': 7, 'organisation_name': 'Synthetic Health', 'timezone': 'UTC', 'week_start': 6,
@@ -276,6 +277,26 @@ out.sent = commands[0].payload.swap_offer_window_days;
     assert out['before'] == ['Default: 7 days Use default', None, None]
     assert out['after'] == ['7', None]
     assert out['sent'] == 7
+
+
+def test_a_switch_put_back_to_default_updates_the_save_bar(client_modules):
+    out = run_section(client_modules, 'swaps', """
+put('swap_open_offers', false);
+out.changed = [
+    bar().hidden,
+    saveButton().dataset.changes,
+    target.querySelectorAll('.set-row.edited').map(r => r.getAttribute('data-setting')),
+];
+named('swap_open_offers', 'Use default').click();
+out.restored = [
+    control('swap_open_offers').checked,
+    bar().hidden,
+    saveButton().dataset.changes,
+    target.querySelectorAll('.set-row.edited').map(r => r.getAttribute('data-setting')),
+];
+""", department={'swap_open_offers': True})
+    assert out['changed'] == [False, 'Open swap offers', ['swap_open_offers']]
+    assert out['restored'] == [True, True, '', []]
 
 
 def test_lead_times_are_added_and_removed_never_formatted_by_hand(client_modules):

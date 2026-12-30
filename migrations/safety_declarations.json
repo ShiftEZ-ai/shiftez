@@ -867,9 +867,14 @@
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
   },
-  "0191_standardized_audit_envelope": {
+  "0191_rotation_service_scope": {
+    "class": "additive",
+    "sha256": "23deb4a0a90727dd6124d1d93be012aba2900521aa7ecfd7df9f5402ea9e7179",
+    "review": "Adds two defaulted JSON scope columns to rotations. Existing service_id remains intact and readers/writers map it to a one-service include scope, so no retained data is rewritten or dropped."
+  },
+  "0192_standardized_audit_envelope": {
     "class": "additive",
     "review": "Adds nullable expand-only standardized audit envelope columns and indexes without changing legacy fields or retained rows. New canonical writers populate tenant and request metadata during the contract window.",
-    "sha256": "ef59c6bd8926ac8bb9eec2d9e91e461b54f6053db83a716e9463920d0475bdc3"
+    "sha256": "928a16cc45ffcb9a27eb131c4d4b2484117428688776e76f76ace2b70fce4599"
   }
 }

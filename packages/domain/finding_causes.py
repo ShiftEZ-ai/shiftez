@@ -154,7 +154,8 @@ def quota_shortfalls(data):
             trainee_ids, supervisors = set(), []
             for pid, choices in options.items():
                 check()
-                if all(present(spans, a, b, True) and is_trainee(data, supervision, p, a, b) for p, spans in choices):
+                if all(present(spans, a, b, True) and is_trainee(data, supervision, p, a, b, shift)
+                       for p, spans in choices):
                     trainee_ids.add(pid)
                 elif any(present(spans, a, b, False) and qualified_supervisor(
                         no_competing_duties, shift, p, a, b, definition=definition) for p, spans in choices):
@@ -873,6 +874,7 @@ class FindingCauses:
         if code == 'LEAD_GAP' and detail.get('affected_shift_ids'):
             peers = [self.shifts[peer_id] for peer_id in detail['affected_shift_ids'] if peer_id in self.shifts] or [shift]
         eligible, population, qualified_population, places = set(), set(), set(), 0
+        lead_pool_sets = None
         unbounded = False
         definition = self.definitions.get(sid)
         if definition is None:
@@ -977,8 +979,10 @@ class FindingCauses:
             if policy and code != 'LEAD_GAP':
                 if detail.get('supervisor_shortfalls'):
                     supervision = peer_definition.get('supervision')
-                    candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
-                        {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
+                    candidates = {pid: 1 for pid in candidates if is_trainee(
+                        data, supervision,
+                        {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]},
+                        a, b, peer)} if supervision else {}
                 p_rule = policy['definition']['rule']
                 pf_entry = self._policy_pf.get(id(policy))
                 if pf_entry is None or pf_entry[0] is not policy:
@@ -1003,6 +1007,34 @@ class FindingCauses:
                     candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
                 candidates = leadership.coverage_qualified_people(data, candidates, peer, a, b)
+                ordered = [requirement for requirement in leadership.requirements(data, peer, a, b)
+                           if requirement.get('selection_order')]
+                if ordered:
+                    tier_people = leadership.ordered_candidate_pool(
+                        data, peer, ordered, candidates, a, b)
+                    candidates = {pid: 1 for pid in candidates if pid in tier_people}
+                    if key not in self.qualified_pools:
+                        self.qualified_pools[key] = self.qualified_people(peer, peer_definition, a, b)
+                    if policy is not None:
+                        breakdown_scope = policy['definition']['scope']
+                        category_scopes = None
+                    else:
+                        breakdown_scope = {}
+                        category_scopes = [
+                            requirement['policy']['definition']['scope']
+                            for requirement in ordered
+                            if requirement.get('policy')
+                        ] or None
+                    peer_funnel = leadership.staffing_pool_funnel(
+                        data, data.get('people', {}).keys(), breakdown_scope, a, b,
+                        available=candidates, tier_people=tier_people,
+                        shift=peer, qualified_people=self.qualified_pools[key],
+                        category_scopes=category_scopes)
+                    if lead_pool_sets is None:
+                        lead_pool_sets = {stage: set(pids) for stage, pids in peer_funnel.items()}
+                    else:
+                        for stage, pids in peer_funnel.items():
+                            lead_pool_sets[stage].update(pids)
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,
                     {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)}
@@ -1051,6 +1083,10 @@ class FindingCauses:
             result['cause'].update(population_people=len(population), qualified_people=len(qualified_population))
         result['cause'].update(actual=detail.get('available', detail.get('qualified_supervisors', 0)),
                                eligible_people_basis='potential_cover_known_records')
+        if lead_pool_sets is not None:
+            result['cause']['eligible_people_breakdown'] = {
+                stage: len(pids) for stage, pids in lead_pool_sets.items()
+            }
         return result
 
     def allocation_order(self, detail, place, filled):

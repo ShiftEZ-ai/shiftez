@@ -696,3 +696,50 @@ def test_catalogue_v2_warnings_match_post_check_across_all_five_warning_classes(
         got_kinds = {w['kind'] for w in shown['warnings']}
         assert want_kinds <= got_kinds, (cat_id, want_kinds, got_kinds, shown['warnings'])
         assert shown['warnings'] == checked['warnings'], (cat_id, shown['warnings'], checked['warnings'])
+
+
+def test_check_reach_matches_catalogue_today_for_future_and_ended_lines(h):
+    """POST /check reports today's effective reach per line (0 for future-starting or ended lines),
+    matching GET /api/rules/catalogue instead of counting across the wider multi-day check window."""
+    catalogue = h.get('coordinator', '/api/rules/catalogue')
+    today = date.fromisoformat(catalogue['day'])
+    rank = h.seed['category']
+    who = {'conditions': [{'field': 'category_ids', 'values': [rank]}]}
+    active = line(who=who, numbers={'max': {'value': 4, 'level': 'mandatory'}}, ends_on=str(today + timedelta(days=11)))
+    future = line(numbers={'max': {'value': 3, 'level': 'mandatory'}}, starts_on=str(today + timedelta(days=40)))
+    ended = line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, ends_on=str(today - timedelta(days=5)))
+
+    approve(h, propose(h, 'duties_per_week', [active, future])['record'])
+    shown = entry(h, 'duties_per_week')
+    assert shown['reach'][active['id']] > 0
+    assert shown['reach'][future['id']] == 0
+
+    for reach_preview in (False, True):
+        checked = h.client('coordinator').post(
+            '/api/rules/catalogue/duties_per_week/check',
+            json={
+                'catalogue_version': 1,
+                'on': True,
+                'lines': [active, future],
+                'day': catalogue['day'],
+                'reach_preview': reach_preview,
+            },
+        ).json()
+        assert checked['issues'] == []
+        assert checked['reach'] == shown['reach']
+
+    # Also covers undated active + ended-in-the-past lines where _check_window does not contain today.
+    undated = line(numbers={'max': {'value': 5, 'level': 'mandatory'}})
+    checked_ended = h.client('coordinator').post(
+        '/api/rules/catalogue/duties_per_week/check',
+        json={
+            'catalogue_version': 1,
+            'on': True,
+            'lines': [undated, ended],
+            'day': catalogue['day'],
+            'reach_preview': False,
+        },
+    ).json()
+    assert checked_ended['issues'] == []
+    assert checked_ended['reach'][undated['id']] == len(h.seed['people'])
+    assert checked_ended['reach'][ended['id']] == 0

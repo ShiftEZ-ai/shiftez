@@ -2056,7 +2056,7 @@ const pageInfo=(text:string)=>el('button',{type:'button',class:'icon-button bare
 const frameKey=()=>me?JSON.stringify([me.identity_id,me.display_name,me.roles,me.department.id,me.department.name,me.deployment,me.version,me.support,navGroups.map(([,ids])=>ids.filter(inNav))]):'';
 /** The frame without what the last page put in it: its title or planner bar, its actions and its footer status. */
 function bareFrame(f:NonNullable<typeof frame>){
-  f.top.classList.remove('has-planner');f.top.querySelector('.department-title, .planner-bar')?.replaceWith(pageTitle());f.actions.replaceChildren();
+  f.top.classList.remove('has-planner','actions-wrapped');f.top.querySelector('.department-title, .planner-bar')?.replaceWith(pageTitle());f.actions.replaceChildren();
   f.footer.querySelector('.page-status')?.replaceChildren();}
 function shell(){
   if(!me)return;
@@ -2119,8 +2119,9 @@ function shell(){
   const bell=iconButton('Inbox','bell',()=>notificationsMenu(bell),{class:'bare bell','aria-haspopup':'dialog'});
   const mobileAccount=el('button',{type:'button',class:'account-button mobile-account','aria-haspopup':'dialog','aria-expanded':'false','aria-label':accountName},avatar(me.display_name));
   mobileAccount.addEventListener('click',()=>accountMenu(mobileAccount));
-  const actions=fitted(el('div',{class:'page-actions'}));
+  const actions=el('div',{class:'page-actions'});
   const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},allowed('inbox')?bell:null,allowed('releases')?versionPill():null,mobileAccount));
+  fitRow(actions,['tight','tighter'],()=>!!actions.childElementCount&&(actions.scrollWidth>actions.clientWidth+1||top.scrollWidth>top.clientWidth+1),wrapped=>top.classList.toggle('actions-wrapped',wrapped));
   const content=el('main',{id:'main',class:'page',tabindex:-1});top.append(topProgress());
   // Production vs test must be unmistakable: shared deploymentBadge uses warning emphasis for test and neutral for production.
   // An explicit landmark (live check): the status footer is "Status" (contentinfo) on every page, the Fix list page too,
@@ -3433,7 +3434,6 @@ function phoneBanner(main:HTMLElement){
     iconButton('Dismiss','close',()=>{phoneBannerOff.add(page);banner.remove();main.focus({preventScroll:true});},{class:'bare small'}));
   main.prepend(banner);
 }
-const fitted=(row:HTMLElement)=>{fitRow(row);return row;};
 /** A page's opening section header moves into the top bar: its buttons beside the title, its description into the ⓘ tip. */
 function liftHeader(content:HTMLElement){
   const slot=document.querySelector('.topbar .page-actions');
@@ -11300,7 +11300,7 @@ async function rulesPage(target:HTMLElement){
     // Exceptions are one counted control (as in the catalogue), not a section under the list: the panel holds the
     // collection, its approvals and Request exception.
     compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield'),
-    (canPropose||permits(CAPABILITY.APPROVER)||me?.can_edit_organisation_settings)?compact(button('Blueprints',()=>blueprintsPanel(ctx(),refresh),'secondary'),'layers'):null,
+    (canPropose||permits(CAPABILITY.APPROVER)||me?.can_edit_organisation_settings)?compact(button('Blueprints',()=>blueprintsPanel(ctx(),refresh),'secondary'),'book'):null,
     permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?compact(button('Duty staffing approvals',()=>dutyStaffingReviews(ctx()),'secondary'),'clock'):null));
   if(none&&!canPropose)target.append(empty('No rules yet','Rules apply once an approver activates them.',null,'rules'));
   else if(none){

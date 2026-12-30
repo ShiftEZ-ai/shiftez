@@ -405,10 +405,10 @@ def _cover_index(data, policies, start, end):
 def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, cuts_for, presence, away=(),
                            all_mandatory=False):
     from . import leadership
-    from .conditions import cover_trigger_ids, reported_rule_id
+    from .conditions import reported_rule_id
     from .validation import (chosen_role, duty_requirements, effective_type_definition, is_open_extra_cover, is_trainee,
-                             qualified_supervisor, required_supervisors, rule_coverage_people, staffing_applies,
-                             staffing_counts, staffing_peers, trainee_cap)
+                             required_supervisors, rule_coverage_people, staffing_applies, staffing_counts,
+                             staffing_peers, trainee_cap)
 
     lines = {}
 
@@ -434,13 +434,8 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
                   if away_ids else shift)
     source_shifts = {row['id']: row for row in overlapping_shifts}
     source_shifts[shift['id']] = shift
-    post_shifts = {
-        ident: ({**row, 'participants': [person for person in row['participants']
-                                         if person['person_id'] not in away_ids]}
-                if away_ids else row)
-        for ident, row in source_shifts.items()
-    }
-    post_shift = post_shifts[shift['id']]
+    post_shifts = dict(source_shifts)
+    post_shifts[shift['id']] = post_shift
     post_presence = type(presence)(post_shifts) if hasattr(presence, 'shifts') else presence
     own_bounds = sorted({start, end, *(t for t in cuts_for(shift) if start < t < end)})
     for a, b in zip(own_bounds, own_bounds[1:]):
@@ -469,76 +464,24 @@ def _proposal_requirements(data, shift, start, end, rules, overlapping_shifts, c
                 policy = req.get('policy')
                 add('leadership', policy['name'] if policy else 'Team leadership', req['minimum'], policy)
 
-    checked_external = set()
-
-    def shortfall(details):
-        return max((detail.get('required', 0) - detail.get('available', detail.get('required', 0))
-                    for detail in details), default=0)
-
-    def check_external(policy, scope, peer, a, b):
-        rule = policy['definition']['rule']
-        if rule.get('aggregation') == 'service_group':
-            return
-        key = policy.get('id'), peer['id'], a, b
-        if key in checked_external:
-            return
-        checked_external.add(key)
-        post_peer = post_shifts.get(peer['id'], peer)
-        if not staffing_applies(data, policy, post_peer, a, b, scope=scope):
-            return
-        before = staffing_counts(data, policy, peer, a, b, peers=[peer], presence=presence)
-        after = staffing_counts(data, policy, post_peer, a, b, peers=[post_peer], presence=post_presence)
-        before_triggers = cover_trigger_ids(data, rule, peer, (p['person_id'] for p in peer['participants']))
-        after_triggers = cover_trigger_ids(data, rule, post_peer, (p['person_id'] for p in post_peer['participants']))
-        trigger_lost = bool(away_ids & before_triggers) and not (away_ids & after_triggers) and not (
-            after_triggers - away_ids)
-        supervisor_lost = False
-        if rule.get('companion_count') == 'supervisor' and away_ids:
-            definition = effective_type_definition(data, peer)
-            before_people = rule_coverage_people(data, peer, a, b, presence=presence, definition=definition)
-            after_people = rule_coverage_people(data, post_peer, a, b, presence=post_presence, definition=definition)
-            before_supervisors = {p['person_id'] for p in before_people
-                                  if qualified_supervisor(data, peer, p, a, b, definition=definition)}
-            after_supervisors = {p['person_id'] for p in after_people
-                                 if qualified_supervisor(data, post_peer, p, a, b, definition=definition)}
-            supervisor_lost = bool(away_ids & before_supervisors) and not after_supervisors
-        newly_short = shortfall(after) > shortfall(before)
-        if trigger_lost or supervisor_lost or newly_short:
-            required = max((detail.get('required', 0) for detail in after), default=0)
-            if not required:
-                required = max((detail.get('required', 0) for detail in before), default=rule.get('minimum', 0))
-            add('cover', policy.get('name') or 'Cover rule', required, policy,
-                key=peer['id'], affected_shift_ids=(peer['id'],))
-
     for policy, scope in rules(shift, start, end):
         rule = policy['definition']['rule']
         pooled = rule.get('aggregation') == 'service_group'
+        # Pooled rules already resolve every overlapping peer here. Closing this shift must not
+        # rewrite a peer's participants, because peer duties remain open and unchanged.
         peers = staffing_peers(data, policy, start, end, shifts=overlapping_shifts) if pooled else [shift]
         bounds = sorted({*own_bounds, *(t for peer in peers if peer is not shift
                                         for t in cuts_for(peer) if start < t < end)})
         for a, b in zip(bounds, bounds[1:]):
             if not staffing_applies(data, policy, shift, a, b, scope=scope):
                 continue
-            if not pooled and all_mandatory:
-                for detail in staffing_counts(data, policy, post_shift, a, b, peers=[post_shift],
-                                              presence=post_presence, include_credit=False):
-                    add('cover', policy.get('name') or 'Cover rule', detail['required'], policy, False)
-                continue
-            active_peers = [post_shifts[peer['id']] for peer in staffing_peers(
+            active_peers = ([peer for peer in staffing_peers(
                 data, policy, a, b, shifts=peers) if peer['id'] != shift['id']]
-            before_details = staffing_counts(data, policy, shift, a, b, peers=peers, presence=presence)
-            after_details = staffing_counts(data, policy, post_shift, a, b, peers=active_peers,
-                                            presence=post_presence)
-            if shortfall(after_details) > shortfall(before_details):
-                for detail in after_details:
-                    add('cover', policy.get('name') or 'Cover rule', detail['required'], policy, pooled,
-                        affected_shift_ids=tuple(peer['id'] for peer in active_peers))
-
-    for peer in overlapping_shifts:
-        if peer['id'] == shift['id'] or peer.get('cancelled') or peer.get('closed'):
-            continue
-        for policy, scope in rules(peer, start, end):
-            check_external(policy, scope, peer, start, end)
+                            if pooled else [post_shift])
+            for detail in staffing_counts(data, policy, post_shift, a, b, peers=active_peers,
+                                          presence=post_presence, include_credit=False):
+                add('cover', policy.get('name') or 'Cover rule', detail['required'], policy, pooled,
+                    affected_shift_ids=tuple(peer['id'] for peer in active_peers) if pooled else ())
     return list(lines.values())
 
 
@@ -598,12 +541,15 @@ def closure_proposal(data, start, end):
                                            boundaries, presence, away,
                                            policy is not None and policy['mandatory_cover_block_scope'] == 'all_mandatory')
             closure_allowed = True if policy is None else policy['allow_closure']
-            blocking_lines = (lines if policy is not None and policy['mandatory_cover_block_scope'] == 'all_mandatory'
-                              else [line for line in lines if line['kind'] not in ('staffing',)
-                                    and (line['kind'] != 'cover' or line.get('pooled') or
-                                         line.get('affected_shift_ids'))])
+            away_ids = {person['person_id'] for person in away}
+            remaining_participants = [person for person in shift['participants']
+                                      if person['person_id'] not in away_ids]
+            blocking_lines = (lines if remaining_participants or (
+                policy is not None and policy['mandatory_cover_block_scope'] == 'all_mandatory')
+                              else [line for line in lines if line['kind'] != 'staffing'])
             auto_close_eligible = bool(
                 policy is not None and policy['allow_closure'] and policy['auto_close']
+                and not remaining_participants
                 and (not policy['block_when_mandatory_cover_affected'] or not blocking_lines)
             )
             proposal.append({'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],

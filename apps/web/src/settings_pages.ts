@@ -195,6 +195,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['share_people_between_departments',switchControl(d('share_people_between_departments'),saved.share_people_between_departments,{disabled}),{locked}]];
   const lists=panels&&reads&&panels.organisationPanels(host.me(),reads);
   const governanceView=may?await organisationGovernance(host.me().identity_id,()=>void host.reload()):null;
+  if(!current())return;
   const details=own.map(([k])=>k),rest:SettingEntry[]=read?[
     ['invitation_days',numberControl(d('invitation_days'),saved.invitation_days,limits.invitation_days)],
     ['password_reset_hours',numberControl(d('password_reset_hours'),saved.password_reset_hours,limits.password_reset_hours)],

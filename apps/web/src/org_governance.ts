@@ -15,6 +15,7 @@ import {
   el,
   emptyLine,
   formDialog,
+  helpButton,
   notify,
   readFailed,
   showDialog,
@@ -73,7 +74,8 @@ const formValues = (form: HTMLFormElement) => {
 const ruleDefinition = (kind: string, values: Record<string, any>) => {
   const rule: Record<string, any> = { kind };
   if (kind === 'restriction') {
-    rule.weekdays = values.weekdays?.length ? values.weekdays.map(Number) : [0, 1, 2, 3, 4, 5, 6];
+    if (!values.weekdays?.length) throw new Error('Select at least one weekday.');
+    rule.weekdays = values.weekdays.map(Number);
     rule.start_time = values.start_time || '00:00';
     rule.end_time = values.end_time || '24:00';
   } else if (kind === 'max_hours') {
@@ -116,8 +118,8 @@ const field = (label: string, name: string, type = 'text', value = '', required 
   return el('label', { class: 'gov-field' }, el('span', {}, label), input);
 };
 
-const checkbox = (label: string, name: string, checked: boolean) => {
-  const input = el('input', { name, type: 'checkbox', checked });
+const checkbox = (label: string, name: string, checked: boolean, value?: string) => {
+  const input = el('input', { name, type: 'checkbox', checked, ...(value === undefined ? {} : { value }) });
   return el('label', { class: 'gov-check' }, input, el('span', {}, label));
 };
 
@@ -142,7 +144,7 @@ const tabs = (labels: string[], active: string, onChange: (value: string) => voi
     const tab = button(label, () => {
       entries.forEach(entry => entry.setAttribute('aria-selected', String(entry === tab)));
       onChange(label);
-    }, 'ghost', { role: 'tab', 'aria-selected': label === active }) as HTMLButtonElement;
+    }, 'ghost', { role: 'tab', 'aria-selected': String(label === active) }) as HTMLButtonElement;
     entries.push(tab);
     list.append(tab);
   }
@@ -154,13 +156,7 @@ const kpis = (rows: { status: string }[], words: ReadonlyArray<readonly [string,
     badge(`${rows.filter(row => row.status === status).length} ${label}`, tone as any)));
 
 const help = (label: string, text: string) => {
-  const disclosure = el('span', { class: 'gov-help-popover', hidden: true }, text);
-  const trigger = button('?', () => {
-    const open = disclosure.hidden;
-    disclosure.hidden = !open;
-    trigger.setAttribute('aria-expanded', String(open));
-  }, 'ghost', { 'aria-label': label, 'aria-expanded': 'false', 'data-tip': text });
-  return el('span', { class: 'gov-help' }, trigger, disclosure);
+  return el('span', { class: 'gov-help' }, helpButton(label, text));
 };
 
 const summary = (kind: string, definition: Record<string, any>) => {
@@ -202,7 +198,7 @@ const floorRuleFields = (kind: string) => {
   const fields: HTMLElement[] = [];
   if (kind === 'restriction') {
     fields.push(el('fieldset', { class: 'gov-weekdays' }, el('legend', {}, 'Weekdays'), ...WEEKDAY_SHORT_LABELS.map((day, index) =>
-      checkbox(day, 'weekdays', index < 5))));
+      checkbox(day, 'weekdays', index < 5, String(index)))));
     fields.push(field('Start time', 'start_time', 'time', '00:00', true));
     fields.push(field('End time', 'end_time', 'time', '17:00', true));
   } else if (kind === 'max_hours' || kind === 'max_duties') {
@@ -235,7 +231,12 @@ function floorEditor(refresh: () => Promise<void>) {
       ruleFields.replaceChildren(...floorRuleFields(selected));
       const window = ruleFields.querySelector<HTMLSelectElement>('[name="window"]');
       const days = ruleFields.querySelector<HTMLElement>('[name="window_days"]')?.closest('label');
-      const sync = () => { if (days) days.hidden = window?.value !== 'rolling'; };
+      const sync = () => {
+        const rolling = window?.value === 'rolling';
+        if (days) days.hidden = !rolling;
+        const input = days?.querySelector<HTMLInputElement>('[name="window_days"]');
+        if (input) input.disabled = !rolling;
+      };
       window?.addEventListener('change', sync);
       sync();
     };
@@ -285,6 +286,12 @@ function blueprintEditor(row: Blueprint | undefined, refresh: () => Promise<void
           let definition: Record<string, any>;
           if (advancedModified && values.advanced.trim()) {
             try { definition = JSON.parse(values.advanced); } catch { throw new Error('Advanced definition must be valid JSON'); }
+          } else if (row && values.rule_kind === row.rule_kind) {
+            definition = JSON.parse(JSON.stringify(row.definition_json));
+            const primary = fieldFor(values.rule_kind);
+            if (primary && values.amount.trim()) {
+              definition.rule = { ...(definition.rule || {}), [primary]: numberValue(values.amount, 'Primary value') };
+            }
           } else definition = ruleDefinition(values.rule_kind, values);
           const payload = { name: values.name, description: values.description || '', rule_kind: values.rule_kind,
             definition_json: definition, ...(row ? { expected_revision: row.revision } : {}) };
@@ -298,15 +305,9 @@ function blueprintEditor(row: Blueprint | undefined, refresh: () => Promise<void
 
 const lifecycle = (title: string, description: string, label: string, run: (reason: string) => Promise<void>, refresh: () => Promise<void>, final = false) => {
   confirmAction(title, description, async reason => {
-    try { await run(reason); notify(`${label} complete`); await refresh(); }
-    catch (error) { notify((error as Error).message || `${label} failed`, 'error', undefined, error); throw error; }
+    await run(reason); notify(`${label} complete`); await refresh();
   }, label, undefined, true, final);
 };
-
-// Lifecycle route shapes remain documented here for the route inventory while IDs are encoded at request time.
-// /api/organisation/compliance-floors/${row.id}/activate
-// /api/organisation/compliance-floors/${row.id}/retire
-// /api/organisation/compliance-floors/${row.id}/restore
 
 function floorsPanel(identity: string) {
   const root = el('section', { class: 'gov-panel', 'aria-labelledby': 'gov-floors-title' });
@@ -321,13 +322,17 @@ function floorsPanel(identity: string) {
     for (const row of shown) {
       const actions: HTMLElement[] = [];
       if (row.status === 'proposed') actions.push(row.proposed_by === identity
-        ? badge('Awaiting another org admin', 'warn', '', { 'data-tip': 'The proposer cannot approve this floor.' })
+        ? badge('Awaiting another org admin', 'warn', '', { tip: 'The proposer cannot approve this floor.' })
         : button('Approve & activate', () => lifecycle('Activate compliance floor', 'A second admin approval makes this mandatory floor active.', 'Activation',
           () => request(`/api/organisation/compliance-floors/${encodeURIComponent(row.id)}/activate`, { method: 'POST' }), load)));
-      if (row.status === 'active') actions.push(button('Retire', () => lifecycle('Retire compliance floor', 'Retiring stops this floor applying to future scheduling.', 'Retirement',
-        () => request(`/api/organisation/compliance-floors/${encodeURIComponent(row.id)}/retire`, { method: 'POST' }), load)));
-      if (row.status === 'retired') actions.push(button('Restore', () => lifecycle('Restore compliance floor', 'Restoring makes this mandatory floor active again.', 'Restoration',
-        () => request(`/api/organisation/compliance-floors/${encodeURIComponent(row.id)}/restore`, { method: 'POST' }), load)));
+      if (row.status === 'active') actions.push(row.proposed_by === identity
+        ? badge('Awaiting another org admin', 'warn', '', { tip: 'The proposer cannot retire this floor.' })
+        : button('Retire', () => lifecycle('Retire compliance floor', 'Retiring stops this floor applying to future scheduling.', 'Retirement',
+          () => request(`/api/organisation/compliance-floors/${encodeURIComponent(row.id)}/retire`, { method: 'POST' }), load)));
+      if (row.status === 'retired') actions.push(row.proposed_by === identity
+        ? badge('Awaiting another org admin', 'warn', '', { tip: 'The proposer cannot restore this floor.' })
+        : button('Restore', () => lifecycle('Restore compliance floor', 'Restoring makes this mandatory floor active again.', 'Restoration',
+          () => request(`/api/organisation/compliance-floors/${encodeURIComponent(row.id)}/restore`, { method: 'POST' }), load)));
       actions.push(button('Inspect', () => inspect('compliance floor', row), 'ghost'));
       list.append(el('article', { class: 'gov-row' }, el('div', { class: 'gov-row-main' },
         el('div', { class: 'gov-row-title' }, el('strong', {}, row.name), badge('Mandatory floor', 'neutral'),
@@ -373,11 +378,12 @@ function blueprintsPanel() {
         () => request(`/api/organisation/policy-blueprints/${encodeURIComponent(row.id)}/archive`, { method: 'POST' }), load)));
       if (row.status === 'published') actions.unshift(button('New revision', () => blueprintEditor(row, load), 'secondary'));
       actions.push(button('Inspect', () => inspect('policy blueprint', row), 'ghost'));
-      const revision = row.published_revision || row.revision;
-      const hash = (row.published_content_hash || row.content_hash || '').slice(0, 8);
+      const revision = row.status === 'published' ? (row.published_revision ?? row.revision) : row.revision;
+      const fullHash = (row.status === 'published' ? (row.published_content_hash ?? row.content_hash) : row.content_hash) || '';
+      const hash = fullHash.slice(0, 8);
       list.append(el('article', { class: 'gov-row' }, el('div', { class: 'gov-row-main' },
         el('div', { class: 'gov-row-title' }, el('strong', {}, row.name), badge(labelFor(row.rule_kind), 'neutral'), statusBadge(row.status),
-          badge(`v${revision} · #${hash}`, 'neutral', 'gov-hash', { 'data-tip': row.content_hash })),
+          badge(`v${revision} · #${hash}`, 'neutral', 'gov-hash', { tip: fullHash })),
         row.description ? el('div', { class: 'gov-summary' }, row.description) : el('div', { class: 'gov-summary' }, summary(row.rule_kind, row.definition_json))),
         el('div', { class: 'gov-actions' }, ...actions)));
     }

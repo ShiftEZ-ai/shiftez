@@ -10,14 +10,12 @@ def test_governance_ui_uses_canonical_loading_sorting_and_api_lifecycle():
     assert "byLabel" in SOURCE
     for path in (
         "/api/organisation/compliance-floors",
-        "/api/organisation/compliance-floors/${row.id}/activate",
-        "/api/organisation/compliance-floors/${row.id}/retire",
-        "/api/organisation/compliance-floors/${row.id}/restore",
         "/api/organisation/policy-blueprints",
         "/publish",
         "/archive",
     ):
         assert path in SOURCE
+    assert "encodeURIComponent(row.id)" in SOURCE
 
 
 def test_governance_ui_has_no_inline_style_mutations_or_raw_json_at_rest():

@@ -1,6 +1,6 @@
 /** Month: a calendar of day cards. Each day says who leads each group (or what is wrong there), only what stands out, or
  *  one mark per group, as the view chooses. A day opens its details; a line opens the session it is about. */
-import {el,formatDate,formatTime,hoverCard,icon,keepFocus,nameByShown,plural,announce} from './dom.js';
+import {bidi,el,formatDate,formatTime,hoverCard,icon,isolate,keepFocus,nameByShown,plural,announce,unisolated} from './dom.js';
 import {savingMark} from './loading.js';
 import {overflowMore} from './dom.js';
 import {addDays,isWeekend,outsideWords} from './planner_logic.js';
@@ -12,7 +12,8 @@ import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markMore,markGone,
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
-import {factsOf,ownAway,placesQuiet,placesWords,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,ownAway,placesQuiet,placesWords,markYou,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {troubleWords,type SessionFacts} from './schedule_facts.js';
 import {deepEqual,diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
 import type {Row} from './types.js';
@@ -74,14 +75,14 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     return n;
   };
   const line=(shown:Shown|null,words:string,more:string,x:Said):Line=>{
-    const saving=savingBadge(x.sessions);
+    const saving=savingBadge(x.sessions),plainWords=unisolated(words);
     const locks=lockWords(b,x.sessions),waits=saving?'':waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
-    const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words||x.times?.join(', ')}:{'data-tip':x.tip})},
-      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,x.sign||null,words?el('b',{class:'truncate'},words):null,x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),saving||waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
+    const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':plainWords||x.times?.join(', ')}:{'data-tip':x.tip})},
+      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,x.sign||null,words?el('b',{class:'truncate'},words.includes('\u2068')?words:bidi(words)):null,x.times?.length?el('span',{class:'wl-at'},...x.times.map(t=>el('span',{},t))):null,more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},/^\+/.test(more)?more:bidi(more)):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),saving||waitOf(b,x.sessions),x.notice?el('span',{class:'wl-notice'},x.notice):null);
     n.addEventListener('click',e=>{e.stopPropagation();x.go();});
     dressSessions(b,n,x.sessions,{person:x.person,title:shown?.name});
     // The day says its Could improve once; a view that chose its own properties has them on every line too.
-    const issues=!saving&&b.hooks&&(props||x.sessions.some(s=>facts.of(s).state==='fix'))?issuesMark(b,x.sessions,shown?.name||words,{inside:true,person:x.person}):null;if(issues&&!(x.told&&!issues.querySelector('.iss-n'))){n.append(issues);openMarkerFrom(n);}
+    const issues=!saving&&b.hooks&&(props||x.sessions.some(s=>facts.of(s).state==='fix'))?issuesMark(b,x.sessions,shown?.name||plainWords,{inside:true,person:x.person}):null;if(issues&&!(x.told&&!issues.querySelector('.iss-n'))){n.append(issues);openMarkerFrom(n);}
     nameByShown(n,x.tip);
     // Two places at once: its own small window, where one of the two can be cancelled.
     const clash=b.hooks&&x.sessions.map(s=>clashMark(s,()=>b.hooks!.refresh(),()=>b.hooks!.live?.().shifts.find(y=>y.id===s.id)||s)).find(Boolean);
@@ -106,7 +107,8 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const wrongOn=(list:readonly Row[])=>{const live=list.filter(s=>facts.of(s).state!=='closed'),closed=list.length-live.length,open=live.reduce((n,s)=>n+openOf(s),0);
     return {live,closed,open,said:live.filter(s=>facts.of(s).trouble).map(s=>`${b.duty(s).name} ${times(s)}: ${troublesOn(b,facts.of(s))}`).join('; ')};};
   /** The one line's words: the worst, or all the open places when that is all there is. */
-  const leads=(bad:Row,open:number)=>facts.of(bad).trouble!.kind==='open'?`${open} open`:troubleOn(b,facts.of(bad));
+  const troubleText=(f:SessionFacts)=>f.trouble?troubleWords(f.trouble,id=>isolate(b.name(id)),b.ctx.me.person_id):'';
+  const leads=(bad:Row,open:number)=>facts.of(bad).trouble!.kind==='open'?`${open} open`:troubleText(facts.of(bad));
   /** Somebody else away: the key's sign for it before the name, which stays whole; the word is in the tip and the panel. */
   const awayLead=(bad:Row|undefined)=>{const t=bad&&facts.of(bad).trouble;return t?.kind==='away'&&!(t.own&&t.person===me)?{words:b.name(t.person),sign:awaySign(key)}:null;};
   const groupLines=(day:string,list:Row[]):Line[]=>b.groups(list).flatMap(({shown,sessions})=>{
@@ -127,11 +129,11 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const proposed=(s:Row,shown:Shown):Line[]=>{const {adds,gone}=proposedOn(b,s);if(!adds.length&&!gone.size)return [];
     const say=(words:string,tip:string,mark:(n:HTMLElement)=>void)=>{const l=line(shown,words,'',{tip:`${tip} · ${b.duty(s).name} ${times(s)}`,go:()=>b.open('session',String(s.id)),sessions:[s],wanting:true});mark(l.node.matches('.wl-line')?l.node:l.node.querySelector<HTMLElement>('.wl-line')!);return l;};
     return [...(s.participants as Row[]).filter(p=>gone.has(String(p.id))).map(p=>say(b.name(String(p.person_id)),`${b.fullName(String(p.person_id))}: proposed removal`,n=>markGone(key,n))),
-      ...adds.map(id=>say('+ '+b.name(id),`Proposed: ${b.fullName(id)}`,n=>markAdded(key,n)))];};
+      ...adds.map(id=>say('+ '+isolate(b.name(id)),`Proposed: ${b.fullName(id)}`,n=>markAdded(key,n)))];};
   const different=(list:Row[]):Line[]=>{
     const group=new Map(b.groups(list).flatMap(g=>g.sessions.map(s=>[s,g.shown] as const))),of=(s:Row)=>group.get(s)||b.duty(s),out:Line[]=[];
-    const say=(s:Row,words:string,bad=false,cls='',all=words,open=0)=>out.push(line(of(s),words,of(s).name,{tip:`${of(s).name} · ${b.duty(s).name} ${times(s)} · ${all}`,go:()=>b.open('session',String(s.id)),sessions:[s],bad,cls,open}));
-    for(const s of list){const f=facts.of(s),waits=f.old?waitWords(b,1):'';if(f.trouble)say(s,troubleOn(b,f),f.state==='fix',f.state==='fix'?'':'short',troublesOn(b,f),f.trouble.kind==='open'?0:openOf(s));else if(waits)say(s,waits[0].toUpperCase()+waits.slice(1));}
+    const say=(s:Row,words:string,bad=false,cls='',all=unisolated(words),open=0)=>out.push(line(of(s),words,of(s).name,{tip:`${of(s).name} · ${b.duty(s).name} ${times(s)} · ${all}`,go:()=>b.open('session',String(s.id)),sessions:[s],bad,cls,open}));
+    for(const s of list){const f=facts.of(s),waits=f.old?waitWords(b,1):'';if(f.trouble)say(s,troubleText(f),f.state==='fix',f.state==='fix'?'':'short',troublesOn(b,f),f.trouble.kind==='open'?0:openOf(s));else if(waits)say(s,waits[0].toUpperCase()+waits.slice(1));}
     for(const s of list){const f=facts.of(s),usual=o.usual?.(s);
       if(f.state==='closed')say(s,'Closed',false,'closed');
       else if(usual&&`${usual.start}–${usual.end}`!==times(s))say(s,times(s));
@@ -139,7 +141,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     return out;};
   const groupMarks=(day:string,list:Row[])=>el('div',{class:'wl-marks'},...b.groups(list).map(({shown,sessions})=>{
     const bad=worst(sessions),t=facts.tally(sessions),{closed,live,said}=wrongOn(sessions),wrongs=live.reduce((n,s)=>n+facts.of(s).troubles.length,0),tip=`${shown.name} · ${bad?said:placesWords(b,t,live)||[live.length?plural(live.length,'session'):'',closed?`${closed} closed`:''].filter(Boolean).join(' · ')}${closed&&(bad||t.need)?` · ${closed} closed`:''}${t.old&&waitWords(b,t.old)?' · '+waitWords(b,t.old):''}`;
-    const n=el('button',{type:'button',class:`wl-mark duty-${shown.hue}${!bad?'':facts.of(bad).state==='fix'?' bad':' short'}`,tabindex:-1,...(b.hooks?{}:{'data-tip':tip})},shown.icon()||shown.name.slice(0,2),wrongs>1?el('span',{class:'iss-n','aria-hidden':'true'},String(wrongs)):null,waitOf(b,t.old));nameByShown(n,tip);
+    const n=el('button',{type:'button',class:`wl-mark duty-${shown.hue}${!bad?'':facts.of(bad).state==='fix'?' bad':' short'}`,tabindex:-1,...(b.hooks?{}:{'data-tip':tip})},shown.icon()||bidi(shown.name.slice(0,2)),wrongs>1?el('span',{class:'iss-n','aria-hidden':'true'},String(wrongs)):null,waitOf(b,t.old));nameByShown(n,tip);
     n.addEventListener('click',e=>{e.stopPropagation();if(bad)b.open('session',String(bad.id));else b.open('day',day);});return dressSessions(b,n,sessions,{title:shown.name});}));
   /** The week a row of days is: its number and dates, and a way to open it. */
   const weekHead=(row:(string|null)[])=>{

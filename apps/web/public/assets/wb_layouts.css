@@ -207,9 +207,10 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cover :is(th,td).weekend{background:var(--wkend)}
 .wl-cover tbody th.in{padding-inline-start:var(--space-9)}
 .wl-cover-head>*,.wl-cover .wl-cover-head>:first-child{background:var(--sub)}
-.wl-cover-group,.wl-cover-name{display:flex;align-items:center;gap:var(--space-2);min-height:var(--space-6);padding:0;border:0;background:transparent;color:inherit;text-align:start}
+.wl-cover-group,.wl-cover-name{display:flex;align-items:center;gap:var(--space-2);max-width:100%;min-width:0;min-height:var(--space-6);padding:0;border:0;background:transparent;color:inherit;text-align:start}
 .wl-cover-group b,.wl-cover-all th{font-weight:620}
-.wl-cover-name>span:last-child{min-width:0;white-space:normal}
+.wl-cover-group b{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.wl-cover-name>span:last-child{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .wl-cover-name b{font-weight:570}
 .wl-cover-name small{color:var(--muted);font-size:var(--text-xs);white-space:nowrap}
 .wl-where{display:block}

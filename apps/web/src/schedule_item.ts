@@ -3,7 +3,7 @@
  *  VIEW_PROPERTY_DEFINITIONS); each kind of item starts from the contract's VIEW_ITEM_SHOWN_BY_DEFAULT until the view
  *  chooses. Week/Month cards, People × Days, the Timeline's codes grid, Day's bars and the phone agenda all draw their
  *  items' words through itemParts and itemNodes; print and export copy what they draw. */
-import {el,icon,labelOf,formatTime,colourOf,legendMark,markOrder,type Legend} from './dom.js';
+import {bidi,el,icon,labelOf,formatTime,colourOf,legendMark,markOrder,type Legend} from './dom.js';
 import {dutyTime,personTags} from './schedule_dimensions.js';
 import {VIEW_PROPERTIES,VIEW_PROPERTY_DEFINITIONS,VIEW_ITEM_SHOWN_BY_DEFAULT,type ViewProperty} from './generated.js';
 import type {Context} from './forms.js';
@@ -156,7 +156,8 @@ export function itemNodes(parts:ItemPart[],key:Legend,cls:(x:ItemPart)=>string,o
         :el('span',{class:'pchip-tags'},...tags.map(t=>el('span',{class:`tag-chip duty-${colourOf(t.record)}`,'data-lg-self':''},t.text)));  // a tag names itself
     }else{
       // A grid chip's head is the chip. `data-words`: the names a coded part stands for, what a spreadsheet cell says.
-      n=el(x===head?'b':'span',{class:cls(x)+(x.form==='chip'&&x!==head?' it-chip':''),...(x.name?{'data-tip':x.name}:{}),...(x.rows&&x.name?{'data-words':x.name}:{})},x.text);
+      const textNode=['code','location','service','duty','people'].includes(x.key)?bidi(x.text):x.text;
+      n=el(x===head?'b':'span',{class:cls(x)+(x.form==='chip'&&x!==head?' it-chip':''),...(x.name?{'data-tip':x.name}:{}),...(x.rows&&x.name?{'data-words':x.name}:{})},textNode);
       if(x.key==='code'&&o.codeKey)key.mark(n,'code',el('span',{class:cls(x)+' lg-mark','aria-hidden':'true'},'M'),PROPERTY_NAMES.code);
       // Each place or service drawn by its code is an entry of the key: the code beside the name it stands for.
       for(const r of x.rows||[])if(r?.short_code)key.mark(n,`${x.key}-code:${r.short_code}:${r.id}`,el('span',{class:cls(x)+' lg-mark','aria-hidden':'true'},String(r.short_code)),labelOf(r),2);

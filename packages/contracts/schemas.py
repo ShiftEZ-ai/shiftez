@@ -3403,6 +3403,62 @@ def validate_attributes(definition: TypeDefinition, values: dict) -> dict:
     return values
 
 
+class RoleEquivalenceSource(Schema):
+    """Person-side evidence that may satisfy a target rank on a scoped session."""
+    category_ids: list[ID] = Field(default_factory=list, max_length=100)
+    tags: list[Tag] = Field(default_factory=list, max_length=30)
+    capability_ids: list[ID] = Field(default_factory=list, max_length=100)
+    conditions: Conditions | None = None
+
+    @model_validator(mode='after')
+    def explicit_matcher(self):
+        if not (self.category_ids or self.tags
+                or self.capability_ids or self.conditions):
+            raise ValueError('Choose a source rank, tag, capability or condition')
+        if len(self.category_ids) != len(set(self.category_ids)):
+            raise ValueError('Select each source rank once')
+        if len(self.capability_ids) != len(set(self.capability_ids)):
+            raise ValueError('Select each source capability once')
+        if len({tag.lower() for tag in self.tags}) != len(self.tags):
+            raise ValueError('Select each source tag once')
+        if self.conditions is not None:
+            only_fields(self.conditions, LEAD_FIELDS, 'Role equivalence source')
+        return self
+
+
+class RoleEquivalencePolicy(Schema):
+    """Versioned, dated and service-scoped evidence that satisfies one target rank."""
+    schema_version: Literal[1] = 1
+    source_evidence: RoleEquivalenceSource
+    target_rank_id: ID
+    service_ids: list[ID] = Field(min_length=1, max_length=32)
+    duty_type_ids: list[ID] = Field(default_factory=list, max_length=100)
+    location_ids: list[ID] = Field(default_factory=list, max_length=100)
+    starts_on: date
+    ends_on: date | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def accept_source_alias(cls, value):
+        if (isinstance(value, dict) and 'source' in value
+                and 'source_evidence' not in value):
+            return {key: item for key, item in value.items() if key != 'source'} | {
+                'source_evidence': value['source']}
+        return value
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        for name in ('service_ids', 'duty_type_ids', 'location_ids'):
+            values = getattr(self, name)
+            if len(values) != len(set(values)):
+                label = name.removesuffix('_ids').replace('_', ' ')
+                raise ValueError(f'Select each {label} once')
+        if self.ends_on is not None and self.ends_on <= self.starts_on:
+            raise ValueError(
+                'The equivalence effective interval must end after it starts')
+        return self
+
+
 class Scope(Schema):
     rotation_type_id: ID | None = None
     person_id: ID | None = None
@@ -5460,6 +5516,9 @@ MAX_MERGED_RULES = 2000
 class PolicyDefinition(Schema):
     legacy_lead_conversion: LegacyLeadConversion | None = None
     schema_version: Literal[1] = 1
+    # Optional, explicitly scoped rank evidence stored with the existing policy JSON.
+    role_equivalence_policies: list[RoleEquivalencePolicy] = Field(
+        default_factory=list, max_length=200, exclude_if=lambda value: not value)
     scope: Scope = Field(default_factory=Scope)
     severity: Literal["mandatory", "advisory"] = "mandatory"
     # How much an advisory rule weighs; only a Fair share goal may exclude its audience with off.

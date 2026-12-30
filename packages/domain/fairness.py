@@ -24,6 +24,7 @@ from .time import (
     week_start_of, zone_info,
 )
 from .score_normalization import goal_cost, share_satisfaction
+from .session_units import participant_session_units
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
 from packages.contracts.schemas import RANKED_TURNS
@@ -148,7 +149,7 @@ def measurement_context(data):
 def _contributions(shift, participant):
     hours = duration_hours(participant['start'], participant['end'])
     overtime = bool(participant.get('overtime'))
-    return {'duties': 1, 'hours': hours, 'session_units': shift['type_snapshot']['definition'].get('session_units', 1),
+    return {'duties': 1, 'hours': hours, 'session_units': participant_session_units(shift, participant),
             'overtime_duties': int(overtime), 'overtime_hours': hours if overtime else 0,
             'lead_turns': int(bool(participant.get('team_lead'))), 'days_worked': 1}
 

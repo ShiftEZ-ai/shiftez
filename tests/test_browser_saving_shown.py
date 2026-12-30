@@ -34,7 +34,7 @@ def assert_as_fresh(page, label: str):
           n.removeAttribute(a.name); n.setAttributeNode(a);
         }
         copy.querySelectorAll('[style=""]').forEach(n => n.removeAttribute('style'));
-        copy.querySelectorAll('.fade-in,.is-changed,.is-new').forEach(n => n.classList.remove('fade-in', 'is-changed', 'is-new'));
+        copy.querySelectorAll('.fade-in,.is-changed,.is-new,.pv-enter,.pv-next,.pv-prev').forEach(n => n.classList.remove('fade-in', 'is-changed', 'is-new', 'pv-enter', 'pv-next', 'pv-prev'));
         return copy.outerHTML.replace(/></g, '>\\n<').split('\\n');
       };
       return [...read(document.querySelector('#schedule-view')), ...read(document.querySelector('.app-footer .footer-status'))];

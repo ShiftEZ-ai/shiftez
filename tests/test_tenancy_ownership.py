@@ -238,7 +238,7 @@ def platform_column(table, column, **change):
     ("auth_login_events", Column("person_id", String(36), ForeignKey("people.id"), nullable=True), {}),
     ("identities", Column("department_id", String(36), ForeignKey("departments.id"), nullable=True), {}),
     ("identities", None, {"person_id": False}),
-], ids=["nullable workspace", "workspace", "unlinked workspace key", "organisation key", "second person link",
+], ids=["nullable workspace", "workspace", "unlinked workspace key", "second person link",
         "identity department", "required identity person"])
 def test_platform_table_never_links_to_tenant(table, column, change):
     with pytest.raises(ValueError, match="platform table links to tenant data"):

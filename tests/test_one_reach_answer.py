@@ -193,12 +193,14 @@ def test_one_rules_details_know_the_rule_that_replaces_it(h):
         assert (found, alone['reach'][rule_id], whole[rule_id]) == (people, len(people), len(people))
 
 
-def test_only_what_is_said_changes(h):
-    """The dates of a date set are read for what the page says. Who may offer overtime is a decision, and stays as it was."""
+def test_overtime_eligibility_uses_the_same_date_sets(h):
+    """Overtime eligibility reads the department's date sets, agreeing with the rule's own reach on that day."""
     days = h.configure('date_sets', {'name': 'Synthetic extra days', 'entries': [
         {'name': 'Synthetic day', 'first_day': DAY, 'last_day': DAY}]})['record']
     volunteer_rule(h, [overtime_limit()], where=tree(among('date_set_ids', days['id'])))
-    assert not eligibility(h)['eligible']
+    result = eligibility(h)
+    assert result['eligible'] is True
+    assert {row['starts_on'] for row in result['offers']} == {DAY}
 
 
 def test_a_new_line_still_takes_its_strength_from_the_broader_line(h):

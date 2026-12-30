@@ -5,9 +5,39 @@ from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 DEFAULT_TIME_ZONE = 'UTC'
+DEFAULT_WEEK_START = 0
 LOCAL_TIME_UNRESOLVED = "Ambiguous or nonexistent local wall time; use an explicit dated instant"
 LOCAL_TIME_CHOICE_MISMATCH = "The chosen time does not belong to this local time. Choose one of the times offered."
 _offset = timedelta(0)
+
+
+def week_start_of(data) -> int:
+    """First weekday (Monday=0..Sunday=6) from a snapshot or org, else Monday."""
+    if data is None:
+        return DEFAULT_WEEK_START
+    if isinstance(data, dict):
+        org = data.get('organisation')
+        if org is not None:
+            value = (
+                org.get('week_start')
+                if isinstance(org, dict)
+                else getattr(org, 'week_start', None)
+            )
+        else:
+            value = data.get('week_start')
+    else:
+        org = getattr(data, 'organisation', None)
+        if org is not None:
+            value = (
+                org.get('week_start')
+                if isinstance(org, dict)
+                else getattr(org, 'week_start', None)
+            )
+        else:
+            value = getattr(data, 'week_start', None)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return DEFAULT_WEEK_START
 
 
 def now() -> datetime:

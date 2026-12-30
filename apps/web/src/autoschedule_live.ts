@@ -88,11 +88,11 @@ const OVER_ENTRY=/^k\d+:over$/,overEntry=new WeakMap<HTMLElement,string>(),HOURS
  *  against its quota (`q`), over the quota's maximum or target the warning colour, alert and "over target", set and
  *  cleared as the count crosses the amount. The Over target key entry is the grid's own: an over cell carries it while
  *  the key lists it (the redraw at Done keys every mark). */
-export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined,period=''){
+export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|undefined,period='',also:readonly number[]=[]){
   const amount=h.dataset.target?Number(h.dataset.target):undefined,of=Number(h.dataset.of)||1,over=q?quotaOver(q,now):h.classList.contains('over');
   const text=h.querySelector(':scope>span:not(.pg-bar)');if(text)text.textContent=totalText('hours',now,amount);
   h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));
-  const label=totalLabel(HOURS,'hours',now,amount,over,period);
+  const label=totalLabel(HOURS,'hours',now,amount,over,period,also);
   h.setAttribute('aria-label',label);
   if(amount!==undefined)h.setAttribute('title',label);
   if(!q)return;
@@ -136,7 +136,7 @@ export function peopleView(grid:LiveHost,c:Ctx):View{
       const day=c.day(s);if(day<match.row.starts_on||day>=match.row.ends_on)return;
     }else if(!cellOf(p,s))return;
     const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s),p);h.dataset.hours=String(now);
-    paintHours(grid,h,now,match?.row,match?.period);};
+    paintHours(grid,h,now,match?.row,match?.period,match?.also);};
   // FLIP: read where each chip is, move it, read where it landed, then play it from the old place.
   const fly=(f:Batch,m:Motion,moves:{chip:HTMLElement;from?:HTMLElement;to:HTMLElement;bow:number}[],write:()=>void)=>{
     const firsts:DOMRect[]=[],lasts:DOMRect[]=[];

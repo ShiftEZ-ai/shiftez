@@ -119,7 +119,7 @@ def fix_list_context(data):
         existing = policies.get(sid)
         if existing is None or (p.get('revision') or 0) > (existing.get('revision') or 0):
             policies[sid] = p
-    active_policies = list(active_rules(data['policies'], context=data))
+    active_policies = list(active_rules(data['policies'], context=data, counting=False))
     sources = {}
     for policy in active_policies:
         source_id = reported_rule_id(policy)

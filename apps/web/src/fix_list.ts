@@ -1,6 +1,6 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,focusShown,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,formButton,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
+import {spanLabel,formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,formButton,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentTimeZone,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
 import {downloadBlob,ApiError,onSessionReset,sessionChanged} from './api.js';
 import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,summaryWaits,gateBusy,gateWarns,summaryCheckEnd,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {issueKey} from './findings.js';
@@ -100,7 +100,7 @@ export interface FixHooks{
   /** Opens the rule a notice is about (rule_notices). */openNotice?:(n:RuleNotice,all?:RuleNotice[])=>unknown;
   /** Names for ids inside evidence rows (person_id → the person). */
   label?:(key:string,id:string)=>string;
-  /** The whole period of a finding on no single session (a week, a rota); without it, its first day. */
+  /** The words for the period of a finding on no single session; without it, its dates. */
   period?:(e:FixEvidence)=>string;
   /** A session's start (ISO), for its chip's day and time in the one issue list (causeIssues). */
   start?:(shiftId:string)=>string|undefined;
@@ -227,9 +227,10 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   if(metaTags.length)parts.push(el('div',{class:'tag-row fix-evidence-meta'},...metaTags.map(t=>el('span',{class:'tag'},t))));
   const person=(r:FixEvidence)=>r.person_name||(r.person_id&&h.label?h.label('people',r.person_id):r.person_id||'');
   const where=(r:FixEvidence)=>[...new Set((r.sessions||[]).flatMap(x=>x.service_names?.length?x.service_names:[x.assignment_type_name||x.location_name||'']).filter(Boolean))].join(', ');
-  const session=(r:FixEvidence)=>[r.shift_id&&h.label?h.label('shifts',r.shift_id):r.start?h.period?.(r)||formatDate(r.start,zone):'',where(r),r.outside_rota?'outside this rota':''].filter(Boolean).join(' · ');
+  const session=(r:FixEvidence)=>[r.shift_id&&h.label?h.label('shifts',r.shift_id):r.start?h.period?.(r)||(r.end?spanLabel(r.start,r.end,zone):formatDate(r.start,zone)):'',where(r),r.outside_rota?'outside this rota':''].filter(Boolean).join(' · ');
   const rule=(r:FixEvidence)=>r.rule_name||'';
-  const found=(r:FixEvidence)=>DETAIL_NUMBERS.filter(k=>typeof r.detail?.[k]==='number').map(k=>`${k} ${r.detail![k]}`).join(' · ');
+  // A count over a period in the check's own words, with its limit: "40 of 24".
+  const found=(r:FixEvidence)=>typeof r.detail?.display==='string'&&r.detail.display||DETAIL_NUMBERS.filter(k=>typeof r.detail?.[k]==='number').map(k=>`${k} ${r.detail![k]}`).join(' · ');
   const cols=([['Person',person],['Session',session],['Rule',rule],['Found',found]] as [string,(r:FixEvidence)=>string][]).filter(([,f])=>rows.some(r=>f(r)));
   // Rows that read the same (one per rule line or per session of one slot) are one row with their count (ME-13).
   const merged=new Map<string,{cells:string[];n:number}>();

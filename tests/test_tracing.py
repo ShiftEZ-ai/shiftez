@@ -116,6 +116,20 @@ def test_housekeeping_clears_previous_organisation_trace_before_flush(monkeypatc
 
     assert rows
     assert rows[0].payload == {}
+    assert rows[0].trace_metadata is None
+
+
+def test_claim_trace_prefers_validated_durable_metadata_over_legacy_input():
+    from apps.worker.main import _claim_trace
+
+    durable = {
+        "traceparent": "00-" + "a" * 32 + "-" + "b" * 16 + "-01",
+        "trace_id": "a" * 32,
+        "span_id": "b" * 16,
+        "request_id": "request-1",
+    }
+    claim = {"trace": durable, "input": {"_trace": {"request_id": "legacy"}}}
+    assert _claim_trace(claim) == durable
 
 
 def test_outbox_trace_metadata_does_not_mutate_business_payload():

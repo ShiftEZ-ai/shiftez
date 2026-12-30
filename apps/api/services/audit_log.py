@@ -254,7 +254,7 @@ def authentication_read_scope(actor):
         )
         account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
                                            'account.password_change', 'account.reset_link',
-                                           'account.end_other_sessions')),
+                                           'account.end_other_sessions', 'account.end_sessions')),
                           e.actor_id == actor.identity_id)
         return and_(session_scope, account_scope)
     return true()

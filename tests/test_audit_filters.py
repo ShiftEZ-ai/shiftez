@@ -1044,11 +1044,13 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
         ('account.password_change', ids['staff']),
         ('account.reset_link', ids['staff']),
         ('account.end_other_sessions', ids['staff']),
+        ('account.end_sessions', ids['staff']),
         ('account.invite_accepted', ids[role]),
         ('account.password_reset', ids[role]),
         ('account.password_change', ids[role]),
         ('account.reset_link', ids[role]),
         ('account.end_other_sessions', ids[role]),
+        ('account.end_sessions', ids[role]),
         ('session.revoke', ids['staff']),
         ('session.revoke', ids[role]),
         ('account.invite', ids['coordinator']),
@@ -1067,7 +1069,7 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
             made.append((event.id, action, actor_id, correlation_id))
 
     private_actions = {'account.invite_accepted', 'account.password_reset', 'account.password_change',
-                       'account.reset_link', 'account.end_other_sessions', 'session.revoke'}
+                       'account.reset_link', 'account.end_other_sessions', 'account.end_sessions', 'session.revoke'}
     visible = made if all_account_activity_visible else [
         row for row in made if row[2] == ids[role] or row[1] not in private_actions]
     query = f'target_id={target}'

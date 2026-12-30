@@ -13,7 +13,7 @@ from sqlalchemy import String, cast, inspect, select
 from apps.api import models as m
 from apps.api.auth import department_roles, held_roles, role_bindings
 from packages.domain import conditions
-from packages.domain.time import local_midnight
+from packages.domain.time import local_midnight, week_start_of
 from packages.domain.validation import index_person_rows
 from apps.api.serialization import record
 from apps.api.snapshots import tag_data
@@ -55,8 +55,16 @@ def matches(audience, roles, person_id, holds, tags=None):
 
 
 def _calendar(organisation, day):
-    return {'date': day, '_condition_context': conditions.EvaluationContext(
-        timezone=organisation['timezone'], week_start=organisation['week_start'], today=day, duty_day=day, context='audience')}
+    return {
+        'date': day,
+        '_condition_context': conditions.EvaluationContext(
+            timezone=organisation['timezone'],
+            week_start=week_start_of(organisation),
+            today=day,
+            duty_day=day,
+            context='audience',
+        ),
+    }
 
 
 def organisation_row(db, organisation_id):

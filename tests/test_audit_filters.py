@@ -1042,11 +1042,15 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
         ('account.invite_accepted', ids['staff']),
         ('account.password_reset', ids['staff']),
         ('account.password_change', ids['staff']),
+        ('account.reset_link', ids['staff']),
+        ('account.end_other_sessions', ids['staff']),
         ('account.invite_accepted', ids[role]),
         ('account.password_reset', ids[role]),
         ('account.password_change', ids[role]),
-        # Sending the reset link is the operator's action and remains visible.
         ('account.reset_link', ids[role]),
+        ('account.end_other_sessions', ids[role]),
+        ('session.revoke', ids['staff']),
+        ('session.revoke', ids[role]),
         ('account.invite', ids['coordinator']),
     )
     made = []
@@ -1056,14 +1060,16 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
             event = m.AuditEvent(
                 department_id=h.seed['department_id'], actor_id=actor_id, action=action,
                 target_id=target, reason=f'Synthetic {action}', correlation_id=correlation_id,
-                created_at=stamp + timedelta(seconds=index), detail={})
+                created_at=stamp + timedelta(seconds=index),
+                detail={'identity_id': actor_id} if action == 'session.revoke' else {})
             db.add(event)
             db.flush()
             made.append((event.id, action, actor_id, correlation_id))
 
+    private_actions = {'account.invite_accepted', 'account.password_reset', 'account.password_change',
+                       'account.reset_link', 'account.end_other_sessions', 'session.revoke'}
     visible = made if all_account_activity_visible else [
-        row for row in made if row[2] == ids[role] or row[1] not in {
-            'account.invite_accepted', 'account.password_reset', 'account.password_change'}]
+        row for row in made if row[2] == ids[role] or row[1] not in private_actions]
     query = f'target_id={target}'
     assert [(row['id'], row['action']) for row in h.get(role, '/api/audit?' + query)['events']] == [
         (ident, action) for ident, action, _, _ in reversed(visible)]
@@ -1072,6 +1078,12 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
     expected_reset = [row for row in visible if row[1] == 'account.password_reset']
     assert [(row['id'], row['action']) for row in searched] == [
         (ident, action) for ident, action, _, _ in reversed(expected_reset)]
+    for ident, action, actor_id, _ in made:
+        response = h.client(role).get('/api/audit/' + ident)
+        assert response.status_code == (200 if all_account_activity_visible or actor_id == ids[role]
+                                        or action not in private_actions else 404), response.text
+    jsonl = [json.loads(line) for line in h.client(role).get('/api/audit.jsonl?' + query).text.splitlines()]
+    assert {row['id'] for row in jsonl} == {ident for ident, *_ in visible}
 
     first = h.get(role, '/api/audit?limit=2&' + query)
     assert [row['id'] for row in first['events']] == [ident for ident, _, _, _ in reversed(visible[-2:])]
@@ -1088,6 +1100,37 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
     assert ({ident for ident, _, _, _ in made} - recent_ids) == (
         set() if all_account_activity_visible else {ident for ident, _, actor_id, _ in made
                                                      if actor_id == ids['staff']})
+
+
+def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_events(h):
+    ids = h.seed['identities']
+    actor_detail = str(uuid4())
+    detail_actor = str(uuid4())
+    paired = str(uuid4())
+    unknown = str(uuid4())
+    with transaction(h.app.state.engine, write=True) as db:
+        rows = [
+            m.AuditEvent(id=actor_detail, department_id=h.seed['department_id'], actor_id=ids['staff'],
+                         action='account.password_reset', target_id=unknown, reason='Synthetic reset',
+                         detail={'identity_id': ids['operator']}, correlation_id=actor_detail),
+            m.AuditEvent(id=detail_actor, department_id=h.seed['department_id'], actor_id=ids['operator'],
+                         action='account.password_reset', target_id=unknown, reason='Synthetic reset',
+                         detail={'identity_id': ids['staff']}, correlation_id=detail_actor),
+            m.AuditEvent(id=paired, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=unknown, reason='Synthetic revoke', detail={},
+                         correlation_id=paired),
+            m.AuditEvent(id=unknown, department_id=h.seed['department_id'], actor_id=ids['staff'],
+                         action='session.revoke', target_id=str(uuid4()), reason='Synthetic revoke', detail={},
+                         correlation_id=unknown),
+            m.AuditEvent(department_id=h.seed['department_id'], actor_id=ids['operator'],
+                         action='auth.session_revoke', target_id=unknown, reason='Synthetic revoke',
+                         detail={'identity_id': ids['operator']}, correlation_id=paired),
+        ]
+        db.add_all(rows)
+    query = '/api/audit?target_id=' + unknown + '&action=session&people=false'
+    assert {row['id'] for row in h.get('operator', query)['events']} == {paired}
+    assert h.client('operator').get('/api/audit/' + actor_detail).status_code == 404
+    assert h.client('operator').get('/api/audit/' + detail_actor).status_code == 200
 
 
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
@@ -1489,11 +1532,11 @@ def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h
     with transaction(h.app.state.engine, write=True) as db:
         for ident, role in ((own, 'operator'), (other, 'staff')):
             db.add(m.AuditEvent(id=ident, department_id=h.seed['department_id'], created_at=now,
-                actor_id=h.seed['identities'][role], action='account.first_sign_in', target_id=str(uuid4()),
-                reason='Synthetic first sign-in', detail={}, correlation_id=ident))
+                actor_id=h.seed['identities'][role], action='account.password_reset', target_id=str(uuid4()),
+                reason='Synthetic password reset', detail={}, correlation_id=ident))
 
     with monkeypatch.context() as before_upgrade:
-        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 5)
+        before_upgrade.setattr(home, '_HOME_PROJECTION_VERSION', 26)
         before_upgrade.setattr(home.audit_log, 'authentication_read_scope', lambda actor: true())
         h.get('operator', '/api/home')
     with transaction(h.app.state.engine) as db:

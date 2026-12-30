@@ -98,3 +98,37 @@ def test_a_check_repeated_at_the_same_revision_is_not_passed_over(h, client_modu
     drain(h)
     assert any(code == 'UNAVAILABLE' for code, *_ in shown(_schedule_read(h, wid)))
     assert patch(client_modules, held, lock(h, held, 0)) is None
+
+
+def test_two_unread_checks_keep_both_pending_sessions_and_do_not_restore_cleared_findings(client_modules):
+    """A check ending between two saves cannot clear the first save's pending session or resurrect its finding."""
+    held = {
+        'workspace': {'id': 'w', 'revision': 1, 'validation': {
+            'evaluated_at': '2026-10-04T08:00:00Z', 'fingerprint': 'base',
+            'findings': [{'shift_id': 's1', 'code': 'REST_SHORT'}], 'coverage': []}},
+        'shifts': [
+            {'id': 's1', 'start': '2026-10-04T08:00:00Z', 'participants': []},
+            {'id': 's2', 'start': '2026-10-05T08:00:00Z', 'participants': []},
+        ],
+        'current_fingerprint': 'base',
+    }
+    def reply(base, revision, shift, fingerprint, stale, items, evaluated='2026-10-04T08:00:00Z'):
+        return {'workspace': {'id': 'w', 'revision': revision, 'validation': {
+            'scope': 'command_changes', 'stale_shift_ids': stale, 'evaluated_at': evaluated}},
+            'delta': {'base_revision': base, 'revision': revision, 'current_fingerprint': fingerprint,
+                      'base_evaluated_at': '2026-10-04T07:59:59Z',
+                      'shifts': [{'id': shift, 'start': f'2026-10-0{4 if shift == "s1" else 5}T08:00:00Z', 'participants': []}],
+                      'findings': {'shift_ids': [shift], 'items': items}, 'coverage': {'shift_ids': [shift], 'items': []}}}
+    first = reply(1, 2, 's1', 'edit-1', ['s1'], [])
+    second = reply(2, 3, 's2', 'edit-2', ['s2'],
+                   [{'shift_id': 's1', 'code': 'REST_SHORT'}, {'shift_id': 's2', 'code': 'SKILL_GAP'}],
+                   '2026-10-04T08:00:01Z')
+    one = _run_edit_delta(client_modules, '(m, i) => m.applyEditDelta(i.held, i.reply)', {'held': held, 'reply': first})
+    assert one['workspace']['validation']['stale_shift_ids'] == ['s1']
+    two = _run_edit_delta(client_modules, '(m, i) => m.applyEditDelta(i.held, i.reply)', {'held': one, 'reply': second})
+    assert two['check_behind'] is True
+    assert set(two['workspace']['validation']['stale_shift_ids']) == {'s1', 's2'}
+    assert not any(f.get('shift_id') == 's1' and f.get('code') == 'REST_SHORT'
+                   for f in two['workspace']['validation']['findings'])
+    assert any(f.get('shift_id') == 's2' and f.get('code') == 'SKILL_GAP'
+               for f in two['workspace']['validation']['findings'])

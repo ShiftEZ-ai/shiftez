@@ -364,3 +364,11 @@ def test_generated_recursive_contracts_export_interfaces():
     for name in ('BulkSelection', 'Conditions', 'RuleLine'):
         assert f'export interface {name} ' in source
         assert f'export type {name} = {name};' not in source
+
+
+def test_bulk_read_id_chunking_is_independent_from_write_batch_size():
+    from apps.api.services.common import chunked_ids
+
+    ids = [str(index) for index in range(5_001)]
+    batches = list(chunked_ids(ids, size=5_000))
+    assert [len(batch) for batch in batches] == [5_000, 1]

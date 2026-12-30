@@ -174,6 +174,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "support.decide": ("admin", INSTALLATION_ADMIN_ROLE),
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
+    # Reconciliation is also a platform read across organisations. Keep tenant billing mutations billing-only.
+    "billing.reconcile": (BILLING_ROLE, *SYSTEM_ROLES),
     "billing.plans": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),

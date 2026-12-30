@@ -404,6 +404,8 @@ def test_credit_note_adjustment_is_idempotent_and_reconciles(h):
     assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "BILLING_ADJUSTMENT_RECORDED"
 
     summary = h.get("billing", "/api/billing/reconciliation")
+    assert h.get("operator", platform_path(h) + "/billing/reconciliation") == summary
+    assert h.get("admin", platform_path(h) + "/billing/reconciliation", status=403)["error"]["code"] == "FORBIDDEN"
     assert summary["invoices"] == {"count": 1, "amount_minor": invoice_total}
     assert summary["payments"] == {"count": 0, "amount_minor": 0}
     assert summary["adjustments"] == {"count": 1, "amount_minor": -1000}

@@ -236,7 +236,9 @@ def record_payment(engine, authorise, organisation_id, value, correlation_id):
 def record_adjustment(engine, authorise, organisation_id, value, correlation_id):
     """Record one idempotent credit note or adjustment in the organisation's append-only ledger."""
     def operation(db, actor):
-        organisation, department = _found(db, organisation_id), _first_department(db, organisation_id)
+        # Serialize the read-then-insert against this organisation's unique reference key. A concurrent retry then
+        # observes the committed row and follows the documented idempotent duplicate response.
+        organisation, department = _found(db, organisation_id, lock=True), _first_department(db, organisation_id)
         account = invoices.account_of(db, organisation)
         currency = account['currency']
         require(currency is not None, 'NO_BILLING_CURRENCY', 'The organisation has no billing currency yet', 409)

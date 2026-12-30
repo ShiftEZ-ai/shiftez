@@ -251,7 +251,7 @@ def add_adjustment(db, organisation_id, value, currency):
 
 
 def reconciliation(db, actor):
-    require_permission(actor, 'billing.manage')
+    require_permission(actor, 'billing.reconcile')
     organisation = db.get(m.Organisation, actor.organisation_id)
     today = _day(organisation)
     invoices = _invoices(db, organisation.id)

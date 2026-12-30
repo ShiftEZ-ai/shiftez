@@ -31,6 +31,7 @@ def test_permission_contract_and_generated_values_are_identical():
         "catalogue.read": ("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead"),
         "publications.read_team": ("coordinator", "approver", "auditor"),
         "access.system_roles": ("operator",),
+        "billing.reconcile": ("billing", "operator"),
         "feedback.read_all": ("operator", "auditor"),
         "feedback.triage": ("operator",),
         "feedback.export_github": ("operator",),

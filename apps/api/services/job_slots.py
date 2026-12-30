@@ -1,7 +1,7 @@
 """Shared classification and live-lease counts for worker admission and Operations."""
 from datetime import timedelta
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select
 
 from apps.api import models as m
 from apps.api.models import Job
@@ -34,9 +34,15 @@ def reported_job_status(db, now=None):
 
 def expire_validation(db, scope, now):
     """Materialise the read state under the writer, guarded against a concurrent first claim."""
-    return db.scalar(update(Job).where(scope, expired_validation(db, now)).values(
-        status='failed', error_code=CHECK_NOT_STARTED, completed_at=now, progress=None, revision=Job.revision + 1)
-        .returning(Job.id).execution_options(synchronize_session='fetch'))
+    from .dead_letters import mark_job_dead_letter
+
+    jobs = list(db.scalars(select(Job).where(scope, expired_validation(db, now)).with_for_update()))
+    for job in jobs:
+        job.status, job.error_code = 'failed', CHECK_NOT_STARTED
+        job.completed_at, job.progress = now, None
+        mark_job_dead_letter(job, CHECK_NOT_STARTED, failed_at=now)
+        job.revision += 1
+    return jobs[0].id if jobs else None
 
 
 def expired_lease(now, *, seconds=JOB_LEASE_SECONDS):

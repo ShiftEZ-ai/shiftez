@@ -110,6 +110,7 @@ def start(db, actor, command, settings):
     payload = value.model_dump(mode='json', exclude={'reason'}, exclude_unset=True, exclude_none=True)
     if db.info.get('private_workspace_ids'):
         payload['private'] = True
+    jobs.require_job_admission(db, actor, KIND)
     sequence = m.Job(department_id=actor.department_id, workspace_id=workspaces[0].id,
                      requested_by=actor.identity_id, kind=KIND, input_snapshot=payload,
                      input_fingerprint=snapshot_hash(payload))

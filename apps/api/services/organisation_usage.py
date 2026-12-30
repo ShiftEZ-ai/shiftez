@@ -1,12 +1,13 @@
 """Organisation-scoped usage reads and entitlement admission."""
 from collections.abc import Mapping
 from itertools import chain
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
 from packages.domain.entitlements import evaluate_admission, quota_value, resource_for_job
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from packages.domain.usage import JobUsage, summarise_usage
 
 from .. import models as m
@@ -14,10 +15,22 @@ from ..db import bind_organisation
 from . import billing
 
 
-def _period(db, organisation_id: str, starts: date | None, ends: date | None):
+ENTITLEMENT_REJECTION_PREFIX = 'ENTITLEMENT_'
+
+
+def _organisation(db, organisation_id: str, *, lock=False):
+    query = select(m.Organisation).where(m.Organisation.id == organisation_id)
+    return db.scalar(query.with_for_update() if lock else query)
+
+
+def _period(db, organisation_id: str, starts: date | None, ends: date | None, *, when: datetime | None = None):
+    organisation = _organisation(db, organisation_id)
+    if organisation is None:
+        raise ValueError('Organisation not found')
+    zone = ZoneInfo(organisation.timezone)
     subscription = db.scalar(select(m.OrganisationSubscription).where(
         m.OrganisationSubscription.organisation_id == organisation_id))
-    today = m.now().date()
+    today = aware(when or m.now()).astimezone(zone).date()
     if starts is None and ends is None and subscription and subscription.activated_on and billing.status(subscription, today) == 'active':
         starts, ends = billing.period(subscription.activated_on, subscription.terms['interval'], today)
     else:
@@ -53,16 +66,22 @@ def organisation_usage(db, organisation_id: str, *, starts: date | None = None, 
         raise ValueError('Usage pagination is outside its supported bounds')
     bind_organisation(db, organisation_id)
     starts, ends = _period(db, organisation_id, starts, ends)
-    begin = datetime.combine(starts, time.min, timezone.utc)
-    finish = datetime.combine(ends, time.min, timezone.utc)
+    organisation = _organisation(db, organisation_id)
+    zone = organisation.timezone
+    begin = local_midnight(starts, zone)
+    finish = local_midnight(ends, zone)
+    counted_job = (m.Job.error_code.is_(None)
+                   | ~m.Job.error_code.like(f'{ENTITLEMENT_REJECTION_PREFIX}%'))
     scope = (m.Department.organisation_id == organisation_id, m.Job.created_at >= begin,
-             m.Job.created_at < finish)
+             m.Job.created_at < finish, counted_job)
     total = db.scalar(select(func.count()).select_from(m.Job).join(m.Department, m.Department.id == m.Job.department_id)
                       .where(*scope)) or 0
     total += db.scalar(select(func.count()).select_from(m.ScoreCheckExtractionJob).join(
         m.Department, m.Department.id == m.ScoreCheckExtractionJob.department_id).where(
             m.Department.organisation_id == organisation_id,
-            m.ScoreCheckExtractionJob.created_at >= begin, m.ScoreCheckExtractionJob.created_at < finish)) or 0
+            m.ScoreCheckExtractionJob.created_at >= begin, m.ScoreCheckExtractionJob.created_at < finish,
+            (m.ScoreCheckExtractionJob.error_code.is_(None)
+             | ~m.ScoreCheckExtractionJob.error_code.like(f'{ENTITLEMENT_REJECTION_PREFIX}%')))) or 0
     rows = db.execute(select(
         m.Job.id, m.Job.kind, m.Job.status, m.Job.attempts, m.Job.created_at, m.Job.started_at,
         m.Job.read_metadata['attempt_history'].label('history'),
@@ -74,7 +93,9 @@ def organisation_usage(db, organisation_id: str, *, starts: date | None = None, 
                                 m.ScoreCheckExtractionJob.created_at, m.ScoreCheckExtractionJob.started_at)
         .join(m.Department, m.Department.id == m.ScoreCheckExtractionJob.department_id)
         .where(m.Department.organisation_id == organisation_id,
-               m.ScoreCheckExtractionJob.created_at >= begin, m.ScoreCheckExtractionJob.created_at < finish)
+               m.ScoreCheckExtractionJob.created_at >= begin, m.ScoreCheckExtractionJob.created_at < finish,
+               (m.ScoreCheckExtractionJob.error_code.is_(None)
+                | ~m.ScoreCheckExtractionJob.error_code.like(f'{ENTITLEMENT_REJECTION_PREFIX}%')))
         .order_by(m.ScoreCheckExtractionJob.created_at, m.ScoreCheckExtractionJob.id).limit(offset + limit))
     receipts = sorted(chain(
         (JobUsage(job_id=row.id, kind=row.kind, status=row.status, attempts=row.attempts,
@@ -90,10 +111,16 @@ def organisation_usage(db, organisation_id: str, *, starts: date | None = None, 
 
 
 def _job_count(db, organisation_id: str, kind: str, starts: date, ends: date, *, exclude_job_id=None) -> int:
-    begin = datetime.combine(starts, time.min, timezone.utc)
-    finish = datetime.combine(ends, time.min, timezone.utc)
+    organisation = _organisation(db, organisation_id)
+    if organisation is None:
+        raise ValueError('Organisation not found')
+    begin = local_midnight(starts, organisation.timezone)
+    finish = local_midnight(ends, organisation.timezone)
+    counted_job = (m.Job.error_code.is_(None)
+                   | ~m.Job.error_code.like(f'{ENTITLEMENT_REJECTION_PREFIX}%'))
     query = select(func.count()).select_from(m.Job).join(m.Department, m.Department.id == m.Job.department_id).where(
-        m.Department.organisation_id == organisation_id, m.Job.created_at >= begin, m.Job.created_at < finish)
+        m.Department.organisation_id == organisation_id, m.Job.created_at >= begin, m.Job.created_at < finish,
+        counted_job)
     resource = resource_for_job(kind)
     if resource == 'solver_jobs':
         query = query.where(m.Job.kind == 'generation')
@@ -106,7 +133,9 @@ def _job_count(db, organisation_id: str, kind: str, starts: date, ends: date, *,
         ai_query = select(func.count()).select_from(m.ScoreCheckExtractionJob).join(
             m.Department, m.Department.id == m.ScoreCheckExtractionJob.department_id).where(
                 m.Department.organisation_id == organisation_id,
-                m.ScoreCheckExtractionJob.created_at >= begin, m.ScoreCheckExtractionJob.created_at < finish)
+                m.ScoreCheckExtractionJob.created_at >= begin, m.ScoreCheckExtractionJob.created_at < finish,
+                (m.ScoreCheckExtractionJob.error_code.is_(None)
+                 | ~m.ScoreCheckExtractionJob.error_code.like(f'{ENTITLEMENT_REJECTION_PREFIX}%')))
         if exclude_job_id is not None:
             ai_query = ai_query.where(m.ScoreCheckExtractionJob.id != exclude_job_id)
         total += int(db.scalar(ai_query) or 0)
@@ -116,12 +145,18 @@ def _job_count(db, organisation_id: str, kind: str, starts: date, ends: date, *,
 def admit_job(db, organisation_id: str, kind: str, *, when: datetime | None = None, exclude_job_id=None):
     """Evaluate the same tenant and period quota for API creation and worker claims."""
     bind_organisation(db, organisation_id)
-    when = when or m.now()
-    day = when.date()
+    # This row lock is the authoritative admission boundary. It serializes the
+    # count and the following durable insert even for a caller using a
+    # non-serialized worker write transaction.
+    if _organisation(db, organisation_id, lock=True) is None:
+        raise ValueError('Organisation not found')
+    when = aware(when or m.now())
     subscription = db.scalar(select(m.OrganisationSubscription).where(
         m.OrganisationSubscription.organisation_id == organisation_id))
-    starts, ends = _period(db, organisation_id, None, None)
+    starts, ends = _period(db, organisation_id, None, None, when=when)
     resource = resource_for_job(kind)
+    if resource is None:
+        return evaluate_admission(None, 0, None, period_start=starts, period_end=ends)
     if resource == 'people':
         used = int(db.scalar(select(func.count()).select_from(m.Person).where(
             m.Person.organisation_id == organisation_id)) or 0)

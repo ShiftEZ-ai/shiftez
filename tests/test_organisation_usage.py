@@ -30,7 +30,7 @@ def test_repeated_receipts_count_once_and_unmeasured_stays_none():
 
 
 def add_job(db, department_id, identity_id, status, attempts, *, started=None, history=None, result=None,
-            kind="generation"):
+            error_code=None, kind="generation", created_at=CREATED):
     workspace = m.Workspace(department_id=department_id, name=SECRET, starts_on=CREATED.date(),
                             ends_on=CREATED.date() + timedelta(days=7), created_by=identity_id,
                             last_edited_by=identity_id)
@@ -38,8 +38,9 @@ def add_job(db, department_id, identity_id, status, attempts, *, started=None, h
     db.flush()
     db.add(m.Job(department_id=department_id, workspace_id=workspace.id, requested_by=identity_id, kind=kind,
                  status=status, attempts=attempts, input_fingerprint="0" * 64, input_snapshot={"note": SECRET},
-                 result=result, read_metadata={"attempt_history": history} if history else {},
-                 created_at=CREATED, started_at=CREATED + timedelta(seconds=started) if started is not None else None))
+                 result=result, error_code=error_code,
+                 read_metadata={"attempt_history": history} if history else {},
+                 created_at=created_at, started_at=created_at + timedelta(seconds=started) if started is not None else None))
 
 
 def test_each_organisation_reads_only_its_own_jobs(tenants):
@@ -72,3 +73,38 @@ def test_each_organisation_reads_only_its_own_jobs(tenants):
     assert other_usage["queue_seconds"]["total"] == 11.0 and other_usage["search_seconds"]["total"] == 5.0
     assert other_usage["preparation_seconds"]["total"] is None
     assert SECRET not in json.dumps([usage, other_usage])
+
+
+def test_terminal_entitlement_rejections_do_not_consume_usage_or_quota(tenants):
+    h, owner, _other, _sibling = tenants
+    organisation_id = h.seed["organisation_id"]
+    admin = h.seed["identities"]["admin"]
+    with transaction(owner, write=True) as db:
+        add_job(db, h.seed["department_id"], admin, "failed", 1,
+                error_code="ENTITLEMENT_QUOTA_EXCEEDED")
+        add_job(db, h.seed["department_id"], admin, "succeeded", 1)
+    with transaction(owner) as db:
+        usage = organisation_usage(db, organisation_id, starts=CREATED.date(),
+                                   ends=CREATED.date() + timedelta(days=30))
+    assert usage["jobs"] == 1
+    assert usage["pagination"]["total"] == 1
+
+
+def test_usage_period_uses_organisation_midnight_across_dst(tenants):
+    h, owner, _other, _sibling = tenants
+    organisation_id = h.seed["organisation_id"]
+    admin = h.seed["identities"]["admin"]
+    with transaction(owner, write=True) as db:
+        db.get(m.Organisation, organisation_id).timezone = "Europe/Berlin"
+        # The first two rows fall inside the local period. The final row is
+        # exactly local midnight on 2 April and is excluded by the end bound.
+        add_job(db, h.seed["department_id"], admin, "succeeded", 1,
+                created_at=datetime(2026, 3, 28, 23, 30, tzinfo=timezone.utc))
+        add_job(db, h.seed["department_id"], admin, "succeeded", 1,
+                created_at=datetime(2026, 4, 1, 21, 59, tzinfo=timezone.utc))
+        add_job(db, h.seed["department_id"], admin, "succeeded", 1,
+                created_at=datetime(2026, 4, 1, 22, tzinfo=timezone.utc))
+    with transaction(owner) as db:
+        usage = organisation_usage(db, organisation_id, starts=datetime(2026, 3, 29, tzinfo=timezone.utc).date(),
+                                   ends=datetime(2026, 4, 2, tzinfo=timezone.utc).date())
+    assert usage["jobs"] == 2

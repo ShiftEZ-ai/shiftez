@@ -276,7 +276,7 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean;retryAttempt?:number};
+type RequestOptions=RequestInit & {question?:true;page?:boolean;quiet?:boolean;retryAttempt?:number};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
@@ -405,7 +405,7 @@ export function endFirstReads(me:Me,address:string){
   }catch{/* not kept: the app asks */}
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,retryAttempt=0,...http}=options;
+  const {question,page,quiet,retryAttempt=0,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
@@ -430,7 +430,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const endpoint=path.split('?')[0];
     // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
     recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
-    apiStatus({status:0,code:'READ_UNAVAILABLE',ux:'network'});
+    if(!quiet)apiStatus({status:0,code:'READ_UNAVAILABLE',ux:'network'});
     const lost=(code:string,message:string)=>new ApiError(code,message,0);
     if(SIGNIN_PATHS.has(endpoint))throw lost('SIGNIN_UNAVAILABLE',SIGNIN_UNAVAILABLE_MESSAGE);
     if(endpoint==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
@@ -524,7 +524,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const ux=apiErrorUX(response.status,error.code);
-    apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
+    if(!quiet)apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
     throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details,ux);
   }
   if(path==='/api/me'&&parsed){
@@ -1716,7 +1716,7 @@ function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise
     // N_UPDATING: an app read started while a page opens (its saved views, the rota list) is part of that wait, which
     // its skeleton says ("Still loading · m:ss", DL-045): never "Updating…" beside it.
     let slow=false;const timer=waits||opening||/^\/api\/(pulse|events)\b|^\/api\/jobs\/[^/?]+\/status/.test(path)?undefined:setTimeout(()=>{slow=true;slowBackground++;sayUpdating();},SLOW_READ_MS);
-    const q:Promise<unknown>=request<T>(path,scope==='page'?{signal:pageReads.signal}:{}).finally(()=>{if(inflight.get(key)===q)inflight.delete(key);if(waits&&--openReads===0)opening=false;
+    const q:Promise<unknown>=request<T>(path,{...(scope==='page'?{signal:pageReads.signal}:{}),...(quiet?{quiet:true}:{})}).finally(()=>{if(inflight.get(key)===q)inflight.delete(key);if(waits&&--openReads===0)opening=false;
       clearTimeout(timer);if(slow){slowBackground--;sayUpdating();}});
     inflight.set(key,p=waits?track(q):q);}
   return p as Promise<T>;

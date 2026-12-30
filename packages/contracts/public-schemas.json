@@ -28824,6 +28824,26 @@
         "default": null,
         "title": "Service Id"
       },
+      "include_service_ids": {
+        "bulk": true,
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "bulk": true,
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
+      },
       "mentor_id": {
         "anyOf": [
           {
@@ -29256,6 +29276,26 @@
             "default": null,
             "title": "Service Id"
           },
+          "include_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
+          },
           "mentor_id": {
             "anyOf": [
               {
@@ -29457,6 +29497,24 @@
         "default": null,
         "title": "Service Id"
       },
+      "include_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
+      },
       "length": {
         "default": 4,
         "maximum": 52,
@@ -29513,6 +29571,24 @@
             ],
             "default": null,
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "length": {
             "default": 4,
@@ -29620,6 +29696,24 @@
             ],
             "default": null,
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "length": {
             "default": 4,
@@ -29868,6 +29962,24 @@
         ],
         "default": null,
         "title": "Service Id"
+      },
+      "include_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
       },
       "starts_on": {
         "format": "date",
@@ -48452,6 +48564,24 @@
               }
             ],
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "mentor_id": {
             "anyOf": [
@@ -95637,6 +95767,24 @@
         "default": null,
         "title": "Service Id"
       },
+      "include_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
+      },
       "cohort_id": {
         "anyOf": [
           {
@@ -96743,6 +96891,26 @@
             "bulk": true,
             "default": null,
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "mentor_id": {
             "anyOf": [
@@ -98084,6 +98252,24 @@
               }
             ],
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "mentor_id": {
             "anyOf": [

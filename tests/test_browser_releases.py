@@ -149,6 +149,7 @@ def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server,
         # 1 click opens #releases with all bundled versions and clears the unread dot immediately.
         pill.click()
         expect(page.locator('#main .rel-note')).to_have_count(4)
+        expect(page.get_by_text(f'Running v{__version__}', exact=True)).to_be_visible()
         for version in ('0.1.9', '0.1.8', '0.1.7', '0.1.6'):
             expect(page.locator(f'.rel-note[data-version="{version}"]')).to_be_visible()
         expect(page.get_by_text('No release notes yet')).to_have_count(0)
@@ -261,6 +262,9 @@ def test_calver_pill_tooltip_date_grouped_timeline_and_signal_only_dot(
         pill.click()
         expect(page.locator('#main .rel-day')).to_have_count(4)
         expect(page.locator('#main .rel-day-head').first).to_have_text('Dec 30, 2026')
+        running_badge = page.get_by_text('Running 2026.12.30.1', exact=True)
+        expect(running_badge).to_be_visible()
+        expect(running_badge).to_have_attribute('data-tip', '2026.12.30.1 · a1b2c3d')
         calver_card = page.locator('.rel-note[data-version="2026.12.30.1"]')
         expect(calver_card).to_be_visible()
         expect(calver_card.get_by_text('This version', exact=True)).to_be_visible()
@@ -274,6 +278,7 @@ def test_calver_pill_tooltip_date_grouped_timeline_and_signal_only_dot(
         sec_badge = calver_card.locator('li[data-kind="security"] .badge')
         expect(sec_badge).to_have_text('Fixed')
         expect(sec_badge).to_have_class(re.compile(r'\bwarn\b'))
+        expect(sec_badge).to_have_attribute('data-tip', 'Security fix')
         for version in ('0.1.9', '0.1.8', '0.1.7', '0.1.6'):
             expect(page.locator(f'.rel-note[data-version="{version}"]')).to_be_visible()
         expect(dot).to_be_hidden()

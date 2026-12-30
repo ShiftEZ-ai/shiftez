@@ -3944,6 +3944,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.schedule_view import publication_session_flags
                 projection['shifts'] = mark_absent(publication_session_flags(
                     db, actor, pub, projection['shifts'], projection['timezone']), person_id)
+            if format in {'print', 'assignments', 'json', 'csv', 'quotas'}:
+                from .snapshots import publication_closure_context
+                report_projection = publication_closure_context(db, pub, projection)
+            else:
+                report_projection = projection
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 from packages.domain.rota_summary import normalized_check
@@ -3971,13 +3976,13 @@ def create_app(settings: Settings | None = None, engine=None):
                         db, actor, raw_findings, own_shift_ids=own_shift_ids, person_id=person_id)
                 else:
                     print_findings = raw_findings
-                return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
+                return Response(schedule_print(report_projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
                                                findings=print_findings, stylesheet_url=asset_url('print.css', WEB)),
                                 media_type='text/html')
             require(grouping in {None, 'week', 'month'}, 'REPORT_GROUPING', 'Choose week or month grouping')
             headers = {"Content-Disposition": f'attachment; filename="rota-publication-{pub.sequence}.{ "ics" if format == "ics" else "csv"}"'}
             if format == "assignments":
-                return Response(assignments_csv(projection, pub.id, pub.sequence, person_id), media_type="text/csv", headers=headers)
+                return Response(assignments_csv(report_projection, pub.id, pub.sequence, person_id), media_type="text/csv", headers=headers)
             if format == "ics":
                 require(bool(person_id), "PERSON_REQUIRED", "Choose a person for a calendar export")
                 department = db.get(m.Department, pub.department_id)
@@ -3988,9 +3993,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, ics and print")
             if grouping:
                 from packages.domain.reports import workload_breakdown
-                result = workload_breakdown(projection, person_id, grouping)
+                result = workload_breakdown(report_projection, person_id, grouping)
             else:
-                result = workload(projection, person_id)
+                result = workload(report_projection, person_id)
             if actor.permits("coordinator", "approver", "programme_lead", "auditor") and not person_id:
                 from packages.domain.resources import resource_report
                 result["resources"] = resource_report(projection, projection['timezone'])

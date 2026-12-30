@@ -49,8 +49,8 @@ export async function releasesPage(target:HTMLElement,h:ReleasesHost){
     el('h2',{class:'rel-day-head'},g.label),
     el('div',{class:'rel-day-list'},...g.entries.map(r=>noteCard(r,page.version,manage,h))))));
   if(!page.releases.length)notes.append(empty('No release notes yet','',null,'sparkle'));
-  const runningTip=h.me.deployed_release_commit?{'data-tip':formatBuildIdentity(page.version,h.me.deployed_release_commit)}:{};
-  target.append(sectionHead('Release notes','',badge(`Running ${page.version}`,'neutral','',runningTip),
+  const runningTip=h.me.deployed_release_commit?{tip:formatBuildIdentity(page.version,h.me.deployed_release_commit)}:{};
+  target.append(sectionHead('Release notes','',badge(`Running ${formatBuildIdentity(page.version)}`,'neutral','',runningTip),
     manage?formButton('Write notes',()=>noteDialog(null,page,h),'primary'):null),notes);
   await Promise.all([
     h.readsFeatures?section(target,'Optional features',async box=>{
@@ -87,7 +87,7 @@ function noteCard(r:ReleaseNoteEntry,running:string,manage:boolean,h:ReleasesHos
       manage?formButton('Edit',()=>noteDialog(r,null,h),'ghost small',{'aria-label':`Edit the notes for ${r.version}`}):null),
     r.summary?el('p',{class:'rel-text'},r.summary):null,
     r.items.length?el('ul',{class:'rel-items'},...RELEASE_ITEM_KINDS.flatMap(k=>r.items.filter(i=>i.kind===k).map(i=>el('li',{'data-kind':k},
-      badge(KINDS[k].label,KINDS[k].tone,'',k==='security'?{'aria-label':'Fixed (security)','data-tip':'Security fix'}:{}),
+      badge(KINDS[k].label,KINDS[k].tone,'',k==='security'?{'aria-label':'Fixed (security)',tip:'Security fix'}:{}),
       el('span',{class:'rel-text'},i.text))))):null);
 }
 

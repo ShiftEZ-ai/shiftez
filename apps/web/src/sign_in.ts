@@ -4,7 +4,7 @@
 import {signedOutCard,el,field,select,check,button,note,iconButton,type Field,readFailed,avatar} from './dom.js';
 import {rememberedAccount,forgetAccount,signingInAs} from './account_memory.js';
 import {providerRecoveryLink,providerRecoveryStart,providerRecoveryTab,rememberProviderRecovery,providerRecoveryChannel,finishProviderRecovery,type ProviderRecoveryResult} from './signin_recovery.js';
-import {oidcDepartments,oidcChoose,oidcCancel,get,login,ApiError,sessionKey,identify,SIGN_IN_UNCHECKED} from './api.js';
+import {oidcDepartments,oidcChoose,oidcCancel,get,login,ApiError,sessionKey,identify,SIGN_IN_UNCHECKED,type LoginMfa} from './api.js';
 import {brand,documentTitle} from './brand.js';
 import {busy,stillLoading,working} from './loading.js';
 import {coverPage} from './signin_cover.js';
@@ -57,6 +57,59 @@ function takeSigninError(){
  *  as the app loads and held only here (never stored or logged) until it is redeemed, cancelled or refused. */
 let signinChoice=(()=>{const url=new URL(location.href),value=url.searchParams.get('signin_choice');if(value===null)return '';
   url.searchParams.delete('signin_choice');writeAddress(url.pathname+url.search+url.hash);return value;})();
+
+type MfaMethod='totp'|'recovery'|'webauthn';
+type MfaFactor={id:string;kind:MfaMethod;label:string};
+type MfaDetails={challenge?:string;methods?:MfaMethod[];factors?:MfaFactor[]};
+const MFA_METHOD_LABELS:Record<MfaMethod,string>={totp:'Authenticator code',recovery:'Recovery code',webauthn:'Passkey'};
+function decodeBase64Url(value:string){
+  const padded=value.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((value.length+3)%4);
+  const binary=atob(padded);return Uint8Array.from(binary,c=>c.charCodeAt(0));
+}
+function encodeBase64Url(value:ArrayBuffer){
+  const bytes=new Uint8Array(value);let binary='';for(const byte of bytes)binary+=String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+async function passkeyProof(details:MfaDetails,factorId:string):Promise<LoginMfa>{
+  if(!details.challenge||!navigator.credentials)throw new Error('Passkeys are not available in this browser.');
+  const credential=await navigator.credentials.get({publicKey:{challenge:decodeBase64Url(details.challenge),userVerification:'preferred'}} as unknown as CredentialRequestOptions) as PublicKeyCredential|null;
+  if(!credential||credential.type!=='public-key')throw new Error('No passkey was selected.');
+  const response=credential.response as AuthenticatorAssertionResponse;
+  return {mfa_factor_id:factorId,mfa_challenge:details.challenge,mfa_assertion:{type:credential.type,id:credential.id,rawId:encodeBase64Url(credential.rawId),response:{clientDataJSON:encodeBase64Url(response.clientDataJSON),authenticatorData:encodeBase64Url(response.authenticatorData),signature:encodeBase64Url(response.signature)}}};
+}
+/** Shared second-factor prompt for password and institutional continuations. It keeps the opaque continuation in the
+ * caller and sends only the selected factor proof to the server. */
+function mfaPrompt(raw:unknown,parent:HTMLElement,onProof:(proof:LoginMfa)=>Promise<void>){
+  const details=(raw&&typeof raw==='object'?raw:{}) as MfaDetails;
+  const methods=(details.methods||['totp','recovery','webauthn']).filter((method):method is MfaMethod=>Object.hasOwn(MFA_METHOD_LABELS,method));
+  const available=methods.length?methods:['totp'];
+  const section=el('section',{class:'mfa-prompt','aria-labelledby':'mfa-title'},el('h2',{id:'mfa-title'},'Additional verification required'));
+  const method=select('Verification method',available.map(value=>({value,label:MFA_METHOD_LABELS[value as MfaMethod]})),available[0]);
+  let factor=select('Authenticator',[]);
+  const code=field('Verification code','text','',{autocomplete:'one-time-code',inputmode:'numeric',spellcheck:false,autocapitalize:'characters'});
+  const problem=el('div',{id:'mfa-error','aria-live':'assertive'});
+  const verify=button('Verify and continue',async()=>{
+    if(verify.getAttribute('aria-busy')||verify.disabled)return;
+    problem.replaceChildren();const done=busy(verify,'Verifying…');
+    try{const selected=method.input.value as MfaMethod;const proof=selected==='webauthn'
+      ?await passkeyProof(details,factor.input.value)
+      :{mfa_factor_id:selected==='recovery'?undefined:factor.input.value,mfa_code:code.input.value.trim(),mfa_challenge:details.challenge};
+      await onProof(proof);section.remove();
+    }catch(err){problem.replaceChildren(note((err as Error).message,'error',err));}
+    finally{await done();}
+  });
+  const refresh=()=>{
+    const selected=method.input.value as MfaMethod;
+    const factors=(details.factors||[]).filter(item=>item.kind===selected);
+    factor.wrap.remove();
+    if(selected!=='recovery'){factor=select('Authenticator',factors.map(item=>({value:item.id,label:item.label})),factors.length===1?factors[0].id:'',!!factors.length);factor.wrap.hidden=!factors.length;section.insertBefore(factor.wrap,code.wrap);}
+    code.wrap.hidden=selected==='webauthn';code.input.required=selected!=='webauthn';
+    verify.disabled=(selected==='webauthn'||selected==='totp')&&!factors.length;
+    verify.textContent=selected==='webauthn'?'Use passkey':'Verify and continue';
+  };
+  method.input.addEventListener('change',refresh);section.append(method.wrap,factor.wrap,code.wrap,problem,verify);parent.append(section);refresh();
+  (method.input.hidden?code.input:method.input).focus();return section;
+}
 /** The department step of institutional sign-in: the server's allowed departments only; Continue redeems the choice (the
  *  server checks the account's current access then sets the session), Cancel ends it. A refusal (expired, changed
  *  settings, re-authentication, no access) is said with "Sign in again", which starts a fresh institutional sign-in. */
@@ -74,14 +127,17 @@ async function chooseDepartment(continuation:string,restart:string,recovered?:(r
   const department=select('Department',choices.departments.map(d=>({value:d.id,label:d.name})));
   const submit=el('button',{type:'submit',class:'button primary'},'Continue');
   const form=el('form',{},department.wrap,submit);
+  const finish=async(proof:LoginMfa={})=>{
+    const session=await oidcChoose(continuation,department.input.value,proof);
+    if(recovered){recovered(true);return;}
+    const to=new URL(session.return_to,location.origin);writeAddress(to.origin===location.origin?to.pathname+to.search+to.hash:'/');
+    await boot(root.querySelector<HTMLElement>('.login-layout'));
+  };
   form.addEventListener('submit',async e=>{e.preventDefault();if(submit.getAttribute('aria-busy')||submit.disabled)return;
     error.replaceChildren();const done=busy(submit,'Signing in…');
-    try{const session=await oidcChoose(continuation,department.input.value);
-      if(recovered){recovered(true);return;}
-      // Back where sign-in started, on this site only; then the app starts as after any sign-in.
-      const to=new URL(session.return_to,location.origin);writeAddress(to.origin===location.origin?to.pathname+to.search+to.hash:'/');
-      await done();await boot(root.querySelector<HTMLElement>('.login-layout'));}
-    catch(err){await done();if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){error.replaceChildren(note(err.message,'error',err));submit.focus();return;}form.remove();refused(err);}});
+    try{await finish();await done();}
+    catch(err){await done();if(err instanceof ApiError&&err.code==='MFA_REQUIRED'){submit.hidden=true;mfaPrompt(err.details,form,async proof=>finish(proof));return;}
+      if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){error.replaceChildren(note(err.message,'error',err));submit.focus();return;}form.remove();refused(err);}});
   wrap.insertBefore(form,actions);department.input.focus();
 }
 /** D15 (B7 signin): a sign-in from another address than the server's own is refused (ORIGIN_REJECTED). With the configured
@@ -297,19 +353,25 @@ export async function showLogin(reason='',resume='',again=false,typed=''){
           await release();showPassword(true);pw.input.focus();}
         catch(err){await release();refused(err);(onChip?submit:username.input).focus();}
         return;}
-      try{signingInAs(username.input.value);await login(username.input.value,pw.input.value,department?.input.value,remember.input.checked);if(resume){await resumeAs(resume);return;}}
+      const signIn=async(proof:LoginMfa={})=>{await login(username.input.value,pw.input.value,department?.input.value,remember.input.checked,proof);if(resume){await resumeAs(resume);return;}await boot(root.querySelector<HTMLElement>('.login-layout'));};
+      try{signingInAs(username.input.value);await signIn();}
       catch(err){await release();
         const departments=err instanceof ApiError&&err.code==='DEPARTMENT_REQUIRED'?(err.details as {departments?:{id:string;name:string}[]}|undefined)?.departments:null;
         if(Array.isArray(departments)&&departments.length&&departments.every(d=>d&&typeof d.id==='string'&&typeof d.name==='string')){
           forgetDepartment();department=select('Department',departments.map(d=>({value:d.id,label:d.name})));
           form.insertBefore(department.wrap,remember.wrap);step.textContent='Choose a department to continue.';department.input.focus();return;
         }
+        if(err instanceof ApiError&&err.code==='MFA_REQUIRED'){
+          submit.hidden=true;step.textContent='Additional verification is required.';
+          mfaPrompt(err.details,form,async proof=>{try{await signIn(proof);}catch(mfaError){throw mfaError;}}).querySelector<HTMLElement>('select, input, button')?.focus();
+          return;
+        }
         refused(err);
         if(err instanceof ApiError&&err.code==='FORBIDDEN'){department?.input.focus();return;}
         if(err instanceof ApiError&&err.code==='UNPROVISIONED_IDENTITY')return;
         if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){submit.focus();return;}
         pw.input.setAttribute('aria-invalid','true');pw.input.setAttribute('aria-describedby',onChip?'login-account-who login-error':'login-error');pw.input.focus();pw.input.select();return;}
-      await boot(root.querySelector<HTMLElement>('.login-layout'));});formWrap.append(form,step);
+      });formWrap.append(form,step);
     // A local countdown belongs to the name it was for: another account starts with Continue available (the server still decides).
     if(continuing)forget=()=>{stopWait();onChip=false;forgetDepartment();username.input.value='';pw.input.value='';remember.input.checked=false;
       error.replaceChildren();pw.input.removeAttribute('aria-invalid');pw.input.removeAttribute('aria-describedby');showPassword(false);username.input.focus();};

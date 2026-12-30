@@ -365,7 +365,8 @@ def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=N
             "MFA_INVALID", "The passkey assertion is invalid", 401)
     require(isinstance(challenge, str) and challenge and hmac.compare_digest(client.get("challenge", ""), challenge),
             "MFA_INVALID", "The passkey assertion is invalid", 401)
-    require(hmac.compare_digest(authenticator_data[:32], hashlib.sha256(rp_id.encode()).digest()),
+    # WebAuthn requires SHA-256 for the RP ID hash in authenticatorData. This is protocol verification, not password hashing.
+    require(hmac.compare_digest(authenticator_data[:32], hashlib.sha256(rp_id.encode()).digest()),  # lgtm[py/weak-cryptographic-algorithm]
             "MFA_INVALID", "The passkey assertion is invalid", 401)
     flags, observed_count = authenticator_data[32], int.from_bytes(authenticator_data[33:37], "big")
     require(flags & 0x01, "MFA_INVALID", "The passkey assertion is invalid", 401)  # user present
@@ -384,7 +385,8 @@ def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=N
     assertion_hash = hashlib.sha256(client_data + authenticator_data + signature).hexdigest()
     require(assertion_hash != factor.last_assertion_hash, "MFA_REPLAY", "The passkey assertion has already been used", 401)
     key = _public_key(factor.public_key)
-    signed = authenticator_data + hashlib.sha256(client_data).digest()
+    # WebAuthn signs authenticatorData || SHA-256(clientDataJSON); changing this algorithm breaks the W3C protocol.
+    signed = authenticator_data + hashlib.sha256(client_data).digest()  # lgtm[py/weak-cryptographic-algorithm]
     try:
         if isinstance(key, ec.EllipticCurvePublicKey):
             key.verify(signature, signed, ec.ECDSA(hashes.SHA256()))

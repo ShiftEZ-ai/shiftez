@@ -343,6 +343,80 @@ def test_a_refused_password_for_a_typed_account_keeps_the_server_words(browser, 
         context.close()
 
 
+def test_password_mfa_required_continues_without_restarting_signin(browser, live_server):
+    """A password MFA refusal keeps the password flow alive and submits its proof on the next request."""
+    context = new_context(browser)
+    attempts = 0
+
+    def login_route(route):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            route.fulfill(status=401, content_type="application/json", body=json.dumps({"error": {
+                "code": "MFA_REQUIRED", "message": "Multi-factor authentication is required",
+                "details": {"challenge": "challenge-1", "methods": ["totp"],
+                             "factors": [{"id": "factor-1", "kind": "totp", "label": "Authenticator"}]}}}))
+        else:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"expires_at": None, "display_name": "Staff"}))
+
+    context.route("**/auth/login", login_route)
+    try:
+        page = open_app(context, live_server)
+        form = page.locator(".login-form")
+        form.get_by_label("Username or email", exact=True).fill("staff")
+        form.get_by_role("button", name="Continue", exact=True).click()
+        form.get_by_label("Password", exact=True).fill(TEST_PASSWORD)
+        form.get_by_role("button", name="Sign in", exact=True).click()
+        expect(form.get_by_role("heading", name="Additional verification required", exact=True)).to_be_visible()
+        form.get_by_label("Verification code", exact=True).fill("123456")
+        with page.expect_request("**/auth/login") as sent:
+            form.get_by_role("button", name="Verify and continue", exact=True).click()
+        assert sent.value.post_data_json == {"username": "staff", "password": TEST_PASSWORD, "department_id": None,
+                                             "remember_me": False, "mfa_factor_id": "factor-1", "mfa_code": "123456",
+                                             "mfa_challenge": "challenge-1"}
+    finally:
+        context.close()
+
+
+def test_oidc_mfa_required_redeems_the_same_department_continuation(browser, live_server):
+    """An institutional continuation retains its department and opaque continuation while answering MFA."""
+    context = new_context(browser)
+    attempts = 0
+
+    context.route("**/auth/config", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({
+        "password_login": False, "development_login": False, "institutional_login": True,
+        "environment": "test", "deployment": "test"})))
+    context.route("**/auth/oidc/departments", lambda route: route.fulfill(status=200, content_type="application/json", body=json.dumps({
+        "expires_at": "2099-01-01T00:00:00Z", "departments": [{"id": "department-1", "name": "Synthetic department"}]})))
+
+    def choose_route(route):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            route.fulfill(status=401, content_type="application/json", body=json.dumps({"error": {
+                "code": "MFA_REQUIRED", "message": "Multi-factor authentication is required",
+                "details": {"challenge": "challenge-2", "methods": ["recovery"], "factors": []}}}))
+        else:
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"expires_at": None,
+                "display_name": "Staff", "return_to": "/#home"}))
+
+    context.route("**/auth/oidc/department", choose_route)
+    try:
+        page = context.new_page()
+        page.goto(live_server + "/?signin_choice=continuation-1")
+        form = page.locator(".login-form")
+        expect(form.get_by_label("Department", exact=True)).to_be_visible()
+        form.get_by_role("button", name="Continue", exact=True).click()
+        expect(form.get_by_role("heading", name="Additional verification required", exact=True)).to_be_visible()
+        form.get_by_label("Verification code", exact=True).fill("SYNTHETIC-RECOVERY")
+        with page.expect_request("**/auth/oidc/department") as sent:
+            form.get_by_role("button", name="Verify and continue", exact=True).click()
+        assert sent.value.post_data_json == {"continuation": "continuation-1", "department_id": "department-1",
+                                             "mfa_code": "SYNTHETIC-RECOVERY", "mfa_challenge": "challenge-2"}
+    finally:
+        context.close()
+
+
 def test_after_sign_out_another_accounts_password_names_the_remembered_one(browser, live_server):
     """The reported path, end to end with the real server: one account signs in and out, another person types their
     own password on the card the device offers, the refusal names the card's account, and "Use another account" in it

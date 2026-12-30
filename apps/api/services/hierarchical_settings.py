@@ -16,6 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
+from apps.api.auth import has_installation_admin
 from apps.api.errors import require
 from packages.contracts.schemas import EffectiveHierarchicalSetting, valid_timezone
 from packages.domain.time import now
@@ -88,6 +89,7 @@ class HierarchicalSettingsResolver:
         Convenience IDs are checked against the tenant before any row is considered.
         """
         require(bool(organisation_id), "SETTING_SCOPE_INVALID", "Organisation is required", 422)
+        _require_tenant_context(self.db, organisation_id)
         validate_setting_key(setting_key)
         location = _coalesce_alias("site/location", location_id, site_id)
         department = _coalesce_alias("team/department", department_id, team_id)
@@ -227,6 +229,7 @@ def upsert(
                 "System settings require the platform write path", 403)
     else:
         require(organisation_id is not None, "SETTING_SCOPE_INVALID", "Tenant settings need an organisation", 422)
+        _require_tenant_context(db, organisation_id)
         HierarchicalSettingsResolver(db)._validate_scope_ownership(organisation_id, [Scope(canonical, ident)])
     if state == "inherit":
         value = None
@@ -250,7 +253,8 @@ def upsert(
         m.HierarchicalSetting.scope_type == canonical,
         m.HierarchicalSetting.scope_id == ident,
         m.HierarchicalSetting.setting_key == setting_key).with_for_update())
-    if row is not None and row.state == "locked" and _active_lock(db, row):
+    platform_lock_change = canonical == "system" and bool(db.info.get("rota_platform_write"))
+    if row is not None and row.state == "locked" and _active_lock(db, row) and not platform_lock_change:
         require(state == "locked" and compliance_floor_id == row.compliance_floor_id and value == row.value,
                 "SETTING_LOCKED", "An active compliance-floor lock cannot be changed", 409)
     before = None if row is None else {"value": row.value, "state": row.state}
@@ -295,6 +299,9 @@ def platform_upsert(db: Session, **kwargs) -> m.HierarchicalSetting:
     """
     require(kwargs.get("organisation_id") is None and _canonical_scope(kwargs.get("scope_type", "")) == "system",
             "SETTING_SCOPE_INVALID", "Platform writes are only for system settings", 422)
+    actor_id = kwargs.get("updated_by")
+    require(isinstance(actor_id, str) and has_installation_admin(db, actor_id),
+            "SETTING_AUTH_REQUIRED", "An installation administrator is required for platform writes", 403)
     require(db.info.get("rota_organisation_id") is None, "SETTING_AUTH_REQUIRED",
             "A tenant-bound transaction cannot use the platform write path", 403)
     if db.get_bind().dialect.name == "postgresql":
@@ -322,6 +329,16 @@ def _active_lock(db: Session, row: m.HierarchicalSetting) -> bool:
         m.OrganisationComplianceFloor.id == row.compliance_floor_id,
         m.OrganisationComplianceFloor.organisation_id == row.organisation_id,
         m.OrganisationComplianceFloor.status == "active")) is not None
+
+
+def _require_tenant_context(db: Session, organisation_id: str) -> None:
+    """Refuse tenant reads and writes unless the unit of work names that tenant."""
+    require(db.info.get("rota_organisation_id") == organisation_id,
+            "SETTING_AUTH_REQUIRED", "The database transaction is not bound to this organisation", 403)
+    if db.get_bind().dialect.name == "postgresql":
+        bound = db.scalar(text("SELECT COALESCE(NULLIF(current_setting('rota.organisation_id', true), ''), NULL)"))
+        require(bound == organisation_id, "SETTING_AUTH_REQUIRED",
+                "The database transaction is not bound to this organisation", 403)
 
 
 def resolve(db: Session, organisation_id: str, setting_key: str, **scope_ids) -> EffectiveHierarchicalSetting:

@@ -1817,7 +1817,8 @@ def _companion_demands(data, policy, shift, a, b, eligible, present, group):
         return
     possible = staffing_credit(data, policy, shift, a, b, {
         pid: 1 for pid in eligible if is_trainee(data, supervision,
-            present.get(pid, {'person_id': pid, 'participation': 'staff'}), a, b)})
+            present.get(pid, {'person_id': pid, 'participation': 'staff'}), a, b,
+            shift)})
     for supervisor, paired in credits.items():
         yield _Demand((sid,), {(sid, pid) for pid in possible if pid != supervisor},
                       {(sid, pid) for pid in paired}, policy['definition']['rule']['minimum'], group)

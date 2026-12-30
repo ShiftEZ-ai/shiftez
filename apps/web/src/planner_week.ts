@@ -1225,7 +1225,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(more){expanded.add(more.dataset.cell!);more.closest('.wk-cell')?.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box)').forEach(c=>c.hidden=false);more.remove();return;}
     // A Month day's "+N": that lane's sessions on the day, drawn as they are now.
     const month=t.closest<HTMLElement>('button.pchip.more[data-sessions]');
-    if(month){const list=month.dataset.sessions!.split(' ').map(sessionNow).filter((x):x is Row=>!!x);
+    if(month){const list=month.dataset.sessions!.split(' ').map(id=>sessionNow(id)||visible.find(s=>s.id===id)||data.shifts.find(s=>s.id===id)).filter((x):x is Row=>!!x);
       popover(month,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},month.dataset.group||''),el('small',{},`${month.dataset.day||''} · ${plural(list.length,'session')}`)),
         // The popover's chips repeat the grid's marks and close with it: they are not entered in the key.
         cellEvents(el('div',{class:'mo-more'},...asNow(()=>drawnMarks(()=>chipsOf(list),()=>[]))))),{label:month.dataset.label||'More',placement:'below'});return;}

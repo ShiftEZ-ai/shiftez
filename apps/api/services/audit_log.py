@@ -241,15 +241,16 @@ def authentication_read_scope(actor):
             m.Session.department_id == e.department_id,
             m.Session.identity_id == actor.identity_id,
         ).exists()
+        missing_session_owner = e.detail['identity_id'].as_string().is_(None)
         session_revoke_scope = or_(
             e.detail['identity_id'].as_string() == actor.identity_id,
-            stored_session_owner,
-            paired_session_owner,
+            and_(missing_session_owner, stored_session_owner),
+            and_(missing_session_owner, paired_session_owner),
         )
         session_scope = or_(
             ~e.action.in_((*auth_actions, 'session.revoke')),
             and_(e.action == 'session.revoke', session_revoke_scope),
-            owner == actor.identity_id,
+            and_(e.action.in_(auth_actions), owner == actor.identity_id),
         )
         account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
                                            'account.password_change', 'account.reset_link',

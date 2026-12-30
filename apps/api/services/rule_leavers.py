@@ -5,8 +5,8 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
-from packages.domain.conditions import (SCOPE_CONTEXT_BUDGET, ScopeContextLimit, change_points, choice_scopes, scope_has_duty_witness,
-                                        scope_segments)
+from packages.domain.conditions import (SCOPE_CONTEXT_BUDGET, ScopeContextLimit, change_points, choice_scopes, has_session_lines,
+                                        scope_has_duty_witness, scope_segments)
 from packages.domain.rule_lines import _earlier, _entry, _group, _later, bound_policies, expand, when
 from packages.domain.time import local_midnight
 from packages.domain.validation import index_person_rows, named_people, person_active_end, person_rows
@@ -183,6 +183,8 @@ class _Side:
         tree = counts.get('when_conditions')
         if not tree:
             return (self.window(number),)
+        if has_session_lines(tree, {'roles'}) and not self.data.get('generation_role_bindings'):
+            raise ScopeContextLimit('Role trigger conditions need role bindings')
         lo, hi = self.window(number)
         scope = {'conditions': tree}
         return _joined((x, y) for x, y, matched in scope_segments(self.data, scope, person, None, lo, hi) if matched)
@@ -225,6 +227,15 @@ def _meet(xs, ys):
     return _joined([(max(a, c), min(b, d)) for a, b in xs for c, d in ys if max(a, c) < min(b, d)])
 
 
+def _subtract(xs, ys):
+    """The portions of `xs` not covered by `ys`."""
+    out = []
+    for start, end in xs:
+        points = sorted({start, end, *(point for span in ys for point in span if start < point < end)})
+        out.extend((lo, hi) for lo, hi in zip(points, points[1:]) if not any(a <= lo and hi <= b for a, b in ys))
+    return _joined(out)
+
+
 def _eligibility_spans(data, person, services, lo, hi):
     """Dated eligibility intervals for one of the named services."""
     zone = data['organisation']['timezone']
@@ -237,6 +248,42 @@ def _eligibility_spans(data, person, services, lo, hi):
         if (start := max(start, lo)) < (end := min(end, hi)):
             spans.append((start, end))
     return _joined(spans)
+
+
+def _services(number):
+    return set(number['scope'].get('service_ids') or ())
+
+
+def _covered(side, number, person):
+    """The dated coverage for a person, including service eligibility when that snapshot has it."""
+    lo, hi = side.window(number)
+    found = side.held(number, person)
+    if found and number['kind'] in AT_EACH_DUTY and side.data.get('eligibilities') and (services := _services(number)):
+        found = _meet(found, _eligibility_spans(side.data, person, services, lo, hi))
+    return found
+
+
+def _lost_trigger(old, same_line, mine, theirs, person, belongs):
+    """Return trigger intervals no longer selected by an edited minimum-cover line."""
+    before = _meet(mine.trigger(old, person), belongs[person])
+    if not before:
+        return ()
+    after = _joined(span for new in same_line for span in theirs.trigger(new, person))
+    return _subtract(before, after)
+
+
+def _subjects(old, same_line, mine, people):
+    """People named by a companion change, retaining disjoint companion and trigger pools."""
+    companions = set(people) if old['who'] is None else set(old['who']) & set(people)
+    if old['kind'] != 'minimum_cover' or not same_line:
+        return companions
+    triggers = {person for person in people if mine.trigger(old, person)}
+    overlap = companions & triggers
+    return overlap or companions
+
+
+def _companion_unchanged(old, new):
+    return all(old[field] == new[field] for field in ('line', 'key', 'value', 'place', 'days', 'hours', 'scope'))
 
 
 def _gone(mine, theirs, measures, people, belongs):
@@ -258,28 +305,47 @@ def _gone(mine, theirs, measures, people, belongs):
         service_scope_changed = bool(same_line) and any(
             old['scope'].get('service_ids') != new['scope'].get('service_ids') for new in same_line)
         if service_scope_changed:
-            news = same_line
-        new_services = set().union(*(new['scope'].get('service_ids') or () for new in news))
-        removed_services = set(old['scope'].get('service_ids') or ()) - new_services
+            old_services = _services(old)
+            news = [new for new in news if new['line'] == old['line'] or old_services <= _services(new)]
         if any(new['line'] == old['line'] and theirs.window(new) == (lo, hi) and _twin(old, new) for new in news):
             continue
-        for person in people if old['who'] is None else [p for p in people if p in old['who']]:
-            held = _meet(mine.held(old, person), belongs[person])
-            if old['kind'] == 'minimum_cover':
-                held = _meet(held, mine.trigger(old, person))
-            # A service-scoped AT_EACH_DUTY line only loses people eligible for a service it dropped.
-            # Older non-clinical snapshots may not carry eligibility rows, so retain their historical scope-only behavior.
-            if old['kind'] in AT_EACH_DUTY and removed_services and mine.data.get('eligibilities'):
-                held = _meet(held, _eligibility_spans(mine.data, person, removed_services, lo, hi))
+
+        if old['kind'] == 'minimum_cover':
+            trigger_tree = json.loads(old['measure'])[2].get('when_conditions')
+            if trigger_tree and has_session_lines(trigger_tree, {'roles'}) and not mine.data.get('generation_role_bindings'):
+                raise ScopeContextLimit('Role trigger conditions need role bindings')
+
+        # A companion line's `who` pool and its `when_*` trigger pool are separate subjects. A
+        # trigger edit can remove a trigger person even while every companion remains covered.
+        if old['kind'] == 'minimum_cover' and same_line:
+            trigger_lost = {}
+            trigger_people = [person for person in people if mine.trigger(old, person)]
+            for person in trigger_people:
+                found = _lost_trigger(old, same_line, mine, theirs, person, belongs)
+                if found:
+                    before = _meet(mine.trigger(old, person), belongs[person])
+                    after = 'nothing' if found == before else 'partly'
+                    days = () if after == 'nothing' else found
+                    trigger_lost.setdefault((old['line'], old['key'], after, (), days), set()).add(person)
+            out.update({key: found for key, found in trigger_lost.items()})
+            if all(_companion_unchanged(old, new) for new in same_line):
+                continue
+
+        for person in sorted(_subjects(old, same_line, mine, people)):
+            held = _meet(_covered(mine, old, person), belongs[person])
             if not held:
                 continue
-            spans = [(new, theirs.held(new, person)) for new in news]
-            cuts = {point for _, found in spans for span in found for point in span}
+            spans = [(new, _covered(theirs, new, person), theirs.held(new, person)) for new in news]
+            cuts = {point for _, found, raw in spans for span in (*found, *raw) for point in span}
             lost = {}
             for x, y in held:
                 points = sorted({x, y, *(point for point in cuts if x < point < y)})
                 for lo, hi in zip(points, points[1:]):
-                    now = [new for new, found in spans if any(c <= lo and hi <= d for c, d in found)]
+                    now = [new for new, found, raw in spans
+                           if any(c <= lo and hi <= d for c, d in found)
+                           or (any(c <= lo and hi <= d for c, d in raw)
+                               and _services(old) - _services(new)
+                               and _meet(_eligibility_spans(mine.data, person, _services(old) - _services(new), lo, hi), [(lo, hi)]))]
                     musts = [new for new in now if new['must']]
                     same = [new for new in musts if new['measure'] == old['measure']]
                     if _replaces(old, [new for new in same if new['line'] == old['line'] or _as_strong(old, new)]):

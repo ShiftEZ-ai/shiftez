@@ -59,7 +59,8 @@ def test_companion_cover_preview_changes_one_line_and_persists_siblings_unchange
           h.configure('services', {'name': 'Synthetic HF02 clinic', 'starts_on': '2020-01-01'})['record']['id'])
     services = [s1, s2, s3]
     broad = line(numbers={'min': {'value': 1, 'level': 'mandatory'}},
-                 where={'conditions': [{'field': 'service_ids', 'values': services}]})
+                 where={'conditions': [{'field': 'service_ids', 'values': services}]},
+                 settings={'minimum_cover': {'when_person_ids': [h.seed['people'][1]]}})
     conditional = line(numbers={'min': {'value': 1, 'level': 'mandatory'}},
                        where={'conditions': [{'field': 'service_ids', 'values': [s1, s2]}]},
                        settings={'minimum_cover': {'when_person_ids': [alice]}})
@@ -80,7 +81,7 @@ def test_companion_cover_preview_changes_one_line_and_persists_siblings_unchange
     saved = approve(h, proposed['record'])
     after = saved['definition']['rule']['lines']
     assert after[0] == before[0]
-    assert after[1]['where'] == narrowed[1]['where']
+    assert after[1]['where'] == {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': [s1]}]}
 
 
 def test_a_line_with_an_error_is_answered_with_its_issue_and_says_nothing_of_leavers(h, monkeypatch):

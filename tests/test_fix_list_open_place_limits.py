@@ -1030,3 +1030,32 @@ def test_single_multi_day_shift_spanning_two_consecutive_three_day_weekends():
         '1 eligible, all at a limit: 1 at "Consecutive weekends limit". '
         'Free up one of their duties, make somebody else eligible, or change the limit.'
     )
+
+
+def test_minimal_snapshot_without_week_start_evaluates_open_place_limits():
+    """Minimal snapshots omitting organisation.week_start do not raise KeyError in open-place limit checks."""
+    p0 = _uid('person-0')
+    open_sid = _uid('shift-open-no-week-start')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': _uid('shift-fri-night-no-ws'), 'start': '2026-10-16T22:00:00+02:00',
+             'end': '2026-10-17T06:00:00+02:00', 'people': [p0], 'locked': True},
+            {'id': open_sid, 'start': '2026-10-17T08:00:00+02:00',
+             'end': '2026-10-17T12:00:00+02:00', 'people': []},
+        ],
+        policies=[_policy('Rest between duties', {'kind': 'min_rest', 'hours': 11})],
+    )
+    data['organisation'] = {'timezone': 'Etc/GMT-2'}
+
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Rest between duties', 'rule_id': _uid('policy-Rest between duties'),
+                    'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Rest between duties". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )

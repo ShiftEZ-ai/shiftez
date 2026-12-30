@@ -1133,9 +1133,10 @@ class FindingCauses:
         check = self.data.get('_check_budget', lambda: None)
         check()
         data = self.data
-        zone_name = data['organisation']['timezone']
+        org = data.get('organisation') or {}
+        zone_name = org.get('timezone') or 'UTC'
         zone = zone_info(zone_name)
-        week_start = data['organisation']['week_start']
+        week_start = 0 if org.get('week_start') is None else org['week_start']
         workspace_dept_id = (data.get('workspace') or {}).get('department_id')
 
         policy_by_id = {}
@@ -1217,7 +1218,7 @@ class FindingCauses:
                               '_mandatory_order_groups'):
             fast_dict.pop(transient_key, None)
         if '_overtime_originals' not in fast_dict:
-            fast_dict['_overtime_originals'] = {p['id']: p for p in raw_policies}
+            fast_dict['_overtime_originals'] = {p['id']: p for p in raw_policies if p.get('id')}
         fast_dict['policies'] = active_policies
         fast_dict['_active_policies'] = active_policies
         if '_counted_policies' not in fast_dict:
@@ -1261,7 +1262,7 @@ class FindingCauses:
 
         fast = _wrap_fast(fast_dict)
 
-        live = [row for row in fast_dict['shifts'] if not inactive(row)]
+        live = [row for row in (fast_dict.get('shifts') or ()) if not inactive(row)]
         live_order = {row['id']: i for i, row in enumerate(live)}
         live_times = {row['id']: (aware(row['start']), aware(row['end'])) for row in live}
         duties = defaultdict(list)
@@ -1437,7 +1438,7 @@ class FindingCauses:
             }
             q_facts.update(_person_rows=fast_dict['_person_rows'], _quota_cache=q_cache)
             if quotas:
-                all_shifts = fast_dict['shifts']
+                all_shifts = fast_dict.get('shifts') or ()
                 q_facts.update(
                     shifts=all_shifts,
                     _date_set_cache=fast_dict['_date_set_cache'],

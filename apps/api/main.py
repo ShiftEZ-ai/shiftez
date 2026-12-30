@@ -461,7 +461,8 @@ def create_app(settings: Settings | None = None, engine=None):
         level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
         log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
         if reason := legacy_web_client(request, path):
-            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
+            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path,
+                                                  "_suppress_trace": True})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
         if after_response.tasks:

@@ -69,7 +69,12 @@ class JsonFormatter(logging.Formatter):
         entry = {"ts": datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds"),
                  "level": record.levelname, "logger": record.name, "message": _redact_callback(record.getMessage())}
         context = current_trace()
-        entry.update({key: context[key] for key in _CONTEXT_KEYS if context.get(key)})
+        if not getattr(record, "_suppress_trace", False):
+            # correlation_id is supplied explicitly by request/database logging. Avoid
+            # synthesising it for unrelated records in the same request, where it can
+            # make event grouping ambiguous. request_id carries the same trace anchor.
+            entry.update({key: context[key] for key in _CONTEXT_KEYS
+                          if key != "correlation_id" and context.get(key)})
         entry.update({k: _safe_log_value(k, v) for k, v in vars(record).items()
                       if k not in _RESERVED and not k.startswith("_")})
         if record.exc_info:

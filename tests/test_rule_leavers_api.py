@@ -55,7 +55,9 @@ def test_who_leaves_a_rank_line_that_ends_earlier_is_told_with_the_day(h):
 
 def test_companion_cover_preview_changes_one_line_and_persists_siblings_unchanged(h):
     alice, s1, s2 = h.seed['people'][0], *h.seed['services'][:2]
-    services = list(dict.fromkeys([s1, s2, *h.seed['services'][2:3]]))
+    s3 = (h.seed['services'][2] if len(h.seed['services']) > 2 else
+          h.configure('services', {'name': 'Synthetic HF02 clinic', 'starts_on': '2020-01-01'})['record']['id'])
+    services = [s1, s2, s3]
     broad = line(numbers={'min': {'value': 1, 'level': 'mandatory'}},
                  where={'conditions': [{'field': 'service_ids', 'values': services}]})
     conditional = line(numbers={'min': {'value': 1, 'level': 'mandatory'}},

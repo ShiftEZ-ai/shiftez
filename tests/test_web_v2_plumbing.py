@@ -3,11 +3,15 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from apps.api import main
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.settings import Settings
 from packages.web_assets import has_v2_bundle, v2_asset_manifest
 
 
@@ -56,6 +60,42 @@ def test_authenticated_preference_requires_csrf_and_sets_cookie(h, monkeypatch, 
     without_csrf.cookies.update(client.cookies)
     without_csrf.headers["origin"] = h.settings.public_origin
     assert without_csrf.post("/api/ui-preference", json={"ui": "auto"}).status_code == 403
+
+
+def test_production_v2_preference_cannot_bypass_organisation_rollout(h, monkeypatch, tmp_path):
+    (tmp_path / "index.html").write_text("v2", encoding="utf-8")
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "index.html").write_text("v1", encoding="utf-8")
+    monkeypatch.setattr(main, "WEB_V2", tmp_path)
+    monkeypatch.setattr(main, "WEB", legacy)
+    monkeypatch.setattr(Settings, "check", lambda self, **kwargs: None)
+    production = replace(h.settings, environment="production", deployment="production",
+                         public_origin="https://rota.test")
+    app = main.create_app(production, engine=h.app.state.engine)
+
+    def shell_for(role):
+        source = h.client(role)
+        client = TestClient(app, base_url=production.public_origin)
+        client.cookies.set("__Host-rota", source.cookies["rota_session"])
+        client.cookies.set("__Host-rota_ui", "v2")
+        return client.get("/")
+
+    for role in ("operator", "staff"):
+        assert shell_for(role).text == "v1"
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.OrganisationFeatureFlag(organisation_id=h.seed["organisation_id"], flag_key="web_v2", enabled=True))
+    for role in ("operator", "staff"):
+        assert shell_for(role).text == "v2"
+
+
+def test_generated_contracts_compile_with_typescript(tmp_path):
+    script = Path(__file__).parents[1] / "scripts/generate_web_v2_contracts.py"
+    out = tmp_path / "contracts"
+    subprocess.run([sys.executable, str(script), "--out", str(out)], check=True)
+    tsc = Path(__file__).parents[1] / "node_modules" / ".bin" / "tsc"
+    subprocess.run([str(tsc), "--noEmit", "--strict", "--skipLibCheck",
+                    str(out / "types.ts"), str(out / "descriptors.ts"), str(out / "openapi.ts")], check=True)
 
 
 def test_contract_generator_is_deterministic_and_check_detects_drift(tmp_path):

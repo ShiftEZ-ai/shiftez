@@ -6415,10 +6415,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     actor = authenticate(db, request.cookies.get(cookie_name), None, False, settings=settings)
                     preference = request.cookies.get("__Host-rota_ui" if secure else "rota_ui")
                     dynamic_selection = True
+                    production_environment = settings.environment not in {"dev", "development", "test", "staging"}
                     selected_v2 = (preference != "v1" and
                                    ((preference == "v2" and
-                                     (actor.permits("operator") or settings.environment != "production" or
-                                      settings.deployment in {"dev", "staging", "development", "test"})) or
+                                     (not production_environment or
+                                      is_feature_enabled(db, actor.organisation_id, "web_v2"))) or
                                     (preference not in {"v1", "v2"} and
                                      is_feature_enabled(db, actor.organisation_id, "web_v2"))))
                     request.state.session_authenticated = True

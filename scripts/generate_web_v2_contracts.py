@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,39 +28,94 @@ def dumped(value: Any) -> str:
     return json.dumps(plain(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
-def ts_type(schema: dict[str, Any], definitions: dict[str, Any] | None = None) -> str:
+TS_RESERVED_WORDS = {
+    "any", "boolean", "bigint", "enum", "false", "implements", "infer", "interface", "keyof",
+    "never", "null", "number", "object", "package", "private", "protected", "public", "readonly",
+    "static", "string", "symbol", "true", "type", "undefined", "unknown", "void",
+}
+
+
+def typescript_name(name: str) -> str:
+    """Return a stable identifier for a component schema name."""
+    identifier = re.sub(r"[^A-Za-z0-9_$]", "_", name)
+    if not identifier or not re.match(r"[A-Za-z_$]", identifier[0]):
+        identifier = "_" + identifier
+    if identifier in TS_RESERVED_WORDS:
+        identifier += "_"
+    return identifier
+
+
+def component_name_map(schemas: dict[str, Any], reserved: set[str] | None = None) -> dict[str, str]:
+    """Map every OpenAPI component name to a valid, collision-free TypeScript name."""
+    names: dict[str, str] = {}
+    used = set(reserved or ())
+    for name in sorted(schemas):
+        base = typescript_name(name)
+        identifier = base
+        suffix = 2
+        while identifier in used:
+            identifier = f"{base}_{suffix}"
+            suffix += 1
+        names[name] = identifier
+        used.add(identifier)
+    return names
+
+
+def _union(values: list[str]) -> str:
+    unique = list(dict.fromkeys(value for value in values if value))
+    return " | ".join(unique) or "unknown"
+
+
+def ts_type(schema: dict[str, Any], definitions: dict[str, Any] | None = None,
+            component_names: dict[str, str] | None = None) -> str:
     if not isinstance(schema, dict):
         return "unknown"
     if "$ref" in schema:
-        return schema["$ref"].rsplit("/", 1)[-1]
-    if "const" in schema:
-        return json.dumps(schema["const"])
-    if "enum" in schema:
-        return " | ".join(json.dumps(v) for v in schema["enum"]) or "never"
-    for key in ("anyOf", "oneOf"):
-        if key in schema:
-            values = [ts_type(item, definitions) for item in schema[key]]
-            return " | ".join(values) or "unknown"
-    kind = schema.get("type")
-    if kind in {"integer", "number"}:
-        return "number"
-    if kind == "boolean":
-        return "boolean"
-    if kind == "string":
-        return "File" if schema.get("format") == "binary" else "string"
-    if kind == "null":
-        return "null"
-    if kind == "array":
-        return f"Array<{ts_type(schema.get('items', {}), definitions)}>"
-    if kind == "object" or "properties" in schema:
-        properties = schema.get("properties") or {}
-        if not properties:
-            return "Record<string, unknown>"
-        required = set(schema.get("required", ()))
-        body = " ".join(f"{json.dumps(name)}{'?' if name not in required else ''}: {ts_type(value, definitions)};"
-                        for name, value in sorted(properties.items()))
-        return "{ " + body + " }"
-    return "unknown"
+        reference = schema["$ref"].rsplit("/", 1)[-1]
+        rendered = (component_names or {}).get(reference, "unknown") if component_names is not None else reference
+    elif "const" in schema:
+        rendered = json.dumps(schema["const"], ensure_ascii=False)
+    elif "enum" in schema:
+        rendered = _union([json.dumps(value, ensure_ascii=False) for value in schema["enum"]])
+    elif any(key in schema for key in ("anyOf", "oneOf", "allOf")):
+        key = next(key for key in ("anyOf", "oneOf", "allOf") if key in schema)
+        values = [ts_type(item, definitions, component_names) for item in schema[key]]
+        if key == "allOf":
+            rendered = " & ".join(values) or "unknown"
+        else:
+            rendered = _union(values)
+    else:
+        kind = schema.get("type")
+        if isinstance(kind, list):
+            rendered = _union([ts_type({**schema, "type": item}, definitions, component_names) for item in kind])
+        elif kind in {"integer", "number"}:
+            rendered = "number"
+        elif kind == "boolean":
+            rendered = "boolean"
+        elif kind == "string":
+            rendered = "File" if schema.get("format") == "binary" else "string"
+        elif kind == "null":
+            rendered = "null"
+        elif kind == "array":
+            rendered = f"Array<{ts_type(schema.get('items', {}), definitions, component_names)}>"
+        elif kind == "object" or "properties" in schema or "additionalProperties" in schema:
+            properties = schema.get("properties") or {}
+            required = set(schema.get("required", ()))
+            members = [f"{json.dumps(name, ensure_ascii=False)}{'?' if name not in required else ''}: "
+                       f"{ts_type(value, definitions, component_names)};"
+                       for name, value in sorted(properties.items())]
+            additional = schema.get("additionalProperties")
+            if additional is True or isinstance(additional, dict):
+                additional_type = "unknown" if additional is True else ts_type(additional, definitions, component_names)
+                members.append(f"[key: string]: {additional_type};")
+            elif not properties and additional is not False:
+                members.append("[key: string]: unknown;")
+            rendered = "{ " + " ".join(members) + " }"
+        else:
+            rendered = "unknown"
+    if schema.get("nullable") and rendered != "null" and "null" not in rendered.split(" | "):
+        rendered = f"{rendered} | null"
+    return rendered
 
 
 def model_schemas() -> dict[str, dict[str, Any]]:
@@ -138,13 +194,15 @@ def descriptor_file() -> str:
     return """// GENERATED by scripts/generate_web_v2_contracts.py. Do not edit by hand.\n\n""" + \
         "export interface CollectionDescriptor { readonly [key: string]: unknown; }\n" + \
         "export interface SettingsDescriptor { readonly [key: string]: unknown; }\n" + \
-        f"export const DESCRIPTORS = {dumped(body)} as const satisfies {{collections: Record<string, CollectionDescriptor>; settings: Record<string, SettingsDescriptor>;}};\n" + \
+        f"export const DESCRIPTORS = {dumped(body)} as const satisfies {{collections: Record<string, CollectionDescriptor>; settings: Record<string, SettingsDescriptor>; readonly [key: string]: unknown;}};\n" + \
         "export const COLLECTION_DESCRIPTORS = DESCRIPTORS.collections;\nexport const SETTINGS_DESCRIPTORS = DESCRIPTORS.settings;\n"
 
 
 def openapi_file() -> str:
     app = build_app()
     spec = app.openapi()
+    schemas = spec.get("components", {}).get("schemas", {}) or {}
+    component_names = component_name_map(schemas, {"ApiOperation", "ApiPaths", "ApiPath"})
     paths: dict[str, Any] = {}
     for path, operations in sorted(spec.get("paths", {}).items()):
         methods = {}
@@ -161,14 +219,20 @@ def openapi_file() -> str:
             paths[path] = methods
     lines = ["// GENERATED by scripts/generate_web_v2_contracts.py. Do not edit by hand.", "",
              f"export const API_OPENAPI_VERSION = {json.dumps(spec.get('openapi', '3.1.0'))} as const;",
+             "",
+             "// OpenAPI component schemas. References use the deterministic names above.",]
+    lines.extend(f"export type {component_names[name]} = {ts_type(schema, schemas, component_names)};"
+                 for name, schema in sorted(schemas.items()))
+    lines += ["",
              "export interface ApiOperation { readonly parameters: readonly unknown[]; readonly request?: unknown; readonly responses: Readonly<Record<string, unknown>>; }",
              "export interface ApiPaths {",]
     for path, methods in paths.items():
         lines.append(f"  {json.dumps(path)}: {{")
         for method, operation in methods.items():
-            request = ts_type(operation["request"]) if operation["request"] else "undefined"
-            responses = " | ".join(ts_type(schema) for schema in operation["responses"].values() if schema) or "undefined"
-            lines.append(f"    {method}: {{ parameters: {ts_type({'type': 'array', 'items': {'type': 'object', 'properties': {}}})}; request: {request}; response: {responses}; }};")
+            request = ts_type(operation["request"], schemas, component_names) if operation["request"] else "undefined"
+            responses = " | ".join(ts_type(schema, schemas, component_names)
+                                     for schema in operation["responses"].values() if schema) or "undefined"
+            lines.append(f"    {method}: {{ parameters: {ts_type({'type': 'array', 'items': {'type': 'object', 'properties': {}}}, schemas, component_names)}; request: {request}; response: {responses}; }};")
         lines.append("  };")
     lines += ["}", "export type ApiPath = keyof ApiPaths;", ""]
     return "\n".join(lines)

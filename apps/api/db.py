@@ -2067,6 +2067,25 @@ def discard_rolled_back_snapshot(session, previous_transaction):
             row = session.identity_map.get(key)
             if row is not None:
                 session.expire(row)
+    # SET LOCAL values written inside a savepoint disappear with ROLLBACK TO SAVEPOINT. Keep the
+    # application context and PostgreSQL context atomic so a later statement cannot run unbound.
+    if previous_transaction.nested and session.get_transaction() is not None:
+        connection = session.connection()
+        if organisation_id := session.info.get("rota_organisation_id"):
+            _set_organisation(connection, organisation_id)
+        if identity_id := session.info.get("rota_identity_id"):
+            _set_identity(connection, identity_id)
+        if department_ids := session.info.get("rota_sign_in_department_ids"):
+            _set_sign_in_departments(connection, department_ids)
+        for key, setting in (
+            ("rota_session_token_hash", SESSION_TOKEN_SETTING),
+            ("rota_calendar_token_hash", CALENDAR_TOKEN_SETTING),
+            ("rota_agent_token_hash", AGENT_TOKEN_SETTING),
+            ("rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING),
+            ("rota_monitor_token_hash", MONITOR_TOKEN_SETTING),
+        ):
+            if value := session.info.get(key):
+                _set_preauth(connection, setting, value)
 
 
 @event.listens_for(Session, 'after_rollback')
@@ -2102,6 +2121,11 @@ def discard_finished_snapshot_input_state(session, transaction):
 ORGANISATION_SETTING = "rota.organisation_id"
 IDENTITY_SETTING = "rota.identity_id"
 SIGN_IN_DEPARTMENTS_SETTING = "rota.sign_in_department_ids"
+SESSION_TOKEN_SETTING = "rota.session_token_hash"
+CALENDAR_TOKEN_SETTING = "rota.calendar_token_hash"
+AGENT_TOKEN_SETTING = "rota.agent_token_hash"
+ACCOUNT_LINK_TOKEN_SETTING = "rota.account_link_token_hash"
+MONITOR_TOKEN_SETTING = "rota.monitor_token_hash"
 
 
 class OrganisationContextError(RuntimeError):
@@ -2147,6 +2171,53 @@ def _clear_sign_in_departments(connection):
     connection.execute(text("SELECT set_config(:name, '', true)"), {"name": SIGN_IN_DEPARTMENTS_SETTING})
 
 
+def _set_preauth(connection, name, value):
+    if connection.dialect.name != "postgresql":
+        return
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) "
+        "WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": name, "value": value}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another pre-authentication context")
+
+
+def _bind_preauth(db, info_key, setting, value):
+    if not isinstance(value, str) or len(value) != 64:
+        raise OrganisationContextError("The pre-authentication context must be a token digest")
+    bound = db.info.get(info_key)
+    if bound not in (None, value):
+        raise OrganisationContextError("This unit of work is already bound to another pre-authentication token")
+    _set_preauth(db.connection(), setting, value)
+    db.info[info_key] = value
+
+
+def bind_session_token(db, token_hash):
+    _bind_preauth(db, "rota_session_token_hash", SESSION_TOKEN_SETTING, token_hash)
+
+
+def bind_calendar_token(db, token_hash):
+    _bind_preauth(db, "rota_calendar_token_hash", CALENDAR_TOKEN_SETTING, token_hash)
+
+
+def bind_agent_token(db, token_hash):
+    _bind_preauth(db, "rota_agent_token_hash", AGENT_TOKEN_SETTING, token_hash)
+
+
+def bind_account_link_token(db, token_hash):
+    _bind_preauth(db, "rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING, token_hash)
+
+
+def bind_monitor_token(db, token_hash):
+    _bind_preauth(db, "rota_monitor_token_hash", MONITOR_TOKEN_SETTING, token_hash)
+
+
+def _clear_preauth(connection, setting):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": setting})
+
+
 def bind_organisation(db, organisation_id, *, allow_nested=False):
     """Fix the session's organisation for row security. The current transaction and each one the session begins
     after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
@@ -2159,7 +2230,7 @@ def bind_organisation(db, organisation_id, *, allow_nested=False):
     bound = db.info.get("rota_organisation_id")
     if bound not in (None, organisation_id):
         raise OrganisationContextError("This unit of work is already bound to another organisation")
-    if bound is None and db.in_nested_transaction() and not allow_nested:
+    if bound is None and db.in_nested_transaction():
         # A savepoint rollback would clear the setting while the session still named the organisation.
         raise OrganisationContextError("Bind the organisation before any savepoint")
     # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
@@ -2171,6 +2242,15 @@ def bind_organisation(db, organisation_id, *, allow_nested=False):
         _clear_identity(db.connection())
     if db.info.pop("rota_sign_in_department_ids", None) is not None:
         _clear_sign_in_departments(db.connection())
+    for key, setting in (
+        ("rota_session_token_hash", SESSION_TOKEN_SETTING),
+        ("rota_calendar_token_hash", CALENDAR_TOKEN_SETTING),
+        ("rota_agent_token_hash", AGENT_TOKEN_SETTING),
+        ("rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING),
+        ("rota_monitor_token_hash", MONITOR_TOKEN_SETTING),
+    ):
+        if db.info.pop(key, None) is not None:
+            _clear_preauth(db.connection(), setting)
 
 
 def bind_identity(db, identity_id):
@@ -2235,6 +2315,19 @@ def set_transaction_identity(session, _transaction, connection):
 def set_transaction_sign_in_departments(session, _transaction, connection):
     if department_ids := session.info.get("rota_sign_in_department_ids"):
         _set_sign_in_departments(connection, department_ids)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_preauth(session, _transaction, connection):
+    for key, setting in (
+        ("rota_session_token_hash", SESSION_TOKEN_SETTING),
+        ("rota_calendar_token_hash", CALENDAR_TOKEN_SETTING),
+        ("rota_agent_token_hash", AGENT_TOKEN_SETTING),
+        ("rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING),
+        ("rota_monitor_token_hash", MONITOR_TOKEN_SETTING),
+    ):
+        if value := session.info.get(key):
+            _set_preauth(connection, setting, value)
 
 
 def allow_long_idle(db, minutes: int):

@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from . import models as m
 from .auth import digest
-from .db import liveness_write, transaction
+from .db import bind_session_token, liveness_write, transaction
 from .errors import Problem
 
 
@@ -61,8 +61,7 @@ def session_identity(engine, token: str | None, *, deadline=None) -> str | None:
     if not token:
         return None
     query = select(m.Session.identity_id).where(m.Session.token_hash == digest(token))
-    if deadline is not None:
-        with transaction(engine, deadline=deadline) as db:
-            return db.scalar(query)
-    with engine.connect() as conn:
-        return conn.scalar(query)
+    with transaction(engine, deadline=deadline) as db:
+        if db.info.get("rota_organisation_id") is None:
+            bind_session_token(db, digest(token))
+        return db.scalar(query)

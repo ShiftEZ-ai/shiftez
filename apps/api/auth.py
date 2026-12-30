@@ -23,7 +23,9 @@ from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES,
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import (DatabaseWriteTimeout, between_read_snapshots, bind_identity, bind_organisation, bind_sign_in_departments,
+from .db import (DatabaseWriteTimeout, SESSION_TOKEN_SETTING, between_read_snapshots,
+                 bind_identity, bind_organisation, bind_session_token,
+                 bind_sign_in_departments,
                  current_request_parent, liveness_write, lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
@@ -274,6 +276,14 @@ def _session_lookup(db, token_hash):
             .execution_options(populate_existing=True))
 
 
+def _bind_sign_in_identity(db, identity):
+    """Expose only one identity's grants while sign-in discovers its department and organisation."""
+    bind_identity(db, identity.id)
+    department_ids = sorted(set(db.scalars(select(RoleBinding.department_id).where(
+        RoleBinding.identity_id == identity.id)).all()))
+    bind_sign_in_departments(db, department_ids)
+
+
 SESSION_EXPIRED_MESSAGE = "Your session has expired or was revoked; sign in again"
 
 
@@ -325,11 +335,17 @@ def _support_roles(db, session, department, moment):
 
 def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     require(bool(token), "AUTH_REQUIRED", "Sign in to continue", 401)
-    result = db.execute(_session_lookup(db, digest(token))).first()
+    token_hash = digest(token)
+    # The presented opaque credential is the only pre-auth discovery key. It exposes one session and its parent
+    # department under forced RLS, after which all reads use the normal organisation context.
+    if db.info.get("rota_organisation_id") is None:
+        bind_session_token(db, token_hash)
+    result = db.execute(_session_lookup(db, token_hash)).first()
     moment = now()
     require(result is not None and not result.Session.revoked,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     session, department = result.Session, result.Department
+    bind_organisation(db, department.organisation_id)
     limits = session_limits(department, settings)
     state = _session_with_activity(db, session, result, department.revision)
     _check_deadline(session, state, limits, moment)
@@ -377,7 +393,12 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
 
 def ended_session(db, token, csrf, expected_session_id=None):
     """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
-    result = db.execute(_session_lookup(db, digest(token))).first() if token else None
+    result = None
+    if token:
+        token_hash = digest(token)
+        if db.info.get("rota_organisation_id") is None:
+            bind_session_token(db, token_hash)
+        result = db.execute(_session_lookup(db, token_hash)).first()
     if result is None or expected_session_id not in (None, result.Session.id):
         return None
     if result.Session.revoked:
@@ -555,11 +576,9 @@ def allowed_departments(db, identity: Identity):
     require(not identity.disabled, "INVALID_LOGIN", "Unable to sign in with these credentials", 401)
     # Forced RLS cannot expose organisation-owned role bindings until the organisation is known. The identity is
     # resolved from platform-owned sign-in data first, then its own grants are used only to choose that organisation.
-    bind_identity(db, identity.id)
+    _bind_sign_in_identity(db, identity)
     # Read only this identity's grants before exposing their parent departments. The separate setting avoids a
     # departments -> role_bindings -> departments policy recursion under forced RLS.
-    department_ids = db.scalars(select(RoleBinding.department_id).where(RoleBinding.identity_id == identity.id)).all()
-    bind_sign_in_departments(db, department_ids)
     # Resolve all dated grants in one joined read. The previous loop called current_roles for every department,
     # which re-read the department, organisation and bindings on every successful sign-in.
     moment = now()
@@ -592,7 +611,7 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                 {"departments": [{"id": d, "name": names[d]} for d in allowed]})
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
-    bind_organisation(db, db.scalar(select(Department.organisation_id).where(Department.id == department_id)), allow_nested=True)
+    bind_organisation(db, db.scalar(select(Department.organisation_id).where(Department.id == department_id)))
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     idle, hours = session_limits(db.get(Department, department_id), settings)
     if remember_me:
@@ -825,6 +844,9 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
     try:
         moment = now() if moment is None else moment
         with engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                conn.execute(text("SELECT set_config(:name, :value, true)"),
+                             {"name": SESSION_TOKEN_SETTING, "value": digest(token)})
             row = conn.execute(_session_activity_lookup().where(Session.token_hash == digest(token))).first()
             if row is None:
                 return
@@ -955,6 +977,8 @@ def identifier_method(engine, identifier, peer, settings):
         config = auth_configuration.current(db, settings)
         _, identity = resolve_identifier(db, identifier, settings,
             institutional_issuer=config.issuer if config.institutional_enabled and config.mode != "password_only" else None)
+        if identity is not None:
+            _bind_sign_in_identity(db, identity)
         # Unknown names do the same queries/file read; only a configured binding selects the provider.
         local_admin = auth_configuration.local_password_admin(db, identity, settings)
         grants = db.execute(select(RoleBinding, Organisation.timezone)
@@ -999,6 +1023,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
         nonlocal keys, limits, delay_key, account_delay_key, consecutive_key, moment
         nonlocal reserved_pair_deadline, reserved_account_deadline, reserved_consecutive_stamp, verification_reserved
         account, identity = _login_identity(db, data, settings)
+        if identity is not None:
+            _bind_sign_in_identity(db, identity)
         username = account.username if account else identity.subject if identity else data.username
         keys = login_keys(username, peer, settings)
         bucket_keys = login_account_bucket_keys(username, settings) if progressive and password_login_enabled(settings) else ()
@@ -1142,6 +1168,8 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
     def finish(db):
         _lock_login(db, (*keys, *((consecutive_key, account_delay_key) if progressive else ())))
         current_account, current_identity = _login_identity(db, data, settings)
+        if current_identity is not None:
+            _bind_sign_in_identity(db, current_identity)
         locked_rows = {}
         sign_in_busy = False
         if valid:

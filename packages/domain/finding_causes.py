@@ -1113,12 +1113,13 @@ class FindingCauses:
         from .validation import (
             _effective_type_definition_view,
             _workload_windows,
+            chosen_role,
             coverage_boundary_inputs,
             evaluate,
             finding_observations,
             index_person_rows,
-            is_trainee,
             joining_overtime,
+            person_rows,
             policy_group_tiers,
             qualified_supervisor,
             requirement_window,
@@ -1126,6 +1127,7 @@ class FindingCauses:
             rotation_leave_findings,
             shortest_rest_hours,
             supervision_commitments,
+            within_dates,
         )
 
         check = self.data.get('_check_budget', lambda: None)
@@ -1351,7 +1353,9 @@ class FindingCauses:
             elif kind == 'forbidden_transition':
                 has_forbidden_transition = True
             elif kind == 'max_hours':
-                wkey = (rule['window'], rule.get('window_days'))
+                window = rule['window']
+                wdays = rule.get('window_days')
+                wkey = (window, 7 if window == 'rolling' and wdays is None else wdays)
                 cap = float(rule['hours'])
                 prev = max_hours_bounds.get(wkey)
                 max_hours_bounds[wkey] = cap if prev is None else min(prev, cap)
@@ -1359,7 +1363,9 @@ class FindingCauses:
                 if rule.get('group_by') == 'supervisor':
                     has_complex_blocking = True
                 else:
-                    wkey = (rule['window'], rule.get('window_days'))
+                    window = rule['window']
+                    wdays = rule.get('window_days')
+                    wkey = (window, 7 if window == 'rolling' and wdays is None else wdays)
                     cap = int(rule['maximum'])
                     prev = max_duties_bounds.get(wkey)
                     max_duties_bounds[wkey] = cap if prev is None else min(prev, cap)
@@ -1536,6 +1542,25 @@ class FindingCauses:
 
         checked_pair = {}
 
+        categories_map = fast_dict.get('categories') or {}
+        duty_categories_map = fast_dict.get('_duty_categories') if '_duty_categories' in fast_dict else None
+
+        def _overlaps_trainee(person_id, ranks, start, end):
+            if not ranks:
+                return False
+            for row in person_rows(fast, 'memberships', person_id):
+                cid = row['category_id']
+                if cid not in ranks or not within_dates(row, start, end, zone_name):
+                    continue
+                cat = categories_map.get(cid)
+                if cat is not None and within_dates(cat, start, end, zone_name):
+                    return True
+                if duty_categories_map is not None:
+                    dcat = duty_categories_map.get(cid)
+                    if dcat is not None and within_dates(dcat, start, end, zone_name):
+                        return True
+            return False
+
         def _needs_session_check(shift, definition, pid=None):
             has_shift_max = any(
                 r.get('maximum') is not None and len(shift['participants']) + 1 > r['maximum']
@@ -1545,8 +1570,13 @@ class FindingCauses:
             needs_sup = bool(supervision)
             if needs_sup and pid is not None and not has_session_limit_policies:
                 start, end = live_times[shift['id']]
-                if (not is_trainee(fast, supervision, {'person_id': pid, 'participation': 'staff'}, start, end)
-                        and not any(is_trainee(fast, supervision, part, start, end) for part in shift['participants'])):
+                ranks = set(supervision.get('trainee_category_ids') or ())
+                if (not _overlaps_trainee(pid, ranks, start, end)
+                        and not any(
+                            chosen_role(part) == 'trainee'
+                            or _overlaps_trainee(part['person_id'], ranks, start, end)
+                            for part in shift['participants']
+                        )):
                     needs_sup = False
             return bool(
                 needs_sup
@@ -1573,9 +1603,11 @@ class FindingCauses:
                 rest_gap = shortest_rest_hours(fast, pid, mine, start, end)
                 if rest_gap is not None and rest_gap < max_rest_travel_hours:
                     return False
-            if has_forbidden_transition and mine:
+            s_day = e_day = None
+            if has_forbidden_transition or min_max_consec_days is not None or min_max_consec_weekends is not None:
                 s_day = start.astimezone(zone).date()
                 e_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
+            if has_forbidden_transition and mine:
                 for _, _, a, b in mine:
                     a_day = a.astimezone(zone).date()
                     b_day = (b - timedelta(microseconds=1)).astimezone(zone).date()
@@ -1613,19 +1645,27 @@ class FindingCauses:
                             if sum(duration_hours(a, b) for _, _, a, b in mine if a < wb and wa < b) + shift_hrs > cap - 1e-9:
                                 return False
             if min_max_consec_days is not None:
-                s_day = start.astimezone(zone).date()
-                e_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
                 if (e_day - s_day).days + 1 > min_max_consec_days:
                     return False
-                lo, hi = start - timedelta(days=2), end + timedelta(days=2)
-                if any(a < hi and lo < b for _, _, a, b in mine):
-                    return False
+                if mine:
+                    lo_day, hi_day = s_day - timedelta(days=1), e_day + timedelta(days=1)
+                    if any(
+                        a.astimezone(zone).date() <= hi_day
+                        and (b - timedelta(microseconds=1)).astimezone(zone).date() >= lo_day
+                        for _, _, a, b in mine
+                    ):
+                        return False
             if min_max_consec_weekends is not None:
-                if min_max_consec_weekends < 1 or (end - start).total_seconds() >= 5 * 86400:
+                if min_max_consec_weekends < 1 or (e_day - s_day).days >= 4:
                     return False
-                lo, hi = start - timedelta(days=10), end + timedelta(days=10)
-                if any(a < hi and lo < b for _, _, a, b in mine):
-                    return False
+                if mine:
+                    lo_day, hi_day = s_day - timedelta(days=10), e_day + timedelta(days=10)
+                    if any(
+                        a.astimezone(zone).date() <= hi_day
+                        and (b - timedelta(microseconds=1)).astimezone(zone).date() >= lo_day
+                        for _, _, a, b in mine
+                    ):
+                        return False
             if mandatory_quota_max:
                 lo_day = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
                 hi_day = (end.astimezone(zone) + timedelta(days=1)).date().isoformat()

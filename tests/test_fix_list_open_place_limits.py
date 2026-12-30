@@ -884,3 +884,149 @@ def test_fix_list_handles_malformed_fix_list_context_sources_safely(bad_sources)
         if ev['code'] == 'COVERAGE_GAP' and ev['shift_id'] == open_sid
     )
     assert '1 eligible, all at a limit: 1 at "Weekends".' in evidence['reason']
+
+
+def test_overnight_mid_shift_trainee_transition_blocks_with_supervision_gap():
+    """Mid-shift trainee rank start on an overnight duty is not skipped as trainee-free."""
+    p0 = _uid('person-0')
+    dept = _uid('dept-main')
+    trainee_cat = _uid('rank-trainee')
+    sup_cap = _uid('cap-supervisor')
+    duty_type = _uid('type-sat-clinic')
+    open_sid = _uid('shift-open-overnight-trainee')
+
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': open_sid, 'start': '2026-10-10T22:00:00+02:00', 'end': '2026-10-11T06:00:00+02:00',
+             'people': []},
+        ],
+    )
+    data['categories'][trainee_cat] = {
+        'id': trainee_cat, 'name': 'Trainee', 'active': True, 'starts_on': '2020-01-01',
+    }
+    data['capabilities'][sup_cap] = {
+        'id': sup_cap, 'name': 'Clinical supervisor', 'active': True, 'starts_on': '2020-01-01',
+    }
+    data['memberships'].append({
+        'id': _uid('membership-p0-trainee-midshift'),
+        'person_id': p0,
+        'department_id': dept,
+        'category_id': trainee_cat,
+        'starts_on': '2026-10-11',
+        'ends_on': None,
+    })
+    sup_def = TypeDefinition(
+        requirements=[{'minimum': 1, 'maximum': 3}],
+        supervision={
+            'trainee_category_ids': [trainee_cat],
+            'capability_id': sup_cap,
+            'trainees_per_supervisor': 1,
+            'require_pairing': False,
+        },
+    ).model_dump(mode='json')
+    data['types'][duty_type]['definition'] = sup_def
+    data['shifts'][0]['type_snapshot']['definition'] = copy.deepcopy(sup_def)
+
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Supervision', 'rule_id': None, 'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Supervision". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )
+
+
+def test_max_consecutive_days_across_london_dst_fallback():
+    """Consecutive local days 48h 15m apart across a 25h DST fall-back day are caught."""
+    p0 = _uid('person-0')
+    open_sid = _uid('shift-open-dst-days')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': _uid('shift-dst-day1'), 'start': '2026-10-25T00:00:00+01:00',
+             'end': '2026-10-25T00:15:00+01:00', 'people': [p0], 'locked': True},
+            {'id': open_sid, 'start': '2026-10-26T23:30:00+00:00',
+             'end': '2026-10-26T23:59:00+00:00', 'people': []},
+        ],
+        policies=[_policy('Consecutive days limit', {'kind': 'max_consecutive_days', 'maximum': 1})],
+    )
+    data['organisation']['timezone'] = 'Europe/London'
+    data['quota_context'].update(start='2026-10-01T00:00:00+01:00', end='2026-11-01T00:00:00+00:00')
+
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Consecutive days limit', 'rule_id': _uid('policy-Consecutive days limit'),
+                    'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Consecutive days limit". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )
+
+
+def test_max_consecutive_weekends_across_london_dst_fallback():
+    """Consecutive 3-day weekends >10 elapsed days apart across DST fall-back are caught."""
+    p0 = _uid('person-0')
+    open_sid = _uid('shift-open-dst-weekends')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': _uid('shift-dst-wk1'), 'start': '2026-10-23T00:00:00+01:00',
+             'end': '2026-10-23T00:15:00+01:00', 'people': [p0], 'locked': True},
+            {'id': open_sid, 'start': '2026-11-01T23:30:00+00:00',
+             'end': '2026-11-01T23:59:00+00:00', 'people': []},
+        ],
+        policies=[_policy(
+            'Consecutive weekends limit',
+            {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 4, 'weekend_days': 3},
+        )],
+    )
+    data['organisation']['timezone'] = 'Europe/London'
+    data['workspace']['ends_on'] = '2026-11-08'
+    data['quota_context'].update(start='2026-10-01T00:00:00+01:00', end='2026-11-08T00:00:00+00:00')
+
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Consecutive weekends limit', 'rule_id': _uid('policy-Consecutive weekends limit'),
+                    'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Consecutive weekends limit". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )
+
+
+def test_single_multi_day_shift_spanning_two_consecutive_three_day_weekends():
+    """A single 4d 2h shift touching Sun of weekend 1 and Fri of weekend 2 breaches max_consecutive_weekends=1."""
+    open_sid = _uid('shift-open-4d2h-two-weekends')
+    data = _snapshot(
+        ('Clinician A',),
+        shifts=[
+            {'id': open_sid, 'start': '2026-10-11T23:00:00+02:00',
+             'end': '2026-10-16T01:00:00+02:00', 'people': []},
+        ],
+        policies=[_policy(
+            'Consecutive weekends limit',
+            {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 4, 'weekend_days': 3},
+        )],
+    )
+
+    _, gap, reason = _open_place_reason(data, open_sid)
+    assert gap['cause']['code'] == 'unfilled'
+    assert gap['cause']['limit_blocks'] == {
+        'eligible_people': 1,
+        'limits': [{'name': 'Consecutive weekends limit', 'rule_id': _uid('policy-Consecutive weekends limit'),
+                    'personal': False, 'count': 1}],
+    }
+    assert reason == (
+        '1 eligible, all at a limit: 1 at "Consecutive weekends limit". '
+        'Free up one of their duties, make somebody else eligible, or change the limit.'
+    )

@@ -133,32 +133,30 @@ def pool_reasons(context, target, supervisor, a, b, definition=None, *, pool_cac
     """Codes explaining why `supervisor` is outside the pool for [a, b); [] when inside it."""
     definition = _effective_type_definition_view(context, target) if definition is None else definition
     pid = supervisor['person_id']
+    if pid in pool_ids(context, target, a, b, definition, pool_cache=pool_cache):
+        return []
     codes = []
-    in_pool = pid in pool_ids(context, target, a, b, definition, pool_cache=pool_cache)
-    if in_pool:
-        return list(_rest_reasons(context, target, pid, cache=pool_cache))
-    if not in_pool:
-        if not _present(supervisor, a, b):
-            codes.append('NOT_PRESENT')
-        codes += [f['code'] for f in qualification_failures(context, pid, target, definition, a, b)]
-        if not available_for_coverage(context, pid, a, b):
-            if rotation_blocks(context, pid, a, b):
-                codes.append('EXTERNAL_ROTATION')
-            if next(iter(unavailability_overlaps(context, pid, a, b)), None) is not None:
-                codes.append('UNAVAILABLE')
-        if restriction_blocks(context, pid, target, a, b):
-            codes.append('RESTRICTION')
-        commitments = context.get('_supervision_commitments') or {}
-        if any(sid != target['id'] and overlaps(a, b, lo, hi) for sid, lo, hi in commitments.get(pid, ())):
-            codes.append('OVERLAPPING_DUTY')
-        rule = definition.get('supervision') or {}
-        if rule and is_trainee(context, rule, supervisor, a, b):
-            codes.append('SUPERVISOR_IS_TRAINEE')
-        elif rule:
-            codes += [grant_gap(context, target, pid, rule['capability_id'], lo, hi)
-                      for lo, hi in authority_intervals(context, a, b)
-                      if rule['capability_id'] not in capabilities_for(context, pid, target, lo, hi)]
-        codes.extend(_rest_reasons(context, target, pid, cache=pool_cache))
+    if not _present(supervisor, a, b):
+        codes.append('NOT_PRESENT')
+    codes += [f['code'] for f in qualification_failures(context, pid, target, definition, a, b)]
+    if not available_for_coverage(context, pid, a, b):
+        if rotation_blocks(context, pid, a, b):
+            codes.append('EXTERNAL_ROTATION')
+        if next(iter(unavailability_overlaps(context, pid, a, b)), None) is not None:
+            codes.append('UNAVAILABLE')
+    if restriction_blocks(context, pid, target, a, b):
+        codes.append('RESTRICTION')
+    commitments = context.get('_supervision_commitments') or {}
+    if any(sid != target['id'] and overlaps(a, b, lo, hi) for sid, lo, hi in commitments.get(pid, ())):
+        codes.append('OVERLAPPING_DUTY')
+    rule = definition.get('supervision') or {}
+    if rule and is_trainee(context, rule, supervisor, a, b):
+        codes.append('SUPERVISOR_IS_TRAINEE')
+    elif rule:
+        codes += [grant_gap(context, target, pid, rule['capability_id'], lo, hi)
+                  for lo, hi in authority_intervals(context, a, b)
+                  if rule['capability_id'] not in capabilities_for(context, pid, target, lo, hi)]
+    codes.extend(_rest_reasons(context, target, pid, cache=pool_cache))
     # The validator refused; never certify a supervisor because no specific cause was found.
     return list(dict.fromkeys(codes)) or ['NOT_QUALIFIED']
 
@@ -180,4 +178,5 @@ def pairing_reasons(context, target, trainee, supervisor_id, a, b, definition=No
         cap = trainee_cap(rule['trainees_per_supervisor'], len(present) + 1)
         if sum(p.get('supervisor_person_id') == supervisor_id for p in present) + 1 > cap:
             codes.append('CAPACITY_FULL')
-    return codes or ['PAIRING_REFUSED']
+    codes.extend(_rest_reasons(context, target, supervisor_id, cache=pool_cache))
+    return list(dict.fromkeys(codes)) or ['PAIRING_REFUSED']

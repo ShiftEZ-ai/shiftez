@@ -311,10 +311,10 @@ const LEAD_DIMENSION_WORDS:Record<string,string>={
 export const leadRejectionText=(f:Row):string=>{
   if(f.code!=='LEAD_GAP')return '';
   const d=(f.detail||{}) as Row;
-  const dimensions=(f.lead_rejection_dimensions||d.lead_rejection_dimensions||[]) as Row[];
+  const dimensions=(f.lead_rejection_dimensions?.length?f.lead_rejection_dimensions:d.lead_rejection_dimensions||[]) as Row[];
   if(!dimensions.length)return '';
   const words=dimensions.map(x=>`${x.count} ${LEAD_DIMENSION_WORDS[String(x.code)]||String(x.code).replaceAll('_',' ')}`);
-  const tiers=(f.lead_tier_summary||d.lead_tier_summary||[]) as Row[];
+  const tiers=(f.lead_tier_summary?.length?f.lead_tier_summary:d.lead_tier_summary||[]) as Row[];
   const priority=dimensions.some(x=>x.code==='priority_tier');
   const tierWords=tiers.length?` · ${tiers.map(x=>`tier ${x.tier}: ${x.candidate_count} candidate${x.candidate_count===1?'':'s'}${x.selected?(priority?' first tier':' selected'):' eligible'}`).join(', ')}`:'';
   return `Rejected lead eligibility: ${words.join(', ')}${tierWords}`;

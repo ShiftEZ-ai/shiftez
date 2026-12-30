@@ -1,5 +1,6 @@
 """Team lead: duty-type settings, validator findings, solver and greedy choices, reports."""
 import copy
+import uuid
 from datetime import datetime
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from tests.historical_staffing import retained_staffing
 from tests.legacy_lead import historical_type
 from packages.domain import generation
+from packages.domain import leadership
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 from packages.contracts import schemas as s
@@ -47,6 +49,34 @@ def _shift_update(h, workspace, shift, participants):
             'assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
         'participants': [{key: copy.deepcopy(row[key]) for key in s.ParticipantInput.model_fields
                          if key in row} for row in participants]}, revision=workspace['revision'])
+
+
+def _governed_lead_type(h, *, selection_order, continuity='continuous'):
+    typ = h.configure('assignment_types', {
+        'name': 'Synthetic ordered lead duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]},
+    })['record']
+    line = {
+        'id': str(uuid.uuid4()),
+        'where': {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any',
+                                                  'values': [typ['id']]}]},
+        'who': None,
+        'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}},
+        'settings': {'team_lead_requirement': {'continuity': continuity, 'selection_order': selection_order}},
+    }
+    proposed = h.command('coordinator', 'rule.propose', {
+        'catalogue_id': 'team_leads', 'catalogue_version': 1, 'lines': [line],
+        'reason': 'Synthetic ordered lead rule',
+    })['record']
+    h.command('approver', 'policy.activate', {'reason': 'Synthetic approval'}, proposed['id'], proposed['revision'])
+    return typ['id']
+
+
+def _diagnostics_for_candidate(data, shift, start, end, participant):
+    leadership.prepare(data)
+    requirement = leadership.summary(data, shift, start, end)['_requirements'][0]
+    return leadership.lead_rejection_diagnostics(data, shift, start, end,
+                                                 requirement=requirement, candidates=[participant])
 
 
 def test_full_lead_gap_fix_list_marks_an_present_qualified_person(h):
@@ -210,6 +240,74 @@ def test_lead_gap_diagnostics_do_not_change_finding_identity():
     assert finding_key(finding) == finding_key(changed)
     assert _candidate_finding_key(finding) == _candidate_finding_key(changed)
     assert compare_findings({'findings': [finding]}, {'findings': [changed]})['new_or_worse_findings'] == []  # noqa: E501
+
+
+def test_lead_diagnostics_scope_selection_order_to_the_requested_interval(h):
+    consultant, registrar, _ = h.seed['people']
+    consultant_rank = h.configure('categories', {'name': 'Consultant', 'starts_on': '2020-01-01'})['record']['id']
+    registrar_rank = h.configure('categories', {'name': 'Registrar', 'starts_on': '2020-01-01'})['record']['id']
+    for person, category in ((consultant, consultant_rank), (registrar, registrar_rank)):
+        h.command('coordinator', 'membership.create', {
+            'person_id': person, 'category_id': category, 'starts_on': '2020-01-01',
+        })
+    typ = _governed_lead_type(h, selection_order=[
+        {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [consultant_rank]}]},
+        {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [registrar_rank]}]},
+    ])
+    start, cut, end = '2026-10-04T08:00:00+02:00', '2026-10-04T10:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    workspace = h.shift(h.workspace('Sub-interval lead order'), start, end, typ=typ, people=[
+        {'person_id': consultant, 'start': start, 'end': end},
+        {'person_id': registrar, 'start': start, 'end': end},
+    ])['workspace']
+    data = h.snapshot(workspace)
+    shift = data['shifts'][0]
+    next(p for p in shift['participants'] if p['person_id'] == consultant)['end'] = cut
+    result = _diagnostics_for_candidate(data, shift, cut, end,
+                                        next(p for p in shift['participants'] if p['person_id'] == registrar))
+    assert result['lead_rejection_dimensions'] == []
+
+
+def test_lead_diagnostics_do_not_leak_later_leave_into_partial_attendance(h):
+    person = h.seed['people'][0]
+    typ = _governed_lead_type(h, selection_order=[], continuity='whole_duty')
+    start, cut, end = '2026-10-04T08:00:00+02:00', '2026-10-04T10:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    workspace = h.shift(h.workspace('Partial lead attendance'), start, end, typ=typ, people=[
+        {'person_id': person, 'start': start, 'end': end},
+    ])['workspace']
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'recorded_leave', 'start': cut, 'end': end,
+        'private_reason': 'Synthetic later leave',
+    })
+    data = h.snapshot(workspace)
+    shift = data['shifts'][0]
+    shift['participants'][0]['end'] = cut
+    result = _diagnostics_for_candidate(data, shift, start, cut, shift['participants'][0])
+    assert result['lead_rejection_dimensions'] == [{'code': 'continuity', 'count': 1}]
+
+
+def test_lead_diagnostics_ignore_failed_leaves_inside_a_satisfied_or_branch(h):
+    person = h.seed['people'][0]
+    capability = h.configure('capabilities', {'name': 'Synthetic optional capability', 'starts_on': '2020-01-01'})['record']['id']
+    programme = h.configure('programmes', {'name': 'Synthetic required programme', 'starts_on': '2020-01-01'})['record']['id']
+    typ = lead_type(h, lead={
+        'minimum': 1, 'maximum': 1, 'capability_ids': [], 'category_ids': [],
+        'conditions': {'match': 'all', 'conditions': [
+            {'match': 'any', 'conditions': [
+                {'field': 'capability_ids', 'op': 'any', 'values': [capability]},
+                {'field': 'tags', 'op': 'any', 'values': ['charge']},
+            ]},
+            {'field': 'programme_ids', 'op': 'any', 'values': [programme]},
+        ]},
+    })
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    workspace = h.shift(h.workspace('Lead OR diagnostics'), start, end, typ=typ, people=[
+        {'person_id': person, 'start': start, 'end': end},
+    ])['workspace']
+    data = h.snapshot(workspace)
+    data['people'][person]['tags'] = ['charge']
+    shift = data['shifts'][0]
+    result = _diagnostics_for_candidate(data, shift, start, end, shift['participants'][0])
+    assert result['lead_rejection_dimensions'] == [{'code': 'programme', 'count': 1}]
 
 
 def test_solver_picks_one_qualified_lead_and_keeps_existing_leads(h):

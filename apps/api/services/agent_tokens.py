@@ -119,7 +119,7 @@ def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, setti
     if consumed is None:
         if db.scalar(select(m.AgentToken.used_at).where(m.AgentToken.token_hash == key)) is not None:
             revoke_grants(db, m.AgentGrant.id == grant.id, action="reuse", reason="Agent credential reuse",
-                          correlation_id=correlation_id)
+                          correlation_id=correlation_id, outcome="failure")
         return None
     if kind == "refresh":
         # A grant has one scope. Roll back consumption on scope error so the client can retry.
@@ -129,11 +129,18 @@ def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, setti
         grant_audit(db, grant, "refresh", correlation_id=correlation_id)
     _, maximum = grant_limits(db.get(m.Department, grant.department_id), settings)
     lifetime = timedelta(minutes=settings.agent_access_minutes)
+    access_token = _issue(db, grant, "access", now + lifetime)
+    refresh_token = _issue(db, grant, "refresh", aware(grant.created_at) + timedelta(days=maximum))
+    if kind == "code":
+        from .audit_log import record_event
+        record_event(db, actor, "agent_grant.token.exchange", reason="OAuth authorization code exchanged",
+                     detail={"grant_id": grant.id, "client_id": grant.client_id, "scope": " ".join(grant.scopes),
+                             "token_kind": token.kind})
     return {
-        "access_token": _issue(db, grant, "access", now + lifetime),
+        "access_token": access_token,
         "token_type": "Bearer",
         "expires_in": int(lifetime.total_seconds()),
-        "refresh_token": _issue(db, grant, "refresh", aware(grant.created_at) + timedelta(days=maximum)),
+        "refresh_token": refresh_token,
         "scope": " ".join(grant.scopes),
     }
 

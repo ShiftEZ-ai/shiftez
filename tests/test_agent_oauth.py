@@ -397,6 +397,31 @@ def test_rotation_reuse_ends_the_grant_and_logs_the_cause(h, tmp_path):
         assert sorted(events) == ["agent_grant.create", "agent_grant.refresh", "agent_grant.reuse"]
 
 
+def test_oauth_boundary_audit_records_consent_tokens_and_outcomes(h, tmp_path):
+    enable(h, tmp_path)
+    client = h.client("staff")
+    denied = browser_start(h, client)
+    consent = consent_path(denied)
+    assert client.get(consent).status_code == 200
+    assert client.post(consent, json={"allow": False}).status_code == 200
+
+    code = code_for(h)["code"]
+    first = swap_token(h, code=code).json()
+    rotated = swap_token(h, refresh=first["refresh_token"]).json()
+    assert rotated["token_type"] == "Bearer"
+    assert swap_token(h, refresh=first["refresh_token"]).json() == {"error": "invalid_grant"}
+
+    with transaction(h.app.state.engine) as db:
+        events = list(db.scalars(select(m.AuditEvent).order_by(m.AuditEvent.seq)))
+    actions = {event.action for event in events}
+    assert {"agent_grant.consent.create", "agent_grant.consent.allow", "agent_grant.consent.deny",
+            "agent_grant.token.exchange", "agent_grant.refresh", "agent_grant.reuse"} <= actions
+    assert any(event.action == "agent_grant.consent.deny" and event.detail["outcome"] == "denied"
+               for event in events)
+    assert any(event.action == "agent_grant.reuse" and event.detail["outcome"] == "failure"
+               for event in events)
+
+
 def test_refresh_rejects_ungranted_scope_without_consuming_the_token(h, tmp_path):
     enable(h, tmp_path)
     refresh = tokens_for(h)["refresh_token"]

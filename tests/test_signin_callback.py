@@ -278,6 +278,10 @@ def test_denied_callback_does_not_cancel_other_flows_or_destroy_an_existing_sess
     with transaction(h.app.state.engine) as db:
         other = db.scalar(select(m.OIDCFlow).where(m.OIDCFlow.state_hash == digest(other_state)))
         assert not other.used
+        failure = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "auth.oidc.callback_failure",
+                                                       m.AuditEvent.correlation_id == response.headers["x-correlation-id"]))
+        # Legacy audit rows carry the outcome in the redacted detail until the envelope migration lands.
+        assert failure is not None and failure.detail["outcome"] == "failure"
     replay = client.get("/auth/callback", params={"state": state, "error": "access_denied"}, follow_redirects=False)
     assert replay.status_code == 303 and replay.headers["location"] == "/?signin_error=expired"
 

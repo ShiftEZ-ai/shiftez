@@ -29058,6 +29058,26 @@
         "default": null,
         "title": "Service Id"
       },
+      "include_service_ids": {
+        "bulk": true,
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "bulk": true,
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
+      },
       "mentor_id": {
         "anyOf": [
           {
@@ -29490,6 +29510,26 @@
             "default": null,
             "title": "Service Id"
           },
+          "include_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
+          },
           "mentor_id": {
             "anyOf": [
               {
@@ -29691,6 +29731,24 @@
         "default": null,
         "title": "Service Id"
       },
+      "include_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
+      },
       "length": {
         "default": 4,
         "maximum": 52,
@@ -29747,6 +29805,24 @@
             ],
             "default": null,
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "length": {
             "default": 4,
@@ -29854,6 +29930,24 @@
             ],
             "default": null,
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "length": {
             "default": 4,
@@ -30102,6 +30196,24 @@
         ],
         "default": null,
         "title": "Service Id"
+      },
+      "include_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
       },
       "starts_on": {
         "format": "date",
@@ -33539,6 +33651,11 @@
       "fingerprint": {
         "title": "Fingerprint",
         "type": "string"
+      },
+      "release_evidence": {
+        "additionalProperties": true,
+        "title": "Release Evidence",
+        "type": "object"
       },
       "as_of": {
         "format": "date-time",
@@ -48681,6 +48798,24 @@
               }
             ],
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "mentor_id": {
             "anyOf": [
@@ -95866,6 +96001,24 @@
         "default": null,
         "title": "Service Id"
       },
+      "include_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Include Service Ids",
+        "type": "array"
+      },
+      "exclude_service_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 100,
+        "title": "Exclude Service Ids",
+        "type": "array"
+      },
       "cohort_id": {
         "anyOf": [
           {
@@ -96972,6 +97125,26 @@
             "bulk": true,
             "default": null,
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "bulk": true,
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "mentor_id": {
             "anyOf": [
@@ -98313,6 +98486,24 @@
               }
             ],
             "title": "Service Id"
+          },
+          "include_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Include Service Ids",
+            "type": "array"
+          },
+          "exclude_service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Exclude Service Ids",
+            "type": "array"
           },
           "mentor_id": {
             "anyOf": [
@@ -105057,6 +105248,39 @@
         "title": "Conditions",
         "type": "object"
       },
+      "EffectiveRecordInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends At"
+          }
+        },
+        "title": "EffectiveRecordInterval",
+        "type": "object"
+      },
       "GenerationScope": {
         "additionalProperties": false,
         "description": "Job-local population selection; never an eligibility grant or a rule waiver.",
@@ -105291,6 +105515,48 @@
             "default": null,
             "title": "Evidence State"
           },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -105416,6 +105682,64 @@
             ],
             "default": null,
             "title": "Evidence State"
+          },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effective_state_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "current",
+                "future",
+                "historical",
+                "inactive",
+                "missing"
+              ]
+            },
+            "title": "Effective State Counts",
+            "type": "object"
           },
           "failure_class": {
             "default": "data",
@@ -106160,6 +106484,39 @@
         "title": "Conditions",
         "type": "object"
       },
+      "EffectiveRecordInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends At"
+          }
+        },
+        "title": "EffectiveRecordInterval",
+        "type": "object"
+      },
       "FindingFixHint": {
         "additionalProperties": false,
         "properties": {
@@ -106846,6 +107203,48 @@
             "default": null,
             "title": "Evidence State"
           },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "failure_class": {
             "default": "data",
             "enum": [
@@ -107154,6 +107553,48 @@
             "default": null,
             "title": "Evidence State"
           },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -107279,6 +107720,64 @@
             ],
             "default": null,
             "title": "Evidence State"
+          },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effective_state_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "current",
+                "future",
+                "historical",
+                "inactive",
+                "missing"
+              ]
+            },
+            "title": "Effective State Counts",
+            "type": "object"
           },
           "failure_class": {
             "default": "data",

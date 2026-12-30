@@ -3900,3 +3900,58 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
         result["quota_report"] = copy.deepcopy(evaluation["quota_report"])
         result["quota_report"]["source_state"] = workspace.status
     return result
+
+
+def publication_closure_context(db, publication, snapshot):
+    """Return a snapshot enriched with the publication's rules and organisation for absence-closure evaluation.
+
+    Matches `domain_snapshot` / `_ledger_data` for published rotas (reading `PublicationRules` when present,
+    falling back to `policies_as_of` at `publication.created_at`). Skips database reads when the snapshot has
+    no inactive shifts or already carries `policies` with an `organisation` timezone.
+    """
+    from packages.domain.recurrence import _has_absence_closure_policies, inactive
+    from packages.domain.time import timezone_of, week_start_of
+
+    if not isinstance(snapshot, dict) or not any(inactive(shift) for shift in snapshot.get('shifts') or ()):
+        return snapshot
+    zone = timezone_of(snapshot)
+    org = snapshot.get('organisation')
+    org_dict = (
+        org if isinstance(org, dict) and org.get('timezone') == zone
+        else {**(org if isinstance(org, dict) else {}), 'timezone': zone, 'week_start': week_start_of(snapshot)}
+    )
+    if 'policies' in snapshot and snapshot['policies'] is not None:
+        return snapshot if org_dict is org else {**snapshot, 'organisation': org_dict}
+    if db is None or publication is None:
+        return {**snapshot, 'organisation': org_dict}
+    dept_id = publication.department_id
+    sched = scheduling_inputs(db, [dept_id], publication.created_at)
+    from .publication_rules import checked_rules
+    kept = checked_rules(db, publication, sched['source_bindings'])
+    policies = kept.get('policies')
+    if policies is None:
+        policies = policies_as_of(
+            db, None, publication.created_at,
+            department_ids=[dept_id], bindings=sched['source_bindings'],
+        )
+    workspace = snapshot.get('workspace')
+    if isinstance(workspace, dict) and 'department_id' not in workspace:
+        workspace = {**workspace, 'department_id': dept_id}
+    result = {
+        **snapshot,
+        **sched,
+        **{key: value for key, value in kept.items() if key != 'captured'},
+        'policies': policies,
+        'organisation': org_dict,
+    }
+    if workspace is not None:
+        result['workspace'] = workspace
+    if _has_absence_closure_policies(result):
+        if 'types' not in result:
+            result['types'] = {
+                row.id: record(row)
+                for row in db.scalars(select(m.AssignmentType).where(m.AssignmentType.department_id == dept_id))
+            }
+        if 'tags' not in result:
+            result['tags'] = tag_data(db, [dept_id])
+    return result

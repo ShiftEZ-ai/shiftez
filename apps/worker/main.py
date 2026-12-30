@@ -871,6 +871,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
     for event in events:
+        trace_token = bind_trace(extract_trace_refs(getattr(event, 'trace_metadata', None))
+                                 or extract_trace_refs(event.payload))
         try:
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
@@ -928,6 +930,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})
+        finally:
+            reset_trace(trace_token)
         event.revision += 1
         departments.add(event.department_id)
         live.signal(db, event.department_id, scope="inbox", id=event.id)

@@ -107,3 +107,21 @@ def test_housekeeping_clears_previous_organisation_trace_before_flush(monkeypatc
 
     assert rows
     assert rows[0].payload == {}
+
+
+def test_outbox_trace_metadata_does_not_mutate_business_payload():
+    from types import SimpleNamespace
+
+    from apps.api import models as m
+    from apps.api.models import capture_trace_metadata
+
+    row = m.Outbox(event_key="trace-event", department_id="dept-a", kind="notification", payload={"action": "notify"})
+    with trace_context({"trace_id": "a" * 32, "span_id": "b" * 16,
+                        "organisation_id": "org-a", "actor_id": "actor-a"}):
+        capture_trace_metadata(SimpleNamespace(new=[row]), None, None)
+
+    assert row.payload == {"action": "notify"}
+    assert row.trace_metadata == {
+        "trace_id": "a" * 32, "span_id": "b" * 16,
+        "organisation_id": "org-a", "actor_id": "actor-a",
+    }

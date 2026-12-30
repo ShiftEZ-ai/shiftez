@@ -483,15 +483,15 @@ def test_a_count_that_fails_stops_nothing_and_says_so(caplog, monkeypatch):
 
 
 def test_a_clinics_own_number_leaves_the_general_one_in_place_unless_its_rule_replaces_it():
-    """A line for one clinic comes beside the general line, which goes on counting every clinic. A rule that replaces
-    the general one there leaves each with its own days: a day here and a day there never reach either number."""
+    """A line for one clinic comes beside the general line, which goes on counting every clinic. Equal-strength
+    replacement limits stand together, so the general limit still covers alternating clinic work."""
     lines = {**rule('days_in_a_row', line(numbers={'max': {'value': 3, 'level': 'mandatory'}}),
                     line(numbers={'max': {'value': 3, 'level': 'mandatory'}}, where=who('service_ids', NORTH))), 'starts_on': '2020-01-01'}
     beside = month([lines])
     assert judged_at_work(beside) == said_at_work(beside) == EVERY
     general = policy({'rule': DAYS_IN_A_ROW})
     instead = month([general, policy({'rule': DAYS_IN_A_ROW, 'overrides': [general['id']], 'scope': {'conditions': who('service_ids', NORTH)}})])
-    assert judged_at_work(instead) == said_at_work(instead) == SOMETIMES
+    assert judged_at_work(instead) == said_at_work(instead) == EVERY
 
 
 def test_a_draft_is_counted_by_the_dates_its_safety_rules_read_today():

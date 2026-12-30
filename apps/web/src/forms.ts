@@ -139,7 +139,10 @@ export function leadBlock(ctx:Context,typeId:string,personId:string,day:string){
   const rotationsNow=()=>all(ctx,'rotations').filter(r=>{if(r.person_id!==personId||!on(r))return false;const c=lookup(ctx,'cohorts',r.cohort_id);
     if(ctx.catalogues.cohorts&&!on(c))return false;return !c?.programme_id||!ctx.catalogues.programmes||on(lookup(ctx,'programmes',c.programme_id));});
   const mine=(kind:string,key:string)=>ctx.catalogues[kind]?new Set(all(ctx,kind).filter(r=>r.person_id===personId&&on(r)).map(r=>r[key])):null;
-  const holds=(f:string):Set<string>|null=>f==='person_ids'?new Set([personId]):f==='tags'?new Set((lookup(ctx,'people',personId)?.tags||[]) as string[])
+  const holds=(f:string):Set<string>|null=>f==='person_ids'?new Set([personId]):f==='tags'?new Set([
+    ...((lookup(ctx,'people',personId)?.tags||[]) as string[]),
+    ...((lookup(ctx,'people',personId)?.tag_ids||[]) as string[]),
+  ])
     :f==='category_ids'?mine('memberships','category_id'):f==='capability_ids'?mine('grants','capability_id'):f==='programme_ids'?mine('programme_memberships','programme_id')
     :f==='eligible_service_ids'?mine('eligibilities','service_id'):f==='rotation_type_ids'&&ctx.catalogues.rotations?new Set(rotationsNow().filter(r=>!ctx.catalogues.rotation_types||on(lookup(ctx,'rotation_types',r.rotation_type_id))).map(r=>r.rotation_type_id))
     :f==='cohort_ids'&&ctx.catalogues.rotations?new Set(rotationsNow().map(r=>r.cohort_id)):null;
@@ -2377,10 +2380,15 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const autoClose=check('Automatically close eligible draft sessions',given.auto_close??false);
         const excludeTargets=check('Exclude closed sessions from workload targets',given.exclude_from_workload_targets??true);
         const blockCover=check('Block auto-closure when mandatory cover is affected',given.block_when_mandatory_cover_affected??true);
+        const blockScope=select('Mandatory cover scope for auto-closure',[
+          {value:'external_only',label:'External obligations only'},
+          {value:'all_mandatory',label:'All mandatory obligations'},
+        ],given.mandatory_cover_block_scope??'external_only');
         const syncAuto=()=>{if(!allow.input.checked)autoClose.input.checked=false;autoClose.input.disabled=!allow.input.checked;};
         allow.input.addEventListener('change',syncAuto);syncAuto();
-        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap));
-        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked});
+        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap,blockScope.wrap));
+        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked,
+          ...(blockScope.input.value==='all_mandatory'?{mandatory_cover_block_scope:blockScope.input.value}:{})});
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
         const own=departmentWeekend(),first=select('Weekend starts',weekdayOptions(),String(own.weekend_start));

@@ -513,3 +513,24 @@ def test_a_rule_may_not_name_another_departments_records(h):
         'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'day_pairing_limit', 'first_where': types(uid('unknown')),
                                                        'second_where': types(h.seed['type'])}}}
     assert h.command('coordinator', 'policy.create', body, status=404)
+
+
+def test_the_fill_list_sees_a_duty_that_lowers_the_number(h):
+    """A duty outside the quota can break it by lowering its number: the list may not skip that person's quota check."""
+    from apps.api.services import staffing
+    from packages.contracts import schemas as s
+    from tests.test_staffing_speedup_equivalence import _actor, transaction
+    second = h.configure('assignment_types', {'name': 'Trigger duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    policy = h.policy({**QUOTA, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'window_alignment': 'rolling', 'amount': 5,
+                       'assignment_type_ids': [h.seed['type']], 'adjust_mode': 'zero', 'adjust_when': types(second)},
+                      severity='mandatory')
+    busy, free = h.seed['people'][:2]
+    w = h.shift(h.workspace(), people=[busy])['workspace']
+    created = h.shift(w, typ=second, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
+    w = h.refresh_draft_baseline(created['workspace'])
+    with transaction(h.app.state.engine) as db:
+        rows = staffing.fill_options(db, _actor(h), s.FillOptionsInput(
+            workspace_id=w['id'], expected_revision=w['revision'], shift_id=created['shifts'][0]['id']))['candidates']
+    blocked = {row['person_id'] for row in rows for f in row['findings'] if f.get('rule_id') == policy['id']}
+    assert busy in blocked and free not in blocked

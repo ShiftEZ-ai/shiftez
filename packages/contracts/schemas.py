@@ -4523,6 +4523,8 @@ class AbsenceClosurePolicy(Schema):
     auto_close: bool = False
     exclude_from_workload_targets: bool = True
     block_when_mandatory_cover_affected: bool = True
+    mandatory_cover_block_scope: Literal['external_only', 'all_mandatory'] = Field(
+        default='external_only', exclude_if=lambda value: value == 'external_only')
 
     @model_validator(mode='after')
     def consistent_auto_close(self):

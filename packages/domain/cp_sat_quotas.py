@@ -35,6 +35,28 @@ def blocking_unresolved(findings, selected_intervals):
             or any(overlaps(aware(f['start']), aware(f['end']), lo, hi) for lo, hi in selected_intervals)]
 
 
+def _loss_against(model, scoring, wanted, comparison, terms, scale, maximum, holds):
+    """The share of `wanted` a person misses, exactly as the report scores the row (`holds`: only while this limit does)."""
+    # Cancel exact units before fixed-point scoring, keeping the original hard quota bounds untouched.
+    denominator = max(int(wanted * scale), scale)
+    divisor = math.gcd(denominator, int(wanted * scale), *(int(weight * scale) for weight, _ in terms))
+    quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
+    desired, bound = int(wanted * scale) // divisor, max(maximum, int(wanted * scale)) // divisor
+    deviation = model.new_int_var(0, bound, 'quota_score_deviation')
+    if holds is not None:
+        counted = model.new_int_var(0, bound, 'quota_counted')
+        model.add(counted == quantity).only_enforce_if(holds)
+        model.add(counted == 0).only_enforce_if(holds.Not())
+        quantity = counted
+    differences = quota_loss_terms(comparison, quantity - desired)
+    if len(differences) == 2:
+        model.add_abs_equality(deviation, differences[1])
+    else:
+        model.add_max_equality(deviation, [0, *differences])
+    denominator //= divisor
+    return scoring.ratio(scoring.minimum([deviation, denominator], denominator), denominator)
+
+
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
                strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None,
                structural_shortfalls=None, candidates=None):
@@ -408,29 +430,10 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             units = {'unit': scale} if diagnostic_minimum else {}
             penalise(deviation, policy, max(int(target * scale), scale), deviation_bound, **units)
         if scored:
-            def loss_against(wanted):
-                # Cancel exact units before fixed-point scoring, keeping the original hard quota bounds untouched.
-                denominator = max(int(wanted * scale), scale)
-                divisor = math.gcd(denominator, int(wanted * scale), *(int(weight * scale) for weight, _ in terms))
-                quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
-                desired, bound = int(wanted * scale) // divisor, max(maximum, int(wanted * scale)) // divisor
-                deviation = model.new_int_var(0, bound, 'quota_score_deviation')
-                if holds is not None:
-                    counted = model.new_int_var(0, bound, 'quota_counted')
-                    model.add(counted == quantity).only_enforce_if(holds)
-                    model.add(counted == 0).only_enforce_if(holds.Not())
-                    quantity = counted
-                differences = quota_loss_terms(row['comparison'], quantity - desired)
-                if len(differences) == 2:
-                    model.add_abs_equality(deviation, differences[1])
-                else:
-                    model.add_max_equality(deviation, [0, *differences])
-                denominator //= divisor
-                return scoring.ratio(scoring.minimum([deviation, denominator], denominator), denominator)
-
-            loss = loss_against(target)
+            loss = _loss_against(model, scoring, target, row['comparison'], terms, scale, maximum, holds)
             if not isinstance(adjusted, int):
-                after = 0 if changed is None else loss_against(changed)
+                after = 0 if changed is None else _loss_against(
+                    model, scoring, changed, row['comparison'], terms, scale, maximum, holds)
                 loss = scoring.maximum([scoring.minimum([loss, SCORE_SCALE * (1 - adjusted)]),
                                         scoring.minimum([after, SCORE_SCALE * adjusted])])
             score_items.append((score_weight, loss, 1))

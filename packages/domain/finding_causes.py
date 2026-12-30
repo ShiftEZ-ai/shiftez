@@ -1003,7 +1003,6 @@ class FindingCauses:
                 else:
                     candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
-                available_candidates = set(candidates)
                 candidates = leadership.coverage_qualified_people(data, candidates, peer, a, b)
                 ordered = [requirement for requirement in leadership.requirements(data, peer, a, b)
                            if requirement.get('selection_order')]
@@ -1013,7 +1012,7 @@ class FindingCauses:
                     candidates = {pid: 1 for pid in candidates if pid in tier_people}
                     scope = (policy or {}).get('definition', {}).get('scope') or {}
                     lead_pool_breakdown = leadership.staffing_pool_breakdown(
-                        data, available_candidates, scope, a, b,
+                        data, data.get('people', {}).keys(), scope, a, b,
                         available=candidates, tier_people=tier_people)
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,

@@ -140,6 +140,12 @@ def test_all_four_absence_open_points_ordered_confirmed_audited_and_never_look_c
     assert h.command('approver', 'workspace.approve', {'reason': 'Missing'}, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
     assert h.command('approver', 'workspace.approve', {'reason': 'Blank', 'rejected_review_item_ids': []}, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
     assert h.command('approver', 'workspace.approve', {
+        'reason': 'Partial reject shortcut bypass', 'rejected_review_item_ids': [items[0]['id']],
+    }, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
+    assert h.command('approver', 'workspace.approve', {
+        'reason': 'All reject shortcut', 'rejected_review_item_ids': [i['id'] for i in items],
+    }, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_DECISIONS_REQUIRED'
+    assert h.command('approver', 'workspace.approve', {
         'reason': 'Only three',
         'decisions': [{'item_id': i['id'], 'kind': 'absence_open_point', 'accept': True,
                        'evidence_hash': i['source']['evidence_hash']} for i in items[:3]],
@@ -149,12 +155,32 @@ def test_all_four_absence_open_points_ordered_confirmed_audited_and_never_look_c
         'decisions': [{'item_id': i['id'], 'kind': 'gap', 'accept': True} for i in items],
     }, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_ITEM_CHANGED'
     assert h.command('approver', 'workspace.approve', {
+        'reason': 'Omitted evidence hash on accept',
+        'decisions': [{'item_id': i['id'], 'kind': 'absence_open_point', 'accept': True} for i in items],
+    }, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_ITEM_CHANGED'
+    assert h.command('approver', 'workspace.approve', {
+        'reason': 'Whitespace evidence hash',
+        'decisions': [{
+            'item_id': i['id'], 'kind': 'absence_open_point', 'accept': True,
+            'evidence_hash': '   ' if idx == 0 else i['source']['evidence_hash'],
+        } for idx, i in enumerate(items)],
+    }, ws['id'], ws['revision'], status=422)['error']['code'] == 'SCHEMA_INVALID'
+    assert h.command('approver', 'workspace.approve', {
+        'reason': 'Omitted evidence hash on reject',
+        'decisions': [{
+            'item_id': i['id'], 'kind': 'absence_open_point', 'accept': idx != 0,
+            **({'reason': 'Missing hash reject'} if idx == 0 else {'evidence_hash': i['source']['evidence_hash']}),
+        } for idx, i in enumerate(items)],
+    }, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_ITEM_CHANGED'
+    assert h.command('approver', 'workspace.approve', {
         'reason': 'Stale digest',
         'decisions': [{
             'item_id': i['id'], 'kind': 'absence_open_point', 'accept': True,
             'evidence_hash': '0' * 64 if idx == 0 else i['source']['evidence_hash'],
         } for idx, i in enumerate(items)],
     }, ws['id'], ws['revision'], status=409)['error']['code'] == 'REVIEW_ITEM_CHANGED'
+    # None of the rejected attempts moved the workspace out of submitted review.
+    assert h.detail(ws)['workspace']['status'] == 'submitted'
 
     # Confirming every point one by one succeeds and writes audit evidence with exact digests.
     decisions = [{'item_id': i['id'], 'kind': 'absence_open_point', 'accept': True,

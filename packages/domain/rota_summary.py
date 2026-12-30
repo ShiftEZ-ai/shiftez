@@ -59,6 +59,52 @@ def submission_prerequisite(session_count):
     return None
 
 
+def _collect_capability_ids(node, out):
+    if isinstance(node, list):
+        for child in node:
+            _collect_capability_ids(child, out)
+        return
+    if not isinstance(node, dict):
+        return
+    if node.get('field') in {'capability_id', 'capability_ids'}:
+        for val in node.get('values') or ():
+            if isinstance(val, str) and val:
+                out.add(val)
+    cid = node.get('capability_id')
+    if isinstance(cid, str) and cid:
+        out.add(cid)
+    cids = node.get('capability_ids')
+    if isinstance(cids, list):
+        for val in cids:
+            if isinstance(val, str) and val:
+                out.add(val)
+    for key in ('conditions', 'any', 'all', 'who', 'scope', 'rule', 'requirements', 'capabilities', 'supervision', 'team_lead'):
+        if key in node:
+            _collect_capability_ids(node[key], out)
+
+
+def _referenced_capability_names(data, shifts, active_policies=()):
+    """Names of capabilities actually referenced by these sessions or active rules; never persist unused catalogue IDs."""
+    raw_caps = data.get('capabilities') or {}
+    if not raw_caps:
+        return {}
+    used = set()
+    types = data.get('types') or {}
+    for shift in shifts:
+        type_row = shift.get('type_snapshot') or types.get(shift.get('assignment_type_id')) or {}
+        if isinstance(type_row, dict):
+            _collect_capability_ids(type_row.get('definition'), used)
+    for policy in active_policies:
+        if isinstance(policy, dict):
+            _collect_capability_ids(policy.get('definition'), used)
+            _collect_capability_ids(policy.get('template_line'), used)
+    return {
+        cid: name
+        for cid in sorted(used)
+        if isinstance((cap := raw_caps.get(cid)), dict) and (name := cap.get('name') or '')
+    }
+
+
 def fix_list_context(data):
     """Small presentation/source receipt; no second rule resolver or private absence text."""
     from .conditions import active_rules, _requirements, PERSON_FIELDS, reported_rule_id
@@ -73,8 +119,9 @@ def fix_list_context(data):
         existing = policies.get(sid)
         if existing is None or (p.get('revision') or 0) > (existing.get('revision') or 0):
             policies[sid] = p
+    active_policies = list(active_rules(data['policies'], context=data))
     sources = {}
-    for policy in active_rules(data['policies'], context=data):
+    for policy in active_policies:
         source_id = reported_rule_id(policy)
         original = policies.get(source_id) or policies.get(policy['id'], policy)
         rule = original['definition']['rule']
@@ -130,13 +177,16 @@ def fix_list_context(data):
     focus = set(data['focus_ids'])
     person_shifts = {}
     sessions = {}
+    active_shifts = []
     for shift in data['shifts']:
         if shift['id'] in focus and not inactive(shift):
+            active_shifts.append(shift)
             sessions[shift['id']] = session_context(data, shift)
             for participant in shift['participants']:
                 person_shifts.setdefault(participant['person_id'], set()).add(shift['id'])
-    return {'sources': sources, 'people': {pid: p['display_name'] for pid, p in data['people'].items()},
-            'capabilities': {cid: cap['name'] for cid, cap in (data.get('capabilities') or {}).items()},
+    capabilities = _referenced_capability_names(data, active_shifts, active_policies)
+    return {'sources': sources, 'people': {pid: p.get('display_name') or '' for pid, p in data['people'].items()},
+            **({'capabilities': capabilities} if capabilities else {}),
             'focus_ids': sorted(focus), 'person_shift_ids': {pid: sorted(ids) for pid, ids in person_shifts.items()},
             'sessions': sessions, 'timezone': data['organisation']['timezone'],
             'weekend_days': (data.get('department') or {}).get('weekend_days'),
@@ -156,15 +206,20 @@ def refresh_fix_list_context(context, data, scope):
     focus = set(data['focus_ids'])
     sessions = {sid: row for sid, row in context.get('sessions', {}).items() if sid not in touched}
     person_shifts = {pid: set(ids) - touched for pid, ids in context.get('person_shift_ids', {}).items()}
+    touched_shifts = []
     for shift in data['shifts']:
         if shift['id'] not in touched or shift['id'] not in focus or inactive(shift):
             continue
+        touched_shifts.append(shift)
         sessions[shift['id']] = session_context(data, shift)
         for participant in shift['participants']:
             person_shifts.setdefault(participant['person_id'], set()).add(shift['id'])
+    added_caps = _referenced_capability_names(data, touched_shifts)
+    capabilities = {**(context.get('capabilities') or {}), **added_caps}
     return {**context, 'sessions': sessions, 'focus_ids': sorted(focus),
+        **({'capabilities': capabilities} if capabilities else {}),
         'person_shift_ids': {pid: sorted(ids) for pid, ids in person_shifts.items()},
-        'people': {**context.get('people', {}), **{pid: data['people'][pid]['display_name'] for pid in people if pid in data['people']}},
+        'people': {**context.get('people', {}), **{pid: data['people'][pid].get('display_name') or '' for pid in people if pid in data['people']}},
         'timezone': data['organisation']['timezone'],
         'workspace': {k: data.get('workspace', {}).get(k) for k in ('id', 'starts_on', 'ends_on')}}
 

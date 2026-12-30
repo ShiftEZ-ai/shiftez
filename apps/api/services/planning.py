@@ -5097,19 +5097,16 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     review_organisation = None
     if action == 'approve' and 'rejected_review_item_ids' in value.model_fields_set:
         current_items = acknowledged_gaps.review_items(workspace)
+        if any(item['kind'] == 'absence_open_point' for item in current_items):
+            require(False, 'REVIEW_DECISIONS_REQUIRED',
+                    'Confirm or reject each open point from this absence explicitly with its evidence hash', 409)
         rejected = set(value.rejected_review_item_ids)
         require(rejected <= {item['id'] for item in current_items}, 'REVIEW_ITEM_CHANGED',
                 'Select current review items once each', 409)
-        if not rejected and any(item['kind'] == 'absence_open_point' for item in current_items):
-            require(False, 'REVIEW_DECISIONS_REQUIRED',
-                    'Confirm each open point from this absence explicitly, or reject it with a reason', 409)
         value = value.model_copy(update={'decisions': [s.RotaItemDecision(
             item_id=item['id'],
-            kind=('gap' if item['kind'] == 'acknowledged_gap'
-                  else 'absence_open_point' if item['kind'] == 'absence_open_point'
-                  else 'adjustment'),
-            accept=item['id'] not in rejected, reason=value.recorded_reason if item['id'] in rejected else None,
-            evidence_hash=item['source'].get('evidence_hash') if item['kind'] == 'absence_open_point' else None)
+            kind='gap' if item['kind'] == 'acknowledged_gap' else 'adjustment',
+            accept=item['id'] not in rejected, reason=value.recorded_reason if item['id'] in rejected else None)
             for item in current_items]})
     from .workspace_access import access_record
     require(access_record(db, workspace)['purpose'] != 'sandbox', 'SANDBOX_INTEGRATION_REQUIRED',

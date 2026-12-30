@@ -175,8 +175,10 @@ def validate_item_decisions(db, actor, workspace, value):
     require(all(d.kind == _expected_decision_kind(items[ident])
                 for ident, d in selected.items()), 'REVIEW_ITEM_CHANGED', 'Use the current item kind', 409)
     for ident, d in selected.items():
-        if items[ident]['kind'] == 'absence_open_point' and d.evidence_hash is not None:
-            require(d.evidence_hash == items[ident]['source']['evidence_hash'], 'REVIEW_ITEM_CHANGED',
+        if items[ident]['kind'] == 'absence_open_point':
+            require(isinstance(d.evidence_hash, str) and bool(d.evidence_hash.strip())
+                    and d.evidence_hash == items[ident]['source']['evidence_hash'],
+                    'REVIEW_ITEM_CHANGED',
                     'An open point changed since you read it; reload and confirm the current open points', 409)
     if items:
         require_item_reviewer(db, actor, workspace, value)
@@ -266,10 +268,14 @@ def decision_rows(actor, value, *, self_approval=None, workspace=None, items=Non
                'by': actor.identity_id, 'at': at, **(self_approval or {})}
         if item.kind == 'absence_open_point' and items and item.item_id in items:
             source = items[item.item_id]['source']
+            require(isinstance(item.evidence_hash, str) and bool(item.evidence_hash.strip())
+                    and item.evidence_hash == source['evidence_hash'],
+                    'REVIEW_ITEM_CHANGED',
+                    'An open point changed since you read it; reload and confirm the current open points', 409)
             row.update({
                 'point_kind': source['point_kind'],
                 'code': source['code'],
-                'evidence_hash': source['evidence_hash'],
+                'evidence_hash': item.evidence_hash,
                 'finding_key': source['finding_key'],
                 'person_id': source.get('person_id'),
                 'shift_id': source.get('shift_id'),

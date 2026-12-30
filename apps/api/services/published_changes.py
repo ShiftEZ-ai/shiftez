@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import Text, and_, cast, func, inspect, or_, select
 from sqlalchemy.orm import aliased, object_session
+from sqlalchemy.orm.exc import UnmappedInstanceError
 
 from apps.api import input_changes
 from apps.api import models as m
@@ -137,7 +138,7 @@ def department_absence_can_publish_uncovered(db, department_id):
 
 def published_change_settings_for(workspace, db=None):
     """The department's settings for a published change (#4952): live while draft, pinned in `review_snapshot` from send through approval."""
-    snap = (workspace.review_snapshot or {}) if getattr(workspace, 'status', None) in {'submitted', 'approved'} else {}
+    snap = (getattr(workspace, 'review_snapshot', None) or {}) if getattr(workspace, 'status', None) in {'submitted', 'approved'} else {}
     resolved, missing = {}, []
     for key in s.PUBLISHED_CHANGE_DEFAULTS:
         brought = getattr(workspace, key, None)
@@ -148,7 +149,15 @@ def published_change_settings_for(workspace, db=None):
         else:
             missing.append(key)
     if missing:
-        live = department_published_change_settings(db or object_session(workspace), workspace.department_id)
+        session = db
+        if session is None and workspace is not None:
+            try:
+                session = object_session(workspace)
+            except UnmappedInstanceError:
+                session = None
+        dept_id = getattr(workspace, 'department_id', None)
+        live = (department_published_change_settings(session, dept_id)
+                if session is not None and dept_id is not None else s.PUBLISHED_CHANGE_DEFAULTS)
         for key in missing:
             resolved[key] = live[key]
     return resolved
@@ -210,13 +219,13 @@ def with_older_problems_setting(workspace, check, stops=None, *, absence_uncover
     even when `older_problems_stop` is strict (#4952)."""
     if (check or {}).get('scope') != 'published_changes':
         return check
-    if stops is None or absence_uncovered is None:
+    only_abs = bool(check.get('only_absences'))
+    if stops is None or (only_abs and absence_uncovered is None):
         settings = published_change_settings_for(workspace) if workspace is not None else {}
         if stops is None:
             stops = settings.get('older_problems_stop', False)
         if absence_uncovered is None:
             absence_uncovered = settings.get('absence_can_publish_uncovered', True)
-    only_abs = bool(check.get('only_absences'))
     stops = bool(stops) and not only_abs
     uncovered = bool(absence_uncovered) and only_abs
     if (check.get('older_problems_stop') == stops

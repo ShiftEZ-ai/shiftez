@@ -94,6 +94,11 @@ def reset_trace(token) -> None:
     _context.reset(token)
 
 
+def clear_trace() -> None:
+    """Drop the current trace at a worker boundary with no parent to restore."""
+    _context.set(None)
+
+
 @contextmanager
 def trace_context(metadata: Mapping | None = None):
     token = bind_trace(metadata)

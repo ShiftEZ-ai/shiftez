@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from apps.api.errors import Problem
-from apps.api.services.enterprise_auth import _b64encode, _totp, verify_webauthn
+from apps.api.services.enterprise_auth import _assertion_replay_hashes, _b64encode, _totp, verify_webauthn
 
 
 def test_totp_is_rfc6238_deterministic():
@@ -54,12 +54,42 @@ def test_webauthn_assertion_verifies_origin_rp_signature_and_replay():
     actor = SimpleNamespace(organisation_id="org", identity_id="identity", department_id="department")
     settings = SimpleNamespace(public_origin="http://127.0.0.1:8000")
     assert verify_webauthn(db, actor, factor.id, assertion, settings=settings, challenge="challenge")["verified"]
+    current_hash, legacy_hash = _assertion_replay_hashes(client_data, auth_data, signature)
+    assert factor.last_assertion_hash == current_hash and factor.last_assertion_hash != legacy_hash
     try:
         verify_webauthn(db, actor, factor.id, assertion, settings=settings, challenge="challenge")
     except Problem as error:
         assert getattr(error, "code", None) == "MFA_REPLAY"
     else:
         raise AssertionError("a passkey assertion was accepted twice")
+
+
+def test_webauthn_rejects_assertion_stored_with_legacy_sha256_replay_hash():
+    private = ec.generate_private_key(ec.SECP256R1())
+    public = private.public_key().public_numbers()
+    cose = _cbor_map({1: 2, 3: -7, -1: 1, -2: public.x.to_bytes(32, "big"), -3: public.y.to_bytes(32, "big")})
+    credential = "legacy-zero-counter-credential"
+    client_data = json.dumps({"type": "webauthn.get", "origin": "http://127.0.0.1:8000",
+                              "challenge": "challenge"}, separators=(",", ":")).encode()
+    auth_data = hashlib.sha256(b"127.0.0.1").digest() + b"\x01" + (0).to_bytes(4, "big")
+    signature = private.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+    assertion = {"type": "public-key", "id": credential, "response": {
+        "clientDataJSON": _b64encode(client_data), "authenticatorData": _b64encode(auth_data),
+        "signature": _b64encode(signature)}}
+    legacy_hash = hashlib.sha256(client_data + auth_data + signature).hexdigest()
+    factor = SimpleNamespace(id="factor", kind="webauthn", organisation_id="org", identity_id="identity",
+                             credential_id=credential, public_key=_b64encode(cose), origin=None, rp_id=None,
+                             sign_count=0, counter_supported=False, last_assertion_hash=legacy_hash,
+                             last_used_at=None, revision=1, revoked_at=None)
+    db = SimpleNamespace(scalar=lambda _query: factor, add=lambda _row: None, info={})
+    actor = SimpleNamespace(organisation_id="org", identity_id="identity", department_id="department")
+    settings = SimpleNamespace(public_origin="http://127.0.0.1:8000")
+    try:
+        verify_webauthn(db, actor, factor.id, assertion, settings=settings, challenge="challenge")
+    except Problem as error:
+        assert getattr(error, "code", None) == "MFA_REPLAY"
+    else:
+        raise AssertionError("an assertion with a legacy SHA-256 replay hash was accepted")
 
 
 def test_webauthn_zero_counter_authenticator_is_accepted_without_clone_counter_enforcement():

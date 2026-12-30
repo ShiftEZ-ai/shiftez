@@ -12,7 +12,7 @@ from collections import Counter
 
 from ortools import __version__ as solver_version
 
-from .conditions import active_rules, counting_views
+from .conditions import active_rules, counting_views, read_beside
 from .score import rule_copy_key, schedule_score
 from .validation import evaluate
 from .solver_control import SolverControl
@@ -65,15 +65,19 @@ def _retained_rules(data, retirement_cutoff):
             if lines and all(line_validity(projected, line, cutoff)['effective'] == 'ended' for line in lines):
                 continue
         retained.append(policy)
-    return retained
+    return read_beside(retained, data)
 
 
 def _expanded_copies(data, retirement_cutoff=None):
     from .rule_lines import V2_RESOLVED_GUARDS
     resolved = _retained_rules(data, retirement_cutoff)
-    # The resolver's private idempotency and source-verification guards carry no clinical value.
-    return [{k: v for k, v in p.items() if k not in V2_RESOLVED_GUARDS}
-            for p in counting_views({**data, 'policies': resolved}, resolved)]
+
+    def bare(policy):
+        # The resolver's private idempotency and source-verification guards carry no clinical value. `_read_as` and `_hours_by`
+        # say again what the copy itself says; `_others` are numbers beside it.
+        kept = {k: v for k, v in policy.items() if k not in V2_RESOLVED_GUARDS and k not in ('_read_as', '_hours_by')}
+        return {**kept, '_others': [bare(other) for other in kept['_others']]} if '_others' in kept else kept
+    return [bare(p) for p in counting_views({**data, 'policies': resolved}, resolved)]
 
 
 def same_expanded(before, after):

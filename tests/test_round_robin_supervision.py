@@ -42,11 +42,11 @@ def test_round_robin_reports_exact_infeasibility_and_eligible_set():
 
 
 def test_round_robin_finding_scopes_none_and_uses_tie_breaker():
-    finding = round_robin_finding(['in', 'missing'], ['s2', 's1'], {'in': 's2', 'outside': None},
+    finding = round_robin_finding(['in', 'missing'], ['s2', 's1'], {'in': 's2', 'outside': None},  # noqa: E501
                                   tie_breaker={'s1': ('a',), 's2': ('z',)})
     assert finding['reason'] == 'unpaired'
     assert finding['assigned'] == 1
-    result = round_robin_pairing(['t1', 't2'], ['s2', 's1'], tie_breaker={'s1': ('a',), 's2': ('z',)})
+    result = round_robin_pairing(['t1', 't2'], ['s2', 's1'], tie_breaker={'s1': ('a',), 's2': ('z',)})  # noqa: E501
     assert result['assignment']['t1'] == 's1'
 
 
@@ -54,9 +54,9 @@ def test_round_robin_weekly_model_deduplicates_occurrences_and_rejects_no_superv
     from ortools.sat.python import cp_model
     from packages.domain.cp_sat_weekly_spread import add_weekly_spread
 
-    policy = {'id': 'p', 'revision': 1, 'name': 'p', 'definition': {'rule': {'mode': 'round_robin'}}}
+    policy = {'id': 'p', 'revision': 1, 'name': 'p', 'definition': {'rule': {'mode': 'round_robin'}}}  # noqa: E501
     model = cp_model.CpModel()
-    add_weekly_spread(model, {}, policy, ('s',), [(1, {}, ('s', 't'))], {}, None, None, lambda: None)
+    add_weekly_spread(model, {}, policy, ('s',), [(1, {}, ('s', 't'))], {}, None, None, lambda: None)  # noqa: E501
     assert cp_model.CpSolver().solve(model) == cp_model.INFEASIBLE
     model = cp_model.CpModel()
     add_weekly_spread(model, {}, policy, ('s',), [(1, {'a': ((), 1)}, ('s', 't')),

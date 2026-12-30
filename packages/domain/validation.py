@@ -16,7 +16,7 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, for_the_whole_duty, local_clock, local_midnight, overlaps, parse_date, union_hours,
+from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, for_the_whole_duty, local_clock, local_midnight, now, overlaps, parse_date, union_hours,  # noqa: E501
                    within_duty_duration_limit, zone_info)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
@@ -3360,8 +3360,8 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
             for trainee in trainees:
                 tid = trainee['person_id']
                 applicable = [policy for policy in spreads
-                              if policy['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'}
-                              and policy['definition'].get('workspace_id') in (None, shift.get('workspace_id'))
+                              if policy['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'}  # noqa: E501
+                              and policy['definition'].get('workspace_id') in (None, shift.get('workspace_id'))  # noqa: E501
                               and policy_applies(data, policy, tid, shift, a, b)]
                 if not applicable:
                     continue
@@ -3390,7 +3390,7 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
     for (period, _), (policy, sessions, opportunities, loads, _) in buckets.items():
         if sessions & focus:
             if period == 'rota':
-                start = min((aware(s['start']) for s in shifts), default=local_midnight(date.today(), zone))  # noqa: E501
+                start = min((aware(s['start']) for s in shifts), default=local_midnight(now().date(), zone))  # noqa: E501
                 end = max((aware(s['end']) for s in shifts), default=start)
             else:
                 start, end = local_midnight(period, zone), local_midnight(period + timedelta(days=7), zone)  # noqa: E501

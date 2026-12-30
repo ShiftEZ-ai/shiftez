@@ -2040,6 +2040,7 @@ export type DepartmentSettingsInput = {
   "print_min_scale"?: number | null;
   "offline_duties_ttl_hours"?: number | null;
   "older_problems_stop"?: boolean | null;
+  "absence_can_publish_uncovered"?: boolean | null;
   "bulk_settings"?: BulkSettings | null;
   "generation_defaults"?: GenerationOptions | null;
   "inherit_generation_mode"?: boolean;
@@ -2276,6 +2277,8 @@ export type EffectiveRecordInterval = {
 export type EligibilityInput = {
   "person_id": string;
   "service_id": string;
+  "scope_service_ids"?: Array<string>;
+  "duty_mode"?: "any" | "regular" | "overtime";
   "starts_on": string;
   "ends_on"?: string | null;
 };
@@ -2977,6 +2980,10 @@ export type FindingSummary = {
   "cause"?: FindingCause | null;
   "fix_hints"?: Array<FindingFixHint>;
   "supervisor_shortfalls"?: Record<string, number> | null;
+  "lead_rejection_dimensions"?: Array<LeadRejectionDimension>;
+  "lead_tier_summary"?: Array<LeadTierSummary>;
+  "lead_candidate_count"?: number | null;
+  "lead_rejected_candidate_count"?: number | null;
 };
 
 export type FixList = {
@@ -3026,6 +3033,7 @@ export type FixListCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: Record<string, unknown> | null;
   "workflow_effect"?: Record<string, unknown> | null;
@@ -3103,6 +3111,7 @@ export type FixListLeanCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "new": boolean;
   "detail_line"?: string;
   "supervisor_shortfalls"?: Array<SupervisorShortfallItem>;
@@ -3193,6 +3202,8 @@ export type ForbiddenTransition = {
   "from_type_ids": Array<string>;
   "to_type_ids": Array<string>;
   "protected_side"?: "earlier" | "later" | null;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type GapAcknowledgement = {
@@ -3771,6 +3782,7 @@ export type LeadContextFailure = {
   "end": string;
   "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED" | "NOT_ELIGIBLE" | "EXTERNAL_ROTATION" | "UNAVAILABLE" | "RESTRICTION";
   "message": string;
+  "reason_code"?: "LEAD_CONTINUITY" | "LEAD_ORDER" | null;
   "sources": Array<LeadSource>;
   "matched_tier"?: number | null;
   "matched_tier_label"?: string | null;
@@ -3824,6 +3836,11 @@ export type LeadPoolBreakdown = {
   "availability": number;
 };
 
+export type LeadRejectionDimension = {
+  "code": string;
+  "count": number;
+};
+
 export type LeadSelectedPerson = {
   "person_id": string;
   "display_name": string;
@@ -3845,6 +3862,12 @@ export type LeadSource = {
   "legacy_type_id"?: string | null;
   "legacy_type_revision"?: number | null;
   "ownership_id"?: string | null;
+};
+
+export type LeadTierSummary = {
+  "tier": number;
+  "candidate_count": number;
+  "selected": boolean;
 };
 
 export type LeadTurnCount = {
@@ -4123,6 +4146,8 @@ export type MentorshipInput = {
 export type MinRest = {
   "kind": "min_rest";
   "hours": number;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type MinimumCover = {
@@ -5870,6 +5895,7 @@ export type QuotaProration = {
   "ends_on": string;
   "calendar_id": string | null;
   "rounding"?: "down" | "nearest" | "up";
+  "session_unit_quantum"?: number | null;
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | "eligible_duty_days" | null;
   "weekdays"?: Array<number> | null;
   "planned_days"?: number | null;
@@ -6498,9 +6524,10 @@ export type RotaExtractionWarning = {
 
 export type RotaItemDecision = {
   "item_id": string;
-  "kind": "adjustment" | "gap";
+  "kind": "adjustment" | "gap" | "absence_open_point";
   "accept": boolean;
   "reason"?: string | null;
+  "evidence_hash"?: string | null;
 };
 
 export type RotaRepairCounts = {
@@ -6529,7 +6556,7 @@ export type RotaReviewItem = {
   "sentence"?: string | null;
   "rule_id"?: string | null;
   "id": string;
-  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap";
+  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap" | "absence_open_point";
   "reason": string | null;
   "name"?: string | null;
   "source": Record<string, unknown>;
@@ -8136,6 +8163,8 @@ export type ShiftSuccession = {
   "within_days"?: number;
   "series_length"?: number;
   "rest_days"?: number;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type SkippedPriorityCandidate = {
@@ -9674,7 +9703,7 @@ export const BRANDING_DEFAULTS = {"short_name": "Rota", "app_name": "ShiftEZ Cli
 export const GENERATION_SEARCH_FINISHED_STAGES: readonly string[] = ["validating", "summarizing", "ready", "explaining"];
 export const GENERATION_PROGRESS_STAGES = {"queued": "Queued", "checking": "Checking rules", "preparing": "Preparing", "finding": "Searching", "improving": "Improving", "searching": "Searching", "scoring": "Scoring", "validating": "Checking result", "summarizing": "Scoring", "ready": "Ready", "explaining": "Explaining conflicts"} as const;
 export const BULK_SETTING_FIELDS = {"bulk_max_items": {"label": "Most items per change", "description": "Maximum affected records in one bulk change.", "minimum": 1, "maximum": 50000, "default": 10000}, "bulk_direct_max": {"label": "Most applied directly", "description": "Maximum ready items applied without opening the review panel; 0 always opens it.", "minimum": 0, "maximum": 5000, "default": 50}, "bulk_staged_days": {"label": "Days staged changes are kept", "description": "Days to keep unapplied staged changes before they expire.", "minimum": 1, "maximum": 365, "default": 14}, "rate_bulk_preview_per_minute": {"label": "Previews per minute", "description": "Previews allowed per person per minute in each session; 0 means no limit.", "minimum": 0, "maximum": 10000, "default": 30}, "bulk_resolve_max": {"label": "Most records resolved", "description": "Maximum records selected or browsed in one operation.", "minimum": 100, "maximum": 100000, "default": 50000}, "bulk_page_size": {"label": "Rows per bulk page", "description": "Default number of rows returned by bulk pages.", "minimum": 25, "maximum": 1000, "default": 200}, "bulk_chunk_size": {"label": "Bulk query chunk size", "description": "Maximum identifiers per bulk database query.", "minimum": 50, "maximum": 2000, "default": 250}, "bulk_async_threshold": {"label": "Async bulk threshold", "description": "Affected-record count that uses asynchronous processing.", "minimum": 0, "maximum": 50000, "default": 1000}} as const;
-export const SEARCH_COLLECTIONS = {"contact_types": {"text_fields": ["name", "kind", "icon", "edited_by", "legacy_field"], "reference_kinds": [], "scopes": ["all", "self"]}, "date_sets": {"text_fields": ["name"], "reference_kinds": [], "scopes": ["all", "self"]}, "leave_types": {"text_fields": ["short_name", "name", "short_code", "colour"], "reference_kinds": [], "scopes": ["all", "self"]}, "department_content": {"text_fields": ["name", "description", "kind", "url", "importance", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "event_types": {"text_fields": ["name", "description", "colour", "default_start_time", "attendance", "calendar"], "reference_kinds": [], "scopes": ["all", "self"]}, "events": {"text_fields": ["heading", "description", "format", "place", "url", "skip_date_set_id", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "operating_calendars": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "resource_pools": {"text_fields": ["name", "description"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "categories": {"text_fields": ["name", "description", "colour", "short_code"], "reference_kinds": [], "scopes": ["all", "self"]}, "capabilities": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "location_types": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "locations": {"text_fields": ["name", "short_code"], "reference_kinds": ["locations", "tags"], "scopes": ["all", "self", "related"]}, "services": {"text_fields": ["name", "description", "mode", "colour", "short_code"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "people": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}, "tags": {"text_fields": ["short_name", "name", "colour", "description"], "reference_kinds": ["assignment_types", "locations", "people", "programmes", "services"], "scopes": ["all", "self", "related"]}, "assignment_types": {"text_fields": ["name", "short_code", "description"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "programmes": {"text_fields": ["name", "description"], "reference_kinds": ["people", "tags"], "scopes": ["all", "self", "related"]}, "rotation_types": {"text_fields": ["short_name", "name", "description", "leave_policy"], "reference_kinds": [], "scopes": ["all", "self"]}, "cohorts": {"text_fields": ["name"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotations": {"text_fields": [], "reference_kinds": ["cohorts", "people", "rotation_types", "services"], "scopes": ["all", "self", "related"]}, "recurring_series": {"text_fields": ["name", "description"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "programme_memberships": {"text_fields": ["home_programme"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "mentorships": {"text_fields": ["strength"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "programme_calendar_entries": {"text_fields": ["name", "description", "kind"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotation_templates": {"text_fields": ["name", "description"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "eligibilities": {"text_fields": [], "reference_kinds": ["people", "services"], "scopes": ["all", "self", "related"]}, "grants": {"text_fields": ["evidence"], "reference_kinds": ["capabilities", "people", "services"], "scopes": ["all", "self", "related"]}, "memberships": {"text_fields": [], "reference_kinds": ["categories", "people"], "scopes": ["all", "self", "related"]}, "availability": {"text_fields": ["kind", "leave_type"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "requests": {"text_fields": ["kind", "status", "decision_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "availability_patterns": {"text_fields": ["start_time", "end_time", "note", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "wishes": {"text_fields": ["kind", "note", "status", "outcome"], "reference_kinds": ["assignment_types", "people"], "scopes": ["all", "self", "related"]}, "swaps": {"text_fields": ["kind", "status", "reason", "expected_content_hash"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "scheduling_facts": {"text_fields": ["kind", "status", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "policies": {"text_fields": ["name", "kind", "status", "owner", "source"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "policy_lines": {"text_fields": ["name", "note", "catalogue_id"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "exceptions": {"text_fields": ["reason", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "sessions": {"text_fields": ["lineage_id", "cancellation_reason", "closure_policy_id"], "reference_kinds": ["assignment_types", "locations", "people", "services"], "scopes": ["all", "self", "related"]}, "roles": {"text_fields": ["role"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "identities": {"text_fields": ["display_name"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "inbox": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "outbox": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "imports": {"text_fields": ["source_name", "source_hash", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "history": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "feedback": {"text_fields": ["kind", "message", "expected", "route", "page_title", "app_version", "build_commit", "environment", "theme", "user_agent", "fingerprint", "status", "resolved_in", "triage_note", "github_issue_url", "github_export_repo"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "closures": {"text_fields": ["reason"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "planning_groups": {"text_fields": ["group_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "issues": {"text_fields": ["message", "code"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "workspaces": {"text_fields": ["name", "status", "origin", "submitted_fingerprint", "urgency", "urgency_reason", "archive_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "audit": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "operations": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "notifications": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "timeline": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}} as const;
+export const SEARCH_COLLECTIONS = {"contact_types": {"text_fields": ["name", "kind", "icon", "edited_by", "legacy_field"], "reference_kinds": [], "scopes": ["all", "self"]}, "date_sets": {"text_fields": ["name"], "reference_kinds": [], "scopes": ["all", "self"]}, "leave_types": {"text_fields": ["short_name", "name", "short_code", "colour"], "reference_kinds": [], "scopes": ["all", "self"]}, "department_content": {"text_fields": ["name", "description", "kind", "url", "importance", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "event_types": {"text_fields": ["name", "description", "colour", "default_start_time", "attendance", "calendar"], "reference_kinds": [], "scopes": ["all", "self"]}, "events": {"text_fields": ["heading", "description", "format", "place", "url", "skip_date_set_id", "email_sender"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "operating_calendars": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "resource_pools": {"text_fields": ["name", "description"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "categories": {"text_fields": ["name", "description", "colour", "short_code"], "reference_kinds": [], "scopes": ["all", "self"]}, "capabilities": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "location_types": {"text_fields": ["name", "description"], "reference_kinds": [], "scopes": ["all", "self"]}, "locations": {"text_fields": ["name", "short_code"], "reference_kinds": ["locations", "tags"], "scopes": ["all", "self", "related"]}, "services": {"text_fields": ["name", "description", "mode", "colour", "short_code"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "people": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}, "tags": {"text_fields": ["short_name", "name", "colour", "description"], "reference_kinds": ["assignment_types", "locations", "people", "programmes", "services"], "scopes": ["all", "self", "related"]}, "assignment_types": {"text_fields": ["name", "short_code", "description"], "reference_kinds": ["tags"], "scopes": ["all", "self", "related"]}, "programmes": {"text_fields": ["name", "description"], "reference_kinds": ["people", "tags"], "scopes": ["all", "self", "related"]}, "rotation_types": {"text_fields": ["short_name", "name", "description", "leave_policy"], "reference_kinds": [], "scopes": ["all", "self"]}, "cohorts": {"text_fields": ["name"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotations": {"text_fields": [], "reference_kinds": ["cohorts", "people", "rotation_types", "services"], "scopes": ["all", "self", "related"]}, "recurring_series": {"text_fields": ["name", "description"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "programme_memberships": {"text_fields": ["home_programme"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "mentorships": {"text_fields": ["strength"], "reference_kinds": ["people", "programmes"], "scopes": ["all", "self", "related"]}, "programme_calendar_entries": {"text_fields": ["name", "description", "kind"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "rotation_templates": {"text_fields": ["name", "description"], "reference_kinds": ["programmes"], "scopes": ["all", "self", "related"]}, "eligibilities": {"text_fields": ["duty_mode"], "reference_kinds": ["people", "services"], "scopes": ["all", "self", "related"]}, "grants": {"text_fields": ["evidence"], "reference_kinds": ["capabilities", "people", "services"], "scopes": ["all", "self", "related"]}, "memberships": {"text_fields": [], "reference_kinds": ["categories", "people"], "scopes": ["all", "self", "related"]}, "availability": {"text_fields": ["kind", "leave_type"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "requests": {"text_fields": ["kind", "status", "decision_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "availability_patterns": {"text_fields": ["start_time", "end_time", "note", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "wishes": {"text_fields": ["kind", "note", "status", "outcome"], "reference_kinds": ["assignment_types", "people"], "scopes": ["all", "self", "related"]}, "swaps": {"text_fields": ["kind", "status", "reason", "expected_content_hash"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "scheduling_facts": {"text_fields": ["kind", "status", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "policies": {"text_fields": ["name", "kind", "status", "owner", "source"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "policy_lines": {"text_fields": ["name", "note", "catalogue_id"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "exceptions": {"text_fields": ["reason", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "sessions": {"text_fields": ["lineage_id", "cancellation_reason", "closure_policy_id"], "reference_kinds": ["assignment_types", "locations", "people", "services"], "scopes": ["all", "self", "related"]}, "roles": {"text_fields": ["role"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "identities": {"text_fields": ["display_name"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "inbox": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "outbox": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "imports": {"text_fields": ["source_name", "source_hash", "status"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "history": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "feedback": {"text_fields": ["kind", "message", "expected", "route", "page_title", "app_version", "build_commit", "environment", "theme", "user_agent", "fingerprint", "status", "resolved_in", "triage_note", "github_issue_url", "github_export_repo"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "closures": {"text_fields": ["reason"], "reference_kinds": ["locations"], "scopes": ["all", "self", "related"]}, "planning_groups": {"text_fields": ["group_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "issues": {"text_fields": ["message", "code"], "reference_kinds": ["assignment_types", "capabilities", "categories", "cohorts", "date_sets", "locations", "people", "programmes", "rotation_types", "services", "tags"], "scopes": ["all", "self", "related"]}, "workspaces": {"text_fields": ["name", "status", "origin", "submitted_fingerprint", "urgency", "urgency_reason", "archive_reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "audit": {"text_fields": ["action", "target_id", "reason"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "operations": {"text_fields": ["kind", "state", "last_error"], "reference_kinds": [], "scopes": ["all", "self"]}, "notifications": {"text_fields": ["title", "message", "source_kind", "source_id"], "reference_kinds": ["people"], "scopes": ["all", "self", "related"]}, "timeline": {"text_fields": ["display_name", "given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour"], "reference_kinds": ["capabilities", "categories", "programmes", "services", "tags"], "scopes": ["all", "self", "related"]}} as const;
 export type BulkCollection = "contact_types" | "date_sets" | "leave_types" | "department_content" | "event_types" | "events" | "operating_calendars" | "resource_pools" | "categories" | "capabilities" | "location_types" | "locations" | "services" | "people" | "tags" | "assignment_types" | "programmes" | "rotation_types" | "programme_memberships" | "mentorships" | "programme_calendar_entries" | "cohorts" | "rotations" | "recurring_series" | "rotation_templates" | "eligibilities" | "grants" | "memberships" | "availability" | "requests" | "availability_patterns" | "wishes" | "scheduling_facts" | "policies" | "policy_lines" | "exceptions" | "sessions" | "roles" | "identities" | "issues" | "closures" | "planning_groups" | "swaps" | "feedback" | "inbox" | "outbox" | "imports" | "history";
 export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {"contact_types": {"edit": "catalogue.update"}, "date_sets": {"edit": "catalogue.update"}, "leave_types": {"edit": "catalogue.update"}, "department_content": {"edit": "catalogue.update", "tag": "tag.members"}, "event_types": {"edit": "catalogue.update"}, "events": {"edit": "catalogue.update", "tag": "tag.members"}, "operating_calendars": {"edit": "catalogue.update"}, "resource_pools": {"edit": "catalogue.update"}, "categories": {"edit": "catalogue.update"}, "capabilities": {"edit": "catalogue.update"}, "location_types": {"edit": "catalogue.update"}, "locations": {"edit": "catalogue.update", "tag": "tag.members"}, "services": {"edit": "catalogue.update", "tag": "tag.members"}, "people": {"edit": "catalogue.update", "tag": "tag.members", "rank": "membership.create", "programme": "catalogue.create", "authorise": "eligibility.create", "grant": "grant.create", "record_leave": "availability.record", "rule_number": "rule.propose", "anonymise": "person.anonymise"}, "tags": {"edit": "catalogue.update"}, "assignment_types": {"edit": "catalogue.update", "tag": "tag.members"}, "programmes": {"edit": "catalogue.update", "tag": "tag.members"}, "rotation_types": {"edit": "catalogue.update"}, "programme_memberships": {"edit": "catalogue.update", "withdraw": "programme_membership.withdraw"}, "mentorships": {"edit": "catalogue.update"}, "programme_calendar_entries": {"edit": "catalogue.update"}, "cohorts": {"edit": "catalogue.update"}, "rotations": {"edit": "catalogue.update", "remove": "rotation.remove"}, "recurring_series": {"edit": "catalogue.update"}, "rotation_templates": {"edit": "catalogue.update"}, "eligibilities": {"update_dates": "eligibility.update_dates", "extend": "eligibility.extend", "end": "eligibility.end", "authorise": "eligibility.create", "withdraw": "eligibility.withdraw"}, "grants": {"update_dates": "grant.update_dates", "revoke": "grant.revoke", "grant": "grant.create"}, "memberships": {"update_dates": "membership.update_dates", "end": "membership.end", "rank": "membership.create", "withdraw": "membership.withdraw"}, "availability": {"update": "availability.update", "retract": "availability.retract", "record": "availability.record"}, "requests": {"decide": "request.decide"}, "availability_patterns": {"propose": "availability_pattern.propose", "decide": "availability_pattern.decide", "end": "availability_pattern.end", "restore": "availability_pattern.restore"}, "wishes": {"update": "wish.update", "withdraw": "wish.withdraw"}, "scheduling_facts": {"workload_propose": "person.workload.propose", "workload_activate": "person.workload.activate", "workload_retire": "person.workload.retire", "workload_decline": "person.workload.decline", "overtime_propose": "person.overtime.propose", "overtime_activate": "person.overtime.activate", "overtime_retire": "person.overtime.retire", "overtime_decline": "person.overtime.decline", "protection_propose": "calendar.protection.propose", "protection_activate": "calendar.protection.activate", "protection_retire": "calendar.protection.retire", "protection_decline": "calendar.protection.decline", "workload_restore": "person.workload.restore_proposal", "overtime_restore": "person.overtime.restore_proposal", "protection_restore": "calendar.protection.restore_proposal"}, "policies": {"propose": "rule.propose", "activate": "policy.activate", "decline": "policy.decline", "retire": "policy.retire", "restore": "policy.restore", "tag": "tag.members"}, "policy_lines": {"propose": "rule.propose"}, "exceptions": {"propose": "exception.create", "approve": "exception.approve", "end": "exception.end", "undo": "exception.undo"}, "sessions": {"update": "shift.update", "action": "shift.action", "copy": "shift.copy"}, "roles": {"grant": "role.grant", "revoke": "role.revoke", "restore": "role.restore"}, "identities": {"disable": "identity.disable", "enable": "identity.enable"}, "issues": {"resolve": "issues.resolve"}, "closures": {"edit": "closure.update", "remove": "closure.remove"}, "planning_groups": {"edit": "planning_group.update", "rollback": "planning_group.rollback"}, "swaps": {}, "feedback": {}, "inbox": {}, "outbox": {}, "imports": {}, "history": {}};
 export const PERSON_CODE_MAX = 6 as const;
@@ -9743,7 +9772,8 @@ export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;
 export const OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168} as const;
-export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false} as const;
+export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false, "absence_can_publish_uncovered": true} as const;
+export const ABSENCE_OPEN_POINT_KINDS = ["supervision", "team_lead", "skill", "place"] as const;
 export const WHEREABOUTS_DEFAULTS = {"area_share": 25, "max_areas": 2} as const;
 export const WHEREABOUTS_LIMITS = {"area_share": [1, 100], "max_areas": [1, 5]} as const;
 export const TIMES_OF_DAY_DEFAULTS = [{"name": "Morning", "code": "M", "start": "06:00", "colour": "blue"}, {"name": "Afternoon", "code": "A", "start": "12:00", "colour": "amber"}, {"name": "Evening", "code": "E", "start": "17:00", "colour": "coral"}, {"name": "Night", "code": "N", "start": "21:00", "colour": "indigo"}] as const;
@@ -9763,7 +9793,7 @@ export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = {"team
 export const QUESTION_GROUP_ORDER: readonly string[] = ["A Who may work where", "B Staffing in each session", "C Supervision", "D Workload per person", "E Workload limits for ranks/groups", "F Fairness and preferences"];
 export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;
 fix_template: {sentence: string; meta: string; [variant: string]: string};
-  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;
+  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean; combining?: string}[]>;
   levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;
   suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;
   safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;

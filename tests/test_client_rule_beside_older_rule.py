@@ -69,12 +69,16 @@ def test_an_approver_reads_who_edits_and_the_list_says_what_else_is_in_force(scr
     first = rule['definition']['rule']['lines'][0]
     said = screen(PAGE + r"""
 await open(['workload_limit',given.line]);const text=main.textContent,edits=main.querySelectorAll('button').some(b=>/^Propose/.test(b.textContent));
-await open([]);const note=main.querySelectorAll('.notice').find(n=>/in force/.test(n.textContent));
-const [rule,waiting]=note.querySelectorAll('button');rule.click();waiting.click();
-done({page:text,edits,note:note.textContent,went,sheets});
+await open([]);
+const hidden=main.querySelectorAll('.notice').find(n=>/more rule.*in force/.test(n.textContent));
+const row=main.querySelectorAll('button.rt-rule-link').find(b=>b.textContent==='Workload limit');
+const note=main.querySelectorAll('.notice').find(n=>/Open this rule here:/.test(n.textContent));
+row.click();note.querySelector('button').click();
+done({page:text,edits,hidden:!!hidden,note:note.textContent,went,sheets});
 """, 'approver', **reads(h, 'approver', first['id']), line=first['id'])
     assert 'a coordinator proposes changes, an approver decides' in said['page'] and said['edits'] is False
-    assert said['note'] == '1 more rule in force: Workload limit. Open this rule here: Rest between duties (waiting for approval).'
+    assert said['hidden'] is False
+    assert said['note'] == 'Open this rule here: Rest between duties (waiting for approval).'
     assert said['went'] == ['rules/workload_limit'] and said['sheets'] == [waiting['id']]
 
 

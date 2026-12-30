@@ -22,12 +22,12 @@ def department_version(db, department_id, policies=None):
     return catalogue_state(db, department_id, policies).version
 
 
-def older_form_refusal(db, actor, rules):
+def older_form_refusal(db, actor, rules, *, allow_move=True):
     """Why a new version 2 rule must wait for these older rules, and the next step. Only rule readers are told a name.
     The reviewed department conversion is offered only where its own preview takes every one of the rules along."""
     from .rule_catalogue_v2 import plan
     preview = plan(db, actor)
-    movable = not preview['blocked'] and {p['id'] for p in rules} <= {row['source_policy_id'] for row in preview['bindings']}
+    movable = allow_move and not preview['blocked'] and {p['id'] for p in rules} <= {row['source_policy_id'] for row in preview['bindings']}
     more, named = len(rules) - 1, can_read_rules(actor)
     subject = (f'"{min(p["name"] for p in rules)}"' + (f' and {more} more rule{"s" if more > 1 else ""}' if more else '')
                if named else 'A rule of this department')

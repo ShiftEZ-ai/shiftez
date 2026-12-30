@@ -1301,6 +1301,32 @@ def active_programme_memberships(data, person_id, dept, a, b, *, allowed_program
     return matched
 
 
+def eligibility_mode(shift, definition=None):
+    """Return the authorization mode for one duty using the canonical duty shape."""
+    return 'overtime' if shift.get('overtime') or (definition or {}).get('extra_cover') else 'regular'
+
+
+def active_eligibilities_for_shift(data, person_id, shift, definition, a, b):
+    zone = data["organisation"]["timezone"]
+    mode = eligibility_mode(shift, definition)
+    services = tuple(dict.fromkeys(shift.get('service_ids') or ()))
+    wanted = frozenset(services)
+    rows = [row for row in person_rows(data, 'eligibilities', person_id)
+            if valid_dates(row, a, b, zone)
+            and (row.get('duty_mode', 'any') in {'any', mode})]
+    composite = [row for row in rows if len(wanted) > 1
+                 and frozenset(row.get('scope_service_ids') or ()) == wanted]
+    legacy = {row['service_id']: row for row in rows if not row.get('scope_service_ids')}
+    return rows, composite, legacy
+
+
+def has_eligibility_for_shift(data, person_id, shift, definition, a, b):
+    """Canonical fail-closed eligibility predicate shared by validation and solver helpers."""
+    services = tuple(dict.fromkeys(shift.get('service_ids') or ()))
+    rows, composite, legacy = active_eligibilities_for_shift(data, person_id, shift, definition, a, b)
+    return bool(not services or composite or all(service_id in legacy for service_id in services))
+
+
 def qualification_failures(data, person_id, shift, definition, a, b):
     """Canonical eligibility decisions, with references suitable for explanations.
 
@@ -1351,7 +1377,15 @@ def qualification_failures(data, person_id, shift, definition, a, b):
             if row.get("id"):
                 excluded_rotations.setdefault(excluded_id, []).append(row["id"])
     included_union = set().union(*included_scopes) if included_scopes else None
-    for service_id in shift["service_ids"]:
+    _, active_composites, active_legacy = active_eligibilities_for_shift(
+        data, person_id, shift, definition, a, b)
+    # Keep references to recorded grants even when their dates or duty mode do not
+    # cover this duty.  The active lists above decide eligibility, while these IDs
+    # explain which existing record needs correction or extension.
+    recorded_eligibilities = person_rows(data, "eligibilities", person_id)
+    service_ids = tuple(dict.fromkeys(shift["service_ids"]))
+    composite_grant = bool(active_composites)
+    for service_id in service_ids:
         scope_reason = "excluded" if service_id in excluded_scope else None
         scope_records = excluded_rotations.get(service_id, [])
         if scope_reason is None and included_union is not None and service_id not in included_union:
@@ -1362,11 +1396,10 @@ def qualification_failures(data, person_id, shift, definition, a, b):
                              "service_id": service_id, "existing_record_ids": list(scope_records),
                              "rotation_scope": scope_reason})
             continue
-        if not any(e["service_id"] == service_id
-                   and valid_dates(e, a, b, zone) for e in person_rows(data, "eligibilities", person_id)):
+        if not composite_grant and service_id not in active_legacy:
             findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                              "service_id": service_id,
-                             "existing_record_ids": [e["id"] for e in person_rows(data, "eligibilities", person_id)
+                             "existing_record_ids": [e["id"] for e in recorded_eligibilities
                                  if e["service_id"] == service_id]})
     programme_required, required_programmes = _required_programme_spec(data, definition, shift, memberships)
     if programme_required and not active_programme_memberships(
@@ -1470,7 +1503,7 @@ def _qualification_key(data, person_id, shift, definition, a, b):
     return (person_id, type_department(data, shift),
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
-            *_programme_key(definition, shift), a, b)
+            *_programme_key(definition, shift), bool(shift.get('overtime')), a, b)
 
 
 def _completeness_peers(data, shifts):
@@ -1683,6 +1716,7 @@ def _qualification_setup(data, shift, definition):
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
             *_programme_key(definition, shift),
+            bool(shift.get('overtime')),
             id(duty_cats) if duty_cats is not None else None,
             id(duty_progs) if duty_progs is not None else None)
 
@@ -1730,6 +1764,7 @@ class QualifiedPeople:
         self.inactive = [pid for pid, person in data['people'].items() if not person.get('active', True)]
         self.points = sorted({point for pid in self.active for point in _qualification_points(data, pid, dates_cache)})
         active_by_service = defaultdict(list)
+        active_by_scope = defaultdict(list)
         for pid in self.active:
             seen_s = set()
             for row in person_rows(data, 'eligibilities', pid):
@@ -1737,7 +1772,11 @@ class QualifiedPeople:
                 if sid is not None and sid not in seen_s:
                     seen_s.add(sid)
                     active_by_service[sid].append(pid)
+                scope = tuple(sorted(row.get('scope_service_ids') or ()))
+                if len(scope) > 1:
+                    active_by_scope[scope].append(pid)
         inactive_by_service = defaultdict(list)
+        inactive_by_scope = defaultdict(list)
         for pid in self.inactive:
             seen_s = set()
             for row in person_rows(data, 'eligibilities', pid):
@@ -1745,8 +1784,13 @@ class QualifiedPeople:
                 if sid is not None and sid not in seen_s:
                     seen_s.add(sid)
                     inactive_by_service[sid].append(pid)
+                scope = tuple(sorted(row.get('scope_service_ids') or ()))
+                if len(scope) > 1:
+                    inactive_by_scope[scope].append(pid)
         self.active_by_service = dict(active_by_service)
+        self.active_by_scope = dict(active_by_scope)
         self.inactive_by_service = dict(inactive_by_service)
+        self.inactive_by_scope = dict(inactive_by_scope)
 
     def _service_pool(self, by_service, full, service_ids):
         if not service_ids:
@@ -1764,22 +1808,41 @@ class QualifiedPeople:
 
     def __call__(self, shift, definition, a, b):
         def asked(people):
-            return {pid for pid in people if qualified(self.data, pid, shift, definition, a, b)}
+            # Candidate pools must retain grants for either authorized mode.
+            # The solver and validation then apply the actual participant mode.
+            overtime_shift = {**shift, 'overtime': True}
+            found = set()
+            for pid in people:
+                if qualified(self.data, pid, shift, definition, a, b):
+                    found.add(pid)
+                    continue
+                # A person with no active interval cannot qualify under either
+                # duty mode. Avoid a redundant second canonical lookup while
+                # retaining the overtime fallback for dated inactive records.
+                if not person_active_for_interval(self.data, pid, a, b):
+                    continue
+                if qualified(self.data, pid, overtime_shift, definition, a, b):
+                    found.add(pid)
+            return found
         sids = shift['service_ids']
         position = bisect_right(self.points, a)
         if a >= b or position != bisect_left(self.points, b):
             if not sids:
                 return asked(self.data['people'])
-            return (asked(self._service_pool(self.active_by_service, self.active, sids))
-                    | asked(self._service_pool(self.inactive_by_service, self.inactive, sids)))
+            scope = tuple(sorted(sids))
+            active = set(self._service_pool(self.active_by_service, self.active, sids)) | set(self.active_by_scope.get(scope, ()))
+            inactive = set(self._service_pool(self.inactive_by_service, self.inactive, sids)) | set(self.inactive_by_scope.get(scope, ()))
+            return asked(active) | asked(inactive)
         duty_cats, duty_progs = self.data.get('_duty_categories'), self.data.get('_duty_programmes')
         key = _qualification_setup(self.data, shift, definition), position
         entry = self.found.get(key)
         if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
             # Keep duty lookup maps alive beside their address-keyed setup so a later map cannot reuse an address.
-            entry = self.found[key] = (duty_cats, duty_progs,
-                                       asked(self._service_pool(self.active_by_service, self.active, sids)))
-        inact = self._service_pool(self.inactive_by_service, self.inactive, sids)
+            scope = tuple(sorted(sids))
+            active = set(self._service_pool(self.active_by_service, self.active, sids)) | set(self.active_by_scope.get(scope, ()))
+            entry = self.found[key] = (duty_cats, duty_progs, asked(active))
+        scope = tuple(sorted(sids))
+        inact = set(self._service_pool(self.inactive_by_service, self.inactive, sids)) | set(self.inactive_by_scope.get(scope, ()))
         return entry[2] | asked(inact) if inact else entry[2]
 
 
@@ -4248,7 +4311,7 @@ def answers_for_rest(between, one, two, names):
     return names(between) or names(one) and names(two)
 
 
-def hidden_rest_gaps(rule, selected, names):
+def hidden_rest_gaps(rule, selected, names, pair_match=None):
     """Pairs too close for a rest limit that stand behind work which does not answer for them (`answers_for_rest`).
 
     `workload_predecessors` compares each duty with the work that ends last before it. When the limit does not name that
@@ -4257,14 +4320,20 @@ def hidden_rest_gaps(rule, selected, names):
     for current in selected:
         while recent and duration_hours(recent[0][3], current[2]) >= rule['hours']:
             recent.pop(0)
-        if len(recent) > 1 and not names(recent[-1]):
+        if len(recent) > 1 and (pair_match is not None or not names(recent[-1])):
             named = names(current)
             for previous in reversed(recent[:-1]):
-                last = names(previous)
-                if last != named:
-                    yield previous, current
-                if last:
-                    break
+                if pair_match is not None:
+                    if pair_match(previous, current):
+                        yield previous, current
+                    if pair_match(previous, recent[-1]) and pair_match(recent[-1], current):
+                        break
+                else:
+                    last = names(previous)
+                    if last != named:
+                        yield previous, current
+                    if last:
+                        break
         insort(recent, current, key=lambda row: row[3])
 
 
@@ -4277,16 +4346,63 @@ def workload_gap_blockers(selected, index, *, limit=None):
     return result
 
 
-def pair_scope(data, policy, pid):
-    """The one answer to which duties a rest, travel or next-day limit names, for the check, the solver, trials and reach.
+def _pair_parts(row):
+    """Read a workload row without changing the caller's tuple or snapshot."""
+    if isinstance(row, dict):
+        return row, None, aware(row.get('start')), aware(row.get('end'))
+    shift, participant, start, end, *_ = row
+    return shift, participant, start, end
 
-    A limit holds for a pair when its scope names either duty and either duty is in the rota being checked. The two
-    need not be the same duty: the named one may stand in the rota before or after. External work has no scope."""
+
+def _pair_base_policy(policy):
+    """Keep person and time scope while leaving session selection to a directional condition."""
+    scope = policy['definition'].get('scope') or {}
+    base = {key: value for key, value in scope.items()
+            if key not in {'service_id', 'service_ids', 'location_id', 'assignment_type_id', 'conditions'}}
+    return {**policy, 'definition': {**policy['definition'], 'scope': base}}
+
+
+def pair_matches(data, policy, pid, prev_row, next_row):
+    """Match one ordered duty pair against a rest or succession policy.
+
+    Directional ``from_where`` and ``to_where`` conditions replace the old symmetric scope.  An omitted target side
+    deliberately matches every duty, which keeps cross-service next-day safety checks intact.  Rules without either
+    field retain their historical "either duty names the pair" behaviour.
+    """
+    rule = policy['definition']['rule']
+    prev, _, prev_start, prev_end = _pair_parts(prev_row)
+    nxt, _, next_start, next_end = _pair_parts(next_row)
+    if not prev or not nxt:
+        return False
+    directional = 'from_where' in rule or 'to_where' in rule
+    if not directional:
+        return (policy_applies(data, policy, pid, prev, prev_start, prev_end)
+                or policy_applies(data, policy, pid, nxt, next_start, next_end))
+
+    base_policy = _pair_base_policy(policy)
+
+    from_where = rule.get('from_where') if 'from_where' in rule else None
+    to_where = rule.get('to_where') if 'to_where' in rule else None
+    if from_where is None:
+        source_matches = policy_applies(data, policy, pid, prev, prev_start, prev_end)
+    else:
+        source_matches = (policy_applies(data, base_policy, pid, prev, prev_start, prev_end)
+                          and session_matches(data, {'conditions': from_where}, prev))
+    if not source_matches:
+        return False
+    if to_where is None:
+        return True
+    return (policy_applies(data, base_policy, pid, nxt, next_start, next_end)
+            and session_matches(data, {'conditions': to_where}, nxt))
+
+
+def pair_scope(data, policy, pid):
+    """Compatibility reader for callers that need to know whether one row is named."""
     known = {}
 
     def names(row):
-        shift, _, a, b, *_ = row
-        if shift.get('assignment_type_id') is None:
+        shift, _, a, b = _pair_parts(row)
+        if not shift or shift.get('assignment_type_id') is None:
             return False
         key = shift['id'], a, b
         if key not in known:
@@ -4331,7 +4447,7 @@ def shortest_rest_hours(data, pid, mine, start, end):
     return before if before <= after else after
 
 
-def workload_gaps(data, rule, selected, focus, names=None):
+def workload_gaps(data, rule, selected, focus, names=None, *, policy=None, pid=None):
     """Latest-end rest/travel gaps beside a focus duty, with the scope (`pair_scope`), ancestor and unknown-place gates."""
     kind = rule['kind']
     data = safety_scope_inputs(data, rule)
@@ -4339,14 +4455,19 @@ def workload_gaps(data, rule, selected, focus, names=None):
     pairs = workload_predecessors(selected)
     # Rest looks behind work the limit does not name; travel does not. After an unnamed short duty C between the named
     # places A and B the person sets out from C, not from A, so A-C-B holds no journey A-B and gives no finding for it.
+    directional = policy is not None and ('from_where' in rule or 'to_where' in rule)
     if names is not None and kind == 'min_rest':
-        pairs = chain(pairs, hidden_rest_gaps(rule, selected, names))
+        pairs = chain(pairs, hidden_rest_gaps(
+            rule, selected, names,
+            (lambda previous, current, data=data, policy=policy, pid=pid: pair_matches(
+                data, policy, pid, previous, current)) if directional else None))
     for previous, current in pairs:
         s, _, _, b = previous
         t, _, c, _ = current
         if s['id'] not in focus and t['id'] not in focus:
             continue
-        if names is not None and not (names(previous) or names(current)):
+        if names is not None and not (pair_matches(data, policy, pid, previous, current)
+                                      if directional else names(previous) or names(current)):
             continue
         unknown = kind == 'travel_buffer' and (not s['location_id'] or not t['location_id'])
         if kind == 'travel_buffer' and not unknown and not (
@@ -4452,7 +4573,7 @@ def forbidden_transition_concerns(rule, assignment_type_id):
     return assignment_type_id in rule['from_type_ids'] or assignment_type_id in rule['to_type_ids']
 
 
-def forbidden_transition_pairs(rule, rows, local, focus, names):
+def forbidden_transition_pairs(rule, rows, local, focus, names, pair_match=None):
     """Indexes of earlier and later participations in a prohibited next-day combination. `names`: see `pair_scope`."""
     following = defaultdict(list)
     for j, (shift, _, start, *_) in enumerate(rows):
@@ -4465,7 +4586,7 @@ def forbidden_transition_pairs(rule, rows, local, focus, names):
             later, next_participant = rows[j][:2]
             if ((shift['id'] in focus or later['id'] in focus)
                     and (not rule.get('overtime_only') or participant['overtime'] or next_participant['overtime'])
-                    and (names(rows[i]) or names(rows[j]))):
+                    and (pair_match(rows[i], rows[j]) if pair_match else (names(rows[i]) or names(rows[j])))):
                 yield i, j
 
 
@@ -4901,6 +5022,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Ordinary duties can earn overtime-only credit through a catalogue offer.
         data['_overtime_originals'] = {p['id']: p for p in raw_policies}
     causes = FindingCauses(data) if explain_findings else None
+    lead_diag_cache = {}
+    # Assignment-only candidate trials need the finding outcome, while their aggregate lead
+    # rejection explanation is discarded by staffing. Avoid rebuilding diagnostic boundaries
+    # for every candidate trial. The complete rota check still emits the diagnostics.
+    skip_lead_diagnostics = bool(data.get('_skip_lead_diagnostics'))
 
     def tightening_caused(shift_id, code, detail, a, b):
         if shift_id not in shifts_by_id:
@@ -5639,6 +5765,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             shift_restrictions = ()
         for participant in shift_participants:
             pid, a, b = participant["person_id"], aware(participant["start"]), aware(participant["end"])
+            duty_mode_shift = {**shift, 'overtime': bool(participant.get('overtime'))}
             if extra_cover:
                 if not participant['overtime']:
                     add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
@@ -5665,7 +5792,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                     rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
             had_blocker = False
-            for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+            for code, message, lo, hi in attendance_blockers(data, duty_mode_shift, definition, pid, a, b):
                 had_blocker = True
                 overridden = (
                     code in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}
@@ -5675,7 +5802,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 )
                 extra, evidence_state, explanation = {'override_applied': True} if overridden else None, None, None
                 if code == 'NOT_ELIGIBLE':
-                    q_failures = _cached_qualification_failures(data, pid, shift, definition, lo, hi)
+                    q_failures = _cached_qualification_failures(data, pid, duty_mode_shift, definition, lo, hi)
                     if q_failures:
                         extra = {**(extra or {}), 'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures))}
                         prog_failure = next((f for f in q_failures if f['code'] == 'PROGRAMME_MISSING'), None)
@@ -5721,8 +5848,20 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     whole_eligible[id(participant)] = True
         if skip_coverage:
             continue
-        bounds.update(coverage_boundaries(data, shift, start, end, presence=presence, inputs=boundary_inputs,
-                                          restriction_cuts=participant_restriction_cuts, definition=definition))
+        simple_full_duty = (
+            data.get('_skip_lead_diagnostics')
+            and not data.get('availability')
+            and not shift_restrictions
+            and all(req.get('from_minute', 0) == 0 and req.get('to_minute') is None
+                    for req in definition['requirements'])
+            and all(presence[(sid, participant['person_id'])] == [(start, end)]
+                    for participant in shift_participants)
+        )
+        if simple_full_duty:
+            bounds.update((start, end))
+        else:
+            bounds.update(coverage_boundaries(data, shift, start, end, presence=presence, inputs=boundary_inputs,
+                                              restriction_cuts=participant_restriction_cuts, definition=definition))
         if has_lead_shift and data.get('_has_concurrent_lead', True):
             for group in leadership.concurrent_groups(data, shift, start, end):
                 bounds.update((group['start'], group['end']))
@@ -5988,7 +6127,33 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         scheduled_count = lead['scheduled']
                         extra = {'lead_sources': [leadership.source(requirement)]}
                     if count < requirement['minimum']:
-                        detail = {'required': requirement['minimum'], 'available': count, **extra}
+                        diagnostics = {}
+                        if not skip_lead_diagnostics:
+                            diagnostics_key = (sid, a, b, leadership.requirement_key(requirement))
+                            diagnostics = lead_diag_cache.get(diagnostics_key)
+                        if not skip_lead_diagnostics and diagnostics is None:
+                            diagnostic_candidates = scheduled
+                            if requirement.get('count_scope', 'duty') == 'concurrent_duties':  # noqa: E501
+                                # Shared lead obligations draw candidates from every duty in the  # noqa: E501
+                                # failing group, matching the population used by ``counts``.  # noqa: E501
+                                by_person = {}
+                                candidate_shifts = {}
+                                for duty, _ in group['duties']:
+                                    for participant in duty.get('participants', ()):
+                                        if any(lo <= a and b <= hi for lo, hi in
+                                               presence[(duty['id'], participant['person_id'])]):  # noqa: E501
+                                            by_person.setdefault(participant['person_id'], participant)  # noqa: E501
+                                            candidate_shifts.setdefault(participant['person_id'], duty)  # noqa: E501
+                                diagnostic_candidates = list(by_person.values())
+                            else:
+                                candidate_shifts = None
+                            diagnostics = leadership.lead_rejection_diagnostics(
+                                data, shift, a, b, requirement=requirement,
+                                candidates=diagnostic_candidates, overlap_pairs=double_booked,  # noqa: E501
+                                candidate_shifts=candidate_shifts)
+                            lead_diag_cache[diagnostics_key] = diagnostics
+                        detail = {'required': requirement['minimum'], 'available': count,
+                                  **diagnostics, **extra}
                         if optional:
                             derived_findings.append({'code': 'LEAD_GAP', 'severity': 'warning', 'detail': detail})
                         else:
@@ -6289,7 +6454,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if kind == 'forbidden_transition':
                 # Compare start dates, not elapsed rest or adjacent list entries.
                 # An intervening duty cannot erase a prohibited next-day pair.
-                for i, j in forbidden_transition_pairs(rule, entries, zone_info(zone), focus, names):
+                for i, j in forbidden_transition_pairs(
+                        rule, entries, zone_info(zone), focus, names,
+                        lambda previous, current: pair_matches(data, policy, pid, previous, current)):
                     s, _, a, _ = entries[i]
                     t, _, _, d = entries[j]
                     exc = exception_for(data, policy, pid, a, d)
@@ -6303,10 +6470,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     if external['kind'] != 'external_commitment':
                         continue
                     day = participation_start_day(external, zone)
-                    for s, participant, a, b in focal:
+                    external_row = ({'id': 'external:' + external['id']}, {}, aware(external['start']), aware(external['end']))
+                    candidates = entries if ('from_where' in rule or 'to_where' in rule) else focal
+                    for s, participant, a, b in candidates:
                         target_day = participation_start_day(participant, zone)
-                        if ((s['assignment_type_id'] in rule['to_type_ids'] and (target_day - day).days == 1)
-                                or (s['assignment_type_id'] in rule['from_type_ids'] and (day - target_day).days == 1)):
+                        is_to = (s.get('assignment_type_id') in rule['to_type_ids'] and (target_day - day).days == 1
+                                 and pair_matches(data, policy, pid, external_row, (s, participant, a, b)))
+                        is_from = (s.get('assignment_type_id') in rule['from_type_ids'] and (day - target_day).days == 1
+                                   and pair_matches(data, policy, pid, (s, participant, a, b), external_row))
+                        if is_to or is_from:
                             add('EXTERNAL_CLASSIFICATION_UNKNOWN', 'External duty type is required to check the next-day combination',
                                 s['id'], pid, a, b, severity, policy)
                 return
@@ -6399,7 +6571,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 for a, b in asked_windows.get(key, ()):
                     counted_windows[key, (a, b)] = dict(workload_actual(rule, selected, a, b, zone))
             if kind in {"min_rest", "travel_buffer"}:
-                for gap in workload_gaps(data, rule, selected, focus, names):
+                for gap in workload_gaps(data, rule, selected, focus, names, policy=policy, pid=pid):
                     s, t = gap['previous'], gap['current']
                     duty, turned = stands_on(data, focus, t, s)
                     detail = {"required_hours": gap['required_hours'], "actual_hours": gap['actual_hours'],

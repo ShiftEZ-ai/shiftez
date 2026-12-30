@@ -6129,7 +6129,9 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
-        fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
+        command_kind = logged_command_kind(command.kind)
+        update_trace(command_kind=command_kind)
+        fields = {"correlation_id": request.state.correlation_id, "command_kind": command_kind}
         queued = time.monotonic()
         log.info("command_dispatch_queued", extra=fields)
 

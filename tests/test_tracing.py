@@ -58,6 +58,22 @@ def test_trace_context_and_log_redaction():
         reset_trace(token)
 
 
+def test_command_kind_from_request_context_enriches_internal_logs():
+    token = bind_trace(request_id="request-1")
+    try:
+        update_trace(command_kind="workspace.create")
+        record = logging.makeLogRecord({
+            "name": "rota.db", "levelno": logging.INFO, "levelname": "INFO",
+            "msg": "write_attempt_started", "rate_limit_scope": "commands",
+        })
+        line = json.loads(JsonFormatter().format(record))
+        assert line["correlation_id"] == "request-1"
+        assert line["command_kind"] == "workspace.create"
+        assert line["rate_limit_scope"] == "commands"
+    finally:
+        reset_trace(token)
+
+
 def test_trace_metadata_context_is_scoped():
     with trace_context({"request_id": "req", "trace_id": "a" * 32,
                        "span_id": "b" * 16}):

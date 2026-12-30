@@ -4813,10 +4813,10 @@ def main():
                         worked = process_one(engine, solver_workers=solver_workers, settings=settings,
                                              recover_owned=True, recovered=recovered, stop=stop)
                     else:
-                        worked = bulk_jobs.process_one(engine, settings, WORKER_ID)
-                        if not worked:
-                            worked = process_one(engine, solver_workers=solver_workers, settings=settings,
-                                                 recover_owned=False, recovered=recovered, stop=stop)
+                        worked = process_one(engine, solver_workers=solver_workers, settings=settings,
+                                             recover_owned=False, recovered=recovered, stop=stop)
+                        bulk_worked = bulk_jobs.process_one(engine, settings, WORKER_ID, stop=stop)
+                        worked = worked or bulk_worked
             except DatabaseWriteDeferred:
                 queued = {'job_id': None, 'queued_seconds': 0}
                 if not args.push_only:

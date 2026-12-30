@@ -6,8 +6,8 @@ from sqlalchemy import and_, func, or_, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles
-from apps.api.db import bind_organisation, organisation_engine, retry_write, transaction
-from apps.api.errors import require
+from apps.api.db import DatabaseWriteDeferred, organisation_engine, retry_write, transaction
+from apps.api.errors import Problem, require
 from apps.api.services.audit_log import record_event
 from packages.contracts import schemas as s
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
@@ -40,14 +40,14 @@ def _chunk_safe(value: dict, items: list[dict]) -> bool:
     except Exception:
         return False
     if not commands:
-        return all(not item for item in items)
+        return False
     if bulk._impactful(value, items):
         return False
     allowed = ('catalogue.', 'tag.', 'membership.', 'eligibility.', 'grant.', 'availability_pattern.', 'wish.')
     blocked = ('rule.', 'policy.', 'exception.', 'person.workload.', 'person.overtime.', 'calendar.protection.',
                'shift.', 'availability.', 'issues.resolve')
     for item in items:
-        if item.get('expected_revision') is not None or item.get('payload', {}).get('_bulk_workspace_source'):
+        if item.get('expected_revision') is not None or (item.get('payload') or {}).get('_bulk_workspace_source'):
             return False
     return all(kind not in s.ALWAYS_MANDATORY_KINDS and kind.startswith(allowed) and not kind.startswith(blocked)
                for kind, _ in commands)
@@ -63,6 +63,9 @@ def enqueue_if_needed(db, actor, value: dict, items: list[dict], settings):
             or value.get('only') is not None or value.get('resolutions')
             or value.get('staged_id') or value.get('undo_of') or value.get('apply_ready_only')):
         return None
+    from . import bulk
+    for item in items:
+        bulk._authorize_item(actor, item, value)
     key = db.info.get('idempotency_key')
     require(isinstance(key, str) and key, 'IDEMPOTENCY_KEY_REQUIRED', 'Every async bulk change needs an Idempotency-Key', 428)
     existing = db.scalar(select(m.BulkJob).where(m.BulkJob.department_id == actor.department_id,
@@ -149,8 +152,10 @@ def _finish(db, job, actor, status, *, error_code=None):
                              'failed_items': job.failed_items})
 
 
-def process_one(engine, settings, worker_id: str) -> bool:
+def process_one(engine, settings, worker_id: str, *, stop=None) -> bool:
     """Claim and execute one chunk of one durable bulk job, returning whether work was done."""
+    if stop is not None and stop.asked.is_set():
+        return False
     now = m.now()
     stale = func.coalesce(m.BulkJob.heartbeat_at, m.BulkJob.started_at) < now - timedelta(seconds=JOB_LEASE_SECONDS)
     with transaction(engine, write=False) as db:
@@ -182,9 +187,16 @@ def process_one(engine, settings, worker_id: str) -> bool:
                             .with_for_update())
             if job is None or job.status != 'running' or job.worker_id != worker_id:
                 return True
+            organisation = db.get(m.Organisation, organisation_id) if not legacy_mock else True
+            if not legacy_mock and organisation is not None and organisation.paused_at is not None:
+                job.status, job.worker_id, job.heartbeat_at = 'queued', None, None
+                job.revision += 1
+                return True
             try:
                 actor = _actor(db, job)
-            except Exception as error:
+            except Problem as error:
+                if error.code != 'ACCESS_REVOKED':
+                    raise
                 job.error_code = 'ACCESS_REVOKED'
                 _finish(db, job, None, 'failed', error_code='ACCESS_REVOKED')
                 return True
@@ -213,15 +225,17 @@ def process_one(engine, settings, worker_id: str) -> bool:
                 changed = sum(row.get('result') == 'changed' for row in rows)
                 failed = sum(row.get('result') in {'refused', 'problem'} for row in rows)
                 unchanged = len(rows) - changed - failed
+                if savepoint is not None:
+                    savepoint.commit()
                 job.changed_items += changed
                 job.failed_items += failed
                 job.unchanged_items += unchanged
-                if savepoint is not None:
-                    savepoint.commit()
             except Exception as error:
                 if savepoint is not None:
-                    savepoint.rollback()
-                    bulk._restore_preview_metadata(db, previous, bulk_state)
+                    bulk._roll_back_writes(db, savepoint, previous, bulk_state,
+                                           None if isinstance(error, DatabaseWriteDeferred) else error)
+                if isinstance(error, DatabaseWriteDeferred):
+                    raise
                 job.failed_items += len(chunk)
                 job.error_code = getattr(error, 'code', type(error).__name__)[:80]
             job.processed_items += len(chunk)
@@ -236,12 +250,17 @@ def process_one(engine, settings, worker_id: str) -> bool:
                 _finish(db, job, actor, 'cancelled')
                 return True
             if job.processed_items >= job.total_items:
-                _finish(db, job, actor, 'completed' if job.failed_items == 0 else 'partial',
+                status = ('completed' if job.failed_items == 0 else
+                          'failed' if job.changed_items == 0 and job.unchanged_items == 0 else 'partial')
+                _finish(db, job, actor, status,
                         error_code=job.error_code)
                 return True
+            job.status, job.worker_id, job.heartbeat_at = 'queued', None, None
+            job.revision += 1
             return True
         if hasattr(scoped, 'get_execution_options'):
-            retry_write(scoped, execute_chunk, context={'bulk_job_id': job_id}, serialize=True)
+            execute_engine = scoped.execution_options(rota_defer_busy_writer=False)
+            retry_write(execute_engine, execute_chunk, context={'bulk_job_id': job_id}, serialize=True)
         else:
             with transaction(scoped, write=True, serialize=True) as db:
                 execute_chunk(db)

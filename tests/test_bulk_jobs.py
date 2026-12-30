@@ -73,7 +73,7 @@ class FakeJobDB:
 
 def actor():
     return SimpleNamespace(organisation_id='organisation', department_id='department', identity_id='identity',
-                           permits=lambda *_roles: False)
+                           permits=lambda *_roles: True)
 
 
 def test_async_threshold_zero_and_small_batches_use_sync_path(monkeypatch):
@@ -163,7 +163,6 @@ def test_worker_commits_chunks_then_observes_cancellation(monkeypatch):
 
     monkeypatch.setattr(bulk_jobs, 'transaction', transaction)
     monkeypatch.setattr(bulk_jobs, 'organisation_engine', lambda engine, _organisation_id: engine)
-    monkeypatch.setattr(bulk_jobs, 'bind_organisation', lambda *_args: None)
     monkeypatch.setattr(bulk_jobs, 'current_roles', lambda *_args: {'coordinator'})
     monkeypatch.setattr(bulk_jobs, 'record_event', lambda *_args, **_kwargs: None)
     calls = []
@@ -260,9 +259,8 @@ def test_real_async_http_worker_progress_persistence_and_audit(h):
     listed = h.client('coordinator').get('/api/bulk/jobs')
     assert listed.status_code == 200 and any(row['id'] == job_id for row in listed.json()['items'])
     first = _job_detail(h, job_id)
-    assert first['status'] == 'running' and first['processed_items'] == 50
+    assert first['status'] == 'queued' and first['processed_items'] == 50
     assert first['current_chunk'] == 1 and first['completed_at'] is None
-    _expire_lease(h, job_id)
     assert worker.process_one(h.app.state.engine, h.settings, 'integration-worker') is True
     final = _job_detail(h, job_id)
     assert final['status'] == 'completed' and final['processed_items'] == 51
@@ -283,7 +281,6 @@ def test_real_http_cancellation_stops_remaining_chunks(h):
     cancel = h.client('coordinator').post(f'/api/bulk/jobs/{job_id}/cancel')
     assert cancel.status_code == 200, cancel.text
     assert cancel.json()['cancel_requested'] is True
-    _expire_lease(h, job_id)
     worker.process_one(h.app.state.engine, h.settings, 'cancel-worker')
     detail = _job_detail(h, job_id)
     assert detail['status'] == 'cancelled' and detail['processed_items'] == 50
@@ -357,6 +354,42 @@ def test_real_http_job_tenant_scope_and_paused_org_skip(h):
     cancelled = h.client('coordinator').post(f'/api/bulk/jobs/{foreign_id}/cancel')
     assert cancelled.status_code == 404
     assert other['organisation_id'] != h.seed['organisation_id']
+
+
+def test_real_worker_requeues_a_chunk_when_org_pauses_mid_job(h, monkeypatch):
+    _configure_async(h)
+    person_ids = _async_people(h)
+    reply = _enqueue(h, _async_payload(h, person_ids), key='synthetic-mid-job-pause-key')
+    job_id = reply['job']['id']
+    from apps.api.services import bulk_jobs as worker
+    assert worker.process_one(h.app.state.engine, h.settings, 'mid-pause-worker') is True
+    original_retry_write = worker.retry_write
+
+    def pause_after_claim(engine, operation, **kwargs):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Organisation, h.seed['organisation_id']).paused_at = m.now()
+        return original_retry_write(engine, operation, **kwargs)
+
+    monkeypatch.setattr(worker, 'retry_write', pause_after_claim)
+    assert worker.process_one(h.app.state.engine, h.settings, 'mid-pause-worker') is True
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.BulkJob, job_id)
+        assert row.status == 'queued' and row.worker_id is None and row.heartbeat_at is None
+    monkeypatch.undo()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).paused_at = None
+    assert worker.process_one(h.app.state.engine, h.settings, 'mid-pause-worker') is True
+    assert _job_detail(h, job_id)['status'] == 'completed'
+
+
+def test_process_one_honours_orderly_stop_before_claim(monkeypatch):
+    from threading import Event
+
+    stop = SimpleNamespace(asked=Event())
+    stop.asked.set()
+    monkeypatch.setattr(bulk_jobs, 'transaction', lambda *_args, **_kwargs:
+                        pytest.fail('stop should prevent scanning or claiming'))
+    assert bulk_jobs.process_one(object(), object(), 'stopped-worker', stop=stop) is False
 
 
 def test_real_async_authorization_and_disabled_requester_fail_closed(h):

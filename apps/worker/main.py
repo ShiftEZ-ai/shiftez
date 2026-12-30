@@ -2857,7 +2857,7 @@ def prune_security_state(engine, batch=500, *, settings=None):
                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
                    + agent_oauth.prune_expired_consents(conn, moment, batch)
                    + stream_leases.prune_expired(conn, batch)
-                   + organisation_signup.prune_expired(conn))
+                   + organisation_signup.prune_expired(conn, batch))
     # Commit disposable state even if separately privileged audit retention is unavailable.
     from apps.api.session_activity import prune_orphans
     with transaction(engine) as conn:

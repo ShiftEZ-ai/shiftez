@@ -747,7 +747,10 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import organisation_signup as signup
         result = retry_write(engine, lambda db: signup.request(db, data, settings, request.state.correlation_id),
                              context={"route": "signup.request"})
-        return {key: result[key] for key in ("signup_id", "status", "expires_at", "verification_token")}
+        # The service keeps the token inside the trusted delivery boundary. A public caller
+        # must never receive it because that would let the caller verify an address it does
+        # not control. The optional response field remains part of the onboarding contract.
+        return {key: result[key] for key in ("signup_id", "status", "expires_at")}
 
     @app.post("/api/signup/verify", response_model=s.OrganisationSignupVerification)
     def verify_organisation_signup(data: s.OrganisationSignupVerificationInput, request: Request):

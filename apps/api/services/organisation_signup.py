@@ -160,20 +160,25 @@ def verify(db, token, settings, correlation_id):
     return promote(db, signup, settings, correlation_id)
 
 
-def prune_expired(db):
-    """Worker/maintenance hook for removing expired unfinished signups after audit is written."""
+def prune_expired(db, batch=500):
+    """Remove a bounded, locked batch of expired disposable signups after audit is retained."""
+    if not 1 <= batch <= 500:
+        raise ValueError("Signup cleanup batch must be between 1 and 500")
     moment = m.now()
-    pending = list(db.scalars(select(m.OrganisationSignup).where(
-        m.OrganisationSignup.status == "pending", m.OrganisationSignup.token_expires_at <= moment)
+    stale = list(db.scalars(select(m.OrganisationSignup).where(
+        m.OrganisationSignup.status.in_(("pending", "expired")),
+        m.OrganisationSignup.token_expires_at <= moment)
         .order_by(m.OrganisationSignup.token_expires_at, m.OrganisationSignup.id)
-        .limit(500).with_for_update()))
-    expired_ids = []
-    for signup in pending:
-        signup.status, signup.revision = "expired", signup.revision + 1
-        _audit(db, signup, "expired", None)
-        expired_ids.append(signup.id)
-    db.flush()
-    if not expired_ids:
+        .limit(batch).with_for_update(skip_locked=True)))
+    if not stale:
         return 0
-    return db.execute(delete(m.OrganisationSignup).where(m.OrganisationSignup.id.in_(expired_ids),
-                                                        m.OrganisationSignup.status == "expired")).rowcount
+    expired_ids = [signup.id for signup in stale]
+    for signup in stale:
+        if signup.status == "pending":
+            signup.status, signup.revision = "expired", signup.revision + 1
+            _audit(db, signup, "expired", None)
+    db.flush()
+    result = db.execute(delete(m.OrganisationSignup).where(
+        m.OrganisationSignup.id.in_(expired_ids),
+        m.OrganisationSignup.status.in_(("pending", "expired"))))
+    return result.rowcount or 0

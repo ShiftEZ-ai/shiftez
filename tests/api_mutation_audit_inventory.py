@@ -31,6 +31,7 @@ _COMMON_WRITER = (
     *_keys("POST", "/api/admin/branding/images", "/auth/refresh", "/auth/logout",
            "/api/account-links/{token}", "/api/account/password", "/auth/oidc/department",
            "/auth/oidc/cancel", "/api/score-imports", "/api/score-imports/{import_id}/sources",
+           "/api/signup", "/api/signup/verify",
            "/api/billing/checkout", "/api/billing/checkout/refresh",
            "/api/billing/notices/{organisation_id}/{token}", "/api/organisation/compliance-floors",
            "/api/organisation/compliance-floors/{floor_id}/activate",

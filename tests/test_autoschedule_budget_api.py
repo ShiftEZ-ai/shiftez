@@ -575,6 +575,7 @@ def test_continue_creates_new_attempt_reuses_frozen_preparation_and_keeps_histor
 def test_continue_refuses_new_attempt_or_requeue_when_organisation_heavy_queue_is_full(budget_h, requeue):
     h = budget_h
     workspace, job = start(h)
+    blocking_workspace = h.workspace('Heavy queue blocker')
     exhausted(h, job, {'model': 'private-checkpoint'} if requeue else None)
     with transaction(h.app.state.engine, write=True) as db:
         if requeue:
@@ -590,7 +591,7 @@ def test_continue_refuses_new_attempt_or_requeue_when_organisation_heavy_queue_i
             db.add(m.OrganisationSettings(organisation_id=h.seed['organisation_id'], values=values))
         else:
             settings.values = values
-        db.add(m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+        db.add(m.Job(department_id=h.seed['department_id'], workspace_id=blocking_workspace['id'],
                      requested_by=h.seed['identities']['coordinator'], kind='generation',
                      input_fingerprint='b' * 64, input_snapshot={}, status='queued'))
     refused = h.command('coordinator', 'job.continue', {'minutes': 1, 'reason': 'Continue at a full queue'},

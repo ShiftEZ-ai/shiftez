@@ -25,3 +25,11 @@ def test_archived_blueprint_restore_is_explicitly_blocked_until_the_api_exists()
     assert 'Restore requires an API endpoint' in SOURCE
     assert 'policy-blueprints/${encodeURIComponent(blueprint.id)}/restore' not in SOURCE
 
+
+def test_effective_view_exposes_all_inheritance_states_and_floor_locks():
+    assert "label:'Inherited'" in SOURCE
+    assert "label:'Overridden'" in SOURCE
+    assert "label:'Locked by floor'" in SOURCE
+    assert 'effectiveValues' in SOURCE
+    assert 'data-effective-values' in SOURCE
+

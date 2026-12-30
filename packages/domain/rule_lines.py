@@ -921,7 +921,7 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
                 # comparable strictness dimension. It stays out of the shape
                 # so levelled can be replaced by round-robin safely.
                 rule['_round_robin'] = int(mode == 'round_robin')
-                directions = {'maximum_gap': 'min', '_round_robin': 'min'}
+                directions = {'maximum_gap': 'min', '_round_robin': 'max'}
             first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:

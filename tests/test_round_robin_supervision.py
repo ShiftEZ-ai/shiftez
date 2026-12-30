@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from packages.contracts.schemas import SpreadEvenly
 from packages.domain.cp_sat import generate as cp_sat_generate
+from packages.domain.rule_lines import weakens_safety_rules
 from packages.domain.score import schedule_score
 from packages.domain.supervision_levelling import round_robin_finding, round_robin_pairing  # noqa: E501
 from packages.domain.validation import evaluate
@@ -26,6 +27,23 @@ def test_round_robin_contract_supports_week_rota_filters_and_tie_breaker():
 def test_round_robin_rejects_a_non_unit_gap():
     with pytest.raises(ValidationError, match='maximum gap of 1'):
         SpreadEvenly.model_validate({'kind': 'spread_evenly', 'mode': 'round_robin', 'maximum_gap': 2})  # noqa: E501
+
+
+def test_round_robin_is_stricter_than_levelled_for_safety_guard():
+    def policy(mode):
+        rule = SpreadEvenly.model_validate({
+            'kind': 'spread_evenly', 'mode': mode, 'maximum_gap': 1,
+        }).model_dump(mode='json')
+        return {
+            'id': f'spread-{mode}', 'active': True, 'status': 'active',
+            'department_id': 'd', 'starts_on': '2026-01-01',
+            'definition': {'severity': 'mandatory', 'scope': {}, 'rule': rule},
+        }
+
+    round_robin = policy('round_robin')
+    levelled = policy('levelled')
+    assert weakens_safety_rules([round_robin], [levelled]) is True
+    assert weakens_safety_rules([levelled], [round_robin]) is False
 
 
 def test_round_robin_assigns_first_round_before_second_round_deterministically():

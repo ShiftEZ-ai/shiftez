@@ -156,8 +156,10 @@ def absent(h, publication_id, duty, person):
 
 
 def test_an_absent_supervisor_leaves_a_must_open_where_a_named_one_is_needed(rota):  # noqa: F811
-    """Red in the check the coordinator reads, and nothing goes to the approver; naming a colleague makes it right."""
+    """With Setting 2 off (cover first), red in the check and refused; naming a colleague makes it right."""
     h = rota
+    from .test_older_problems_stop import switch_older_problems
+    switch_older_problems(h, False, absence_can_publish_uncovered=False)
     supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=True)
     changed = absent(h, publication_id, duty, supervisor)
 

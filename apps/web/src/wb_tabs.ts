@@ -109,8 +109,11 @@ const pendingSearch=new WeakMap<ViewStore<any>,string>();
 export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const bar=el('div',{class:'wb-tools',role:'group','aria-label':'View'}),save=el('div',{class:'wb-save'});
   const input=panelSearch(host.search.label,host.search.placeholder||'Search');input.maxLength=120;input.dataset.focusKey='wb:search';
-  let wait=0;const send=()=>{clearTimeout(wait);wait=0;const value=pendingSearch.get(store);if(value===undefined)return;if(value===store.view.search||store.change((v:any)=>{v.search=value;}))pendingSearch.delete(store);};
-  input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());clearTimeout(wait);wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')send();});input.addEventListener('blur',()=>{if(wait)send();});
+  let wait=0,frame=0;
+  const cancelPending=()=>{clearTimeout(wait);wait=0;if(frame){cancelAnimationFrame(frame);frame=0;}};
+  const send=()=>{cancelPending();const value=pendingSearch.get(store);if(value===undefined)return;if(value===store.view.search||store.change((v:any)=>{v.search=value;}))pendingSearch.delete(store);};
+  const sendAfterPaint=()=>{cancelPending();if(typeof requestAnimationFrame==='function'){frame=requestAnimationFrame(()=>{frame=0;wait=window.setTimeout(send,0);});}else wait=window.setTimeout(send,0);};
+  input.addEventListener('input',()=>{pendingSearch.set(store,input.value.trim());cancelPending();wait=window.setTimeout(send,250);});input.addEventListener('keydown',e=>{if(e.key==='Enter')sendAfterPaint();});input.addEventListener('blur',()=>{if(wait||frame)send();});
   const options=host.search.options?searchOptionControls({...host.search.options,value:()=>store.view.searchOptions||undefined,set:next=>void store.change((v:any)=>{v.searchOptions=next||null;})},input,send,'wb-search-options'):null;
   const box=el('div',{class:'wb-search'},...(options?.nodes||[wbIcon('search')]),input);
   const tool=(page:string,label:string,glyph:WbIcon)=>{const words=el('span',{class:'truncate'}),b=el('button',{type:'button',class:'wb-ib wb-tool','data-page':page,'data-focus-key':'wb:tool:'+page},wbIcon(glyph),words);

@@ -11,18 +11,28 @@ and again with what it is measured by, and an older problem is no worse than in 
 What a person's own duties add up to, and the time between them, is measured by the first alone. What is no worse is marked
 `already_published`. Whether such a problem still stops the change is the department's
 setting; nothing here lowers a rule."""
+import hashlib
 import json
 from collections import Counter
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from .conditions import cover_trigger_ids, reported_rule_id
+from packages.contracts.schemas import ABSENCE_OPEN_POINT_KINDS
+from .conditions import _requirements, cover_trigger_ids, reported_rule_id
 from .feasibility import compare_findings
-from .finding_identity import finding_key
+from .finding_identity import finding_key, public_finding_key
 from .recurrence import inactive, with_series_state
-from .time import aware, duration_hours
+from .time import DEFAULT_TIME_ZONE, aware, duration_hours
 from .validation import (check_by_todays_supervision, chosen_role, evaluate, finding_observations, index_person_rows,
                          participation_for, prepare_draft_type_safety, supervision_commitments, with_other_supervision_today)
+
+ABSENCE_OPEN_POINT_ORDER = {kind: idx for idx, kind in enumerate(ABSENCE_OPEN_POINT_KINDS)}
+ABSENCE_OPEN_POINT_LABELS = {
+    'supervision': 'Supervision',
+    'team_lead': 'Team lead',
+    'skill': 'Skill',
+    'place': 'Open place',
+}
 
 # A finding between two duties of one person, and where it names them.
 BETWEEN = {'MIN_REST': ('previous_shift_id', 'next_shift_id'), 'TRAVEL_BUFFER': ('previous_shift_id', 'next_shift_id'),
@@ -199,7 +209,7 @@ def as_compared(finding):
 def problem_key(finding):
     """The very same problem: the same facts by the same line of the same rule. Two rules can lack the same number of people."""
     return limit_key(finding), finding_key({key: value for key, value in as_compared(finding).items()
-                                            if key not in {'change', 'candidates', 'already_published', 'from_absence'}})
+                                            if key not in {'change', 'candidates', 'already_published', 'from_absence', 'absence_open'}})
 
 
 def in_the_time_of(finding, same, found):
@@ -437,6 +447,24 @@ def mark_already_published(findings, before, shifts, published, data=None, check
                 result.append(marked({**alone, 'detail': {**(alone['detail'] or {}), 'derived_findings': kept}} if kept else alone))
                 result.extend(marked(row) for row in apart)
                 continue
+        if finding['code'] not in BLOCKERS and detail.get('derived_findings'):
+            marked_parent = marked(finding)
+            if not marked_parent.get('already_published'):
+                updated_children, changed_child = [], False
+                for row in detail['derived_findings']:
+                    if row.get('severity') == 'error' and not row.get('already_published'):
+                        merged = {**({} if {'shift_id', 'person_id', 'rule_id'} <= row.keys() else finding), **row}
+                        ckey = key(merged)
+                        if older[ckey] > 0:
+                            older[ckey] -= 1
+                            updated_children.append({**row, 'already_published': True})
+                            changed_child = True
+                            continue
+                    updated_children.append(row)
+                if changed_child:
+                    marked_parent = {**marked_parent, 'detail': {**detail, 'derived_findings': updated_children}}
+            result.append(marked_parent)
+            continue
         result.append(marked(finding))
     return result
 
@@ -446,22 +474,298 @@ def mark_already_published(findings, before, shifts, published, data=None, check
 LEFT_BEHIND = frozenset({AFTER_RUN, *BETWEEN, 'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'})
 
 
-def with_absences_alone(check, away):
+def _scope_asks_for_skill(node):
+    """Whether a condition tree or scope dict selects by skill/capability."""
+    if not isinstance(node, dict):
+        return False
+    if node.get('field') in {'capability_id', 'capability_ids'}:
+        return True
+    if node.get('capability_id') or node.get('capability_ids'):
+        return True
+    for key in ('conditions', 'any', 'all'):
+        children = node.get(key)
+        if isinstance(children, list) and any(_scope_asks_for_skill(child) for child in children):
+            return True
+        if isinstance(children, dict) and _scope_asks_for_skill(children):
+            return True
+    return False
+
+
+def _skill_rule_keys(policies):
+    keys = set()
+    for policy in policies or ():
+        definition = policy.get('definition') or {}
+        rule = definition.get('rule') or {}
+        if rule.get('kind') not in {'minimum_cover', 'staffing_combinations', 'catalogue'}:
+            continue
+        line = policy.get('template_line') or {}
+        who = line.get('who')
+        scope = definition.get('scope') or {}
+        if _scope_asks_for_skill(who) or _scope_asks_for_skill(scope) or any(
+            _scope_asks_for_skill(req) for req in _requirements(scope)
+        ):
+            keys.add((reported_rule_id(policy), line.get('line'), line.get('slot')))
+    return keys
+
+
+def _context_source_asks_for_skill(finding, context):
+    if not context:
+        return False
+    detail = finding.get('detail') or {}
+    source = (context.get('sources') or {}).get(json.dumps([finding.get('rule_id'), detail.get('line'), detail.get('slot')]))
+    return bool(source and _scope_asks_for_skill(source.get('who')))
+
+
+def absence_open_point_kind(finding, *, named_supervisors=(), skill_rule_keys=(), context=None):
+    """Classify one mandatory observation that an absence itself leaves open (#4952).
+
+    Returns one of `'supervision'`, `'team_lead'`, `'skill'`, `'place'`, or `None` for anything else
+    (fail closed so non-open-point breaches such as supervisor capacity/rank or invalid handovers still stop).
+    """
+    if finding.get('severity') != 'error' or finding.get('already_published') or finding.get('from_absence') or unchecked(finding):
+        return None
+    code, detail = finding.get('code'), finding.get('detail') or {}
+    if code == 'SUPERVISION_PAIRING':
+        # Only a trainee left without a valid supervisor by the absence; an explicitly chosen invalid supervisor stays a stop.
+        return None if (finding.get('person_id'), finding.get('shift_id')) in named_supervisors else 'supervision'
+    if code in {'SUPERVISION_GAP', 'SUPERVISOR_REQUIRED'}:
+        return 'supervision'
+    if code == 'SCOPED_COVERAGE_GAP' and detail.get('supervisor_shortfalls'):
+        return 'supervision'
+    if code == 'LEAD_GAP' and 'maximum' not in detail:
+        return 'team_lead'
+    if code in {'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP'}:
+        return 'skill'
+    if code == 'SCOPED_COVERAGE_GAP' and (
+        detail.get('capability_id')
+        or (finding.get('rule_id'), detail.get('line'), detail.get('slot')) in skill_rule_keys
+        or _context_source_asks_for_skill(finding, context)
+    ):
+        return 'skill'
+    if code in {'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP'}:
+        return 'place'
+    return None
+
+
+def with_absences_alone(check, away, *, named_supervisors=(), policies=None):
     """The check of a change that only reports these people absent: what that leaves in their own other duties is marked
-    `from_absence`. It is shown and never stops the change; what it leaves for others does. Fewer duties make no limit
-    impossible to check, so one that names nobody was so before."""
+    `from_absence` (shown and never stops), and every mandatory point the absence itself leaves open is tagged with its
+    canonical `absence_open` kind (`supervision`, `team_lead`, `skill`, `place`). Fewer duties make no limit impossible
+    to check, so one that names nobody was so before."""
+    skill_keys = _skill_rule_keys(policies)
+    context = check.get('fix_list_context')
+
     def marked(finding):
         if finding['severity'] == 'error' and unchecked(finding) and finding.get('person_id') is None:
             return {**finding, 'already_published': True}
-        return ({**finding, 'from_absence': True} if finding['severity'] == 'error' and (finding['code'] in LEFT_BEHIND or unchecked(finding))
-                and finding.get('person_id') in away and not finding.get('already_published') else finding)
+        if (finding['severity'] == 'error' and (finding['code'] in LEFT_BEHIND or unchecked(finding))
+                and finding.get('person_id') in away and not finding.get('already_published')):
+            return {**finding, 'from_absence': True}
+        detail = finding.get('detail') or {}
+        if detail.get('derived_findings'):
+            parent_obs = {**finding, 'detail': {k: v for k, v in detail.items() if k != 'derived_findings'} or None}
+            parent_kind = absence_open_point_kind(
+                parent_obs, named_supervisors=named_supervisors, skill_rule_keys=skill_keys, context=context)
+            children, changed_child = [], False
+            for row in detail['derived_findings']:
+                merged = {**({} if {'shift_id', 'person_id', 'rule_id'} <= row.keys() else finding), **row}
+                child_kind = absence_open_point_kind(
+                    merged, named_supervisors=named_supervisors, skill_rule_keys=skill_keys, context=context)
+                if child_kind and row.get('absence_open') != child_kind:
+                    children.append({**row, 'absence_open': child_kind})
+                    changed_child = True
+                else:
+                    children.append(row)
+            if parent_kind or changed_child:
+                return {
+                    **finding,
+                    **({'absence_open': parent_kind} if parent_kind else {}),
+                    'detail': {**detail, 'derived_findings': children},
+                }
+            return finding
+        kind = absence_open_point_kind(
+            finding, named_supervisors=named_supervisors, skill_rule_keys=skill_keys, context=context)
+        return {**finding, 'absence_open': kind} if kind else finding
     return {**check, 'only_absences': True, **{key: [marked(f) for f in check[key]] for key in ('findings', 'change_findings')}}
 
 
+def _observation_stops(check, observation):
+    if observation.get('severity') != 'error' or observation.get('from_absence'):
+        return False
+    if observation.get('already_published') and not check.get('older_problems_stop'):
+        return False
+    if check.get('only_absences') and check.get('absence_can_publish_uncovered') and observation.get('absence_open'):
+        return False
+    return True
+
+
 def stops_change(check, finding):
-    """Whether this problem stops the change that the check is of. `older_problems_stop` is the department's setting (#4952)."""
-    return finding['severity'] == 'error' and not finding.get('from_absence') and bool(
-        check.get('older_problems_stop') or not finding.get('already_published'))
+    """Whether this problem stops the change that the check is of (#4952)."""
+    if finding.get('severity') != 'error' or finding.get('from_absence'):
+        return False
+    if finding.get('already_published') and not check.get('older_problems_stop'):
+        return False
+    if check.get('only_absences') and check.get('absence_can_publish_uncovered'):
+        if (finding.get('detail') or {}).get('derived_findings'):
+            return any(_observation_stops(check, obs) for obs in finding_observations({'findings': [finding]}))
+        return not finding.get('absence_open')
+    return True
+
+
+def _format_duty_label(session, start, end, tz_name):
+    parts = []
+    if session:
+        if session.get('assignment_type_name'):
+            parts.append(session['assignment_type_name'])
+        if session.get('location_name'):
+            parts.append(session['location_name'])
+    if start:
+        zone = ZoneInfo(tz_name or DEFAULT_TIME_ZONE)
+        s_at = aware(start).astimezone(zone)
+        if end:
+            e_at = aware(end).astimezone(zone)
+            if s_at.date() == e_at.date():
+                parts.append(f'{s_at:%a} {s_at.day} {s_at:%b}, {s_at:%H:%M}–{e_at:%H:%M}')
+            else:
+                parts.append(f'{s_at:%a} {s_at.day} {s_at:%b} {s_at:%H:%M} – {e_at:%a} {e_at.day} {e_at:%b} {e_at:%H:%M}')
+        else:
+            parts.append(f'{s_at:%a} {s_at.day} {s_at:%b}, {s_at:%H:%M}')
+    return ' · '.join(parts) if parts else 'Published duty'
+
+
+def _point_sentence(point_kind, code, person_name, duty_label, rule_name, capability_name, detail):
+    req, avail = detail.get('required'), detail.get('available')
+    counts = f' ({avail} of {req})' if req is not None and avail is not None else ''
+    if point_kind == 'supervision':
+        if code == 'SUPERVISION_PAIRING' and person_name:
+            return f'{person_name} has no named supervisor on {duty_label}'
+        if code == 'SUPERVISION_GAP':
+            return f'Not enough supervisors for trainees on {duty_label}{counts}'
+        if detail.get('supervisor_shortfalls'):
+            return f'Companion supervision short on {duty_label}'
+        return f'{person_name}: needs a supervisor on {duty_label}' if person_name else f'Supervision open on {duty_label}'
+    if point_kind == 'team_lead':
+        if req == 1 and avail == 0:
+            return f'No team lead on {duty_label}'
+        return f'Team lead needed on {duty_label}{counts}'
+    if point_kind == 'skill':
+        label = capability_name or rule_name
+        if label:
+            return f'Missing required skill ({label}) on {duty_label}{counts}'
+        return f'Required skill open on {duty_label}{counts}'
+    if code == 'SCOPED_COVERAGE_GAP' and rule_name:
+        return f'Open place ({rule_name}) on {duty_label}{counts}'
+    if req is not None and avail is not None:
+        return f'Open place on {duty_label} ({avail} of {req} covered)'
+    return f'Open place on {duty_label}'
+
+
+def absence_open_points(check, *, workspace_id=None, shift_id_map=None):
+    """Canonical per-point list of everything an absence-only change itself leaves open (#4952).
+
+    Pure reader (never mutates `check`), deterministically ordered:
+    `supervision` -> `team_lead` -> `skill` -> `place`.
+    Each item carries exact evidence and `evidence_hash` so approver confirmation binds to
+    exactly what was shown.
+    """
+    if not check or check.get('scope') != 'published_changes' or not check.get('only_absences'):
+        return []
+    from .rota_summary import issue_key
+    context = check.get('fix_list_context') or {}
+    people = context.get('people') or {}
+    sessions = context.get('sessions') or {}
+    sources = context.get('sources') or {}
+    capabilities = context.get('capabilities') or {}
+    tz_name = context.get('timezone') or DEFAULT_TIME_ZONE
+    wid = workspace_id if workspace_id is not None else (context.get('workspace') or {}).get('id')
+    points, seen = [], set()
+    raw_findings = check.get('change_findings', check.get('findings', []))
+    for obs in finding_observations({'findings': raw_findings}):
+        if obs.get('severity') != 'error' or obs.get('already_published') or obs.get('from_absence'):
+            continue
+        point_kind = obs.get('absence_open')
+        if point_kind not in ABSENCE_OPEN_POINT_ORDER:
+            continue
+        code = obs['code']
+        detail = obs.get('detail') or {}
+        raw_sid = obs.get('shift_id')
+        raw_sids = sorted({str(sid) for sid in (detail.get('affected_shift_ids') or ([raw_sid] if raw_sid else [])) if sid})
+        sid = shift_id_map.get(raw_sid, raw_sid) if shift_id_map and raw_sid else raw_sid
+        sids = sorted({shift_id_map.get(x, x) for x in raw_sids}) if shift_id_map else raw_sids
+        person_id = obs.get('person_id')
+        person_name = people.get(person_id) if person_id else None
+        rule_id = obs.get('rule_id')
+        line, slot = detail.get('line'), detail.get('slot')
+        source = sources.get(json.dumps([rule_id, line, slot])) or {}
+        rule_name = source.get('name') or None
+        capability_id = detail.get('capability_id')
+        capability_name = capabilities.get(capability_id) if capability_id else None
+        start, end = obs.get('start'), obs.get('end')
+        session_info = sessions.get(raw_sid) or (sessions.get(raw_sids[0]) if raw_sids else None)
+        duty_label = _format_duty_label(session_info, start, end, tz_name)
+        evidence = {
+            'code': code,
+            'point_kind': point_kind,
+            'shift_id': raw_sid,
+            'shift_ids': raw_sids,
+            'person_id': person_id,
+            'rule_id': rule_id,
+            'line': line,
+            'slot': slot,
+            'start': start,
+            'end': end,
+            'capability_id': capability_id,
+            'required': detail.get('required'),
+            'available': detail.get('available'),
+            'trainees': detail.get('trainees'),
+            'qualified_supervisors': detail.get('qualified_supervisors'),
+            'supervisor_shortfalls': detail.get('supervisor_shortfalls'),
+        }
+        evidence_hash = hashlib.sha256(json.dumps(evidence, sort_keys=True, default=str).encode()).hexdigest()
+        point_id = 'aop:' + hashlib.sha256(json.dumps([
+            wid, point_kind, code, raw_sids, person_id, rule_id, line, slot, capability_id, start, end, evidence_hash,
+        ], sort_keys=True, default=str).encode()).hexdigest()[:24]
+        if point_id in seen:
+            continue
+        seen.add(point_id)
+        sentence = _point_sentence(point_kind, code, person_name, duty_label, rule_name, capability_name, detail)
+        points.append({
+            'id': point_id,
+            'point_kind': point_kind,
+            'label': ABSENCE_OPEN_POINT_LABELS[point_kind],
+            'code': code,
+            'shift_id': sid,
+            'shift_ids': sids,
+            'person_id': person_id,
+            'person_name': person_name,
+            'start': start,
+            'end': end,
+            'rule_id': rule_id,
+            'rule_name': rule_name,
+            'line': line,
+            'slot': slot,
+            'capability_id': capability_id,
+            'capability_name': capability_name,
+            'required': detail.get('required'),
+            'available': detail.get('available'),
+            'duty_label': duty_label,
+            'sentence': sentence,
+            'finding_key': obs.get('finding_key') or public_finding_key(obs),
+            'issue_key': issue_key(obs),
+            'evidence': evidence,
+            'evidence_hash': evidence_hash,
+        })
+    points.sort(key=lambda p: (
+        ABSENCE_OPEN_POINT_ORDER[p['point_kind']],
+        p.get('start') or '',
+        p.get('shift_id') or '',
+        p.get('person_name') or '',
+        p.get('person_id') or '',
+        p['code'],
+        p.get('rule_id') or '',
+        p['id'],
+    ))
+    return points
 
 
 def compare_with_published(data, result):

@@ -1,13 +1,19 @@
 """HF-08 regression coverage for exact composite-service eligibility grants."""
+import copy
 from datetime import datetime, timezone
 
 from packages.contracts.schemas import EligibilityInput
+from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.validation import (
     QualifiedPeople,
     has_eligibility_for_shift,
+    index_person_rows,
+    qualified,
     qualification_failures,
 )
 from tests.test_schedule_score import data, shift
+from .test_overtime_volunteer import decide, offer, offer_rule
+from .unit_seed import fast_shift, fast_workspace
 
 
 def _context(service_ids, *, grant_mode='any'):
@@ -101,3 +107,55 @@ def test_api_persists_a_scoped_grant_and_rejects_cross_department_service(h):
     })
     assert result['record']['scope_service_ids'] == service_ids
     assert result['record']['duty_mode'] == 'overtime'
+
+
+def _cp_sat_mode_snapshot(h, duty_mode):
+    person = h.seed['people'][0]
+    offer_rule(h, volunteer_required=False)
+    h.policy({'kind': 'max_hours', 'hours': 4, 'window': 'week', 'include_overtime': False})
+    workspace = fast_workspace(h)
+    first = fast_shift(h, workspace, people=[person], service=1)
+    second = fast_shift(h, first['workspace'], start='2026-10-05T08:00:00+02:00',
+                        end='2026-10-05T12:00:00+02:00', people=[])
+    request = offer(h)
+    decide(h, request['record'])
+    snapshot = h.snapshot(second['workspace'])
+    snapshot['people'] = {person: snapshot['people'][person]}
+    target = max(snapshot['shifts'], key=lambda row: row['start'])
+    service_id = target['service_ids'][0]
+    person_rows = [row for row in snapshot.get('eligibilities', []) if row['person_id'] == person]
+    template = person_rows[0]
+    services = {service for duty in snapshot['shifts'] for service in duty['service_ids']}
+    snapshot['eligibilities'] = [row for row in snapshot['eligibilities'] if row['person_id'] != person]
+    snapshot['eligibilities'].extend({**template, 'id': f'eligibility-{sid}', 'service_id': sid,
+                                      'duty_mode': duty_mode if sid == service_id else 'any'}
+                                     for sid in services)
+    requirements = [{'from_minute': 0, 'minimum': 0, 'target': 1, 'maximum': 1,
+                    'capabilities': [], 'distinct_capability_seats': False}]
+    for duty in snapshot['shifts']:
+        duty['type_snapshot']['definition']['requirements'] = copy.deepcopy(requirements)
+    snapshot['_person_rows'] = index_person_rows(snapshot)
+    return snapshot, person
+
+
+def test_cp_sat_regular_grant_cannot_use_overtime_literal(h):
+    snapshot, person = _cp_sat_mode_snapshot(h, 'regular')
+    target = max(snapshot['shifts'], key=lambda row: row['start'])
+    a, b = _window(target)
+    assert qualified(snapshot, person, target, target['type_snapshot']['definition'], a, b)
+    assert not qualified(snapshot, person, {**target, 'overtime': True}, target['type_snapshot']['definition'], a, b)
+
+    result = cp_sat_generate(snapshot, 5, workers=1, deterministic=True)
+    assert not [row for row in result['additions'] if row['participant']['person_id'] == person]
+
+
+def test_cp_sat_overtime_grant_uses_only_overtime_literal(h):
+    snapshot, person = _cp_sat_mode_snapshot(h, 'overtime')
+    target = max(snapshot['shifts'], key=lambda row: row['start'])
+    a, b = _window(target)
+    assert not qualified(snapshot, person, target, target['type_snapshot']['definition'], a, b)
+    assert qualified(snapshot, person, {**target, 'overtime': True}, target['type_snapshot']['definition'], a, b)
+    result = cp_sat_generate(snapshot, 5, workers=1, deterministic=True)
+    additions = [row for row in result['additions'] if row['participant']['person_id'] == person]
+    assert len(additions) == 1, result
+    assert additions[0]['participant']['overtime'] is True

@@ -1500,7 +1500,7 @@ def _qualification_key(data, person_id, shift, definition, a, b):
     return (person_id, type_department(data, shift),
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
-            *_programme_key(definition, shift), a, b)
+            *_programme_key(definition, shift), bool(shift.get('overtime')), a, b)
 
 
 def _completeness_peers(data, shifts):
@@ -1713,6 +1713,7 @@ def _qualification_setup(data, shift, definition):
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
             *_programme_key(definition, shift),
+            bool(shift.get('overtime')),
             id(duty_cats) if duty_cats is not None else None,
             id(duty_progs) if duty_progs is not None else None)
 
@@ -5688,6 +5689,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             shift_restrictions = ()
         for participant in shift_participants:
             pid, a, b = participant["person_id"], aware(participant["start"]), aware(participant["end"])
+            duty_mode_shift = {**shift, 'overtime': bool(participant.get('overtime'))}
             if extra_cover:
                 if not participant['overtime']:
                     add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
@@ -5714,7 +5716,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                     rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
             had_blocker = False
-            for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+            for code, message, lo, hi in attendance_blockers(data, duty_mode_shift, definition, pid, a, b):
                 had_blocker = True
                 overridden = (
                     code in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}
@@ -5724,7 +5726,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 )
                 extra, evidence_state, explanation = {'override_applied': True} if overridden else None, None, None
                 if code == 'NOT_ELIGIBLE':
-                    q_failures = _cached_qualification_failures(data, pid, shift, definition, lo, hi)
+                    q_failures = _cached_qualification_failures(data, pid, duty_mode_shift, definition, lo, hi)
                     if q_failures:
                         extra = {**(extra or {}), 'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures))}
                         prog_failure = next((f for f in q_failures if f['code'] == 'PROGRAMME_MISSING'), None)

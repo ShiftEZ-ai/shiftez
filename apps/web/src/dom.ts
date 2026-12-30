@@ -1077,7 +1077,7 @@ export function compact<T extends Element>(b:T,name?:IconName):T{
 // Weakly: an entry (its stop closes over the caller's `clipped`, and so the whole view that built the row) must never
 // keep a page left behind alive until the next fitRow call sweeps it (live refreshes grew by an old view each, HEAP).
 const fittedRows=new Set<WeakRef<HTMLElement>>(),fitting=new WeakMap<HTMLElement,{born:number;seen?:boolean;stop:()=>void}>();
-export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row.scrollWidth>row.clientWidth+1){
+export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row.scrollWidth>row.clientWidth+1,after?:(stillClipped:boolean)=>void){
   // Rows from earlier pages stop being watched: on the page once (laid out, or attached by the end of the task that
   // built them) and now gone, or never on it within half a minute. A page left before its first frame (a busy
   // browser) is never laid out, so being attached counts too.
@@ -1091,10 +1091,12 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
     if(measuredWidth!==undefined)lastWidth=measuredWidth;
     dirty=false;
     plannerPutBack.fit(()=>{
+      after?.(false);
       let anyStep=false;
       for(const step of steps)if(row.classList.contains(step)){anyStep=true;break;}
       if(anyStep)row.classList.remove(...steps);
       for(const step of steps){if(!clipped())return;row.classList.add(step);}
+      if(after&&clipped())after(true);
     });
   };
   const scheduleFit=()=>{

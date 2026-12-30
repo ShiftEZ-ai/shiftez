@@ -5310,6 +5310,7 @@ b.tl-more{color:var(--accent-text)}
 .dt-card-compact .dt-card-line{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);padding:var(--space-0-5) 0 0 0}
 .rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2)}.rc-crumb h2{margin:0;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);min-width:0;overflow-wrap:anywhere}
 .rc-summary{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;margin:0 0 var(--space-3)}
+.rc-pending-approval{display:inline-flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2);border:1px solid var(--warn-line);border-radius:var(--radius-sm);background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs);font-weight:600}
 .rc-facts .rule-facts{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-6);padding-block:0;margin:calc(-1 * var(--space-1)) 0 var(--space-3)}
 .rc-facts .rule-facts>div{display:flex;gap:var(--space-1-5);align-items:baseline}
 .rc-facts .rule-facts dt{margin:0}
@@ -5665,6 +5666,9 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rt-n{display:inline-block;min-width:16px;font-family:var(--mono);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:500;line-height:1;color:var(--muted);text-align:right;white-space:nowrap}
 .date-units{display:inline-flex;gap:var(--space-1);flex-wrap:wrap}
 .date-units>span{white-space:nowrap}
+/* Dates with a tip of their own read as the dates beside them; the dots say that there is more. */
+.date-tip{display:inline;min-height:0;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:inherit;cursor:help;text-underline-offset:3px}
+.date-tip,.date-tip .date-units>span{text-decoration:underline dotted}
 /* A change's checks: who and when stay on one line while Issue wraps (a phone's narrow table wraps them instead). */
 @media (min-width:721px){.preview-findings td:nth-child(-n+2){white-space:nowrap}}
 /* What a change not saved yet does (change_effect.ts): who moves where, then its new and solved issues; the rest is folded. */
@@ -7677,6 +7681,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .rc-effect .badge .icon{width:12px;height:12px}
 .rc-effect .wk-loading{padding:0;gap:var(--space-2);flex:none}
 .rc-effect .wk-loading .spinner{width:14px;height:14px}
+.rc-effect-summary .rc-effect-name{color:var(--muted);font-weight:550}
 .rc-lp-title .icon-button{width:24px;height:24px}
 .rc-lp-title>span{display:inline-flex;align-items:center;gap:var(--space-1)}
 /* B5: the proposer's reason, quoted; a proposed line's clock badge beside its who. */

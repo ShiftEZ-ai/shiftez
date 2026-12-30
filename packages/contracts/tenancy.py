@@ -146,7 +146,7 @@ TABLES = {
         "generation_defaults wish_settings display_settings bulk_settings weekend_days "
         "swap_kinds_allowed cover_alert_lead_hours email_settings"),
     "display_settings_versions": Table(DEPARTMENT, "definition"),
-    "eligibilities": Table(DEPARTMENT),
+    "eligibilities": Table(DEPARTMENT, "scope_service_ids"),
     "email_deliveries": Table(DEPARTMENT),
     "event_occurrences": Table(DEPARTMENT, "data"),
     "event_stream_leases": Table(platform("Short-lived per-identity SSE stream leases")),
@@ -231,7 +231,7 @@ TABLES = {
     "rotation_attachments": Table(via("rotation_id", "rotations")),
     "rotation_templates": Table(DEPARTMENT, "blocks"),
     "rotation_types": Table(DEPARTMENT),
-    "rotations": Table(DEPARTMENT),
+    "rotations": Table(DEPARTMENT, "include_service_ids exclude_service_ids"),
     "rule_acknowledgements": Table(DEPARTMENT),
     "rule_source_bindings": Table(DEPARTMENT, "data"),
     "scheduling_facts": Table(DEPARTMENT, "data"),

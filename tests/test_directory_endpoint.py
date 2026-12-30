@@ -93,7 +93,7 @@ def test_directory_and_people_catalogue_have_role_safe_projections(h, role):
     if role in {'admin', 'coordinator'}:
         assert row['directory_section'] == 'Urgent care'
         return
-    non_editor = {'id', 'revision', 'display_name', 'given_name', 'family_name', 'active', 'title', 'tags',
+    non_editor = {'id', 'revision', 'display_name', 'given_name', 'family_name', 'active', 'title', 'tags', 'tag_ids',
                   'display_title', 'current_category_ids', 'current_programme_ids', 'current_rotation_type_ids',
                   'current_cohort_ids', 'colour', 'short_code', 'rota_name', 'rota_aliases', 'aliases',
                   'employee_number_redacted', 'directory_order', 'contacts'}

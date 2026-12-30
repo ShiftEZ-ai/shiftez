@@ -526,8 +526,11 @@ export function legend(label='Legend'){
   let queued=false;
   const syncLive=()=>{live.clear();for(const [k,v] of items)live.set(k,v);};
   const schedule=()=>{if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}};  // painted already when a successor asked first
-  const entry=(k:string,i:LegendEntry):Node[]=>{
-    const words=[i.mark,el('span',{class:'lg-words'},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
+    const entry=(k:string,i:LegendEntry):Node[]=>{
+    // Keep long explanations available when the one-line key has to collapse behind "+N".
+    // The visible copy may still be shortened by the layout, while the tooltip and accessible
+    // name retain the complete safety explanation.
+    const words=[i.mark,el('span',{class:'lg-words','data-tip':i.label},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
     if(!u?.hover&&!u?.act)return words;
     const b=el('button',{type:'button',class:'lg-act',...(u.aria?{'aria-label':u.aria}:{})},...words);
     for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){
@@ -2051,6 +2054,8 @@ let helpFromFocus=false;
 /** Focus given back by the app (a panel closed) opens no help card on that control until focus or the pointer leaves it
  *  (SI-01: the card stayed over the grid after Esc closed the session panel). */
 export function focusQuietly(n:HTMLElement){dismissedHover=n;n.focus({preventScroll:true});}
+/** Whether this control's help is kept shut: a redraw that replaces the control keeps it shut on the new one. */
+export const helpKeptShut=(n:HTMLElement|null)=>!!n&&n===dismissedHover;
 export function dropHoverCard(){
   window.clearTimeout(hoverTimer);window.clearTimeout(hoverLeaveTimer);hoverWatch?.disconnect();hoverWatch=null;
   if(hoverNode){
@@ -3565,7 +3570,7 @@ export type Choice={value:string;label:string;group?:string;hint?:string;keyword
  *  changes nothing. */
 export function distinct(choices:Choice[]):Choice[]{
   const same=new Map<string,Choice[]>();
-  for(const c of choices)if(c.value!==''){const k=c.label.trim().toLocaleLowerCase();same.set(k,[...(same.get(k)||[]),c]);}
+  for(const c of choices)if(c.value!==''){const k=c.label.trim().toLocaleLowerCase(),l=same.get(k);if(l)l.push(c);else same.set(k,[c]);}
   const repeats=[...same.values()].filter(xs=>xs.length>1);if(!repeats.length)return choices;
   const next=new Map<Choice,Choice>();
   const both=(c:Choice)=>[c.group,c.hint].filter(Boolean).join(' · ');
@@ -3581,7 +3586,7 @@ export function distinct(choices:Choice[]):Choice[]{
     }
     const keys=ordered.map(both),partial=ordered.every((_,i)=>keys[i])&&new Set(keys).size>1;
     const bucket=new Map<string,Choice[]>();
-    if(partial)ordered.forEach((o,i)=>bucket.set(keys[i],[...(bucket.get(keys[i])||[]),o]));
+    if(partial)ordered.forEach((o,i)=>{const l=bucket.get(keys[i]);if(l)l.push(o);else bucket.set(keys[i],[o]);});
     xs.forEach((c,i)=>{const o=ordered[i];
       if(!partial){next.set(c,{...o,label:`${o.label} · ${i+1}`});return;}
       const k=keys[i],tied=bucket.get(k)!;

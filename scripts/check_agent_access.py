@@ -155,16 +155,16 @@ async def _mcp_journey(config: CheckConfig, access_token: str) -> None:
                                    timeout=20) as http,
                 streamable_http_client(config.origin + AGENT_PATH, http_client=http) as transport,
                 Client(transport) as agent):
-                listing = await agent.list_tools()
-                names = [tool.name for tool in listing.tools]
-                expected = [tool.name for tool in TOOLS]
-                if names != expected:
-                    raise AgentAccessCheckError(f"MCP tool listing changed: expected {expected}, got {names}")
-                if not all(_read_only_hint(tool) for tool in listing.tools):
-                    raise AgentAccessCheckError("MCP exposed a tool without readOnlyHint=true")
-                schedule = await agent.call_tool("my_schedule", {"start": config.start, "end": config.end})
-                if schedule.is_error or schedule.structured_content is None:
-                    raise AgentAccessCheckError("MCP schedule read failed")
+        listing = await agent.list_tools()
+        names = [tool.name for tool in listing.tools]
+        expected = [tool.name for tool in TOOLS]
+        if names != expected:
+            raise AgentAccessCheckError(f"MCP tool listing changed: expected {expected}, got {names}")
+        if not all(_read_only_hint(tool) for tool in listing.tools):
+            raise AgentAccessCheckError("MCP exposed a tool without readOnlyHint=true")
+        schedule = await agent.call_tool("my_schedule", {"start": config.start, "end": config.end})
+        if schedule.is_error or schedule.structured_content is None:
+            raise AgentAccessCheckError("MCP schedule read failed")
 
 
 def run(config: CheckConfig) -> None:

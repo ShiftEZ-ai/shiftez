@@ -17,6 +17,10 @@ def shift_state(shift, *, participants=None) -> str:
         return "cancelled"
     if shift.get("closed"):
         return "closed"
+    from .capacity_absence import projection_for_shift
+    projection = projection_for_shift(shift)
+    if projection and projection["closed_session"]:
+        return "closed"
     people = shift.get("participants") if participants is None else participants
     return "scheduled" if people else "unassigned"
 

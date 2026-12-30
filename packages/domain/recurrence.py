@@ -6,7 +6,7 @@ from packages.contracts.schemas import COMBINING_OPERATOR_BY_KIND, DutySeriesDef
 from packages.domain.time import (LocalTimeChoiceMismatch, LocalTimeUnresolved, aware, local_clock, local_stamp, local_midnight,
                                   merge_intervals, overlaps, timezone_of, week_start_of)
 
-SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailability')
+SERIES_STATE_FIELDS = ('closed', 'closure_reason', 'usual_assignee_unavailability', 'capacity_absence')
 
 
 def series_edit_defaults(definition):
@@ -125,13 +125,24 @@ def series_state(data, shift):
     definition = series_definition(shift)
     usual = usual_assignee_ids(shift)
     if not usual or not (definition.get('usual_assignees_fixed') or definition.get('close_when_all_usual_unavailable')):
-        return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': []}
+        return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': [], 'capacity_absence': None}
     absent = usual_assignee_unavailability(data, shift)
     # shortcut: `close_when_all_usual_unavailable` remains in versioned definitions for
     # compatibility, but an absence never removes a required place. Closing is an
     # explicit coordinator action (`shift.action`/`publication.change`), so this
     # derived state is informational only and must stay open.
-    return {'closed': False, 'closure_reason': None, 'usual_assignee_unavailability': absent}
+    from .capacity_absence import project_capacity_slot_absence
+    projection = None
+    if shift.get('capacity_slots') or shift.get('capacity_slot_closures'):
+        projection = project_capacity_slot_absence(
+            shift, absent_person_ids={row['person_id'] for row in absent},
+            closed_capacity_slots={row.get('capacity_slot_key') for row in shift.get('capacity_slot_closures', ())
+                                   if row.get('capacity_slot_key')},
+            valid_cover_person_ids={row['person_id'] for row in shift.get('participants', ())
+                                   if row.get('person_id') not in {item['person_id'] for item in absent}})
+    return {'closed': bool(projection and projection['closed_session']),
+            'closure_reason': 'all_capacity_slots_unavailable' if projection and projection['closed_session'] else None,
+            'usual_assignee_unavailability': absent, 'capacity_absence': projection}
 
 
 def _overlap_lookup(rows):

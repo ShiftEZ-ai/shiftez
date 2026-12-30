@@ -1699,8 +1699,40 @@ class Shift(Record, Base):
     template_skipped: Mapped[list] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     __table_args__ = (CheckConstraint('"end" > start'),
                      Index("uq_series_occurrence", "workspace_id", "series_id", "occurrence_on", unique=True),
+                     Index("uq_shifts_workspace_id_id", "workspace_id", "id", unique=True),
                      Index("ix_shifts_series_occurrence", "series_id", "occurrence_on"),
                      Index("ix_shifts_occurrence_series", "occurrence_on", "series_id"))
+
+
+class CapacitySlotAbsenceClosure(Record, Base):
+    """Append-only evidence that one session capacity slot was closed by absence."""
+    __tablename__ = "capacity_slot_absence_closures"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), nullable=False)
+    department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), nullable=False)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
+    shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id"), nullable=False)
+    service_id: Mapped[str | None] = mapped_column(ForeignKey("services.id"))
+    person_id: Mapped[str | None] = mapped_column(String(36))
+    capacity_slot_key: Mapped[str | None] = mapped_column(String(160))
+    closure_scope: Mapped[str] = mapped_column(String(24))
+    reason: Mapped[str] = mapped_column(String(500))
+    source_leave_id: Mapped[str | None] = mapped_column(String(36))
+    effective_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    effective_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16), default="active", server_default="active")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"]),
+        ForeignKeyConstraint(["organisation_id", "person_id"],
+                             ["people.organisation_id", "people.id"]),
+        CheckConstraint("closure_scope IN ('whole_session','person_capacity')"),
+        CheckConstraint("status IN ('active','ended','superseded')"),
+        CheckConstraint("effective_end > effective_start"),
+        CheckConstraint("person_id IS NOT NULL OR capacity_slot_key IS NOT NULL"),
+        Index("ix_capacity_slot_closures_org_shift", "organisation_id", "shift_id", "effective_start"),
+        Index("ix_capacity_slot_closures_org_person", "organisation_id", "person_id", "status"),
+    )
 
 
 class ShiftService(Base):

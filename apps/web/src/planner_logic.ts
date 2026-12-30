@@ -120,6 +120,12 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
 export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
+export type CapacityAbsenceState='closed_session'|'unavailable_staff'|'closed_person_capacity'|'unfilled_capacity';
+/** Server-computed capacity-slot state. The browser only projects the canonical result. */
+export const capacityAbsenceProjection=(s:Row):{state:CapacityAbsenceState;session_state:string;slots:Row[]}|null=>{
+  const p=s.capacity_absence as Row|undefined;
+  return p&&typeof p.state==='string'&&Array.isArray(p.slots)?p as unknown as {state:CapacityAbsenceState;session_state:string;slots:Row[]}:null;
+};
 export {ABSENCE_CODES,assignedOn};
 /** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer.
  *  When participants are present, ignore unassigned usual-team absence entries (those are shown separately via usualAbsenceWords). */

@@ -130,6 +130,7 @@ TABLES = {
     "branding_images": Table(platform("Installation artwork"), "content"),
     "bulk_staged": Table(DEPARTMENT, "payload"),
     "calendar_feeds": Table(DEPARTMENT, "hidden_event_type_ids"),
+    "capacity_slot_absence_closures": Table(Owner("organisation", scope="organisation_id")),
     "capabilities": Table(DEPARTMENT),
     "capability_grants": Table(DEPARTMENT),
     "catalogue_conversions": Table(DEPARTMENT, "manifest plan proof"),

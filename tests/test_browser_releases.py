@@ -173,6 +173,7 @@ def test_shell_version_pill_unread_dot_and_synced_releases(browser, live_server,
         # 1 click opens #releases with all bundled versions and clears the unread dot immediately.
         pill.click()
         expect(page.locator('#main .rel-note')).to_have_count(4)
+        expect(page.get_by_text(f'Running v{__version__}', exact=True)).to_be_visible()
         for version in ('0.1.9', '0.1.8', '0.1.7', '0.1.6'):
             expect(page.locator(f'.rel-note[data-version="{version}"]')).to_be_visible()
         expect(page.get_by_text('No release notes yet')).to_have_count(0)

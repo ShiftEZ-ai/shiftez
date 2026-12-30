@@ -35,3 +35,15 @@ def test_lane5_does_not_use_inline_styles_or_raw_fetch() -> None:
     source = "\n".join(path.read_text() for path in FEATURE.rglob("*.ts*"))
     assert "style=" not in source
     assert "fetch(" not in source
+
+
+def test_lane5_uses_live_api_and_canonical_permissions() -> None:
+    source = "\n".join(path.read_text() for path in FEATURE.rglob("*.ts*"))
+    assert "DEMO_SNAPSHOT" not in source
+    assert "Alex Morgan" not in source
+    assert "Sam Lee" not in source
+    assert "/api/workspaces" in source and "/api/schedule/sessions" in source
+    assert "/api/planner/fill-options" in source and "/api/commands" in source
+    contracts = (ROOT / "packages" / "contracts" / "schemas.py").read_text()
+    for permission in ("planning.draft", "workspace.publish", "workspace.archive", "shift.create", "shift.update", "shift.action", "schedule.read_team"):
+        assert f"'{permission}'" in contracts or f'"{permission}"' in contracts

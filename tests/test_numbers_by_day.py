@@ -68,7 +68,7 @@ def judge(kind, work, number, own=(), ranks=(), last=False):
         return weekly(kind, duties, touched, number, own, last or 'quota' in kind)
     broken = set()
     for n in {number(day) for days in touched.values() for day in days} - {None}:
-        def counted(first, last, whole):
+        def counted(first, last, whole, *, n=n):
             return duties if n in whole else [duty for duty in duties if any(number(day) == n for day in touched[duty] if first <= day < last)]
         worked = {day for duty in counted(-99, 99, set(own) - set(ranks)) for day in touched[duty]}
         step, units = (1, worked) if 'days' in kind else (7, {day - (day - 4) % 7 for day in worked if day % 7 in (4, 5)})  # Friday and Saturday
@@ -168,7 +168,7 @@ def test_drawn_numbers_agree_with_the_judge(how):
         if first == second or not work:
             continue
         limits, changes = written(how, rule, field, first, second, day)
-        want, found = judge(kind, work, lambda d: first if d < day else second, **readings(how, first, second)), named(world(work, limits, changes))
+        want, found = judge(kind, work, lambda d, *, first=first, day=day, second=second: first if d < day else second, **readings(how, first, second)), named(world(work, limits, changes))
         assert found == want, (kind, first, second, day, work)
         broken += bool(want)
     assert broken > 30

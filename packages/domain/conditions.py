@@ -2215,7 +2215,7 @@ def _changes_on_a_date(context):
         spans = [around(line['definition']['rule']) for line, _, _ in lines]
         start, end = min(a for a, _ in spans), max(b for _, b in spans)
         near = [any(day and start <= str(day) <= end for day in when) for _, _, when in lines]
-        return [line for line, here in zip(lines, near) if here] + [line for line, here in zip(lines, near) if not here] if any(near) else []
+        return [line for line, here in zip(lines, near, strict=True) if here] + [line for line, here in zip(lines, near, strict=True) if not here] if any(near) else []
 
     def near(line):
         """Whether a line can hold in a period that some of the work shares."""
@@ -3439,7 +3439,7 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
             edges.update(edge for part in _in_force(data, rule, _any_time(data, scope)[0], person_id, shift, a, b, rotation_at) for edge in part)
             rules.extend(replacing_rules(data, scope))
         points = sorted(edges)
-        return [(lo, hi) for lo, hi in zip(points, points[1:]) if any(x < hi and lo < y for x, y in hours)]
+        return [(lo, hi) for lo, hi in zip(points, points[1:], strict=False) if any(x < hi and lo < y for x, y in hours)]
     return hours
 
 
@@ -3478,7 +3478,7 @@ def _in_force(data, policy, scope, person_id, shift, a, b, rotation_at):
     # counted part of that duty.
     duty_scope_bounds = shift.get(COUNTED, (None, a, b))[1:] if shift and COUNTED in shift else None
     whole_person_scope = duty_scope_bounds is not None and has_session_lines(scope_tree(scope), {INHERITED_LEVEL, OUTRANKED})
-    for lo, hi in zip(points, [*points[1:], b]):
+    for lo, hi in zip(points, [*points[1:], b], strict=False):
         key = (*who, bisect_right(changes, lo), bisect_right(edges, lo)) if kept is not None else None
         holds = answers.get(key) if kept is not None else None
         if holds is None and kept is not None and asked:

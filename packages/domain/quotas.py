@@ -1673,7 +1673,7 @@ def _parts(data, start, end):
     while (midnight := local_midnight(day, zone)) < end:
         parts.append(midnight)
         day += timedelta(days=1)
-    return list(zip(parts, [*parts[1:], end]))
+    return list(zip(parts, [*parts[1:], end], strict=True))
 
 
 def _span_of(data, policy, pid, shift, start, end, parts, a, b, scope=None):
@@ -1751,7 +1751,7 @@ def _contributions(data, policy, pid, pairs, members, a, b):
         if contribution is not None:
             found.append((shift, p, contribution))
     if '_others' in policy and not policy.get('_throughout'):
-        ends = [[end for end in ends if end] for ends in zip(*(c['last'] for _, _, c in found if adds_to_count(metric, c)))] or [[], []]
+        ends = [[end for end in ends if end] for ends in zip(*(c['last'] for _, _, c in found if adds_to_count(metric, c)), strict=True)] or [[], []]
         if not ends[0] or max(ends[0]) < max(ends[1], default=max(ends[0])):
             found = [(shift, p, {**c, **c['alone']}) for shift, p, c in found if c['alone']]
     for shift, p, contribution in found:

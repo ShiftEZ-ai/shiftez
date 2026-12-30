@@ -3,7 +3,7 @@
 The general limit counts all the work of a period or of a run of days, unless every hour there is one of the other rule's
 and that one is looser. A stricter one stands beside it and counts the duties it names (weeks: test_clinic_numbers.py)."""
 import copy
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time
 
 import pytest
 
@@ -453,7 +453,7 @@ def with_kept_mornings(limit, mornings, afternoons, stays, clinic='elsewhere', s
     kept = data['shifts'][:len(mornings)]
     for n, shift in enumerate(data['shifts']):
         hours = ('08:00', '12:00') if n < len(kept) else ('13:00', '17:00')
-        shift.update({key: f"{shift['start'][:10]}T{clock}:00+00:00" for key, clock in zip(('start', 'end'), hours)})
+        shift.update({key: f"{shift['start'][:10]}T{clock}:00+00:00" for key, clock in zip(('start', 'end'), hours, strict=True)})
     if stays == 'outside commitment':
         data['availability'] += [{'id': 'outside' + shift['id'], 'person_id': uid('p0'), 'kind': 'external_commitment',
                                   'start': shift['start'], 'end': shift['end']} for shift in kept]
@@ -546,7 +546,7 @@ def everywhere(kind, duties, limit):
     data = rota(duties, limit)
     data = EvaluationSnapshot({**data, '_person_rows': index_person_rows(data)})
     names, first, last = {p['id']: p['name'] for p in limit}, date(2027, 6, 14), date(2027, 6, 21)
-    span = [datetime.combine(day, time(), timezone.utc) for day in (first, last)]
+    span = [datetime.combine(day, time(), UTC) for day in (first, last)]
     tight = copy.deepcopy(limit)
     for n, p in enumerate(tight):  # the second one stays the looser one
         p['definition']['rule'].update({key: (1 + n / 2) * (0.5 if key == 'hours' else 1) for key in ('hours', 'maximum') if key in p['definition']['rule']})

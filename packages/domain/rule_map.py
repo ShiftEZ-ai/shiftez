@@ -1389,7 +1389,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     held[pid, start, end] = scope_matches_throughout(view, who, pid, None, start, end)
                 return held[pid, start, end]
 
-            def people_between(first, last):
+            def people_between(first, last, *, of_person=of_person, copy=copy):
                 found = {}
                 if dated and first < last and not _day_can_match(view, scope, first, last, copy['department_id']):
                     return found

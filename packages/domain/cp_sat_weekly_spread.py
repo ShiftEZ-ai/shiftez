@@ -108,7 +108,7 @@ def _load(model, terms):
             return term
         flat = cp_model.FlatIntExpr(term)
         bound = int(flat.offset)
-        for variable, coefficient in zip(flat.vars, flat.coeffs):
+        for variable, coefficient in zip(flat.vars, flat.coeffs, strict=True):
             bound += int(coefficient) * (variable.domain.max() if coefficient >= 0 else variable.domain.min())
         return bound
 

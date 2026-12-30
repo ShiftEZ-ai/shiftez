@@ -142,11 +142,11 @@ def judged(kind, lines, days, rank_from=None, weekdays=range(7), listed=range(DA
     for first, end in windows:
         must = {n for n in range(len(lines)) if any(applies(n, d) and strength(n, d) == MUST for d in range(first, end))}
 
-        def taken(n, d):  # by a narrower must that applies that day; an advice gives way to any narrower line
+        def taken(n, d, *, must=must):  # by a narrower must that applies that day; an advice gives way to any narrower line
             return any(applies(w, d) and lines[w][0] > lines[n][0] and (w in must and (lines[w][1] is not None or strength(w, d) == MUST) or n not in must)
                        for w in range(len(lines)))
 
-        def holds(d):  # the musts alone: an advice beside them neither has the last work nor adds any
+        def holds(d, *, must=must, taken=taken):  # the musts alone: an advice beside them neither has the last work nor adds any
             return [n for n in must if applies(n, d) and lines[n][1] is not None and not taken(n, d)]
         if name == 'block_quota' or rank_from is not None and any(line[0] == 2 for line in lines):
             broken |= {n for n, count in counted([(first, end)], days, holds) if count > lines[n][1]}

@@ -133,7 +133,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 model.add(excess == 0).only_enforce_if(flag.Not())
         return excess
 
-    for policy, takes in [(read, takes) for policy, takes in map(read_for, counting_views(data, data['policies'])) for read in both_readings([policy])]:
+    for policy, takes in [(read, raw_takes) for raw_policy, raw_takes in map(read_for, counting_views(data, data['policies'])) for read in both_readings([raw_policy])]:
         check()
         rule, scope = policy['definition']['rule'], counted_scope(policy)
         if rule['kind'] not in {'max_hours', 'max_duties', 'max_consecutive_days', 'travel_buffer', 'max_consecutive_weekends'}:
@@ -475,7 +475,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     continue  # only a duty's end makes this window: the windows from duty starts imply it
                 gate = []
 
-                def enabled(origins=origins, focal_here=focal_here, decided=holding, last=last):
+                def enabled(origins=origins, focal_here=focal_here, decided=holding, last=last, gate=gate):
                     """The window is on: some duty touching it and some duty the rule applies to (made when needed)."""
                     if not gate:
                         gate.extend([either(origins), either(focal_here), *([] if decided is None else [either(decided)]),

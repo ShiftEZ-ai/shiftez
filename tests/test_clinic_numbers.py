@@ -1,7 +1,7 @@
 """A number for a part of the work in place of everyone's limit (#4930): a stricter one stands beside the limit, a looser one
 holds where all the work is its own. Each week goes through the check and through both schedulers."""
 import random
-from datetime import date, datetime, time, timezone
+from datetime import UTC, date, datetime, time
 
 import pytest
 
@@ -117,7 +117,7 @@ def test_somebodys_own_number_is_what_is_compared(name, form):
     everyone, clinic, weeks = LINES[name]
     for work, (broken, fit) in weeks.items():
         limits = rules(form, everyone[0], [own('A', clinic[0])])
-        for row, (_, line) in zip(limits, (everyone, clinic)):
+        for row, (_, line) in zip(limits, (everyone, clinic), strict=True):
             row['definition']['per_person'] = [{'person_id': uid('p0'), 'amount': line}] if line else []
         assert cited(week(work, limits)) == broken, work
         assert placed(week(work, limits, put=False)) == fit, work
@@ -248,7 +248,7 @@ def pages(work, limits):
     data = week(work, limits)
     data = EvaluationSnapshot({**data, '_person_rows': index_person_rows(data)})
     first, last = date(2027, 6, 14), date(2027, 6, 21)
-    span = [datetime.combine(day, time(), timezone.utc) for day in (first, last)]
+    span = [datetime.combine(day, time(), UTC) for day in (first, last)]
     workload = [(row['policy_name'], row['actual']) for row in person_workload._limits(data, uid('p0'), first, last)]
     names = {row['id']: row['name'] for row in limits}
     reached = [(names[i], count['actual']) for i, detail in reach(data, limits, *span, details=True)['details'].items() for line in detail['lines']
@@ -343,7 +343,7 @@ def test_each_clinic_counts_as_if_there_were_no_other(kind, rule, field, one):
             empty = rotas(work, numbers, first, end, put=False)
             result = cp_sat(empty, 5, deterministic=True)
             chosen = {row['shift_id'] for row in result['additions']}
-            taken = ''.join(work[day] if day in {d for d, shift in zip([i for i, at in enumerate(work) if at != '.'], empty['shifts']) if shift['id'] in chosen} else '.'
+            taken = ''.join(work[day] if day in {d for d, shift in zip([i for i, at in enumerate(work) if at != '.'], empty['shifts'], strict=True) if shift['id'] in chosen} else '.'
                             for day in range(7))
             assert taken.strip('.') and not any(told_of_each(rotas(taken, numbers, first, end)).values()), (work, numbers, first, end, taken)
     assert hit > 15

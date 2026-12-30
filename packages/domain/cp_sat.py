@@ -756,7 +756,7 @@ def expression_bounds(expression):
         return expression, expression
     flat = cp_model.FlatIntExpr(expression)
     low = high = int(flat.offset)
-    for variable, coefficient in zip(flat.vars, flat.coeffs):
+    for variable, coefficient in zip(flat.vars, flat.coeffs, strict=True):
         minimum, maximum = variable.domain.min(), variable.domain.max()
         low += int(coefficient) * (minimum if coefficient >= 0 else maximum)
         high += int(coefficient) * (maximum if coefficient >= 0 else minimum)

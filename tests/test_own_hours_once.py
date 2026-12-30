@@ -130,7 +130,7 @@ def test_what_a_number_asks_left_out_is_noticed(part, monkeypatch):
     else:
         real = quotas.asks_only
         monkeypatch.setattr(quotas, 'asks_only', lambda data, scope: (asks := real(data, scope)) and tuple(
-            value and name != part for name, value in zip(('the person', 'the kind of duty'), asks)))
+            value and name != part for name, value in zip(('the person', 'the kind of duty'), asks, strict=True)))
     assert any(kept != afresh for seed in range(24) for kept, afresh in parts_asked(numbers(seed)).values())
 
 

@@ -181,7 +181,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 if not turns:
                     (own if mine else elsewhere).append((x, None))
                 elif adds_to_count(metric, contribution):  # a night can be work of both, each until its own end
-                    for rows, end in zip((own, elsewhere), contribution['last']):
+                    for rows, end in zip((own, elsewhere), contribution['last'], strict=True):
                         if end:
                             rows.append((x, end))
                 if mine and (not turns or adds_to_count(metric, contribution)):

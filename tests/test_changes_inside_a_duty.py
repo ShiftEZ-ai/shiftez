@@ -3,7 +3,7 @@ person changes at midnight (#4930). What no rule asks changes nothing, and nobod
 import copy
 import itertools
 import random
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -13,7 +13,7 @@ from packages.domain.validation import evaluate
 from tests.rota_strategies import DEPARTMENT, RANK, policy, uid
 from tests.test_replaced_limits import CODES, DUTIES, OTHER_RANK, all_of, one_of, rota
 
-MONDAY = datetime(2027, 6, 14, tzinfo=timezone.utc)
+MONDAY = datetime(2027, 6, 14, tzinfo=UTC)
 TIMES = {'day': (8, 16), 'evening': (18, 26), 'night': (20, 32)}
 CLOCKS = [{'weekdays': [0, 1, 2, 3, 4]}, {'weekdays': [5, 6]}, {'weekdays': [1, 3, 5]}, {'start_time': '20:00', 'end_time': '24:00'},
           {'start_time': '00:00', 'end_time': '06:00'}, {'weekdays': [0, 1, 2, 3, 4], 'start_time': '00:00', 'end_time': '12:00'}]
@@ -127,7 +127,7 @@ def test_a_number_of_their_own_from_a_midnight_leaves_the_limit_as_alone(kind, c
     work = [(day, 'night', 'elsewhere', ('p0',)) for day in (3, 5, 6)]
     alone, found = (said(world(work, limits)) for limits in ([general], [general, clinic]))
     assert alone and [row[:4] for row in found] == [row[:4] for row in alone]
-    assert all(more[4] >= row[4] for more, row in zip(found, alone))
+    assert all(more[4] >= row[4] for more, row in zip(found, alone, strict=True))
 
 
 @pytest.mark.parametrize('engine', [basic, cp_sat], ids=['basic', 'cp_sat'])

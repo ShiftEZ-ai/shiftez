@@ -97,7 +97,7 @@ def test_relaxing_one_of_two_numbers_of_a_week_leaves_the_other(h, way, order):
     work = rota(h, october(*range(4, 9)))
     found = broken(h, work)
     assert set(found) == {2, 3}
-    for number, left in zip(order, ({order[1]}, set())):
+    for number, left in zip(order, ({order[1]}, set()), strict=True):
         relax(h, work, rule, {3: first, 2: then}[number], way(h, work, found[number]), 5)
         assert set(broken(h, work)) == left
 

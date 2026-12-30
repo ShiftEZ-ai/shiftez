@@ -124,7 +124,7 @@ def test_a_breach_of_a_number_that_changes_stops_nobody_and_grows_nowhere(cause_
             lines = [line('max', number, settings={limit['kind']: settings}), line('max', later, who=who, settings={limit['kind']: settings}, **since)]
             data['policies'].append(rule('days_in_a_row' if 'days in a row' in name else 'workload_limit', lines, data['workspace']['department_id']))
 
-            def over(validation):
+            def over(validation, *, data=data):
                 return {(f['start'], f['end'], f['detail'].get('amount', f['detail'].get('maximum'))): f['detail'].get('actual', f['detail'].get('days'))
                         for f in finding_observations(validation) if f['severity'] == 'error' and f.get('person_id') == pid and f['rule_id'] == data['policies'][-1]['id']}
             before = over(evaluate(data))

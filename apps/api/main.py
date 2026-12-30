@@ -5290,6 +5290,52 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator")
             return {"batch": record(scoped(db, m.ImportBatch, batch_id, actor))}
 
+    @app.get("/api/developer/applications", response_model=s.DeveloperApplicationList)
+    def developer_applications(request: Request):
+        from .services import developer_credentials
+        with transaction(engine) as db:
+            return developer_credentials.list_applications(db, actor_for(request, db))
+
+    @app.post("/api/developer/applications", response_model=s.DeveloperApplicationRow)
+    def developer_application_create(payload: s.DeveloperApplicationInput, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            return developer_credentials.create_application(db, actor_for(request, db, write=True), payload.model_dump())
+
+    @app.post("/api/developer/applications/{application_id}/credentials", response_model=s.DeveloperCredentialIssued)
+    def developer_credential_issue(application_id: s.ID, payload: s.DeveloperCredentialIssueInput, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            actor = actor_for(request, db, write=True)
+            return developer_credentials.issue(db, actor, application_id, expires_at=payload.expires_at, grace_hours=payload.grace_hours)
+
+    @app.post("/api/developer/applications/{application_id}/rotate", response_model=s.DeveloperCredentialIssued)
+    def developer_credential_rotate(application_id: s.ID, payload: s.DeveloperCredentialIssueInput, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            actor = actor_for(request, db, write=True)
+            return developer_credentials.issue(db, actor, application_id, expires_at=payload.expires_at,
+                                              grace_hours=payload.grace_hours or 24)
+
+    @app.get("/api/developer/applications/{application_id}/credentials", response_model=s.DeveloperCredentialList)
+    def developer_credentials_list(application_id: s.ID, request: Request):
+        from .services import developer_credentials
+        with transaction(engine) as db:
+            return developer_credentials.list_credentials(db, actor_for(request, db), application_id)
+
+    @app.post("/api/developer/applications/{application_id}/credentials/{credential_id}/revoke",
+              response_model=s.DeveloperCredentialRevoked)
+    def developer_credential_revoke(application_id: s.ID, credential_id: s.ID, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            return developer_credentials.revoke_credential(db, actor_for(request, db, write=True), application_id, credential_id)
+
+    @app.post("/api/developer/applications/{application_id}/revoke", response_model=s.DeveloperApplicationRow)
+    def developer_application_revoke(application_id: s.ID, request: Request):
+        from .services import developer_credentials
+        with transaction(engine, write=True, serialize=False) as db:
+            return developer_credentials.revoke(db, actor_for(request, db, write=True), application_id)
+
     @app.get("/api/agent-grants", response_model=s.AgentGrantList)
     def department_agent_grants(request: Request):
         from .services.agent_grants import connected

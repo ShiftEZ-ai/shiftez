@@ -227,9 +227,12 @@ def authentication_read_scope(actor):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
         owner = func.coalesce(e.detail['identity_id'].as_string(), e.actor_id)
-        return or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in',
-                                    'account.invite_accepted', 'account.password_reset', 'account.password_change')),
-                   owner == actor.identity_id)
+        session_scope = or_(e.action.not_in((*SESSION_EVENT_REASONS, 'account.first_sign_in')),
+                             owner == actor.identity_id)
+        account_scope = or_(~e.action.in_(('account.invite_accepted', 'account.password_reset',
+                                           'account.password_change')),
+                          e.actor_id == actor.identity_id)
+        return and_(session_scope, account_scope)
     return true()
 
 

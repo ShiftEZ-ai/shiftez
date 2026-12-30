@@ -339,7 +339,7 @@ def test_the_host_reactivates_an_organisation_nobody_can_sign_in_to(harbour, mon
     run("--organisation", "harbour logistics (TEST)", "--reason", REASON)
     assert client.get("/api/me").status_code == 200
     latest = h.get("operator", f"{PATH}/{organisation}")["events"][0]
-    assert (latest["action"], latest["reason"]) == ("organisation.reactivate", REASON)
+    assert (latest["action"], latest["actor"], latest["reason"]) == ("organisation.reactivate", None, None)
     assert latest["actor"] == "System maintenance (not a user)"
     with pytest.raises(SystemExit):
         run("--organisation", organisation, "--reason", REASON)

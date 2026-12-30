@@ -70,7 +70,7 @@ export function evaluateCondition(node: ConditionNode, facts: ConditionFacts, re
   if (op === 'none' || op === 'is_not' || op === 'not_contains') return !wanted.some(expected => actual.some(candidate => compare(candidate, expected, op)))
   if (op === 'all') return wanted.length > 0 && wanted.every(expected => actual.some(candidate => compare(candidate, expected, 'is')))
   if (op === 'between') return wanted.length >= 2 && actual.some(candidate => compare(candidate, wanted[0], 'gte') && compare(candidate, wanted[1], 'lte'))
-  return wanted.length > 0 && actual.some(candidate => compare(candidate, wanted[0], op === 'any' ? 'is' : op))
+  return wanted.length > 0 && wanted.some(expected => actual.some(candidate => compare(candidate, expected, op === 'any' ? 'is' : op)))
 }
 export const treeMatches = evaluateCondition
 

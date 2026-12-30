@@ -47,3 +47,21 @@ def test_lane6_token_and_csp_guards() -> None:
     assert "<input type='date'" not in text
     assert "style=" not in text
     assert "fetch(" not in text
+
+
+def test_lane6_safety_kinds_and_permissions_match_canonical_contract() -> None:
+    from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, PERMISSIONS
+
+    safety = (FEATURE / "model" / "safetyLock.ts").read_text()
+    start = safety.index("new Set([")
+    end = safety.index("]) as ReadonlySet<string>", start)
+    browser_kinds = {
+        item.strip().strip("'")
+        for item in safety[start + len("new Set(["):end].replace("\n", "").split(",")
+        if item.strip()
+    }
+    assert browser_kinds == set(ALWAYS_MANDATORY_KINDS)
+    text = source()
+    for permission in ("rule.propose", "exception.create"):
+        assert permission in PERMISSIONS
+        assert permission in text

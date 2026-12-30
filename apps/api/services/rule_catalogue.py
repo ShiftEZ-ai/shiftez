@@ -1984,7 +1984,9 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         reached = policy_reach(data, in_force, a, b)
         for row in supplements:
             row['reach'] = reached.get(row['id'], 0)
-    stored = {line["id"]: line for p in [*active, *projected] for line in p["definition"]["rule"].get("lines") or []}
+    stored = {line["id"]: line for p in [*active, *projected]
+              for line in (p["definition"]["rule"].get("lines") if isinstance(p["definition"]["rule"].get("lines"), list) else ())
+              if isinstance(line, dict) and "id" in line}
     visible_raw = {}
     if version == 2:
         for entry in entries:

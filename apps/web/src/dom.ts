@@ -1099,6 +1099,7 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
   };
   const scheduleFit=()=>{
     dirty=true;
+    if(typeof requestAnimationFrame!=='function'){runFit();return;}
     if(fitFrame)return;
     fitFrame=requestAnimationFrame(()=>{fitFrame=0;runFit();});
   };
@@ -1108,7 +1109,7 @@ export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row
   // forcing a layout of the page that is still being built.
   // Relabelled or newly visible actions must refit too; ignore the fitting classes to avoid observing our own work.
   const unsize=observeSize(row.parentElement||row,(_el,size)=>{row.dataset.fitted='1';if(row.isConnected)runFit(size.width);});kids.observe(row,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden']});
-  const entry={born:now,seen:row.isConnected,stop:()=>{if(fitFrame){cancelAnimationFrame(fitFrame);fitFrame=0;}unsize();kids.disconnect();}};fitting.get(row)?.stop();fitting.set(row,entry);fittedRows.add(new WeakRef(row));
+  const entry={born:now,seen:row.isConnected,stop:()=>{if(fitFrame){if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(fitFrame);fitFrame=0;}unsize();kids.disconnect();}};fitting.get(row)?.stop();fitting.set(row,entry);fittedRows.add(new WeakRef(row));
   if(!entry.seen)setTimeout(()=>{entry.seen=row.isConnected;},0);
 }
 /** The latest reading of a typed or pasted text (Paste names, Paste from Excel): `start()` begins one and outdates
@@ -2938,8 +2939,8 @@ function lendOverflow(key:HTMLElement,panel:HTMLElement){
 // One observer follows the current footer's status (counts and health update in place); the key's own "+N" is not a
 // change. Width changes come through the status footer's ResizeObserver (trackStatusFooter).
 let footerFrame=0;
-const fitLater=()=>{cancelAnimationFrame(footerFrame);footerFrame=requestAnimationFrame(()=>{
-  const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);footerChanges?.takeRecords();});};
+const fitLater=()=>{if(typeof cancelAnimationFrame==='function')cancelAnimationFrame(footerFrame);footerFrame=requestAnimationFrame(()=>{
+  const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);if(typeof footerChanges?.takeRecords==='function')footerChanges.takeRecords();});};
 // The key's own "+N" and the auto-schedule run strip's ticking clock (fixed widths) are not changes to fit again.
 const inKey=(n:Node)=>!!(n instanceof Element?n:n.parentElement)?.closest('.footer-key,.asl-strip');
 const footerChanges=typeof MutationObserver==='undefined'?null:new MutationObserver(records=>{if(records.some(r=>!inKey(r.target)))fitLater();});
@@ -2961,14 +2962,43 @@ const ROOM_VARS=['--status-footer-height','--topbar-height','--bottom-actions-he
 const roomsKnown=new Map<string,string[]>();let roomKey='';
 export function expectRoom(page:string){roomKey=`${page}|${innerWidth}`;
   roomsKnown.get(roomKey)?.forEach((height,i)=>rootVar(ROOM_VARS[i],height));}
-let statusFooterStops:(()=>void)[]=[];
-let trackedFooterNodes:Element[]=[];
+const trackedFooterStops=new Map<Element,()=>void>();
 const trackedHeights=new WeakMap<Element,number>();
+type FooterTrackState={footer:HTMLElement;topbar:HTMLElement|null;bars:HTMLElement[];legends:HTMLElement[];tools:HTMLElement|null;page:string};
+let footerTrackState:FooterTrackState|null=null;
+let footerPlaceOwed=false,footerPlaceFit=false;
+const placeTrackedFooter=(footerChanged:boolean)=>{
+  const state=footerTrackState;
+  if(!state)return;
+  plannerPutBack.fit(()=>{
+    const cur=footerTrackState;
+    if(!cur)return;
+    if(footerChanged)fitLater();
+    // Resolve sticky/fixed legend after layout (never synchronously during commit) and always measure live rects.
+    const key=cur.legends.find(k=>k.isConnected&&!k.hidden&&['sticky','fixed'].includes(getComputedStyle(k).position));
+    const tall=(n:HTMLElement|null|undefined)=>n?.isConnected&&!n.hidden?n.getBoundingClientRect().height:0;
+    const heights=[tall(cur.footer),cur.topbar?tall(cur.topbar):null,Math.max(0,...cur.bars.map(tall)),tall(key),tall(cur.tools)];
+    ROOM_VARS.forEach((name,i)=>{if(heights[i]!==null)rootVar(name,`${heights[i]}px`);});
+    if(cur.page){
+      roomsKnown.set(cur.page,ROOM_VARS.map(name=>document.documentElement.style.getPropertyValue(name)));
+      cur.page='';
+    }
+    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);
+  });
+};
+const placeFooterOnce=(isFooter:boolean)=>{
+  if(isFooter)footerPlaceFit=true;
+  if(footerPlaceOwed)return;
+  footerPlaceOwed=true;
+  queueMicrotask(()=>{const fc=footerPlaceFit;footerPlaceOwed=false;footerPlaceFit=false;placeTrackedFooter(fc);});
+};
 /** One observer follows the current shell's wrapped header, footer and action bars. */
 export function trackStatusFooter(footer:HTMLElement|null){
   const page=roomKey;roomKey='';  // the page just shown; a shell or skeleton drawn between pages keeps nothing
   if(!footer){
-    for(const stop of statusFooterStops)stop();statusFooterStops=[];trackedFooterNodes=[];
+    for(const stop of trackedFooterStops.values())stop();
+    trackedFooterStops.clear();
+    footerTrackState=null;
     for(const name of ROOM_VARS)rootVar(name,'');return;
   }
   const topbar=document.querySelector<HTMLElement>('.topbar'),bars=[...document.querySelectorAll<HTMLElement>('.selection-bar,.auto-foot')];
@@ -2976,39 +3006,28 @@ export function trackStatusFooter(footer:HTMLElement|null){
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
   const nextNodes:Element[]=[footer,...bars,...(topbar?[topbar]:[]),...legends,...(tools?[tools]:[])];
-  if(!page&&trackedFooterNodes.length===nextNodes.length&&trackedFooterNodes.every((n,i)=>n===nextNodes[i]))return;
-  const place=(footerChanged:boolean)=>plannerPutBack.fit(()=>{if(footerChanged)fitLater();
-    // Resolve sticky/fixed legend after layout (never synchronously during commit) and prefer ResizeObserver heights.
-    const key=legends.find(k=>k.isConnected&&!k.hidden&&['sticky','fixed'].includes(getComputedStyle(k).position));
-    const tall=(n:HTMLElement|null|undefined)=>!n?.isConnected||n.hidden?0:(trackedHeights.get(n)??n.getBoundingClientRect().height);
-    const heights=[tall(footer),topbar?tall(topbar):null,Math.max(0,...bars.map(tall)),tall(key),tall(tools)];
-    ROOM_VARS.forEach((name,i)=>{if(heights[i]!==null)rootVar(name,`${heights[i]}px`);});
-    if(page)roomsKnown.set(page,ROOM_VARS.map(name=>document.documentElement.style.getPropertyValue(name)));
-    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);});
+  footerTrackState={footer,topbar,bars,legends,tools,page};
   // Keep existing observers for unchanged shell nodes so replacing a hidden #selection-bar during an in-place patch
-  // does not re-fire ResizeObserver/place across footer, topbar, legend, and toolbar.
-  let owed=false,owedFooter=false;
-  const placeOnce=(isFooter:boolean)=>{if(isFooter)owedFooter=true;if(owed)return;owed=true;queueMicrotask(()=>{const fc=owedFooter;owed=false;owedFooter=false;place(fc);});};
+  // does not re-fire ResizeObserver/place across footer, topbar, legend, and toolbar, while always reading live state.
   const nextSet=new Set(nextNodes);
-  const keptNodes:Element[]=[],keptStops:(()=>void)[]=[];
-  for(let i=0;i<trackedFooterNodes.length;i++){
-    if(nextSet.has(trackedFooterNodes[i])){keptNodes.push(trackedFooterNodes[i]);keptStops.push(statusFooterStops[i]);}
-    else statusFooterStops[i]();
+  let removedVisible=false;
+  for(const [node,stop] of [...trackedFooterStops]){
+    if(!nextSet.has(node)){
+      if((trackedHeights.get(node)??1)>0)removedVisible=true;
+      stop();
+      trackedFooterStops.delete(node);
+    }
   }
-  const keptSet=new Set(keptNodes);
   for(const node of nextNodes){
-    if(keptSet.has(node))continue;
-    const isFooter=node===footer;
-    keptNodes.push(node);
-    keptStops.push(observeSize(node,(el,size)=>{
+    if(trackedFooterStops.has(node))continue;
+    trackedFooterStops.set(node,observeSize(node,(el,size)=>{
       const prev=trackedHeights.get(el);
       trackedHeights.set(el,size.height);
       if(prev===size.height&&(el as HTMLElement).hidden&&size.height===0)return;
-      placeOnce(isFooter);
+      placeFooterOnce(el===footerTrackState?.footer);
     }));
   }
-  trackedFooterNodes=keptNodes;statusFooterStops=keptStops;
-  if(page)placeOnce(true);
+  if(page||removedVisible)placeFooterOnce(!!page);
 }
 // A reversible save the screen did not report: say so, with Undo.
 if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e => notify(String((e as CustomEvent).detail) + '.'));

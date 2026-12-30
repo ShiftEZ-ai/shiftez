@@ -6027,9 +6027,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
             dryOk=layouts.patchLayout(liveHost,pMonthInput,true,monthPlan);
             if(dryOk){
               runPatch=()=>{
+                const commit=monthPlan.commit;monthPlan.commit=undefined;
                 if(!liveHost.isConnected)return false;
                 void wb!.dressSchedule(liveView,pBoard);
-                if(!(monthPlan.commit?monthPlan.commit():layouts.patchLayout(liveHost,pMonthInput,false)))return false;
+                if(!(commit?commit():layouts.patchLayout(liveHost,pMonthInput,false)))return false;
                 monthPanelSyncs.get(liveView)?.(sctx(),pVisibleData,pHooks);
                 highlightFocus(liveHost,w.id);
                 return true;
@@ -6046,9 +6047,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         dryOk=patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,true,gridPlan);
         if(dryOk){
           runPatch=()=>{
+            const commit=gridPlan.commit;gridPlan.commit=undefined;
             if(!liveView.isConnected)return false;
             if(pBoard)void wb!.dressSchedule(liveView,pBoard);
-            return gridPlan.commit?gridPlan.commit():patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,false);
+            return commit?commit():patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,false);
           };
         }
       }
@@ -6094,11 +6096,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
               if(slot?.reload)void slot.reload().catch(e=>{reportError(e);});
               else if(slot)slot.pendingOpen=true;}})));
         }
-        const commitPatch=runPatch,pBody=liveBody,pMainCol=liveMainCol,pView=liveView,pRefs=liveRefs;
+        let commitPatch:(()=>boolean)|null=runPatch;
+        runPatch=null;
+        const pBody=liveBody,pMainCol=liveMainCol,pView=liveView,pRefs=liveRefs;
         if(patchCtx&&activeSchedulePatch===patchCtx)patchCtx.commit=()=>{
-          if(!pView.isConnected||!pBody.isConnected||!pMainCol.isConnected)return false;
+          const run=commitPatch;commitPatch=null;
+          if(!run||!pView.isConnected||!pBody.isConnected||!pMainCol.isConnected)return false;
           pRefs.board=pBoard;pRefs.unfiltered=pUnfiltered;pRefs.visibleData=pVisibleData;pRefs.seeksPeople=pSeeksPeople;
-          if(!commitPatch())return false;
+          if(!run())return false;
           if(pubHooks)markChanges(pView,pubHooks);
           markDiff(pView,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
           (pView as HTMLElement&{__drawRev?:number}).__drawRev=++scheduleDrawRev;

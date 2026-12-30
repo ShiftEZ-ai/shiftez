@@ -298,8 +298,17 @@ export function patchScheduleView(ctx:Context,target:HTMLElement,data:WorkspaceD
   const innerPlan=planOut?{} as {commit?:()=>boolean}:undefined;
   const patched=patchWeekGrid(target,ctx,data,visible,week,dryRun,innerPlan);
   if(patched&&dryRun&&planOut&&innerPlan?.commit){
-    const run=innerPlan.commit;
-    planOut.commit=()=>{const ok=run();if(ok)weekView.kept=visible.map(s=>String(s.id));return ok;};
+    let run:(()=>boolean)|null=innerPlan.commit;
+    let keptIds:string[]|null=visible.map(s=>String(s.id));
+    innerPlan.commit=undefined;
+    planOut.commit=()=>{
+      const fn=run,ids=keptIds;
+      run=null;keptIds=null;
+      if(!fn)return false;
+      const ok=fn();
+      if(ok&&ids)weekView.kept=ids;
+      return ok;
+    };
   }
   if(patched&&!dryRun)weekView.kept=visible.map(s=>String(s.id));
   return patched;

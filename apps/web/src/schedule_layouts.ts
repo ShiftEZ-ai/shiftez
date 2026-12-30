@@ -99,8 +99,17 @@ export function patchLayout(host:HTMLElement,given:LayoutsInput,dryRun=false,pla
   const innerPlan=planOut?{} as {commit?:()=>boolean}:undefined;
   const ok=patch({board:b,options:{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,props:v.props,usual:usualTimes(i.ctx),around:(day:string)=>around.get(day)||[]},dryRun,planOut:innerPlan});
   if(ok&&dryRun&&planOut&&innerPlan?.commit){
-    const run=innerPlan.commit;
-    planOut.commit=()=>{const done=run();if(done)weekView.kept=i.sessions.map(s=>String(s.id));return done;};
+    let run:(()=>boolean)|null=innerPlan.commit;
+    let keptIds:string[]|null=i.sessions.map(s=>String(s.id));
+    innerPlan.commit=undefined;
+    planOut.commit=()=>{
+      const fn=run,ids=keptIds;
+      run=null;keptIds=null;
+      if(!fn)return false;
+      const done=fn();
+      if(done&&ids)weekView.kept=ids;
+      return done;
+    };
   }
   if(ok&&!dryRun)weekView.kept=i.sessions.map(s=>String(s.id));
   return ok;

@@ -390,3 +390,67 @@ console.log(JSON.stringify({sent,hasWhole:!!ahead.whole,hasMeta:!!ahead.meta}));
     assert got_people['hasWhole'] is True and got_people['hasMeta'] is False, got_people
     assert '/api/workspaces/w?view=schedule' in got_people['sent'], got_people
     assert '/api/workspaces/w?view=compact' not in got_people['sent'], got_people
+
+
+def test_track_status_footer_keeps_live_toolbar_and_guards_missing_take_records(client_modules):
+    """trackStatusFooter reads live shell nodes across view swaps (no stale closure zeroing --planner-toolbar-height
+    when a kept footer resizes), and watchFooter/fitLater tolerate MutationObserver shims without takeRecords()."""
+    script = FAKE_DOM + DOM_EXTRA + f"""
+let frames=[];
+globalThis.requestAnimationFrame=fn=>{{frames.push(fn);return frames.length;}};
+delete globalThis.cancelAnimationFrame;
+let resizeCb=null;
+globalThis.ResizeObserver=class{{constructor(cb){{resizeCb=cb;}}observe(){{}}unobserve(){{}}disconnect(){{}}}};
+globalThis.MutationObserver=class{{constructor(){{}}observe(){{}}disconnect(){{}}}};
+globalThis.getComputedStyle=()=>({{position:'static'}});
+document.documentElement=new N('html');
+const _props=new Map();
+document.documentElement.style={{
+  getPropertyValue:k=>_props.get(k)||'',
+  setProperty:(k,v)=>_props.set(k,String(v)),
+  removeProperty:k=>_props.delete(k),
+}};
+
+const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
+
+// Build shell with .app-footer and a Schedule .page-planner > .planner-main > .planner-toolbar.
+const footer=dom.el('footer',{{class:'app-footer'}},dom.el('div',{{class:'page-status'}}));
+footer.getBoundingClientRect=()=>({{left:0,top:0,right:390,bottom:36,width:390,height:36}});
+const planner=dom.el('div',{{class:'page-planner'}});
+const mainCol=dom.el('div',{{class:'planner-main'}});
+const bar1=dom.el('div',{{class:'planner-toolbar'}});
+bar1.getBoundingClientRect=()=>({{left:0,top:0,right:1440,bottom:44,width:1440,height:44}});
+mainCol.append(bar1);planner.append(mainCol);body.append(planner,footer);
+
+// 1. liftFooterStatus must not throw when MutationObserver has no takeRecords and cancelAnimationFrame is absent.
+const content=dom.el('div',{{}},dom.footerStatus(dom.el('span',{{class:'muted'}},'3 items')));
+dom.liftFooterStatus(content);
+for(const f of frames.splice(0))f();
+
+// 2. Track initial shell, then swap .planner-toolbar (simulating Week -> People / 1440 -> 390 redraw).
+dom.trackStatusFooter(footer);
+resizeCb([
+  {{target:footer,borderBoxSize:[{{inlineSize:1440,blockSize:36}}],contentRect:{{width:1440,height:36}}}},
+  {{target:bar1,borderBoxSize:[{{inlineSize:1440,blockSize:44}}],contentRect:{{width:1440,height:44}}}},
+]);
+for(const f of frames.splice(0))f();
+await Promise.resolve();
+const height1=document.documentElement.style.getPropertyValue('--planner-toolbar-height');
+
+const bar2=dom.el('div',{{class:'planner-toolbar'}});
+bar2.getBoundingClientRect=()=>({{left:0,top:0,right:390,bottom:84,width:390,height:84}});
+bar1.replaceWith(bar2);
+dom.trackStatusFooter(footer);
+
+// Trigger ResizeObserver ONLY on the kept footer (as happens on viewport narrow to 390px): must read bar2 (84px), not detached bar1 (0px)!
+resizeCb([{{target:footer,borderBoxSize:[{{inlineSize:390,blockSize:40}}],contentRect:{{width:390,height:40}}}}]);
+for(const f of frames.splice(0))f();
+await Promise.resolve();
+const height2=document.documentElement.style.getPropertyValue('--planner-toolbar-height');
+
+dom.trackStatusFooter(null);
+console.log(JSON.stringify({{height1,height2}}));
+"""
+    got = _run_node(script)
+    assert got['height1'] == '44px', got
+    assert got['height2'] == '84px', got

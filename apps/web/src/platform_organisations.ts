@@ -18,6 +18,16 @@ import {
 } from './generated.js';
 
 const PATH='/api/platform/organisations';
+const PAGE_SIZE=50;
+async function allOrganisations():Promise<PlatformOrganisationList>{
+  const organisations:PlatformOrganisation[]=[];let cursor:string|undefined;let total=0;
+  do{
+    const query=new URLSearchParams({limit:String(PAGE_SIZE)});if(cursor)query.set('cursor',cursor);
+    const page=await request<PlatformOrganisationList>(`${PATH}?${query}`,{method:'GET',cache:'no-store'});
+    organisations.push(...page.organisations);total=page.total;cursor=page.next_cursor||undefined;
+  }while(cursor);
+  return {organisations,total,next_cursor:null};
+}
 /** `moved`: the browser now holds a session in another organisation, so the app starts afresh. */
 export interface PlatformHooks{zone:string;refresh:()=>Promise<unknown>|unknown;moved:()=>void}
 
@@ -112,7 +122,7 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
 }
 
 export async function platformOrganisationsPage(target:HTMLElement,o:PlatformHooks){
-  const list=await get<PlatformOrganisationList>(PATH);
+  const list=await allOrganisations();
   const open=(row:PlatformOrganisation,position?:PanelPosition)=>organisationPanel(row,o,position);
   const columns:Column<PlatformOrganisation>[]=[
     {key:'name',label:'Organisation',text:r=>r.name,cell:r=>el('span',{},button(r.name,()=>open(r),'link-button'),r.own?el('span',{class:'muted'},' · yours'):'')},

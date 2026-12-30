@@ -129,6 +129,53 @@ class OrganisationSettings(Record, Base):
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
 
+class OrganisationAuthPolicy(Record, Base):
+    """Organisation-owned authentication policy and its session limits."""
+    __tablename__ = "organisation_auth_policies"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    mfa_methods: Mapped[list] = mapped_column(JSON, default=lambda: ["totp", "webauthn", "recovery"],
+                                              server_default='["totp", "webauthn", "recovery"]', nullable=False)
+    session_idle_minutes: Mapped[int | None] = mapped_column(Integer)
+    session_max_hours: Mapped[int | None] = mapped_column(Integer)
+    session_idle_unlimited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    session_max_unlimited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    __table_args__ = (
+        CheckConstraint("session_idle_minutes IS NULL OR session_idle_minutes >= 5", name="ck_org_auth_idle"),
+        CheckConstraint("session_max_hours IS NULL OR session_max_hours >= 1", name="ck_org_auth_max"),
+        Index("ix_org_auth_policies_organisation", "organisation_id"),
+    )
+
+
+class MfaFactor(Record, Base):
+    __tablename__ = "mfa_factors"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))
+    label: Mapped[str] = mapped_column(String(100))
+    secret_encrypted: Mapped[str | None] = mapped_column(Text)
+    credential_id: Mapped[str | None] = mapped_column(String(512))
+    public_key: Mapped[str | None] = mapped_column(Text)
+    sign_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        CheckConstraint("kind IN ('totp','webauthn')", name="ck_mfa_factors_kind"),
+        UniqueConstraint("organisation_id", "identity_id", "credential_id", name="uq_mfa_factor_credential"),
+        Index("ix_mfa_factors_identity_live", "organisation_id", "identity_id", "revoked_at"),
+    )
+
+
+class MfaRecoveryCode(Record, Base):
+    __tablename__ = "mfa_recovery_codes"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (UniqueConstraint("organisation_id", "identity_id", "code_hash"),)
+
+
 class OrganisationComplianceFloor(Record, Base):
     """An organisation-owned mandatory rule that is projected into every department snapshot."""
     __tablename__ = "organisation_compliance_floors"
@@ -481,6 +528,7 @@ class Session(InsertionOrdered, Record, Base):
     last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     device_label: Mapped[str | None] = mapped_column(String(100))
     network_label: Mapped[str | None] = mapped_column(String(32))
+    ip_address: Mapped[str | None] = mapped_column(String(45))
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)

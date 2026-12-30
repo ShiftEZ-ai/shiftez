@@ -871,5 +871,10 @@
     "class": "additive",
     "sha256": "23deb4a0a90727dd6124d1d93be012aba2900521aa7ecfd7df9f5402ea9e7179",
     "review": "Adds two defaulted JSON scope columns to rotations. Existing service_id remains intact and readers/writers map it to a one-service include scope, so no retained data is rewritten or dropped."
+  },
+  "0191_enterprise_auth_context": {
+    "class": "destructive",
+    "sha256": "34652fa95c99cae9445c6922513acd56f368857ccc9ac670de166cc1a6a29f5b",
+    "review": "Adds organisation-scoped authentication policy and MFA tables, plus nullable session IP metadata. The migration is classified destructive because it alters the existing sessions table."
   }
 }

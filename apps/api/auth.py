@@ -330,7 +330,7 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     require(result is not None and not result.Session.revoked,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     session, department = result.Session, result.Department
-    limits = session_limits(department, settings)
+    limits = session_limits_for(db, department, settings)
     state = _session_with_activity(db, session, result, department.revision)
     _check_deadline(session, state, limits, moment)
     identity = result.Identity
@@ -356,7 +356,7 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
     old = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update())
     require(old is not None and not old.revoked, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     moment, created = now(), aware(old.created_at)
-    idle, hours = session_limits(db.get(Department, department_id), settings)
+    idle, hours = session_limits_for(db, db.get(Department, department_id), settings)
     deadline = session_expiry(created, moment, idle, hours)
     require(deadline is None or deadline > moment, "SIGN_IN_AGAIN",
             "You signed in too long ago for this. Sign out, sign in again and retry", 409)
@@ -366,7 +366,7 @@ def replace_session(db, actor, department_id, settings, *, support_grant_id=None
                       token_hash=digest(token), csrf_hash=digest(csrf), expires_at=deadline or moment,
                       expiry_unlimited=deadline is None, last_active_at=moment, device_label=old.device_label,
                       network_label=old.network_label, auth_method=old.auth_method, oidc_id_token=old.oidc_id_token,
-                      support_grant_id=support_grant_id)
+                      support_grant_id=support_grant_id, ip_address=old.ip_address)
     revoke_session(old)
     db.add(session)
     db.flush()
@@ -547,6 +547,7 @@ def session_event(db, session, person_id, action, *, actor_id=None, correlation_
                       reason=SESSION_EVENT_REASONS[action],
                       detail={"person_id": person_id, "identity_id": session.identity_id, "session_id": session.id,
                               "device_label": session.device_label, "network_label": session.network_label,
+                              "ip_address": session.ip_address,
                               **({"method": session.auth_method} if action == "auth.sign_in" and session.auth_method else {})},
                       correlation_id=correlation_id or db.info.get("correlation_id") or "session"))
 
@@ -587,7 +588,7 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
-    idle, hours = session_limits(db.get(Department, department_id), settings)
+    idle, hours = session_limits_for(db, db.get(Department, department_id), settings)
     if remember_me:
         from .services.auth_configuration import current
         idle, hours = None, current(db, settings).remember_me_days * 24
@@ -598,7 +599,7 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                       token_hash=digest(token), csrf_hash=digest(csrf),
                       expires_at=deadline or moment, expiry_unlimited=deadline is None,
                       last_active_at=moment, device_label=device_label(user_agent), network_label=network_label(peer),
-                      auth_method=method, remember_me=remember_me)
+                      auth_method=method, remember_me=remember_me, ip_address=peer)
     identity.last_sign_in_at = moment
     db.add(session)
     db.flush()
@@ -625,6 +626,13 @@ def session_limits(department, settings) -> tuple[int | None, int | None]:
     hours = None if department.session_max_unlimited else (
         department.session_max_hours if department.session_max_hours is not None else settings.session_hours)
     return idle, hours
+
+
+def session_limits_for(db, department, settings) -> tuple[int | None, int | None]:
+    """Resolve organisation policy overrides without changing legacy pure callers."""
+    from .services.enterprise_auth import effective_policy
+    value = effective_policy(db, department.organisation_id, department, settings)
+    return value["idle_minutes"], value["max_hours"]
 
 
 def session_deadline(session, limits=None):
@@ -724,7 +732,7 @@ def session_activity_state(db, session, department_revision=None):
 def require_live_session(db, session, settings, message=SESSION_EXPIRED_MESSAGE):
     def current():
         department = db.get(Department, session.department_id, populate_existing=True)
-        limits = session_limits(department, settings)
+        limits = session_limits_for(db, department, settings)
         state = session_activity_state(db, session, department.revision)
         _check_deadline(session, state, limits, now(), message)
         return state, limits

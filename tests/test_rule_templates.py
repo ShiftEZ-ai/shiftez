@@ -215,6 +215,19 @@ def test_override_is_allowed_only_for_a_narrower_limit_or_between_advisory_rules
     assert propose(h, {'kind': 'allocation_preference', 'priority': 5}, {}, 'advisory', overrides=[preference['id']])['status'] == 'proposed'
 
 
+def test_which_rule_applies_says_that_a_replaced_limit_still_counts_the_work(h):
+    """A rule for Sundays takes only a week of Sunday work from the limit; a rule for a person takes the person."""
+    a, b, _ = h.seed['people']
+    base = h.policy({'kind': 'max_hours', 'hours': 40})
+    activate(h, propose(h, {'kind': 'max_hours', 'hours': 50}, {'conditions': tree(line('person_ids', b))}, name='More for b', overrides=[base['id']]))
+    activate(h, propose(h, {'kind': 'max_hours', 'hours': 60}, {'weekdays': [6]}, name='Sundays', overrides=[base['id']]))
+    why = {(person, day): {r['policy_id']: r['why'] for r in h.get('coordinator', f'/api/policies/applies?person_id={person}&day={day}')['rules']}[base['id']]
+           for person, day in ((a, '2026-10-04'), (a, '2026-10-05'), (b, '2026-10-05'))}
+    assert why[a, '2026-10-04'].startswith('Replaced for this person by “Sundays”.') and why[a, '2026-10-04'].endswith('this limit still holds and counts this work')
+    assert why[a, '2026-10-05'] == 'Matches this rule’s conditions'
+    assert why[b, '2026-10-05'] == 'Replaced for this person by “More for b”'
+
+
 def test_overriding_rule_wins_for_its_people_and_everyone_else_is_unchanged(h):
     a, b, c = h.seed['people']
     base = h.policy({'kind': 'max_hours', 'hours': 4, 'window': 'day'})

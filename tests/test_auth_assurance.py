@@ -1,5 +1,5 @@
 """Focused regression coverage for the privileged platform step-up policy."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -14,8 +14,7 @@ from apps.api.services.auth_assurance import (
 )
 from apps.api.settings import Settings
 
-
-NOW = datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 3, 7, tzinfo=UTC)
 SETTINGS = Settings(environment="test", privileged_step_up_required=True, privileged_step_up_grace_seconds=300)
 
 

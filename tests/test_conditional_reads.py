@@ -157,6 +157,28 @@ def test_calendar_304_validates_revisions_before_projecting(h, monkeypatch):
     assert repeat.status_code == 304 and repeat.content == b""
 
 
+def test_calendar_validator_rejects_invalid_scope_before_projection(h, monkeypatch):
+    workspace = h.shift(h.workspace())['workspace']
+    projection_calls = []
+
+    def projected(*args, **kwargs):
+        projection_calls.append(True)
+        pytest.fail("invalid calendar requests must fail before projection")
+
+    monkeypatch.setattr(calendar_service, "calendar", projected)
+    coordinator = h.client("coordinator")
+    assert coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-10-05", "mode": "unsupported",
+    }).status_code == 422
+    assert coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-11-05",
+    }).status_code == 422
+    assert h.client("staff").get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-10-05", "workspace_id": workspace['id'],
+    }).status_code == 403
+    assert projection_calls == []
+
+
 def test_bulk_get_reuses_post_contract_and_keeps_conditional_methods_correct(h):
     client = h.client("coordinator")
     value = {"selection": {"collection": "people"}, "columns": ["display_name"], "limit": 1}

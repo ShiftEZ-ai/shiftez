@@ -1068,14 +1068,14 @@ export function compact<T extends Element>(b:T,name?:IconName):T{
 // Weakly: an entry (its stop closes over the caller's `clipped`, and so the whole view that built the row) must never
 // keep a page left behind alive until the next fitRow call sweeps it (live refreshes grew by an old view each, HEAP).
 const fittedRows=new Set<WeakRef<HTMLElement>>(),fitting=new WeakMap<HTMLElement,{born:number;seen?:boolean;stop:()=>void}>();
-export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row.scrollWidth>row.clientWidth+1){
+export function fitRow(row:HTMLElement,steps=['tight','tighter'],clipped=()=>row.scrollWidth>row.clientWidth+1,after?:(stillClipped:boolean)=>void){
   // Rows from earlier pages stop being watched: on the page once (laid out, or attached by the end of the task that
   // built them) and now gone, or never on it within half a minute. A page left before its first frame (a busy
   // browser) is never laid out, so being attached counts too.
   const now=performance.now();
   for(const ref of fittedRows){const r=ref.deref(),f=r&&fitting.get(r);
     if(!r||!f)fittedRows.delete(ref);else if(!r.isConnected&&(r.dataset.fitted||f.seen||now-f.born>30000)){f.stop();fittedRows.delete(ref);fitting.delete(r);}}
-  const fit=()=>plannerPutBack.fit(()=>{row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}});
+  const fit=()=>plannerPutBack.fit(()=>{after?.(false);row.classList.remove(...steps);for(const step of steps){if(!clipped())return;row.classList.add(step);}if(after&&clipped())after(true);});
   // Any report means the row's container was laid out (shown), including the last one when the page removed it.
   const kids=new MutationObserver(fit);
   // A ResizeObserver reports every observed element once after its first layout: the first fit happens then, without

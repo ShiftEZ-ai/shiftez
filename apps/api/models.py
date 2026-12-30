@@ -218,6 +218,38 @@ class FeatureRollout(Record, Base):
                       CheckConstraint("percent BETWEEN 0 AND 100", name="ck_feature_rollouts_percent"))
 
 
+class StatusNotice(Record, Base):
+    """Public, platform-owned incident and maintenance copy. It contains no tenant content."""
+    __tablename__ = "status_notices"
+    kind: Mapped[str] = mapped_column(String(16))
+    title: Mapped[str] = mapped_column(String(120))
+    summary: Mapped[str] = mapped_column(String(1000))
+    state: Mapped[str] = mapped_column(String(16))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (
+        CheckConstraint("kind IN ('incident','maintenance')", name="ck_status_notices_kind"),
+        CheckConstraint("state IN ('investigating','identified','monitoring','resolved','scheduled','in_progress','completed')",
+                        name="ck_status_notices_state"),
+        CheckConstraint("ends_at IS NULL OR ends_at > starts_at", name="ck_status_notices_window"),
+        Index("ix_status_notices_window", "starts_at", "ends_at", "state"),
+    )
+
+
+class StatusIntake(Record, Base):
+    """Redacted, unauthenticated support or incident intake. It is platform data and has no tenant key."""
+    __tablename__ = "status_intakes"
+    kind: Mapped[str] = mapped_column(String(16))
+    message: Mapped[str] = mapped_column(String(2000))
+    __table_args__ = (
+        CheckConstraint("kind IN ('support','incident')", name="ck_status_intakes_kind"),
+        CheckConstraint("length(message) BETWEEN 3 AND 2000", name="ck_status_intakes_message"),
+        Index("ix_status_intakes_created", "created_at"),
+    )
+
+
 class BillingPlan(Record, Base):
     """A plan organisations can choose. Money is in the currency's smallest unit; a missing limit is no limit."""
     __tablename__ = "billing_plans"

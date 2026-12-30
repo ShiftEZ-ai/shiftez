@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_public_status": {
+    "class": "additive",
+    "sha256": "ba7404df050942c19b5e261af39bec11fcc71fd749bde88455033aa09991b8b4",
+    "review": "Creates empty platform-owned status notice and redacted intake tables without changing existing rows."
   }
 }

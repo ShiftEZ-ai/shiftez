@@ -55,6 +55,18 @@ def test_effective_settings_reuses_the_sparse_row_within_a_read_transaction(h):
     assert len(statements) == 1
 
 
+def test_worker_fair_share_requires_deployment_settings_authority_in_multi_tenant_mode(tenants):
+    h, _owner, _other, _sibling = tenants
+    organisation = h.get('admin', '/api/me')['organisation']
+
+    refused = h.command('admin', 'organisation.settings', {
+        'settings': {'worker_fair_share': {'heavy_running_cap': 100, 'heavy_queued_cap': 10_000, 'weight': 100}},
+        'reason': 'Attempt to change shared worker capacity',
+    }, organisation['id'], organisation['revision'], status=403)
+
+    assert refused['error']['code'] == 'FORBIDDEN'
+
+
 def _org_admin_actor(h):
     return Actor(
         identity_id=h.seed['identities']['admin'],

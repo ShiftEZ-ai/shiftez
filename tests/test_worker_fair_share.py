@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
-from apps.api.services.job_slots import DEFAULT_WORKER_FAIR_SHARE, fair_share_pick, heavy_queue_allowed
+from apps.api.services.job_slots import DEFAULT_WORKER_FAIR_SHARE, fair_share_pick, heavy_job_counts, heavy_queue_allowed
 from apps.api.services.job_slots import heavy_queue_admission
+from apps.worker.main import _pick_claim_candidate
 from packages.contracts.schemas import WorkerFairSharePolicy
 
 
@@ -55,6 +56,34 @@ def test_running_cap_refuses_a_noisy_tenant_but_keeps_other_work_admissible():
     assert fair_share_pick(rows, policies, {'busy': 1}, {}, NOW)['organisation_id'] == 'quiet'
 
 
+def test_claim_falls_through_a_capped_priority_head_to_another_tenant():
+    rows = [
+        {'job_id': 'busy-0', 'organisation_id': 'busy', 'kind': 'generation',
+         'recovery_priority': 1, 'queue_priority': 0, 'created_at': NOW},
+        {'job_id': 'quiet-0', 'organisation_id': 'quiet', 'kind': 'generation',
+         'recovery_priority': 1, 'queue_priority': 1, 'created_at': NOW + timedelta(seconds=1)},
+    ]
+    policies = {'busy': WorkerFairSharePolicy(heavy_running_cap=1), 'quiet': WorkerFairSharePolicy()}
+
+    selected = _pick_claim_candidate(rows, policies, {'busy': 1}, {}, NOW)
+
+    assert selected['job_id'] == 'quiet-0'
+
+
+def test_claim_short_lane_is_visible_behind_a_capped_heavy_head():
+    rows = [
+        {'job_id': 'busy-heavy', 'organisation_id': 'busy', 'kind': 'generation',
+         'recovery_priority': 1, 'queue_priority': 0, 'created_at': NOW},
+        {'job_id': 'busy-short', 'organisation_id': 'busy', 'kind': 'validation',
+         'recovery_priority': 1, 'queue_priority': 1, 'created_at': NOW + timedelta(seconds=1)},
+    ]
+    policies = {'busy': WorkerFairSharePolicy(heavy_running_cap=1)}
+
+    selected = _pick_claim_candidate(rows, policies, {'busy': 1}, {}, NOW)
+
+    assert selected['job_id'] == 'busy-short'
+
+
 def test_policy_has_bounded_safe_defaults_and_rejects_invalid_caps():
     assert DEFAULT_WORKER_FAIR_SHARE.model_dump() == {'heavy_running_cap': 1, 'heavy_queued_cap': 20, 'weight': 1}
     with pytest.raises(ValueError):
@@ -66,6 +95,19 @@ def test_policy_has_bounded_safe_defaults_and_rejects_invalid_caps():
 def test_queue_cap_refuses_the_next_heavy_job_with_a_safe_default():
     assert heavy_queue_allowed({'queued': 19}, DEFAULT_WORKER_FAIR_SHARE)
     assert not heavy_queue_allowed({'queued': 20}, DEFAULT_WORKER_FAIR_SHARE)
+
+
+def test_running_generation_sequence_consumes_the_heavy_running_cap(h):
+    workspace = h.workspace('Running sequence cap')
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                     requested_by=h.seed['identities']['coordinator'], kind='generation_sequence',
+                     input_fingerprint='s' * 64, input_snapshot={}, status='running',
+                     started_at=m.now(), worker_id='synthetic-worker'))
+        db.flush()
+        counts = heavy_job_counts(db, h.seed['organisation_id'])
+
+    assert counts['running'] == 1
 
 
 def test_database_queue_cap_reports_a_safe_actionable_refusal(h):

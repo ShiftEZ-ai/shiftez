@@ -14,7 +14,8 @@ from apps.api.auth import department_person
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
-from .access import SWAP_AUTOMATION_ISSUER, can_edit_organisation_settings, organisation_identities
+from .access import (SWAP_AUTOMATION_ISSUER, can_edit_organisation_settings, organisation_identities,
+                     require_shared_settings)
 from .common import expected, history
 
 # Payload name -> the organisation's column.
@@ -71,6 +72,10 @@ def change(db, actor, command):
     require_editor(db, actor)
     require(command.target_id == actor.organisation_id, 'NOT_FOUND', 'Organisation not found', 404)
     value = s.OrganisationSettingsInput.model_validate(command.payload)
+    if 'worker_fair_share' in value.settings:
+        # Worker capacity is shared across tenants. A customer installation admin may change ordinary organisation
+        # settings, but only the deployment-level settings authority may change this noisy-neighbour control.
+        require_shared_settings(db, actor)
     organisation = db.get(m.Organisation, actor.organisation_id)
     expected(organisation, command.expected_revision)
     details = {name: given for name in DETAILS if (given := getattr(value, name)) is not None}

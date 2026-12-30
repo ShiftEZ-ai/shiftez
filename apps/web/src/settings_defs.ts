@@ -16,7 +16,7 @@ export interface SettingDef{label:string;
   /** The contract's default, in the form the control reads. Absent where there is none (a name, a route). */fallback?:unknown}
 
 const bulk=(key:keyof typeof BULK_SETTING_FIELDS,unit:string,words=''):SettingDef=>{const f=BULK_SETTING_FIELDS[key];
-  return {label:f.label,...(f.minimum===0?{line:key==='bulk_direct_max'?'0 always opens the review.':'0 means no limit.'}:{}),more:f.description,unit,words:'bulk changes '+words,group:'Bulk changes',fallback:f.default};};
+  return {label:f.label,...(f.minimum===0?{line:key==='bulk_direct_max'?'0 always opens the review.':key==='bulk_async_threshold'?'0 runs all bulk changes immediately.':'0 means no limit.'}:{}),more:f.description,unit,words:'bulk changes '+words,group:'Bulk changes',fallback:f.default};};
 
 /** A setting whose name and explanation are the contract's own, the same on the run card. */
 const run=(f:{title:string;help:string},group:string,tab:string,words:string,more:Partial<SettingDef>={}):SettingDef=>({label:f.title,more:f.help,group,tab,words,...more});
@@ -76,6 +76,10 @@ export const SETTINGS={
     bulk_direct_max:bulk('bulk_direct_max','items','review panel without asking'),
     bulk_staged_days:bulk('bulk_staged_days','days','expire saved for later'),
     rate_bulk_preview_per_minute:bulk('rate_bulk_preview_per_minute','previews','rate limit'),
+    bulk_resolve_max:bulk('bulk_resolve_max','records','selection and browsing limit'),
+    bulk_page_size:bulk('bulk_page_size','rows','default page size'),
+    bulk_chunk_size:bulk('bulk_chunk_size','identifiers','database query batches'),
+    bulk_async_threshold:bulk('bulk_async_threshold','items','background processing threshold'),
   },
   reminders:{
     announcement_send_time:{label:`${TERMS.announcements} reach inboxes at`,group:TERMS.announcements,words:'notice send time morning hour deliver',fallback:START.announcement_send_time,
@@ -254,14 +258,14 @@ export function savedSettings(dept:Row,org:Row,limits:Record<string,number>|null
     event_horizon_days:dept.event_horizon_days,event_receipt_window_days:dept.event_receipt_window_days,
     cover_alert_lead_hours:[...(dept.cover_alert_lead_hours??START.cover_alert_lead_hours)],
     score_check_enabled:dept.score_check_enabled??START.score_check_enabled,agent_access_enabled:dept.agent_access_enabled??START.agent_access_enabled,
-    ...Object.fromEntries(Object.entries(BULK_SETTING_FIELDS).map(([k,f])=>[k,limits?limits[k]??f.default:''])),
+    ...Object.fromEntries(Object.entries(BULK_SETTING_FIELDS).map(([k,f])=>[k,limits?.[k]??f.default])),
   };
 }
 /** The department.settings payload for `now` over `was`: the same fields whichever section saves. What only some
  *  departments have (a calendar, a swap route, their own limits) is sent when changed, so saving another setting neither
  *  resets a retired route nor copies the deployment's limits. */
 export function settingsPayload(was:Values,now:Values,revision:number,reason:string):Record<string,unknown>{
-  const changed=(k:string)=>!same(was[k],now[k]),n=(k:string)=>Number(now[k]),bulkKeys=Object.keys(BULK_SETTING_FIELDS);
+  const changed=(k:string)=>!same(was[k],now[k]),n=(k:string)=>Number(now[k]),bulkKeys=Object.keys(BULK_SETTING_FIELDS).filter(k=>k in was || k in now);
   return {
     department_name:now.department_name,department_revision:revision,organisation_name:now.organisation_name,timezone:now.timezone,week_start:n('week_start'),
     weekend_days:numbers(now.weekend_days),leave_reason_display:now.leave_reason_display,

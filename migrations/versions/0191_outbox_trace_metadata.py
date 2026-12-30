@@ -4,7 +4,7 @@ import sqlalchemy as sa
 
 
 revision = '0191_outbox_trace_metadata'
-down_revision = '0190_org_policy_blueprints'
+down_revision = '0191_rotation_service_scope'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 

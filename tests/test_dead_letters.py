@@ -45,5 +45,13 @@ def test_operator_dead_letters_are_redacted_scoped_and_idempotent(h):
 
 
 def test_dead_letter_controls_require_operator(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        row = m.Outbox(department_id=h.seed['department_id'], event_key=m.uid(), kind='email', payload={},
+                       state='failed', dead_lettered_at=m.now(), dead_letter_reason='SMTP_TIMEOUT')
+        db.add(row)
+        db.flush()
+        row_id = row.id
     response = h.client('coordinator').get('/api/operator/dead-letters')
+    assert response.status_code == 403
+    response = h.client('coordinator').post(f'/api/operator/dead-letters/outbox/{row_id}/replay')
     assert response.status_code == 403

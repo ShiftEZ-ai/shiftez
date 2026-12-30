@@ -41,6 +41,13 @@ def platform(request, tmp_path):
     h.settings = replace(h.settings, identity_users_file=str(users))
     h.app = create_app(h.settings, engine=h.app.state.engine)
     h.users = users
+    # The route suite models an operator who has completed the phishing-resistant step-up. Individual assurance
+    # regressions clear or age this claim explicitly, while the legacy organisation scenarios keep exercising their
+    # intended write behavior under the production-default guard.
+    operator = h.client("operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(operator.cookies["rota_session"])).values(
+            auth_assurance="phishing_resistant", auth_assurance_at=m.now()))
     return h
 
 
@@ -87,6 +94,26 @@ def harbour(platform):
 
 def listed(h):
     return {row["id"]: row for row in h.get("operator", PATH)["organisations"]}
+
+
+def test_platform_reads_survive_missing_step_up_but_writes_fail(platform):
+    h = platform
+    client = h.client("operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(
+            auth_assurance=None, auth_assurance_at=None))
+    assert client.get(PATH).status_code == 200
+    refused = client.post(PATH, json=value())
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+
+
+def test_revoked_operator_session_cannot_write_even_with_step_up(platform):
+    h = platform
+    client = h.client("operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(revoked=True))
+    refused = client.post(PATH, json=value())
+    assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
 
 
 def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):

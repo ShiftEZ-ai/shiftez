@@ -7,6 +7,7 @@ tags; session fields (clinic, place with everything inside it, duty type, frozen
 from bisect import bisect_left, bisect_right
 from calendar import month_abbr, month_name, monthrange
 from copy import copy
+from .time import week_start_of
 
 shallow_copy = copy
 from dataclasses import dataclass, field
@@ -1457,9 +1458,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
 
 def _rule_context(data, shift, start):
     organisation = data['organisation']
-    zone, week_start = organisation['timezone'], organisation.get('week_start')
-    if week_start is None:
-        raise ValueError('Duty-relative dates require the configured department week start')
+    zone, week_start = organisation['timezone'], week_start_of(data)
     day = aware(shift.get('start') or start).astimezone(zone_info(zone)).date() if shift is not None else None
     cache = data.setdefault('_condition_contexts', {})
     key = (zone, week_start, day)
@@ -2049,7 +2048,7 @@ def _counted_from(data, line, level, shift):
         return (None,)
     tz = zone_info(data['organisation']['timezone'])
     last = (aware(shift['end']) - timedelta(microseconds=1)).astimezone(tz).date()
-    edge = last - timedelta(days=(last.weekday() - data['organisation'].get('week_start', 0)) % 7)
+    edge = last - timedelta(days=(last.weekday() - week_start_of(data)) % 7)
     return (None, edge) if aware(shift['start']).astimezone(tz).date() < edge else (None,)
 
 
@@ -2086,7 +2085,8 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
     # A limit per calendar week has one strength in each week, as a quota has in each window.
     week = None
     if duty_day is not None and setting.get('window') == 'week' and not unlimited:
-        first = duty_day - timedelta(days=(duty_day.weekday() - data['organisation'].get('week_start', 0)) % 7)
+        offset = (duty_day.weekday() - week_start_of(data)) % 7
+        first = duty_day - timedelta(days=offset)
         week = local_midnight(str(first), zone), local_midnight(str(first + timedelta(days=7)), zone)
     # "Count: Each" keeps one limit for each choice, so each has its own strength: from the duties that choice counts.
     choice = value.partition(_CHOICE)[2] if block or week else ''

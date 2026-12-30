@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from .conditions import EvaluationSnapshot, _session_answer, cover_trigger_ids, snapshot_with_token
-from .time import aware, duration_hours, local_midnight, overlaps, union_hours, zone_info
+from .time import aware, duration_hours, local_midnight, overlaps, union_hours, week_start_of, zone_info
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
 from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
@@ -1150,7 +1150,7 @@ class FindingCauses:
         org = data.get('organisation') or {}
         zone_name = org.get('timezone') or 'UTC'
         zone = zone_info(zone_name)
-        week_start = 0 if org.get('week_start') is None else org['week_start']
+        week_start = week_start_of(data)
         workspace_dept_id = (data.get('workspace') or {}).get('department_id')
 
         policy_by_id = {}

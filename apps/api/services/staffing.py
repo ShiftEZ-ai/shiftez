@@ -1274,15 +1274,25 @@ def reason_rows(findings, *, cause_codes=True):
 
     The validator's one eligibility finding becomes its causes, each once for a person on a session; without `cause_codes`
     they keep that finding's code. A double booking keeps the validator's own words: they name the two duties."""
-    from packages.domain.validation import remediation_type_for
+    from packages.domain.validation import programme_missing_message, remediation_type_for
     rows, said = [], set()
     for row in findings:
-        causes = (row.get('detail') or {}).get('qualification_failures') if row['code'] == 'NOT_ELIGIBLE' else None
+        detail = row.get('detail') or {}
+        causes = detail.get('qualification_failures') if row['code'] == 'NOT_ELIGIBLE' else None
         for code in causes or ():
             key = code, row.get('person_id'), row.get('shift_id')
             if key not in said:
                 said.add(key)
-                rows.append({**row, 'code': code if cause_codes else row['code'], 'message': exclusion_text(code), 'detail': None,
+                if code == 'PROGRAMME_MISSING':
+                    prog_ids = list(dict.fromkeys(detail.get('programme_ids') or ()))
+                    prog_names = list(dict.fromkeys(detail.get('required_programme_names') or ()))
+                    msg = programme_missing_message(prog_names)
+                    cause_detail = ({**({'programme_ids': prog_ids} if prog_ids else {}),
+                                     **({'required_programme_names': prog_names} if prog_names else {})} or None)
+                else:
+                    msg = exclusion_text(code)
+                    cause_detail = None
+                rows.append({**row, 'code': code if cause_codes else row['code'], 'message': msg, 'detail': cause_detail,
                              'remediation_type': remediation_type_for(code)})
         if not causes:
             code = row['code']
@@ -3719,11 +3729,27 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 found = _new_candidate_findings(without_anyone, pairing_check(
                     index, view, shift, candidate_participants, {pid}))
             else:
-                codes = [f['code'] for f in qualification_failures(index['fast'], pid, shift, definition, start, end)]
+                from packages.domain.validation import programme_missing_message, required_programme_names
+                q_failures = qualification_failures(index['fast'], pid, shift, definition, start, end)
+                prog_failure = next((f for f in q_failures if f['code'] == 'PROGRAMME_MISSING'), None)
+                prog_ids = list(dict.fromkeys((prog_failure or {}).get('programme_ids') or ()))
+                prog_names = (required_programme_names(
+                    index['fast'], prog_ids, department_id=prog_failure.get('department_id'))
+                    if prog_failure and prog_ids else [])
+                codes = [f['code'] for f in q_failures]
                 codes += [code for code, *_ in attendance_blockers(index['fast'], shift, definition, pid, start, end) if code != 'NOT_ELIGIBLE']
                 codes += ['TIME_OVERLAP'] if any(a < end and start < b for _, _, a, b in mine) else []
-                found = [{'code': code, 'severity': 'error', 'rule_id': None, 'message': exclusion_text(code), 'person_id': pid,
-                          'start': shift['start'], 'end': shift['end']} for code in dict.fromkeys(codes)]
+                found = []
+                for code in dict.fromkeys(codes):
+                    if code == 'PROGRAMME_MISSING':
+                        msg = programme_missing_message(prog_names)
+                        fdetail = ({**({'programme_ids': prog_ids} if prog_ids else {}),
+                                    **({'required_programme_names': prog_names} if prog_names else {})} or None)
+                    else:
+                        msg = exclusion_text(code)
+                        fdetail = None
+                    found.append({'code': code, 'severity': 'error', 'rule_id': None, 'message': msg, 'person_id': pid,
+                                  'start': shift['start'], 'end': shift['end'], **({'detail': fdetail} if fdetail else {})})
             first = REASON_KIND.get(exclusion['code'], 'RULE')  # their own reason leads
             return explained({**info, 'status': 'blocked', 'fills': False,
                               'findings': sorted(map(reason, found), key=lambda f: f['kind'] != first)})

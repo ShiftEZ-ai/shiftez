@@ -1634,8 +1634,11 @@ export function spreadFields(given:Record<string,unknown>={},ctx?:Context){
       const conditions=conditionBuilder(ctx?ruleConditionFields(ctx):[], supervisorConditions(given), {allOf:true,startEmpty:true,context:'rule'});
       return [key, {wrap:conditions.root,read:conditions.read}] as const;
     }
-    return [key,select(settingLabel(spread.id,key),
-      settingChoices(settingOptions(spread.id,key)!),String(given[key]??defaults[key]))] as const;
+    const choices=settingChoices(settingOptions(spread.id,key)!);
+    // The contract omits canonical defaults from the stored settings. Keep the
+    // required control valid while cleanSpreadSettings removes that default on read.
+    const value=given[key]??defaults[key]??choices[0]?.value;
+    return [key,select(settingLabel(spread.id,key),choices,String(value??''))] as const;
   });
   const mode=fields.find(([key])=>key==='mode')![1].input;
   const gap=field(lineLabel(spread.id,lineField(spread.id)),'number',mode.value==='round_robin'?1:Number(given.maximum_gap??spread.default_line.numbers!.max.value),

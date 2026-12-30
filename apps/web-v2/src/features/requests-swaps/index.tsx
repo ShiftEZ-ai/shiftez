@@ -1,3 +1,86 @@
-export default function RequestsSwaps() {
-  return <section aria-labelledby="v2-requests-title"><h1 id="v2-requests-title" className="text-xl font-semibold">Requests and swaps</h1><p className="mt-2 text-muted">Review requests, swaps, and availability in one place.</p></section>
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { ApiError } from '../../core/api/client'
+import { usePhoneViewport, type Session } from '../../core/auth/session'
+import { pushToast } from '../../core/ui/toast'
+import { ArmedConfirm, Bdi, Button, Input, Select, StatusBadge } from '../../ui/primitives'
+import { readBalances, readRequestDetail, readRequests, readSwapOptions, requestsKey, statusLabel, statusTone, useRequestCommands, type CommandInput, type CommandResult } from './api'
+import { RequestForm, type Submission } from './forms'
+import { REQUEST_TABS, STATUS_FILTERS, type RequestKind, type RequestRecord, type SessionLike } from './types'
+
+export type RequestsSwapsProps = { session?: Session & SessionLike; initialItems?: RequestRecord[] }
+const capability = (session: SessionLike | undefined, name: string) => !session?.capabilities || session.capabilities.includes(name)
+const kindFor = (row: RequestRecord): RequestKind => row.source === 'swap' || row.type === 'swap' ? 'swap' : row.source === 'wish' || row.type === 'wish' ? 'wish' : row.source === 'pattern' || row.type === 'weekly' ? 'availability' : row.source === 'scheduling_fact' ? 'fact' : row.kind === 'overtime_availability' ? 'overtime' : 'leave'
+const requestTitle = (row: RequestRecord) => String(row.detail ?? row.reason ?? row.leave_type_name ?? row.kind ?? row.type ?? 'Request')
+const impactText = (row: RequestRecord) => { const impact = row.schedule_impact; const count = impact?.count ?? row.impact_count ?? 0; if (!impact && row.impact_count === undefined) return 'Schedule impact will be checked before decision.'; return count ? `Affects ${count} ${count === 1 ? 'duty' : 'duties'}${impact?.draft_count ? ` · ${impact.draft_count} in draft rotas` : ''}` : 'No duty affected' }
+const actionable = (row: RequestRecord) => row.stage === 'waiting' || ['offered', 'counteroffered'].includes(String(row.effective_status ?? ''))
+const factFamily = (kind?: string) => kind === 'workload' || kind === 'target' ? 'person.workload' : kind === 'overtime_offer' ? 'person.overtime' : kind === 'protected_time' ? 'calendar.protection' : null
+const recordFrom = (result: CommandResult) => (result.record ?? result.pattern ?? result.swap ?? result.fact) as Record<string, unknown> | undefined
+const inverseFor = (kind: string, result: CommandResult, targetId?: string, revision?: number): CommandInput | undefined => {
+  if (result.undo) return result.undo
+  const saved = recordFrom(result); const id = String(saved?.id ?? targetId ?? '')
+  const nextRevision = Number(saved?.revision ?? revision ?? 0)
+  if (!id) return undefined
+  if (kind === 'request.create') return { kind: 'request.decide', target_id: id, expected_revision: nextRevision, payload: { decision: 'withdraw', reason: 'Undo submission' } }
+  if (kind === 'wish.create') return { kind: 'wish.withdraw', target_id: id, expected_revision: nextRevision, payload: { reason: 'Undo submission' } }
+  if (kind === 'availability_pattern.propose') return { kind: 'availability_pattern.end', target_id: id, expected_revision: nextRevision, payload: { reason: 'Undo submission' } }
+  if (kind === 'swap.offer') return { kind: 'swap.withdraw', target_id: id, expected_revision: nextRevision, payload: { reason: 'Undo submission' } }
+  if (kind === 'request.decide') return { kind: 'request.undo', target_id: id, expected_revision: nextRevision, payload: { reason: 'Undo decision' } }
+  if (kind === 'availability_pattern.decide') return { kind: 'availability_pattern.undo', target_id: id, expected_revision: nextRevision, payload: { reason: 'Undo decision' } }
+  if (kind.endsWith('.activate') || kind.endsWith('.decline')) return { kind: `${kind.split('.').slice(0, 2).join('.')}.undo`, target_id: id, expected_revision: nextRevision, payload: { reason: 'Undo decision', fact_id: id, expected_revision: nextRevision } }
+  if (kind.startsWith('swap.')) return { kind: 'swap.undo', target_id: id, expected_revision: nextRevision, payload: { reason: 'Undo change' } }
+  return undefined
 }
+
+export default function RequestsSwaps({ session, initialItems }: RequestsSwapsProps = {}) {
+  const [tab, setTab] = useState<RequestKind>('leave'); const [status, setStatus] = useState(''); const [search, setSearch] = useState(''); const [dialog, setDialog] = useState<RequestKind | null>(null)
+  const [selected, setSelected] = useState<RequestRecord | null>(null); const [decisionImpact, setDecisionImpact] = useState<RequestRecord | null>(null); const [error, setError] = useState(''); const phone = usePhoneViewport(session?.billingOnly); const sessionLike = session as SessionLike | undefined
+  const key = requestsKey(sessionLike, tab, status, search)
+  const query = useQuery({ queryKey: key, queryFn: ({ signal }) => readRequests(tab, status, search, signal), initialData: initialItems, enabled: !initialItems, staleTime: 15_000 })
+  const balances = useQuery({ queryKey: requestsKey(sessionLike, 'balances', '', ''), queryFn: ({ signal }) => readBalances(signal), enabled: dialog === 'leave' }).data ?? []
+  const swapOptions = useQuery({ queryKey: requestsKey(sessionLike, 'swap-options', '', ''), queryFn: ({ signal }) => readSwapOptions(signal), enabled: dialog === 'swap' }).data ?? {}
+  const execute = useRequestCommands(sessionLike)
+  const rows = useMemo(() => (query.data ?? []).filter(row => kindFor(row) === tab), [query.data, tab])
+  const notifySaved = (label: string, commandKind: string, result: CommandResult, targetId?: string, revision?: number) => {
+    const undo = inverseFor(commandKind, result, targetId, revision)
+    pushToast(label, undo ? () => { void execute(undo.kind, undo.payload, undo.target_id ?? undefined, undo.expected_revision ?? undefined).then(() => { pushToast('Change undone.'); void query.refetch() }).catch(() => pushToast('Undo could not be applied. Refresh and try again.')) } : undefined)
+  }
+  const submit = async ({ kind, payload }: Submission) => {
+    try { const result = await execute(kind, payload); setDialog(null); notifySaved('Request submitted.', kind, result); void query.refetch() } catch (cause) { throw cause }
+  }
+  const prepareDecision = async (row: RequestRecord) => {
+    setError(''); setDecisionImpact(null)
+    try {
+      const fresh = await readRequestDetail(row.id)
+      if (!fresh) { setError('The request could not be refreshed. No decision was made.'); return }
+      setDecisionImpact(fresh)
+    } catch (cause) { setError(cause instanceof ApiError ? cause.refusal.message : 'The live schedule impact could not be checked. No decision was made.') }
+  }
+  const decisionCommand = (row: RequestRecord, decision: 'approve' | 'reject') => {
+    if (kindFor(row) === 'fact') { const family = factFamily(row.kind); return family ? { kind: `${family}.${decision === 'approve' ? 'activate' : 'decline'}`, payload: { fact_id: row.id, reason: decision === 'approve' ? 'Approved' : 'Declined' } } : null }
+    if (kindFor(row) === 'availability') return { kind: 'availability_pattern.decide', payload: { decision, reason: decision === 'approve' ? 'Approved' : 'Declined' } }
+    if (kindFor(row) === 'swap') return { kind: decision === 'approve' ? (row.effective_status === 'counteroffered' ? 'swap.confirm' : 'swap.accept') : 'swap.reject', payload: { reason: decision === 'approve' ? 'Accepted' : 'Declined' } }
+    return { kind: 'request.decide', payload: { decision, reason: decision === 'approve' ? 'Approved' : 'Declined' } }
+  }
+  const decide = async (row: RequestRecord, decision: 'approve' | 'reject') => {
+    const command = decisionCommand(row, decision); if (!command) return
+    try { const result = await execute(command.kind, command.payload, row.id, row.revision); setDecisionImpact(null); notifySaved(decision === 'approve' ? 'Request approved.' : 'Request declined.', command.kind, result, row.id, row.revision); void query.refetch() }
+    catch (cause) { setError(cause instanceof ApiError ? cause.refusal.message : 'Decision refused. The request was not changed.') }
+  }
+  const withdraw = async (row: RequestRecord) => {
+    const command = kindFor(row) === 'wish' ? 'wish.withdraw' : kindFor(row) === 'availability' ? 'availability_pattern.end' : kindFor(row) === 'swap' ? 'swap.withdraw' : 'request.decide'
+    try { const result = await execute(command, command === 'request.decide' ? { decision: 'withdraw', reason: 'Withdrawn' } : { reason: 'Withdrawn' }, row.id, row.revision); notifySaved('Request withdrawn.', command, result, row.id, row.revision); void query.refetch() }
+    catch (cause) { setError(cause instanceof ApiError ? cause.refusal.message : 'Withdrawal refused.') }
+  }
+  return <section aria-labelledby="v2-requests-title" className="space-y-5"><div className="flex flex-wrap items-end justify-between gap-3"><div><h1 id="v2-requests-title" className="text-2xl font-semibold">Requests</h1><p className="text-muted">Leave, wishes, overtime, availability, and swaps in one queue.</p></div><Button variant="primary" onClick={() => setDialog(tab)} disabled={!capability(sessionLike, 'requests:create')} disabledWhy="Your role cannot submit requests.">New request</Button></div>
+    <div className="flex flex-wrap gap-2" role="tablist" aria-label="Request type">{REQUEST_TABS.map(item => <Button key={item.value} role="tab" aria-selected={tab === item.value} variant={tab === item.value ? 'primary' : 'secondary'} onClick={() => setTab(item.value)}>{item.label}</Button>)}</div>
+    <div className="flex flex-wrap gap-3"><label className="min-w-48 flex-1 text-sm">Search<Input className="mt-1" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search requester, reason, or rota" aria-label="Search requests" /></label><label className="text-sm">Status<Select ariaLabel="Filter by status" value={status} onValueChange={setStatus} options={STATUS_FILTERS.map(item => ({ value: item.value, label: item.label }))} /></label><Button variant="secondary" className="self-end" onClick={() => { window.location.hash = 'schedule' }}>Open rota</Button></div>
+    {error ? <p role="alert" className="rounded-control border border-err p-3 text-err">{error}</p> : null}{query.isLoading ? <p role="status">Loading requests…</p> : null}{query.isError ? <p role="alert">Requests could not be loaded. Try again.</p> : null}
+    {!query.isLoading && !rows.length ? <div className="rounded-panel border border-dashed border-line p-8 text-center text-muted">No {REQUEST_TABS.find(item => item.value === tab)?.label.toLowerCase()} requests match these filters.</div> : <div className="space-y-3">{rows.map(row => { const disabledWhy = !capability(sessionLike, 'requests:decide') || row.can_decide === false ? 'You do not have permission to decide this request.' : undefined; return <article key={row.id} className="rounded-panel border border-line bg-surface p-4"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h2 className="font-medium"><Bdi>{requestTitle(row)}</Bdi></h2><p className="text-sm text-muted"><Bdi>{row.requester_name ?? row.person_name ?? 'Requester'}</Bdi>{row.starts_on || row.start ? ` · ${row.starts_on ?? row.start}${row.ends_on && row.ends_on !== row.starts_on ? `–${row.ends_on}` : ''}` : ''}</p></div><StatusBadge status={statusTone(row.stage ?? row.effective_status)}>{statusLabel(row.stage ?? row.effective_status)}</StatusBadge></div><p className="mt-3 text-sm">{impactText(row)}</p><div className="mt-3 flex flex-wrap gap-2"><Button variant="secondary" onClick={() => setSelected(row)}>Details</Button>{actionable(row) ? <><Button variant="primary" onClick={() => void prepareDecision(row)} disabled={Boolean(disabledWhy)} disabledWhy={disabledWhy}>{kindFor(row) === 'swap' && row.effective_status === 'counteroffered' ? 'Accept counteroffer' : 'Approve'}</Button><Button variant="secondary" onClick={() => void prepareDecision(row)} disabled={Boolean(disabledWhy)} disabledWhy={disabledWhy}>Decline</Button></> : null}{row.can_withdraw ? <ArmedConfirm label="Withdraw" onConfirm={() => void withdraw(row)}>Withdraw</ArmedConfirm> : null}</div></article> })}</div>}
+    {selected ? <div className="fixed inset-0 z-50 grid place-items-center bg-bg/60 p-4" role="dialog" aria-modal="true" aria-label="Request details" onMouseDown={event => { if (event.target === event.currentTarget) setSelected(null) }}><div className="max-h-screen w-full max-w-2xl overflow-auto rounded-panel border border-line bg-surface p-5"><div className="flex items-center justify-between"><h2 className="text-xl font-semibold">Request details</h2><Button variant="ghost" onClick={() => setSelected(null)}>Close</Button></div><p className="mt-4"><Bdi>{requestTitle(selected)}</Bdi></p><p className="mt-2 text-muted">{impactText(selected)}</p>{selected.schedule_impact?.duties?.length ? <ul className="mt-3 list-disc pl-5 text-sm">{selected.schedule_impact.duties.map((duty, index) => <li key={duty.id ?? index}>{[duty.day, duty.start && duty.end ? `${duty.start}–${duty.end}` : '', duty.type, duty.rota_name].filter(Boolean).join(' · ')}</li>)}</ul> : null}</div></div> : null}
+    {decisionImpact ? <div className="fixed inset-0 z-50 grid place-items-center bg-bg/60 p-4" role="dialog" aria-modal="true" aria-label="Live schedule impact"><div className="w-full max-w-xl rounded-panel border border-line bg-surface p-5"><h2 className="text-xl font-semibold">Live schedule impact</h2><p className="mt-3">{impactText(decisionImpact)}</p><p className="mt-2 text-sm text-muted">This preview was checked immediately before saving. Review it before deciding.</p><div className="mt-4 flex justify-end gap-2"><Button variant="secondary" onClick={() => setDecisionImpact(null)}>Cancel</Button><Button variant="primary" onClick={() => void decide(decisionImpact, 'approve')}>{kindFor(decisionImpact) === 'swap' && decisionImpact.effective_status === 'counteroffered' ? 'Accept counteroffer' : 'Approve'}</Button><ArmedConfirm label="Decline" onConfirm={() => void decide(decisionImpact, 'reject')}>Decline</ArmedConfirm></div></div></div> : null}
+    {dialog ? <div className="fixed inset-0 z-50 grid place-items-center bg-bg/60 p-4" role="dialog" aria-modal="true" aria-label="New request"><div className="max-h-screen w-full max-w-3xl overflow-auto rounded-panel border border-line bg-surface p-5"><div className="mb-4 flex items-center justify-between"><h2 className="text-xl font-semibold">New {dialog} request</h2><Button variant="ghost" onClick={() => setDialog(null)}>Close</Button></div><RequestForm kind={dialog} balances={balances} swapOptions={swapOptions} session={sessionLike} onSubmit={submit} onCancel={() => setDialog(null)} /></div></div> : null}
+  </section>
+}
+export { RequestForm } from './forms'
+export * from './types'

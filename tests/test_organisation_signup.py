@@ -1,4 +1,5 @@
 """Public signup state machine regression coverage."""
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -114,3 +115,5 @@ def test_prune_removes_pending_and_already_expired_rows_but_keeps_promoted(signu
         assert len(audits) == 2 and {audit.email_hash for audit in audits} == {
             login_digest("signup-email:prune-selected@example.test", h.settings)}
         assert audits[0].email_hash != digest("signup-email:prune-selected@example.test")
+        assert audits[0].email_hash != login_digest(
+            "signup-email:prune-selected@example.test", replace(h.settings, fmuc_data_key="01" * 32))

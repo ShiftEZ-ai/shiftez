@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy import select, text, update
 
 from apps.api import models as m
+from apps.api import abuse_budget
 from apps.api.auth import current_roles, roles_of
 from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
 from apps.api.errors import Problem
@@ -526,6 +527,15 @@ def _dispatch_one(engine, settings, department_id, fence, asked, taken):
             return set()
         department = db.get(m.Department, child.department_id)
         taken.append((child.id, department.organisation_id))
+        budget_settings = db.get_bind().get_execution_options().get("rota_write_settings") or settings
+        try:
+            abuse_budget.consume_in_transaction(db, department.organisation_id, "outbound",
+                                                abuse_budget.weight(budget_settings, "outbound"),
+                                                budget_settings.abuse_budget_credits_per_hour)
+        except Problem as exc:
+            child.state, child.last_error = "failed", exc.code
+            child.revision += 1
+            return set()
         if child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED:
             return dispatch(db, settings, children=[child])
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))

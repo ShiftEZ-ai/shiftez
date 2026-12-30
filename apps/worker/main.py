@@ -25,6 +25,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import defer, load_only
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
+from apps.api import abuse_budget
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services import last_word
@@ -2042,6 +2043,16 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     department = db.get(m.Department, job.department_id)
     organisation_id = department.organisation_id
     bind_organisation(db, organisation_id)
+    budget_settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
+    try:
+        abuse_budget.consume_in_transaction(db, organisation_id, "background",
+                                            abuse_budget.weight(budget_settings, "background"),
+                                            budget_settings.abuse_budget_credits_per_hour)
+    except Problem as exc:
+        job.status, job.error_code, job.completed_at = "failed", exc.code, m.now()
+        job.progress = job_progress_record(job.progress)
+        job.revision += 1
+        return None
     if not department.score_check_enabled and benchmark_job(db, job.id):
         return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)
@@ -2851,9 +2862,15 @@ def prune_security_state(engine, batch=500, *, settings=None):
         attempts = select(m.LoginAttempt.id).where(m.LoginAttempt.created_at < moment - timedelta(
             seconds=settings.password_login_window_seconds) - timedelta(days=1)).limit(batch)
         expired_limits = select(m.RateLimit.key_hash).where(m.RateLimit.expires_at < moment).limit(batch)
+        expired_budgets = select(m.OrganisationAbuseBudget.organisation_id,
+                                 m.OrganisationAbuseBudget.window_start).where(
+                                     m.OrganisationAbuseBudget.window_end < moment).limit(batch).subquery()
         removed = (conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
+                   + conn.execute(delete(m.OrganisationAbuseBudget).where(tuple_(
+                       m.OrganisationAbuseBudget.organisation_id, m.OrganisationAbuseBudget.window_start).in_(
+                           select(expired_budgets.c.organisation_id, expired_budgets.c.window_start)))).rowcount
                    + agent_oauth.prune_expired_consents(conn, moment, batch)
                    + stream_leases.prune_expired(conn, batch))
     # Commit disposable state even if separately privileged audit retention is unavailable.

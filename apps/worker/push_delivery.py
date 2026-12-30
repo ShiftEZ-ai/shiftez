@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from sqlalchemy import case, func, or_, select, update
 
 from apps.api import models as m
+from apps.api import abuse_budget
 from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.db import organisation_engine, retry_write, transaction
@@ -166,6 +167,15 @@ def claim_batch(db, settings, event_ids):
         .order_by(case(order, value=m.Outbox.id)).limit(slots).with_for_update(skip_locked=True, of=m.Outbox)).all()
     prepared, per_department = [], {}
     for event, delivery in rows:
+        organisation_id = db.get(m.Department, delivery.department_id).organisation_id
+        budget_settings = db.get_bind().get_execution_options().get("rota_write_settings") or settings
+        try:
+            abuse_budget.consume_in_transaction(db, organisation_id, "outbound",
+                                                abuse_budget.weight(budget_settings, "outbound"),
+                                                budget_settings.abuse_budget_credits_per_hour)
+        except Problem as exc:
+            _cancel(event, delivery, exc.code)
+            continue
         policy = pwa.policy(db, delivery.department_id)[0]
         claimed = per_department.get(delivery.department_id, 0)
         if (claimed >= policy['delivery']['batch_size'] or

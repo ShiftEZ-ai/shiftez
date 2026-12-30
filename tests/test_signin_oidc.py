@@ -383,6 +383,32 @@ def test_verified_department_choice_is_browser_bound_one_use_and_uses_current_gr
                 oidc.choose_department(db, provider.settings, state, browser, selected)
 
 
+def test_oidc_department_redemption_requires_org_bound_mfa_and_issues_only_after_recovery(h, provider):
+    recovery = "SYNTHETIC-RECOVERY-CODE"
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.OrganisationAuthPolicy(organisation_id=h.seed['organisation_id'], mfa_required=True,
+                                        mfa_methods=["recovery"]))
+        db.add(m.MfaRecoveryCode(organisation_id=h.seed['organisation_id'],
+                                 identity_id=h.seed['identities']['staff'], code_hash=digest(recovery)))
+    state, browser, flow_id, selected, _ = pending_department_choice(h, provider)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.OIDCFlow, flow_id).mfa_required is True
+    with pytest.raises(Problem) as refused, transaction(h.app.state.engine, write=True) as db:
+        oidc.choose_department(db, provider.settings, state, browser, selected)
+    assert refused.value.code == "MFA_REQUIRED"
+    assert refused.value.details["methods"] == ["recovery"]
+    with transaction(h.app.state.engine, write=True) as db:
+        values = oidc.choose_department(db, provider.settings, state, browser, selected,
+                                        mfa_code=recovery, mfa_challenge=refused.value.details["challenge"])
+        session = db.get(m.Session, values["session_id"])
+        assert session.identity_id == h.seed['identities']['staff'] and session.department_id == selected
+        assert db.scalar(select(m.MfaRecoveryCode).where(m.MfaRecoveryCode.code_hash == digest(recovery))).used_at
+        assert db.get(m.OIDCFlow, flow_id).completed_session_id == session.id
+    with pytest.raises(Problem), transaction(h.app.state.engine, write=True) as db:
+        oidc.choose_department(db, provider.settings, state, browser, selected,
+                               mfa_code=recovery, mfa_challenge=refused.value.details["challenge"])
+
+
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('invalid', ['browser', 'configuration', 'expired', 'cancelled', 'disabled',
                                     'empty_rights', 'changed_rights', 'reauthentication'])

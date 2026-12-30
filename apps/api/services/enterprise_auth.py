@@ -211,35 +211,46 @@ def _audit_identity(db, identity, department_id, action, target_id, detail):
                         correlation_id=db.info.get("correlation_id") or "mfa-login"))
 
 
-def login_challenge(identity_id, settings, at=None):
+def login_challenge(identity_id, settings, at=None, *, organisation_id=None, continuation_id=None):
     """A short-lived, server-authenticated challenge avoids storing unauthenticated login state."""
     moment = int((at if at is not None else time.time()) // WEBAUTHN_CHALLENGE_TTL_SECONDS)
     from apps.api.auth import purpose_key
-    payload = f"{identity_id}:{moment}".encode()
+    context = "" if organisation_id is None and continuation_id is None else f":{organisation_id}:{continuation_id}"
+    payload = f"{identity_id}{context}:{moment}".encode()
     return _b64encode(hmac.digest(purpose_key(settings, b"webauthn-login-challenge:v1"), payload, "sha256"))
 
 
-def _valid_login_challenge(identity_id, supplied, settings):
+def _valid_login_challenge(identity_id, supplied, settings, *, organisation_id=None, continuation_id=None):
     require(isinstance(supplied, str), "MFA_REQUIRED", "Multi-factor authentication is required", 401)
     now = time.time()
-    return any(hmac.compare_digest(supplied, login_challenge(identity_id, settings, now - offset))
+    return any(hmac.compare_digest(supplied, login_challenge(identity_id, settings, now - offset,
+                                                            organisation_id=organisation_id,
+                                                            continuation_id=continuation_id))
                for offset in (0, WEBAUTHN_CHALLENGE_TTL_SECONDS))
 
 
-def authenticate_login_mfa(db, identity, department, data, settings):
+def authenticate_login_mfa(db, identity, department, data, settings, *, challenge_context=None):
     """Verify the second factor before issue_session creates a usable login session."""
     policy = effective_policy(db, department.organisation_id, department, settings)
     if not policy["mfa_required"]:
         return None
     methods = set(policy["mfa_methods"])
-    challenge = login_challenge(identity.id, settings)
-    details = {"challenge": challenge, "methods": sorted(methods)}
+    challenge_context = challenge_context or {}
+    challenge = login_challenge(identity.id, settings, **challenge_context)
+    details = {"challenge": challenge, "methods": sorted(methods), "factors": []}
     factor = None
     if data.mfa_factor_id:
         factor = db.scalar(select(m.MfaFactor).where(m.MfaFactor.id == data.mfa_factor_id,
             m.MfaFactor.organisation_id == department.organisation_id, m.MfaFactor.identity_id == identity.id,
             m.MfaFactor.revoked_at.is_(None), m.MfaFactor.verified_at.is_not(None)).with_for_update())
         require(factor is not None, "MFA_INVALID", "The selected authentication factor is invalid", 401)
+    if not factor:
+        details["factors"] = [{"id": row.id, "kind": row.kind, "label": row.label}
+                               for row in db.scalars(select(m.MfaFactor).where(
+                                   m.MfaFactor.organisation_id == department.organisation_id,
+                                   m.MfaFactor.identity_id == identity.id,
+                                   m.MfaFactor.revoked_at.is_(None),
+                                   m.MfaFactor.verified_at.is_not(None)).order_by(m.MfaFactor.created_at, m.MfaFactor.id))]
     if data.mfa_code:
         if "recovery" in methods and len(data.mfa_code) >= 10:
             row = db.scalar(select(m.MfaRecoveryCode).where(
@@ -265,7 +276,7 @@ def authenticate_login_mfa(db, identity, department, data, settings):
     if data.mfa_assertion is not None:
         require("webauthn" in methods and factor is not None and factor.kind == "webauthn", "MFA_INVALID",
                 "A valid passkey factor is required", 401)
-        require(_valid_login_challenge(identity.id, data.mfa_challenge, settings), "MFA_INVALID",
+        require(_valid_login_challenge(identity.id, data.mfa_challenge, settings, **challenge_context), "MFA_INVALID",
                 "The passkey assertion is invalid", 401)
         verify_webauthn(db, type("LoginActor", (), {"organisation_id": department.organisation_id,
             "identity_id": identity.id, "department_id": department.id})(), factor.id, data.mfa_assertion,
@@ -358,8 +369,18 @@ def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=N
             "MFA_INVALID", "The passkey assertion is invalid", 401)
     flags, observed_count = authenticator_data[32], int.from_bytes(authenticator_data[33:37], "big")
     require(flags & 0x01, "MFA_INVALID", "The passkey assertion is invalid", 401)  # user present
-    require(isinstance(observed_count, int) and observed_count >= 0 and observed_count > factor.sign_count,
-            "MFA_REPLAY", "The passkey assertion has already been used", 401)
+    require(isinstance(observed_count, int) and observed_count >= 0,
+            "MFA_INVALID", "The passkey assertion is invalid", 401)
+    # WebAuthn allows authenticators that do not implement a signature counter to
+    # report zero forever.  The first such observation opts this credential out of
+    # clone-counter enforcement permanently.  The assertion hash below remains the
+    # replay barrier for every credential, including zero-counter credentials.
+    if getattr(factor, "counter_supported", True):
+        if observed_count == 0:
+            factor.counter_supported = False
+        else:
+            require(observed_count > factor.sign_count,
+                    "MFA_REPLAY", "The passkey assertion has already been used", 401)
     assertion_hash = hashlib.sha256(client_data + authenticator_data + signature).hexdigest()
     require(assertion_hash != factor.last_assertion_hash, "MFA_REPLAY", "The passkey assertion has already been used", 401)
     key = _public_key(factor.public_key)
@@ -375,7 +396,9 @@ def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=N
             require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
     except InvalidSignature:
         require(False, "MFA_INVALID", "The passkey assertion is invalid", 401)
-    factor.sign_count, factor.last_assertion_hash = observed_count, assertion_hash
+    if getattr(factor, "counter_supported", True):
+        factor.sign_count = observed_count
+    factor.last_assertion_hash = assertion_hash
     factor.last_used_at, factor.revision = m.now(), factor.revision + 1
     _audit(db, actor, "auth.mfa_verify", factor.id, {"kind": "webauthn"})
     return {"verified": True, "id": factor.id}

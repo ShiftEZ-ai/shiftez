@@ -400,7 +400,7 @@ def userinfo_username(settings, endpoint, access_token, subject):
 
 
 def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation_id=None, id_token=None, flow_id=None):
-    from .services import accounts
+    from .services import accounts, enterprise_auth
     flow = (db.scalar(select(m.OIDCFlow).where(m.OIDCFlow.id == flow_id).with_for_update())
             if flow_id else None)
     require(flow_id is None or (flow is not None and flow.used and aware(flow.expires_at) > m.now()
@@ -429,10 +429,25 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
             accounts.adopt(db, settings, identity, username)
     require(identity is not None, "UNPROVISIONED_IDENTITY", "Ask your admin to add your institutional sign-in and give you an access role", 403)
     allowed = allowed_departments(db, identity)
+    # Snapshot the requirement at the verified callback.  A policy change while
+    # the browser is choosing a department must never turn a required factor into
+    # an MFA-less session.
+    policies = {d.id: enterprise_auth.effective_policy(db, d.organisation_id, d, settings)
+                for d in (db.get(m.Department, department_id) for department_id in allowed)}
+    mfa_required = any(policy["mfa_required"] for policy in policies.values())
     if flow is not None:
         flow.verified_identity_id = identity.id
+        flow.mfa_required = mfa_required
+        # Keep every OIDC result that still needs a local factor in the same
+        # browser-bound continuation.  This includes a single-department user,
+        # so the callback can never accidentally create an MFA-less session.
         if len(allowed) > 1:
             # Exchange remains consumed; only this browser can redeem its verified result.
+            return {"department_required": True}
+        department = db.get(m.Department, allowed[0])
+        if mfa_required:
+            flow.mfa_required = True
+            flow.mfa_department_id = department.id
             return {"department_required": True}
     values = issue_session(db, identity, None, settings, user_agent=user_agent, peer=peer,
                            correlation_id=correlation_id, id_token=id_token,
@@ -462,11 +477,31 @@ def department_choices(db, settings, continuation, browser):
             "departments": [{"id": d, "name": db.get(m.Department, d).name} for d in allowed]}
 
 
-def choose_department(db, settings, continuation, browser, department_id, *, reauthenticate=False, **session_options):
+def choose_department(db, settings, continuation, browser, department_id, *, reauthenticate=False,
+                      mfa_factor_id=None, mfa_code=None, mfa_challenge=None, mfa_assertion=None, **session_options):
     """Lock the one-use flow row while redeeming it and issuing the session."""
+    from .services import enterprise_auth
     flow, identity, _ = pending_choice(db, settings, continuation, browser, lock=True)
     require(not reauthenticate or flow.force_login, "OIDC_REAUTHENTICATION",
             "Fresh institutional authentication is required; restart sign-in", 401)
-    values = issue_session(db, identity, department_id, settings, remember_me=flow.remember_me, **session_options)
+    department = db.get(m.Department, department_id)
+    require(department is not None and department.id in allowed_departments(db, identity),
+            "FORBIDDEN", "No access to this department", 403)
+    policy = enterprise_auth.effective_policy(db, department.organisation_id, department, settings)
+    mfa_required = bool(flow.mfa_required or policy["mfa_required"])
+    mfa_verified = False
+    if mfa_required:
+        require(flow.mfa_department_id in (None, department.id), "MFA_INVALID",
+                "The authentication continuation is bound to another department", 401)
+        flow.mfa_required = True
+        flow.mfa_department_id = department.id
+        data = type("OidcMfaInput", (), {"mfa_factor_id": mfa_factor_id, "mfa_code": mfa_code,
+                                         "mfa_challenge": mfa_challenge, "mfa_assertion": mfa_assertion})()
+        enterprise_auth.authenticate_login_mfa(
+            db, identity, department, data, settings,
+            challenge_context={"organisation_id": department.organisation_id, "continuation_id": flow.id})
+        mfa_verified = True
+    values = issue_session(db, identity, department_id, settings, remember_me=flow.remember_me,
+                           mfa_verified=mfa_verified, **session_options)
     flow.completed_session_id = values["session_id"]
     return {**values, "display_name": identity.display_name}

@@ -12430,6 +12430,10 @@ class OIDCContinuation(Schema):
 
 class OIDCDepartmentChoice(OIDCContinuation):
     department_id: ID
+    mfa_factor_id: ID | None = None
+    mfa_code: str | None = Field(default=None, min_length=6, max_length=32)
+    mfa_challenge: str | None = Field(default=None, min_length=1, max_length=512)
+    mfa_assertion: dict | str | None = None
 
 
 class OIDCDepartment(Schema):

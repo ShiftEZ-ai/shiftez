@@ -1301,9 +1301,45 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     if allowed and not any(m["category_id"] in allowed for m in memberships):
         findings.append({"code": "RANK_NOT_ALLOWED", "person_id": person_id,
                          "allowed_category_ids": list(allowed)})
+    # Evaluate rotation service scope at the duty's start (matching conditions.py
+    # `rotation_at`), so an overnight handover crossing a rotation boundary is
+    # governed by the rotation in effect when the duty starts instead of locking
+    # out both rotations. Legacy single-service rotations (service_id set with at
+    # most one included service) keep existing clinic-eligibility and keep_off
+    # semantics: only explicit exclusions (exclude_service_ids) and multi-service
+    # include allowlists (2+ included services) restrict service qualification.
+    zone = data["organisation"]["timezone"]
+    scope_end = a + timedelta(microseconds=1)
+    scoped_rotations = [
+        row for row in person_rows(data, "rotations", person_id)
+        if row.get("department_available", True) and valid_dates(row, a, scope_end, zone)
+    ]
+    included_scopes, excluded_scope, excluded_rotations, included_rotations = [], set(), {}, []
+    for row in scoped_rotations:
+        included = set(row.get("include_service_ids") or ())
+        excluded = set(row.get("exclude_service_ids") or ())
+        if len(included) > 1:
+            included_scopes.append(included)
+            if row.get("id"):
+                included_rotations.append(row["id"])
+        for excluded_id in excluded:
+            excluded_scope.add(excluded_id)
+            if row.get("id"):
+                excluded_rotations.setdefault(excluded_id, []).append(row["id"])
+    included_union = set().union(*included_scopes) if included_scopes else None
     for service_id in shift["service_ids"]:
+        scope_reason = "excluded" if service_id in excluded_scope else None
+        scope_records = excluded_rotations.get(service_id, [])
+        if scope_reason is None and included_union is not None and service_id not in included_union:
+            scope_reason = "not_included"
+            scope_records = included_rotations
+        if scope_reason is not None:
+            findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
+                             "service_id": service_id, "existing_record_ids": list(scope_records),
+                             "rotation_scope": scope_reason})
+            continue
         if not any(e["service_id"] == service_id
-                   and valid_dates(e, a, b, data["organisation"]["timezone"]) for e in person_rows(data, "eligibilities", person_id)):
+                   and valid_dates(e, a, b, zone) for e in person_rows(data, "eligibilities", person_id)):
             findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                              "service_id": service_id,
                              "existing_record_ids": [e["id"] for e in person_rows(data, "eligibilities", person_id)
@@ -1384,6 +1420,8 @@ def qualification_evidence_state(data, person_id, shift, failure):
     code = failure['code']
     if code in {'PERSON_INACTIVE', 'ELIGIBILITY_ENDED'}:
         return 'confirmed_ineligible'
+    if code == 'ELIGIBILITY_MISSING' and failure.get('rotation_scope'):
+        return 'confirmed_ineligible'
     if code in {'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}:
         state = qualification_record_state(data, person_id, shift, failure)
         recorded = state is not None and state['state'] != 'missing'
@@ -1421,6 +1459,13 @@ def _completeness_peers(data, shifts):
     dated = [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes') for row in (data.get(name) or {}).values()]
     dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships')
               for pid in people for row in person_rows(data, name, pid)]
+    # Scoped rotations need their boundaries as peer split points. A legacy
+    # single-service row still carries service_id, while department-only rotations
+    # have no service scope and must not add completeness work.
+    dated += [row for pid in people for row in person_rows(data, 'rotations', pid)
+              if (row.get('service_id')
+                  or bool(row.get('exclude_service_ids'))
+                  or len(row.get('include_service_ids') or ()) > 1)]
     days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}
     days |= {str(person['inactive_from'])[:10] for person in people.values() if person.get('inactive_from')}
     points = sorted({_midnight(day, zone) for day in days})
@@ -1527,7 +1572,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                 all_eligs = person_rows(data, 'eligibilities', pid)
                 has_any_active_elig = any(valid_dates(row, a, b, zone) for row in all_eligs)
                 for failure in failures:
-                    if failure['code'] != 'ELIGIBILITY_MISSING':
+                    if failure['code'] != 'ELIGIBILITY_MISSING' or failure.get('rotation_scope'):
                         continue
                     service_id = failure.get('service_id')
                     elig_rows = [row for row in all_eligs if row.get('service_id') == service_id]
@@ -3654,7 +3699,7 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
         if not supervision:
             continue
         bounds = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=inputs))
-        for a, b in zip(bounds, bounds[1:]):
+        for a, b in zip(bounds, bounds[1:], strict=False):
             people = people_at(shift, definition, a, b)
             trainees = [p for p in people if is_trainee(data, supervision, p, a, b)]
             if not trainees:

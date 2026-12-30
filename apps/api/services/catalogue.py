@@ -322,8 +322,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         if value.mentor_id:
             person_access(db, actor, value.mentor_id, department_people=department_people)
         cohort = scoped(db, m.Cohort, value.cohort_id, actor)
-        if value.service_id:
-            scoped(db, m.Service, value.service_id, actor)
+        for service_id in set(value.include_service_ids) | set(value.exclude_service_ids) | ({value.service_id} if value.service_id else set()):
+            scoped(db, m.Service, service_id, actor)
         require(cohort.starts_on <= value.starts_on and value.ends_on <= cohort.ends_on,
                 "ROTATION_WINDOW", "Rotation must lie within its cohort window")
         rotation_membership(db, actor, value.person_id, cohort.programme_id, value.starts_on, value.ends_on, rotation_context)
@@ -344,7 +344,8 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         if value.programme_id:
             scoped(db, m.Programme, value.programme_id, actor)
         for cls, ids in ((m.RotationType, {b.rotation_type_id for b in value.blocks} - {None}),
-                         (m.Service, {b.service_id for b in value.blocks} - {None})):
+                         (m.Service, {service_id for b in value.blocks for service_id in
+                                      (b.include_service_ids + b.exclude_service_ids + ([b.service_id] if b.service_id else []))})):
             known = set(db.scalars(select(cls.id).where(cls.department_id == actor.department_id, cls.id.in_(ids)))) if ids else set()
             known -= {row.id for row in db.deleted if isinstance(row, cls)}
             require(known == ids, "NOT_FOUND", "Record not found", 404)
@@ -460,6 +461,12 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
             (row.definition.get('supervision') or {}).get('programme_required', False))}
     value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
+    if kind == 'rotations':
+        include = list(value.include_service_ids) or ([value.service_id] if value.service_id else [])
+        if row is not None and 'service_id' not in payload.value and 'include_service_ids' not in payload.value:
+            include = list(row.include_service_ids or ([row.service_id] if row.service_id else []))
+        value = value.model_copy(update={'include_service_ids': include,
+                                         'service_id': include[0] if len(include) == 1 else None})
     if kind == 'recurring_series':
         from .series_conflicts import complete_series_timezone
         value = complete_series_timezone(db, actor, value, row)

@@ -568,11 +568,15 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
 
     department_id = data['workspace']['department_id']
     rotations = [row for row in person_rows(data, 'rotations', pid)
-                 if row['department_id'] == department_id and row.get('service_id')]
+                 if row['department_id'] == department_id and
+                 (row.get('service_id') or row.get('include_service_ids'))]
     result = set()
     for day in present:
-        active = [data.get('services', {}).get(row['service_id']) for row in rotations
-                  if row['starts_on'] <= day.isoformat() < row['ends_on']]
+        active_ids = {service_id for row in rotations
+                      if row['starts_on'] <= day.isoformat() < row['ends_on']
+                      for service_id in (row.get('include_service_ids') or ([row['service_id']] if row.get('service_id') else []))
+                      if service_id not in set(row.get('exclude_service_ids') or ())}
+        active = [data.get('services', {}).get(service_id) for service_id in active_ids]
         if any(clinic is None or clinic['department_id'] != department_id for clinic in active):
             raise ValueError('A rotation clinic is unavailable in this quota window')
         calendars = {clinic.get('calendar_id') for clinic in active}

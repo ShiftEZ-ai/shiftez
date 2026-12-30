@@ -29,7 +29,7 @@ def profile(db, actor):
         ('eligibilities', m.Eligibility, {'service_id'}),
         ('grants', m.CapabilityGrant, {'capability_id', 'service_id', 'revoked'}),
         ('programme_memberships', m.ProgrammeMembership, {'programme_id'}),
-        ('rotations', m.Rotation, {'cohort_id', 'service_id', 'rotation_type_id', 'department_available'}),
+        ('rotations', m.Rotation, {'cohort_id', 'service_id', 'include_service_ids', 'exclude_service_ids', 'rotation_type_id', 'department_available'}),
     ):
         data[name] = read(cls, dated | fields, cls.person_id == person.id)
     data['mentorships'] = read(m.Mentorship, dated | {'mentor_id', 'programme_id', 'assignment_type_ids', 'service_ids', 'strength'},

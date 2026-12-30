@@ -429,6 +429,8 @@ def _finish_record(table, value, row=None):
     if table == "rotations":
         # Bulk rows were detached and never loaded the attachment relationship.
         value['mentor_id'] = row.attachment_mentor_id if row is not None else None
+        if row is not None and not value.get('include_service_ids') and row.service_id:
+            value['include_service_ids'] = [row.service_id]
     if table == 'publications' and 'validation' in value:
         value['validation'] = without_round_evidence(value['validation'])
     if table == 'workspaces' and 'validation' in value:

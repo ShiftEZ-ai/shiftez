@@ -18,7 +18,7 @@ from apps.api.serialization import record
 from .common import scoped, expected, bump_inputs, history, history_many, outbox, range_overlaps, local_date_span
 
 BOARD_ROLES = ("admin", "coordinator", "approver", "programme_lead", "auditor")
-ROTATION_FIELDS = ("rotation_type_id", "service_id", "starts_on", "ends_on")
+ROTATION_FIELDS = ("rotation_type_id", "service_id", "include_service_ids", "exclude_service_ids", "starts_on", "ends_on")
 MAX_BOARD_DAYS = 731
 
 
@@ -328,7 +328,7 @@ def board(db, actor, start, end, programme_id=None):
                 | {c.programme_id for c in cohorts.values() if c.id in rotation_cohort_ids}) - {None}
     rt_ids = ({r.rotation_type_id for r in rotations}
               | {(c["proposed"] or {}).get("rotation_type_id") for c in changes}) - {None}
-    svc_ids = ({r.service_id for r in rotations}
+    svc_ids = ({service_id for r in rotations for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else []))}
                | {(c["proposed"] or {}).get("service_id") for c in changes}) - {None}
     names = {
         "programmes": dict(db.execute(select(m.Programme.id, m.Programme.name).where(
@@ -536,6 +536,7 @@ def plan(db, actor, command):
             else:
                 created.append(_create_rotation(db, actor, {"person_id": pid, "cohort_id": cohort.id, "starts_on": start.isoformat(),
                     "ends_on": end.isoformat(), "rotation_type_id": block.rotation_type_id, "service_id": block.service_id,
+                    "include_service_ids": block.include_service_ids, "exclude_service_ids": block.exclude_service_ids,
                     "department_available": block.department_available}, context, value.reason))
                 taken.setdefault(pid, []).append((start, end))
             start = end
@@ -701,8 +702,11 @@ def restore(db, actor, command):
 
 def _rotation_value(rotation, **changes):
     values = {k: getattr(rotation, k) for k in ("rotation_type_id", "person_id", "cohort_id", "service_id",
+                                                "include_service_ids", "exclude_service_ids",
                                                 "department_available", "starts_on", "ends_on")}
     values['mentor_id'] = rotation.attachment_mentor_id
+    if not values.get('include_service_ids') and values.get('service_id'):
+        values['include_service_ids'] = [values['service_id']]
     values.update(changes)
     return s.RotationInput.model_validate({k: v.isoformat() if isinstance(v, date) else v for k, v in values.items()})
 
@@ -786,6 +790,7 @@ def request_change(db, actor, command):
         require(leads(db, actor, rotation.person_id, value.starts_on, value.ends_on),
                 "FORBIDDEN", "This trainee is outside your programme for these dates", 403)
     proposed = {"rotation_type_id": value.rotation_type_id, "service_id": value.service_id,
+                "include_service_ids": value.include_service_ids, "exclude_service_ids": value.exclude_service_ids,
                 "starts_on": value.starts_on.isoformat(), "ends_on": value.ends_on.isoformat()}
     require(proposed != _snapshot(rotation), "NOTHING_TO_CHANGE", "Change the type, service or dates to ask for a change")
     from .catalogue import validate_references

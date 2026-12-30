@@ -241,7 +241,7 @@ function requirementsBuilder(ctx:Context,initial:RequirementSegment[]=[],session
 }
 
 /** A rotation plan's blocks, in order (a rotation template, or Plan rotations): what each block is and how long. */
-export type RotationBlock={rotation_type_id:string|null;service_id:string|null;length:number;unit:'weeks'|'months';department_available:boolean};
+export type RotationBlock={rotation_type_id:string|null;service_id:string|null;include_service_ids:string[];exclude_service_ids:string[];length:number;unit:'weeks'|'months';department_available:boolean};
 export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
   const body=el('ol',{class:'block-list span-2'}),rows:{node:HTMLElement;read:()=>RotationBlock}[]=[];
   const count=el('p',{class:'hint span-2','aria-live':'polite'});
@@ -251,12 +251,14 @@ export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
     // Active choices, plus the block's own even if retired since, so saving something else keeps it.
     const kept=(kind:string,current:string|null|undefined)=>options(all(ctx,kind).filter(r=>r.active!==false||r.id===current));
     const type=select('Rotation type',kept('rotation_types',v?.rotation_type_id),v?.rotation_type_id||'',false);
-    const service=select('Service (optional)',kept('services',v?.service_id),v?.service_id||'',false);
+    const services=options(all(ctx,'services'));
+    const include=multi('Included services',services,v?.include_service_ids||(v?.service_id?[v.service_id]:[]),'None');
+    const exclude=multi('Excluded services',services,v?.exclude_service_ids||[],'None');
     const length=field('Length','number',v?.length??4,{required:true,min:1,max:52});
     const unit=select('Unit',[{value:'weeks',label:'Weeks'},{value:'months',label:'Months'}],v?.unit||'weeks');
     const where=select('Department duties',[{value:'true',label:'Internal · may take duties'},{value:'false',label:'External · away'}],String(v?.department_available??true));
-    const node=el('li',{class:'nested-card block-row'},el('div',{class:'mini-grid'},type.wrap,service.wrap,length.wrap,unit.wrap,where.wrap));
-    const row={node,read:():RotationBlock=>({rotation_type_id:type.input.value||null,service_id:service.input.value||null,length:Number(length.input.value)||1,
+    const node=el('li',{class:'nested-card block-row'},el('div',{class:'mini-grid'},type.wrap,include.wrap,exclude.wrap,length.wrap,unit.wrap,where.wrap));
+    const row={node,read:():RotationBlock=>({rotation_type_id:type.input.value||null,service_id:include.values().length===1?include.values()[0]:null,include_service_ids:include.values(),exclude_service_ids:exclude.values(),length:Number(length.input.value)||1,
       unit:unit.input.value as 'weeks'|'months',department_available:where.input.value==='true'})};
     const up=iconButton('Move block earlier','chevronUp',()=>{const i=rows.indexOf(row);if(i>0){rows.splice(i,1);rows.splice(i-1,0,row);node.previousElementSibling?.before(node);}});
     node.append(el('div',{class:'actions'},up,button('Remove block',()=>{rows.splice(rows.indexOf(row),1);node.remove();total();},'ghost small')));
@@ -373,12 +375,17 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         external:external.input.checked,home_programme:external.input.checked?home.input.value:''});
     }else if(kind==='rotations'){
       const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
-      const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||''),service=select('Primary service (optional)',options(all(ctx,'services')),row?.service_id||'',false);
+      const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||'');
+      const include=multi('Included services',options(all(ctx,'services')),row?.include_service_ids||(row?.service_id?[row.service_id]:[]),'None');
+      const exclude=multi('Excluded services',options(all(ctx,'services')),row?.exclude_service_ids||[],'None');
       attachEmptySetup(ctx,cohort,'cohorts','',false);
       const rotationType=select('Rotation type',options(all(ctx,'rotation_types')),row?.rotation_type_id||'',false);
       const available=select('Department availability',[{value:'true',label:'Internal rotation · may assign eligible duties'},{value:'false',label:'External rotation · unavailable for departmental duties'}],String(row?.department_available??true));
-      available.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,cohort.wrap,rotationType.wrap,service.wrap,available.wrap,dates);
-      value=()=>({rotation_type_id:rotationType.input.value||null,person_id:person.get(),cohort_id:cohort.input.value,service_id:service.input.value||null,mentor_id:row?.mentor_id||null,department_available:available.input.value==='true',starts_on:dateValue(start.input),ends_on:dateValue(end.input)});
+      const impact=note('Impact preview updates as the service scope changes.');
+      const refreshImpact=()=>{const name=(id:string)=>lookup(ctx,'services',id)?.name||id;const added=include.values().map(name);const removed=exclude.values().map(name);impact.textContent=`Included: ${added.length?added.join(', '):'none'} · Excluded: ${removed.length?removed.join(', '):'none'}`;};
+      include.wrap.addEventListener('change',refreshImpact);exclude.wrap.addEventListener('change',refreshImpact);refreshImpact();
+      available.wrap.classList.add('span-2');end.input.required=true;form.append(person.wrap,cohort.wrap,rotationType.wrap,include.wrap,exclude.wrap,impact,available.wrap,dates);
+      value=()=>({rotation_type_id:rotationType.input.value||null,person_id:person.get(),cohort_id:cohort.input.value,service_id:include.values().length===1?include.values()[0]:null,include_service_ids:include.values(),exclude_service_ids:exclude.values(),mentor_id:row?.mentor_id||null,department_available:available.input.value==='true',starts_on:dateValue(start.input),ends_on:dateValue(end.input)});
     }else if(kind==='rotation_templates'){
       // A programme lead's templates belong to a programme they lead (shared ones are the coordinators').
       const lead=!ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR),led=all(ctx,'programmes');

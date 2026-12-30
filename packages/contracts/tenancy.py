@@ -231,7 +231,7 @@ TABLES = {
     "rotation_attachments": Table(via("rotation_id", "rotations")),
     "rotation_templates": Table(DEPARTMENT, "blocks"),
     "rotation_types": Table(DEPARTMENT),
-    "rotations": Table(DEPARTMENT),
+    "rotations": Table(DEPARTMENT, "include_service_ids exclude_service_ids"),
     "rule_acknowledgements": Table(DEPARTMENT),
     "rule_source_bindings": Table(DEPARTMENT, "data"),
     "scheduling_facts": Table(DEPARTMENT, "data"),

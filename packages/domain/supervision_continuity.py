@@ -52,8 +52,9 @@ def _rotation_chain_key(row):
         return ('rotation_type', row['rotation_type_id'])
     if row.get('programme_id'):
         return ('programme', row['programme_id'])
-    if row.get('service_id'):
-        return ('service', row['service_id'])
+    services = tuple(sorted(row.get('include_service_ids') or (() if not row.get('service_id') else (row['service_id'],))))
+    if services:
+        return ('services', services)
     return ('default',)
 
 

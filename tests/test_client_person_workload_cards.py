@@ -51,6 +51,12 @@ def test_fairness_is_a_short_status_never_a_bare_fraction(drawn, person, said):
     assert drawn(PERIOD, goal(**person))['cards'][-1][1] == said
 
 
+@pytest.mark.parametrize('units,expected', [(0, '0 units'), (1, '1 unit'), (4, '4 units'), (1.5, '1.5 units')])
+def test_people_detail_drawer_uses_session_unit_words(drawn, units, expected):
+    period = {**PERIOD, 'totals': {**PERIOD['totals'], 'session_units': units}}
+    assert drawn(period)['cards'][1] == ['Session units', expected]
+
+
 def test_a_daily_limit_is_one_line_with_its_fullest_day(drawn):
     """A maximum checked every day of the period reads as one line, not a line a day; another rule keeps its own."""
     day = lambda n, actual, **rule: {'policy_id': 'daily', 'policy_name': 'One duty a day', 'group': '', 'kind': 'max_duties', 'maximum': 1,

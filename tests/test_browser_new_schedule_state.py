@@ -209,3 +209,218 @@ def test_a_link_opened_while_the_first_view_still_loads_is_followed(browser, liv
         expect(page.locator('.wb-strip')).to_be_visible()
     finally:
         context.close()
+
+
+def test_staff_day_and_month_hide_planning_badges_but_keep_own_absence_notice(
+    browser, live_server, h
+):
+    """Point 1a (#4942): staff on ?look=new Day & Month see zero planning counts or
+    Must fix markers, while keeping ownDutyNotice and coordinator parity."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import at, watch
+
+    me, colleague, _ = h.seed['people']
+    w = h.workspace('Published staffing check', '2026-10-04', '2026-10-11')
+    w = h.shift(w, *at(6), people=[me, colleague])['workspace']
+    w = h.shift(w, *at(7), people=[me, colleague])['workspace']
+    h.publish(h.lifecycle(w, 'validate')['workspace'])
+    h.command(
+        'coordinator',
+        'availability.record',
+        {
+            'person_id': me,
+            'kind': 'actual_absence',
+            'start': '2026-10-06T00:00:00+02:00',
+            'end': '2026-10-07T00:00:00+02:00',
+            'private_reason': 'Synthetic staff absence',
+        },
+    )
+    ctx, page = sign_in(
+        browser, live_server, 'staff', {'width': 1440, 'height': 900}, todays_look=False
+    )
+    errors = watch(page)
+    try:
+        view = page.locator('#schedule-view')
+        show_new(page, 'schedule/day/2026-10-06?edit=none&look=new')
+        expect(view.locator('.wl-session').first).to_be_visible()
+        expect(view).to_contain_text('Your duty overlaps unavailability')
+        expect(view.locator('.wl-duty, .wl-duty-row')).to_have_count(0)
+        expect(
+            view.locator('.wl-dh-fill, .wl-bar, .wl-fix, .iss-mark')
+        ).to_have_count(0)
+        expect(view).not_to_contain_text(
+            re.compile(r'On duty|2/1|1/1|places filled|to fix|Must fix')
+        )
+        for day in ('2026-10-06', '2026-10-07'):
+            expect(
+                view.locator(f'.wl-dh[data-day="{day}"]')
+            ).not_to_have_accessible_name(re.compile(r'places filled|to fix'))
+        show_new(page, 'schedule/day/2026-10-07?edit=none&look=new')
+        expect(view.locator('.wl-session').first).to_be_visible()
+        expect(view.locator('.wl-duty, .wl-duty-row, .wl-dh-fill')).to_have_count(0)
+        expect(view).not_to_contain_text(re.compile(r'On duty|2/1|places filled'))
+        show_new(page, 'schedule/month/2026-10-06?edit=none&look=new')
+        expect(view.locator('.wl-month .wl-day').first).to_be_visible()
+        expect(view).to_contain_text('Your duty overlaps unavailability')
+        expect(
+            view.locator('.wl-day.bad, .wl-fill, .wl-fix, .iss-mark')
+        ).to_have_count(0)
+        expect(view).not_to_contain_text(
+            re.compile(r'2/1|1/1|places filled|to fix|Must fix')
+        )
+        for day in ('2026-10-06', '2026-10-07'):
+            expect(
+                view.locator(f'.wl-day-head[data-day="{day}"]')
+            ).not_to_have_accessible_name(re.compile(r'places filled|to fix'))
+        for route in (
+            'schedule/day/2026-10-06?edit=none&look=today',
+            'schedule/month/2026-10-06?edit=none&look=today',
+        ):
+            show(page, route)
+            expect(view).to_contain_text('Your duty overlaps unavailability')
+            expect(view.locator('.iss-mark')).to_have_count(0)
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+    cctx, cpage = sign_in(
+        browser,
+        live_server,
+        'coordinator',
+        {'width': 1440, 'height': 900},
+        todays_look=False,
+    )
+    cerrors = watch(cpage)
+    try:
+        cview = cpage.locator('#schedule-view')
+        show_new(cpage, 'schedule/day/2026-10-06?edit=none&look=new')
+        expect(cview.locator('.wl-duty-row')).to_be_visible()
+        expect(cview.locator('.wl-dh[data-day="2026-10-07"]')).to_contain_text('2/1')
+        expect(
+            cview.locator('.wl-dh[data-day="2026-10-06"]')
+        ).to_have_accessible_name(re.compile(r'1 to fix'))
+        expect(cview.locator('.iss-mark').first).to_be_visible()
+        show_new(cpage, 'schedule/month/2026-10-06?edit=none&look=new')
+        expect(cview.locator('.wl-day.bad')).to_have_count(1)
+        expect(cview.locator('.wl-day-top > button.iss-mark').first).to_be_visible()
+        expect(
+            cview.locator('.wl-day-head[data-day="2026-10-07"]')
+        ).to_have_accessible_name(re.compile(r'2 of 1 places filled'))
+        expect(cview.locator('.wl-fill', has_text='2/1')).to_have_count(1)
+        assert not cerrors, cerrors
+    finally:
+        cctx.close()
+
+
+def test_default_new_month_supports_drag_move_and_exchange_with_undo(
+    browser, live_server, h
+):
+    """Point 2b (#4942): default ?look=new Month supports drag-move and drag-exchange
+    with API/DB persistence and Undo, and offers zero drag affordances to read-only."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import at, watch
+
+    a, b, _ = h.seed['people']
+    w = h.workspace('Month DnD draft', '2026-10-04', '2026-10-18')
+    r1 = h.shift(w, *at(5), people=[a])
+    r2 = h.shift(r1['workspace'], *at(6), people=[b])
+    r3 = h.shift(r2['workspace'], *at(7), people=[])
+    s1, s2, s3 = r1['shift_id'], r2['shift_id'], r3['shift_id']
+    w = h.lifecycle(r3['workspace'], 'validate')['workspace']
+
+    def seated():
+        by_id = {s['id']: s for s in h.detail(w)['shifts']}
+        return {
+            sid: [p['person_id'] for p in by_id[sid]['participants']]
+            for sid in (s1, s2, s3)
+        }
+
+    ctx, page = sign_in(
+        browser,
+        live_server,
+        'coordinator',
+        {'width': 1440, 'height': 900},
+        todays_look=False,
+    )
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/month/2026-10-05?edit={w['id']}&look=new")
+        month = page.locator('#schedule-view .wl-month')
+        expect(month).to_be_visible()
+        drags = month.locator('.wl-line[draggable="true"][data-assignment]')
+        moves = month.locator('.wl-line[data-move-target="1"][data-shift]')
+        expect(drags).to_have_count(2)
+        expect(moves).to_have_count(1)
+        # Prime whole-rota load when the draft opens from its window.
+        line_s1 = month.locator(f'.wl-line[draggable="true"][data-shift="{s1}"]')
+        line_s1.evaluate(
+            "n => n.dispatchEvent(new DragEvent('dragstart',"
+            " {bubbles: true, cancelable: true, dataTransfer: new DataTransfer()}))"
+        )
+        expect(page.locator('.toast.info')).to_contain_text(
+            'Whole rota loaded · drag again'
+        )
+        # 1) Drag-move a from s1 onto open place s3, confirm DB persistence + Undo.
+        line_s1 = month.locator(f'.wl-line[draggable="true"][data-shift="{s1}"]')
+        target_s3 = month.locator(
+            f'.wl-line[data-move-target="1"][data-shift="{s3}"]'
+        )
+        line_s1.drag_to(target_s3)
+        move_dlg = page.get_by_role('dialog').filter(
+            has=page.get_by_label('Move to session', exact=True)
+        )
+        expect(move_dlg.get_by_label('Move to session', exact=True)).to_have_value(s3)
+        move_btn = move_dlg.get_by_role('button', name='Move', exact=True)
+        expect(move_btn).to_be_enabled(timeout=20000)
+        move_btn.click()
+        expect(move_dlg).to_have_count(0, timeout=20000)
+        expect(
+            month.locator(f'.wl-line[draggable="true"][data-shift="{s3}"]')
+        ).to_have_count(1, timeout=20000)
+        assert seated() == {s1: [], s2: [b], s3: [a]}
+        page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
+        expect(
+            month.locator(f'.wl-line[draggable="true"][data-shift="{s1}"]')
+        ).to_have_count(1, timeout=20000)
+        assert seated() == {s1: [a], s2: [b], s3: []}
+        # 2) Drag-exchange a on s1 with b on s2, confirm DB persistence + Undo.
+        line_s1 = month.locator(f'.wl-line[draggable="true"][data-shift="{s1}"]')
+        line_s2 = month.locator(f'.wl-line[draggable="true"][data-shift="{s2}"]')
+        line_s1.drag_to(line_s2)
+        swap_dlg = page.get_by_role('dialog', name='Exchange two assignments')
+        expect(swap_dlg.get_by_text('Not saved yet', exact=False)).to_be_visible(
+            timeout=20000
+        )
+        swap_btn = swap_dlg.get_by_role('button', name='Exchange', exact=True)
+        expect(swap_btn).to_be_enabled(timeout=20000)
+        swap_btn.click()
+        expect(swap_dlg).to_have_count(0, timeout=20000)
+        expect(page.locator('.toast')).to_contain_text(
+            'Both sides of the exchange were saved together.', timeout=20000
+        )
+        assert seated() == {s1: [b], s2: [a], s3: []}
+        page.locator('.toast').get_by_role('button', name='Undo', exact=True).click()
+        expect(page.locator('.toast')).to_contain_text('Undone', timeout=20000)
+        assert seated() == {s1: [a], s2: [b], s3: []}
+        assert not errors, errors
+    finally:
+        ctx.close()
+
+    rctx, rpage = sign_in(
+        browser,
+        live_server,
+        'auditor',
+        {'width': 1440, 'height': 900},
+        todays_look=False,
+    )
+    rerrors = watch(rpage)
+    try:
+        show_new(rpage, f"schedule/month/2026-10-05?edit={w['id']}&look=new")
+        rmonth = rpage.locator('#schedule-view .wl-month')
+        expect(rmonth).to_be_visible()
+        expect(rmonth.locator('[draggable="true"]')).to_have_count(0)
+        expect(rmonth.locator('[data-move-target]')).to_have_count(0)
+        expect(rmonth.locator('[data-drop-sessions]')).to_have_count(0)
+        assert not rerrors, rerrors
+    finally:
+        rctx.close()

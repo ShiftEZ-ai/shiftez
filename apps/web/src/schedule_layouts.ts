@@ -1,6 +1,6 @@
 /** The new Schedule's other layouts behind one door: what the page has (its sessions, its view, how the view names and
  *  colours things) becomes the board each layout is drawn from. The page loads this only when it draws one of them. */
-import {el,labelOf,toLocal} from './dom.js';
+import {bidi,el,labelOf,toLocal} from './dom.js';
 import {addDays,isWeekend,waitsForCheck} from './planner_logic.js';
 import {coverOf,weekView} from './planner_week.js';
 import {bucketsOf} from './schedule_axes.js';
@@ -9,7 +9,7 @@ import {openPlacesOf} from './schedule.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {wbIcon} from './wb_icons.js';
 import {wbDim,type Dims} from './wb_dims.js';
-import {dayNumbers,factsOf,planned,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
+import {checksShown,dayNumbers,factsOf,planned,planningShown,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
 import {monthLayout} from './schedule_month.js';
 import {getSchedulePatcher} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
@@ -52,7 +52,7 @@ export function boardOf(i:LayoutsInput):LayoutBoard{
   // Two people whose short names are the same say more of them, as the grid does.
   const said=i.name===displayName?(i.paper?paperLabels:distinctNames)(i.sessions.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id))))):i.name;
   // A value without an icon of its own is told apart by its initials: the same icon on every row would say nothing.
-  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},shortMark(name)):null,...personOf(dim,key)};};
+  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},bidi(shortMark(name))):null,...personOf(dim,key)};};
   const duties=new Map<string,Shown>(),wishes=new Map<string,number>();
   for(const w of i.data.wishes||[])for(let d=String(w.first_day);d<=String(w.last_day);d=addDays(d,1))wishes.set(d,(wishes.get(d)||0)+1);
   const shows=new Map(propertiesOf(v.props,v.layout==='month'?'pill':v.layout==='hours'?'bar':'card').map(p=>[p.key,!!p.on]));
@@ -136,8 +136,8 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
       if(i.days.includes(day))return dayNumbers(b,own.get(day)||[]);
       const e=others?.days[day]?.find(x=>x.source===i.week!.source)||others?.days[day]?.find(x=>others!.sources.find(s=>s.id===x.source)?.kind==='published');
       if(!e)return null;
-      const have=e.away?.people_on??e.people_on??e.places_filled??0,need=e.places_needed??0,short=openPlacesOf(e)>0||have<need;
-      return {fix:(e.sessions_to_fix??0)+(e.away?.to_fix??0),have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions,old:e.sessions_waiting??0};};
+      const have=e.away?.people_on??e.people_on??e.places_filled??0,checks=checksShown(b),planning=planningShown(b),need=planning?e.places_needed??0:0,short=planning&&(openPlacesOf(e)>0||have<need);
+      return {fix:checks?(e.sessions_to_fix??0)+(e.away?.to_fix??0):0,have,need,short,over:planning&&!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions,old:e.sessions_waiting??0};};
     const drawn=hoursLayout(host,b,{window:v.window,props:v.props,still:i.paper,week:i.paper?undefined:weekAround(i.days[0],b.weekStart),numbers,later:i.week?.days.then(d=>{others=d;})});if(none)host.append(none);return drawn;}
   // Coverage and Board: their columns are days, buckets of days (week, weekday, month) or the values of a dimension.
   const by=v.columns==='day'||v.columns==='date'?'day':v.columns,places=new Map((i.ctx.catalogues.locations||[]).map(l=>[String(l.id),labelOf(l)]));

@@ -404,12 +404,56 @@ export function endFirstReads(me:Me,address:string){
     localStorage.setItem(FIRST_READS,JSON.stringify({account,day,reads:Object.fromEntries([...others.slice(1-FIRST_READ_ADDRESSES),[address,[...reads]]])}));
   }catch{/* not kept: the app asks */}
 }
+const COMPACT_SHIFT_WIRE_PATH=/^\/api\/workspaces\/[^/?]+(?:\?(?:[^#]*&)?view=schedule(?:&|$)|\/parts\?(?:[^#]*&)?part=(?:shifts|edit)(?:&|$))/;
+type ShiftWireEnvelope={v:number;field:string;types?:Row[];series?:Row[];defaults?:Row;p_defaults?:Row};
+function cloneWireValue<V>(value:V):V{
+  if(Array.isArray(value))return value.map(cloneWireValue) as unknown as V;
+  if(value&&typeof value==='object'){
+    const out:Record<string,unknown>={};
+    for(const [k,v] of Object.entries(value as Record<string,unknown>))out[k]=cloneWireValue(v);
+    return out as V;
+  }
+  return value;
+}
+/** Hydrate opt-in compact shift wire payloads (`_shift_wire`) at the single API read boundary into canonical Shift objects. */
+export function hydrateShiftWire<T>(payload:T):T{
+  if(!payload||typeof payload!=='object'||!('_shift_wire' in (payload as Record<string,unknown>)))return payload;
+  const body=payload as Record<string,unknown>;
+  const wire=body._shift_wire as ShiftWireEnvelope|undefined;
+  delete body._shift_wire;
+  if(!wire||wire.v!==1||typeof wire.field!=='string')return payload;
+  const rows=body[wire.field];
+  if(!Array.isArray(rows)||!rows.length)return payload;
+  const types=wire.types||[],series=wire.series||[];
+  const defaults=wire.defaults?Object.entries(wire.defaults):[];
+  const pDefaults=wire.p_defaults?Object.entries(wire.p_defaults):[];
+  body[wire.field]=rows.map(item=>{
+    if(!item||typeof item!=='object')return item;
+    const raw=item as Record<string,unknown>,out:Record<string,unknown>={};
+    for(const [k,dv] of defaults)out[k]=Array.isArray(dv)?[]:dv&&typeof dv==='object'?{}:dv;
+    Object.assign(out,raw);
+    if(types.length&&typeof out._t==='number'){out.type_snapshot=cloneWireValue(types[out._t]);delete out._t;}
+    if(series.length&&typeof out._s==='number'){out.series_snapshot=cloneWireValue(series[out._s]);delete out._s;}
+    if(pDefaults.length&&Array.isArray(out.participants)&&out.participants.length){
+      out.participants=(out.participants as unknown[]).map(p=>{
+        if(!p||typeof p!=='object')return p;
+        const pOut:Record<string,unknown>={};
+        for(const [pk,pdv] of pDefaults)pOut[pk]=Array.isArray(pdv)?[]:pdv&&typeof pdv==='object'?{}:pdv;
+        Object.assign(pOut,p);
+        return pOut;
+      });
+    }
+    return out;
+  });
+  return payload;
+}
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
   const {question,page,retryAttempt=0,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
+  if((!http.method||http.method==='GET')&&!headers.has('X-Shift-Wire')&&COMPACT_SHIFT_WIRE_PATH.test(path)&&!/[?&]wire=/.test(path))headers.set('X-Shift-Wire','compact');
   if(reading&&binding)headers.set(SESSION_HEADER,binding.id);
   // A JSON command or form; a FormData body sets its own multipart boundary and a File its own type (branding images).
   if(typeof options.body==='string'&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
@@ -461,7 +505,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
   if(response.status===304&&cached){came();cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
-  try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
+  try{payload=hydrateShiftWire(JSON.parse(text));}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
   // Busy reads show the server's explanation and Retry without changing the overall connection status.
   const busyRead=response.status===503&&readBusy(payload?.error?.code);

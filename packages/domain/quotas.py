@@ -9,6 +9,8 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from fractions import Fraction
+from functools import reduce
+from math import gcd, lcm
 import copy
 import json
 import math
@@ -34,6 +36,7 @@ from .time import (
     aware, dated_span, local_midnight, local_stamp, overlaps, union_hours,
     duration_hours, week_start_of, zone_info,
 )
+from .session_units import participant_session_units
 
 METRIC_VERSION = "block-quota-v6"
 _ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
@@ -584,11 +587,15 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
 
     department_id = data['workspace']['department_id']
     rotations = [row for row in person_rows(data, 'rotations', pid)
-                 if row['department_id'] == department_id and row.get('service_id')]
+                 if row['department_id'] == department_id and
+                 (row.get('service_id') or row.get('include_service_ids'))]
     result = set()
     for day in present:
-        active = [data.get('services', {}).get(row['service_id']) for row in rotations
-                  if row['starts_on'] <= day.isoformat() < row['ends_on']]
+        active_ids = {service_id for row in rotations
+                      if row['starts_on'] <= day.isoformat() < row['ends_on']
+                      for service_id in (row.get('include_service_ids') or ([row['service_id']] if row.get('service_id') else []))  # noqa: E501
+                      if service_id not in set(row.get('exclude_service_ids') or ())}
+        active = [data.get('services', {}).get(service_id) for service_id in active_ids]
         if any(clinic is None or clinic['department_id'] != department_id for clinic in active):
             raise ValueError('A rotation clinic is unavailable in this quota window')
         calendars = {clinic.get('calendar_id') for clinic in active}
@@ -772,7 +779,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         return (frozenset(), full_dates) if return_dates else (0, full_count)
 
     if eligible:
-        # Availability must never remove a day from the denominator. Qualification is dated at the duty.
+        # Availability and qualification determine the numerator, while the anonymous session set is the
+        # full reference period for the denominator. Using eligible_days here shrinks the denominator for
+        # partial rotations and turns a proportional minimum into a false capacity shortfall.
         personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
         scope = personal['definition']['scope']
         person_key = ('eligible_duty_days', key, pid, json.dumps(scope, sort_keys=True), rule['starts_on'],
@@ -782,9 +791,22 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
+        # Keep the complete nominal block for the denominator, clipped to every effective date bound. A
+        # full calendar block may extend beyond the rule or policy validity, and those outside duties must
+        # never establish the denominator for this obligation.
+        reference_start = max(first.isoformat(), data['workspace']['starts_on'], rule['starts_on'],
+                              policy.get('starts_on') or first.isoformat())
+        reference_end = min(last.isoformat(), data['workspace']['ends_on'], rule['ends_on'],
+                            policy.get('ends_on') or last.isoformat())
+        full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        if not eligible_days:
+            # An entirely ineligible person has no duty denominator. A person whose eligibility exists
+            # elsewhere in the reference block still contributes the nominal bound when that eligibility
+            # falls outside this clipped effective slice.
+            full_dates = frozenset()
         if not present_dates:
-            return resolve_zero(eligible_days)
-        return (present_dates, eligible_days) if return_dates else (len(present_dates), len(eligible_days))
+            return resolve_zero(full_dates)
+        return (present_dates, full_dates) if return_dates else (len(present_dates), len(full_dates))
     full_dates = frozenset(days)
     if not days or not present:
         return resolve_zero(full_dates)
@@ -868,12 +890,69 @@ def planned_quota_days(data, first, last, cache, working=None):
     return cache[key]
 
 
-def rounded_quota_amount(raw, rounding, metric):
-    """The one rounding of a calculated quota amount: whole counts follow the rule's rounding (nearest rounds a half
-    up); other units keep four decimal places."""
-    if metric not in WHOLE_COUNT_METRICS:
+def session_unit_quantum(data, rule):
+    """Return the smallest configured session-unit increment for a quota.
+
+    Duty type values are exact rationals.  A rule with no type filter can count
+    every department duty type, while an empty or unavailable type catalogue
+    keeps the historical one-unit default.
+    """
+    if rule.get('metric') != 'session_units':
+        return Fraction(1)
+    types = data.get('types') or {}
+    selected = rule.get('assignment_type_ids') or tuple(types)
+    values = []
+    for type_id in selected:
+        type_row = types.get(type_id) or {}
+        if (workspace_id := (data.get('workspace') or {}).get('department_id')) is not None \
+                and type_row.get('department_id') not in (None, workspace_id):
+            continue
+        definition = type_row.get('definition') or {}
+        value = definition.get('session_units', 1)
+        try:
+            value = Fraction(str(value))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if value > 0:
+            values.append(value)
+    if not values:
+        return Fraction(1)
+    denominator = lcm(*(value.denominator for value in values))
+    numerators = [value.numerator * (denominator // value.denominator) for value in values]
+    return Fraction(reduce(gcd, numerators), denominator)
+
+
+def rounded_quota_amount(raw, rounding, metric, *, quantum=Fraction(1)):
+    """Apply the configured quota rounding once, using the metric's realizable quantum."""
+    raw = raw if isinstance(raw, Fraction) else Fraction(str(raw))
+    if metric not in WHOLE_COUNT_METRICS and metric != 'session_units':
         return round(float(raw), 4)
-    return math.floor(raw) if rounding == 'down' else math.ceil(raw) if rounding == 'up' else math.floor(raw + Fraction(1, 2))
+    step = quantum if metric == 'session_units' else Fraction(1)
+    units = raw / step
+    index = math.floor(units) if rounding == 'down' else math.ceil(units) if rounding == 'up' else math.floor(units + Fraction(1, 2))
+    rounded = step * index
+    return int(rounded) if rounded.denominator == 1 else float(rounded)
+
+
+def quota_bound_is_unsatisfiable(minimum, maximum, quantum):
+    """Whether a closed quota interval contains no realizable session-unit multiple."""
+    if minimum is None or maximum is None:
+        return False
+    minimum, maximum, quantum = (Fraction(str(value)) for value in (minimum, maximum, quantum))
+    return math.ceil(minimum / quantum) > math.floor(maximum / quantum)
+
+
+def session_unit_bound_warning(data, rule, minimum, maximum):
+    """Describe a closed session-unit interval that no configured duty can realize."""
+    if rule.get('metric') != 'session_units' or not quota_bound_is_unsatisfiable(
+            minimum, maximum, session_unit_quantum(data, rule)):
+        return None
+    quantum = session_unit_quantum(data, rule)
+    return {
+        'minimum': minimum,
+        'maximum': maximum,
+        'quantum': float(quantum) if quantum.denominator != 1 else int(quantum),
+    }
 
 
 def planned_amount(amount, days, full_days, rounded, *, earlier=0, horizon=None, freed=None, prefer_int=False):
@@ -1211,6 +1290,7 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
     reads dated records only (calendar, membership, rotation, leave, scope, nominal sessions), never solver choices.
     """
     rule = policy['definition']['rule']
+    quantum = session_unit_quantum(data, rule)
     counted, full, excluded, calendar_id, first, last, horizon, facts, freed = _explicit_days(
         data, policy, pid, cache, budget)
     days = len(counted)
@@ -1226,7 +1306,8 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
     else:
         status = 'prorated'
         raw, effective, _ = planned_amount(
-            amount, days, full, lambda raw: rounded_quota_amount(raw, rule['rounding'], rule['metric']),
+            amount, days, full, lambda raw: rounded_quota_amount(
+                raw, rule['rounding'], rule['metric'], quantum=quantum),
             horizon=horizon, freed=freed, prefer_int=True)
     exact = rule.get('workload_mode') == 'exact'
     side = rule['comparison']
@@ -1234,6 +1315,8 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
     return effective, {
         'configured_amount': amount, 'amount': effective, 'working_days': days, 'full_working_days': full,
         'starts_on': first, 'ends_on': last, 'calendar_id': calendar_id, 'rounding': rule['rounding'],
+        **({'session_unit_quantum': float(quantum) if quantum.denominator != 1 else int(quantum)}
+           if rule['metric'] == 'session_units' else {}),
         **({'basis': basis} if basis != DEFAULT_QUOTA_PRORATION_BASIS else {}), **facts,
         **({'planned_days': horizon[0], 'window_days': horizon[1]} if horizon else {}),
         **_freed_fields(freed),
@@ -1572,17 +1655,14 @@ def _presence_for_credit(participant, start, end):
         raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
 
 
-def _credit_amounts(data, rule, definition, shift, presence, start, end, duty, a, b):
+def _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b):
     metric = rule['metric']
     if presence is None:
         windows = [(a if a >= start else start, b if b <= end else end)] if a < end and start < b else []
     else:
         windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
-    if definition.get('session_unit_basis', 'fixed') == 'proportional':
-        units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
-            aware(shift['start']), aware(shift['end']))
-    else:
-        units = definition.get('session_units', 1) if duty else 0
+    units = (participant_session_units(shift, participant, start=a, end=b)
+             if metric == 'session_units' else 0)
     intervals = (([(a if a >= start else start, b if b <= end else end)] if a < end and start < b else [])
                  if metric == 'reserved_hours' else windows)
     credits = (union_hours(windows) * definition.get(
@@ -1597,7 +1677,7 @@ def _credit_amounts(data, rule, definition, shift, presence, start, end, duty, a
 def _quota_credit(data, policy, shift, participant, a, b, start, end):
     """What the counted duty earns."""
     return _credit_amounts(
-        data, policy['definition']['rule'], shift['type_snapshot']['definition'], shift,
+        data, policy['definition']['rule'], shift['type_snapshot']['definition'], shift, participant,
         _presence_for_credit(participant, start, end), start, end, a <= start < b, a, b)
 
 
@@ -1609,7 +1689,7 @@ def _amounts(data, policy, shift, participant, first, last, start, end):
     duty = first <= start < last
 
     def amounts(a, b):
-        return _credit_amounts(data, rule, definition, shift, presence, start, end, duty, a, b)
+        return _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b)
     return amounts
 
 
@@ -1850,7 +1930,8 @@ ROUNDING_WORDS = {'down': 'rounded down to', 'nearest': 'rounded to', 'up': 'rou
 
 
 def rounding_words(proration, metric):
-    if proration.get('status') is not None and metric is not None and metric not in WHOLE_COUNT_METRICS:
+    if (proration.get('status') is not None and metric is not None
+            and metric not in WHOLE_COUNT_METRICS and metric != 'session_units'):
         return 'to four decimal places'
     return ROUNDING_WORDS[proration.get('rounding', 'up')]
 
@@ -1890,7 +1971,11 @@ def explicit_display(actual, proration, metric):
             formula += f" × {proration['planned_days']} / {proration['window_days']}"
         if proration.get('counted_days') is not None:
             formula += f" × {proration['kept_days']} / {proration['counted_days']}"
-        text += f" (prorated: {days}, {formula} = {value}, {rounding} {amount:g})"
+        unit_note = ''
+        if metric == 'session_units':
+            quantum = Fraction(str(proration.get('session_unit_quantum', 1)))
+            unit_note = f" session units (increments of {float(quantum):g})"
+        text += f" (prorated: {days}, {formula} = {value}, {rounding} {amount:g}{unit_note})"
     elif proration['status'] == 'zero':
         text += f" (no counted days: {days})"
     else:
@@ -1978,8 +2063,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     if any(explicit_proration(p['definition']['rule']) for p in policies):
         basis = ("Count this rota, published work and the context draft once. Explicit policies scale only the "
                  "selected bounds over planned working days. Fixed bounds and full periods keep the configured amount. "
-                 "No counted days gives zero for a scaled bound. Whole counts use the selected rounding, other units "
-                 "use four decimal places. Commitments are outside this draft. Remaining counts all scheduled work "
+                 "No counted days gives zero for a scaled bound. Whole counts and session units use the selected "
+                 "rounding at their realizable unit step; other units use four decimal places. Commitments are outside this draft. Remaining counts all scheduled work "
                  "and shows the minimum still needed or maximum still available.")
         if any(not explicit_proration(p['definition']['rule']) for p in policies):
             basis += " Without an explicit policy, partial minimums and targets round up and maximums stay fixed."
@@ -2181,7 +2266,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 full_start, full_end = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
                 full_days = (date.fromisoformat(full_end) - date.fromisoformat(full_start)).days
                 raw = amount * full_days / rule['reference_days']
-                amount = rounded_quota_amount(raw, rule['rounding'], metric)
+                amount = rounded_quota_amount(raw, rule['rounding'], metric,
+                                              quantum=session_unit_quantum(data, rule))
                 calculation = {'default_amount': rule['amount'], 'reference_days': rule['reference_days'],
                                'department_days': full_days, 'unrounded_amount': round(raw, 4), 'rounding': rule['rounding'],
                                'calculated_amount': amount, 'rule_fingerprint': rule_fingerprint}
@@ -2232,7 +2318,15 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 }
                 help_text = (f'. So the share of “{policy["name"]}” for {person_name} cannot be worked out. Plan the missing duties in these '
                              'dates, or choose other “Days counted for partial periods” in the rule.' if isinstance(error, ProrationUnresolvedError) else '')
-                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid, a=a, b=b, extra=detail)
+                finding_a, finding_b = a, b
+                if isinstance(error, ProrationUnresolvedError) and error.reason == 'missing_schedule_data':
+                    # Keep the detail tied to the unresolved slice while anchoring the finding to the
+                    # complete rule interval. Generation must not certify adjacent loaded duties while
+                    # an opening slice of the same rule version is absent.
+                    finding_a = local_midnight(date.fromisoformat(rule['starts_on']), report['timezone'])
+                    finding_b = local_midnight(date.fromisoformat(rule['ends_on']), report['timezone'])
+                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid,
+                           a=finding_a, b=finding_b, extra=detail)
                 continue
             counted = policy
             if comparison == 'maximum' and proration and proration.get('status') == 'zero':

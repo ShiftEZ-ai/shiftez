@@ -797,7 +797,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     return !!a&&!!b&&setsSafety(e,a)&&setsSafety(e,b);
   };
   const savedWarnings=()=>editable&&!found&&!changes()&&o.bench&&e.warnings?.length?e.warnings:[];
-  const actionableWarnings=()=>(found?found.warnings:savedWarnings()).filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id))));
+  const actionableWarnings=()=>(found?found.warnings:savedWarnings()).filter(w=>w.kind!=='companion_affected_sessions'&&!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id))));
   /** The numbers of what covers a line, as their blocks say them; '' where a covering line has none of its own. */
   const coverOf=(w:Row)=>{const all=((w.behind as string[]|undefined)||[String(w.other_id||'')]).map(id=>numberParts(draft.lines.find(l=>l.id===id)).map(x=>x.text).join(''));
     return all.every(Boolean)?[...new Set(all)].join(' and '):'';};
@@ -1015,6 +1015,15 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
   // Retire, as on every rule (an approver's action): the rule stops applying to rotas being planned.
   const live=e.rule?.status==='active'?e.rule:null;
+  const pending=live?.pending_approval as {action?:string;approvals_received:number;approvals_required:number;approved_by?:string[];policy_revision?:number}|null|undefined;
+  const pendingLabel=pending?.action==='retire'
+    ?`Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals`:'';
+  const withdraw=pending&&pending.action==='retire'&&pending.approved_by?.includes(ctx.me.identity_id)
+    ?button('Withdraw approval',async()=>{
+        await command('policy.withdraw_approval',{reason:'Withdraw retirement approval'},live!.id,live!.revision);
+        notify('Retirement approval withdrawn.','success');await refresh();
+      },'secondary small'):'';
+  const pendingNode=pendingLabel?el('span',{class:'rc-pending-approval','role':'status'},pendingLabel,' ',withdraw):'';
   // What the retire brings back is the server's answer (retireConfirmation), as on app.ts's rule sheet.
   const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',async()=>{
     // The returning version by what changes back to it (as History lists each version's changes).
@@ -1032,11 +1041,11 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const about=[e.description,whoWins(e),balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   const settingsShown=balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?settingsBtn:'',history=()=>button('History',()=>historyDialog(ctx,e,names),'secondary');
   const impact=live&&o.impact&&maySeeImpact(ctx)?compact(formButton('Preview impact',()=>o.impact!(live),'secondary'),'chart'):'';
-  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft,held:refusal}):[
+  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText,pendingNode],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft,held:refusal}):[
     sectionHead(e.name,'',settingsShown,moreActions('More actions for this rule',[compact(history(),'clock'),impact,reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
-    el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts)]),
+    el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,pendingNode,headFacts)]),
     // Whether "Allow once…" can ever appear on the Schedule for this rule, and what it is checked against.
     // Two short facts on one line (label beside value), not four stacked lines before the rule's lines.
     // Person lines go through approval like any line; a safety rule's never weaken it.
@@ -1904,7 +1913,13 @@ export function keepSame(box:HTMLElement,kids:(Node|string)[]){
 /** One row per overlapping draft: its name and the outcome as a toned badge, or "Waiting to check · 0:14" / "Checking · 0:14" (elapsed, no ETA). */
 export function effectRows(rows:Effect[],none='No rota being planned overlaps its dates'):HTMLElement[]{
   if(!rows.length)return [el('li',{class:'muted'},none)];
-  return rows.map(x=>{const w=effectWords(x);
+  // Several draft rotas can be waiting for their first check at once. Keep that shared
+  // state to one concise row, while retaining individual rows for completed or blocked checks.
+  const unchecked=rows.filter(x=>x.status==='not_checked'&&!x.activation_blocker);
+  const compacted:Effect[]=unchecked.length>1
+    ?[...rows.filter(x=>!unchecked.includes(x)),{...unchecked[0],name:`${plural(unchecked.length,'draft')} not checked`,workspace_id:unchecked.map(x=>x.workspace_id).join(',')}]
+    :rows;
+  return compacted.map(x=>{const w=effectWords(x);
     // A check that has not started (a job in the queue, or one this panel has just asked for: started_at is the asking)
     // says it waits, timed from then; only a running one reads Checking.
     const since=x.started_at||x.created_at;
@@ -1930,7 +1945,7 @@ export function effectRows(rows:Effect[],none='No rota being planned overlaps it
       details.addEventListener('toggle',()=>{if(details.open)void load();});
       problems=details;
     }
-    return el('li',{},el('div',{class:'rc-effect-what'},el('span',{class:'rc-effect-name',title:x.name},x.name),
+    return el('li',{class:unchecked.length>1&&x.name.endsWith(' not checked')?'rc-effect-summary':''},el('div',{class:'rc-effect-what'},el('span',{class:'rc-effect-name',title:x.name},x.name),
       more?el('small',{class:'muted rc-effect-summary'},more):'',problems),end);});
 }
 const andList=(xs:string[])=>xs.length<2?xs.join(''):xs.slice(0,-1).join(', ')+' and '+xs[xs.length-1];
@@ -2220,13 +2235,29 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
   // A line in brief, as the relation row says the broader one (who and number, no strength); in full where two read alike.
   const brief=(l:RuleLine)=>`${treeText(l.who,names,'Everyone',4)} ${numberParts(l,undefined,appliesWord(e)).map(x=>x.text).join('')}`.trim();
   const short=(id:string)=>{const all=lines(),l=all.find(x=>x.id===id);if(!l)return 'A line';const b=brief(l);return all.some(x=>x!==l&&brief(x)===b)?said(id):b;};
+  const warn=(w:Row)=>{
+    const sessions=Array.isArray(w.affected_sessions)?` · ${plural(w.affected_sessions.length,'concrete session')} shown before approval`:'';
+    if(ABOUT_NUMBERS.has(String(w.kind)))return String(w.message).replace(/\.$/,'');
+    if(['pool_shortfall','split_order','already_ended','no_effect','impossible'].includes(String(w.kind))||String(w.kind).startsWith('companion_'))return String(w.message)+sessions;
+    if(w.kind==='both')return `${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} ${w.from?`from ${formatDate(String(w.from))}`:'today'}: neither is more specific, so each of their numbers holds`;
+    if(w.kind==='inherits')return `${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`;
+    return `${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`;
+  };
+  const affected=(w:Row):HTMLElement|null=>{
+    const rows=Array.isArray(w.affected_sessions)?w.affected_sessions as Row[]:[];
+    if(!rows.length)return null;
+    return el('details',{class:'rc-affected-sessions'},
+      el('summary',{},`${plural(rows.length,'affected session')} shown before approval`),
+      el('ul',{},...rows.map(row=>el('li',{},
+        el('span',{class:'rc-affected-session-time'},`${formatDate(String(row.start),departmentTimeZone())} · ${formatTime(String(row.start),departmentTimeZone())}–${formatTime(String(row.end),departmentTimeZone())}`),
+        el('span',{class:'muted'},` · ${String(row.duty_type_id||'Duty')} · ${String(row.session_id||'')}`)))));
+  };
   return {said,short,same:(d:Row)=>`${said(d.line_ids[0])} is there twice: what it counts, who, where, days and dates overlap`,
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today${x.holds_again_from?`; holds again from ${formatDate(String(x.holds_again_from))}`:''}`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}${x.holds_again_from?` (holds again from ${formatDate(String(x.holds_again_from))})`:''}`,
-    warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):['pool_shortfall','split_order','already_ended','no_effect','impossible'].includes(String(w.kind))||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} ${w.from?`from ${formatDate(String(w.from))}`:'today'}: neither is more specific, so each of their numbers holds`
-      :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`
-      :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
+    warn,affected,
+  };
 }
 const LINE_GIVES_INLINE_MAX=2;
 const NUMBER_WORDS:Record<string,string>={min:'at least',max:'at most',target:'aim for'};
@@ -2819,14 +2850,17 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     n('removed')?`${plural(n('removed'),'line')} removed`:'',...extra,settings?'Settings':''].filter(Boolean).join(' · ')||'No change to its lines');
   // What the check says about the waiting version, as its proposer saw it: the approver decides on the same.
   const c=p.check as Check|undefined,words=checkWords(e,()=>now,names);
-  const said=c?[...c.duplicates.map(words.same),...c.issues.map(x=>String(x.message)),...c.warnings.map(words.warn)]:[];  // a winning exception is no warning; equal tiers come as warnings
+  const checkWarnings=c?.warnings.filter(w=>w.kind!=='companion_affected_sessions')||[];
+  const previews=c?.warnings.filter(w=>w.kind==='companion_affected_sessions')||[];
+  const said=c?[...c.duplicates.map(words.same),...c.issues.map(x=>String(x.message)),...checkWarnings.map(words.warn)]:[];  // a winning exception is no warning; equal tiers come as warnings
   // Which line each proposed line gives way to: the approver still sees it, as information (no alert, nothing to tick).
   const near=(x:Row)=>Number(touched.has(x.line_id)||(x.winner_ids as string[]).some(id=>touched.has(id))),gives=c?(brief?[...c.overlaps].sort((x,y)=>near(y)-near(x)):c.overlaps).map(words.gives):[];
   // The plain lines first, apart from the warnings' label and count, so they never read as warnings.
-  const checked=said.length||gives.length?el('div',{class:'rc-prop-check'},
+  const checked=said.length||gives.length||previews.length?el('div',{class:'rc-prop-check'},
     ...(gives.length?[(list=>brief?el('details',{},el('summary',{},`Which lines give way (${gives.length})`),list):list)(el('ul',{class:'rc-prop-gives'},...capped(gives.map(t=>el('li',{},t)),['line','lines'])))]:[]),
     ...(said.length?[el('p',{class:'dt-pop-label'},`The check · ${plural(said.length,'warning')}`),
-      el('ul',{class:'rc-prop-warnings'},...capped(said.map(t=>el('li',{},icon('alert'),el('span',{},t+'.'))),['warning','warnings']))]:[])):'';
+      el('ul',{class:'rc-prop-warnings'},...capped(checkWarnings.map(w=>el('li',{},icon('alert'),el('span',{},words.warn(w)+'.'),words.affected(w))),['warning','warnings']))]:[]),
+    ...(previews.length?[el('ul',{class:'rc-prop-affected'},...previews.map(w=>el('li',{},words.affected(w))))]:[])):'';
   const table=changes.length?changeTable(ctx,e,changes,unchanged,names,openTag,(rule.settings||{}) as Settings,key):'';
   const source=String(p.source||'').trim();
   const who=el('p',{class:'rc-prop-who muted'},mine?'You proposed it':`Proposed by ${p.created_by_name||'another person'}`,p.created_at?` · ${formatDate(String(p.created_at),departmentTimeZone())}`:'',  // the department's day, not UTC's
@@ -2835,11 +2869,12 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     mine?(selfApproves?' · Your self-approval permission lets you activate it with a reason; it is recorded as self-approved.':' · Another person approves it.'):'');
   // While the approver's panel is open beside it the card rests (wb_rules.css): its buttons are the panel's, and all of it is
   // one line when the panel says everything the card does. A warning, a setting or a fourth line is said here alone.
+  const safetyWarning=!!c?.warnings?.some(w=>!!w.safety)||!!c?.issues?.some(w=>!!w.safety);
   const whole=changes.length<=PANEL_LINES&&!settings&&!said.length;
   // Everything below the head has one class of its own, so the style that hides it never asks the browser about the whole page.
   const parts=[summary,table,settings||'',proposalReplaces(e,names),checked,who];
   for(const part of parts)if(part instanceof Element)part.classList.add('rc-waiting-part');
-  return el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':''),'aria-label':'Proposed change, waiting for approval'},
+  return el('section',{class:'notice warning rc-waiting'+(whole?' is-whole':'')+(safetyWarning?' has-safety-warning':''),'aria-label':'Proposed change, waiting for approval'},
     el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'rc-waiting-beside muted'},'open beside'),el('span',{class:'grow'}),...actions),
     ...parts);
 }
@@ -3513,14 +3548,17 @@ export const unlistedRules=(ctx:Context,data:Catalogue):Row[]=>{
 export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||labelOf(p);
 /** The rules that count but have no row here, in short: "3 more rules in force: …" (each opens its page), and those
  *  waiting (each opens its detail, where it is reviewed); '' when there is none. */
-export function unlistedNote(ctx:Context,rules:Row[],o:Options):HTMLElement|''{
+export function unlistedNote(_ctx:Context,rules:Row[],o:Options):HTMLElement|''{
   if(!rules.length||!o.openSheet)return '';
-  const inForce=rules.filter(p=>p.status==='active'),waiting=rules.filter(p=>p.status!=='active'),box=note('');
-  // Someone who may not read the rule's page keeps the detail.
-  const names=(list:Row[],page:boolean)=>list.flatMap((p,i)=>[i?', ':'',page?button(unlistedName(p),()=>o.navigate(`rules/${encodeURIComponent(p.definition.rule.id)}`),'',{class:'link-button'})
-    :button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);
-  if(inForce.length)box.append(`${plural(inForce.length,'more rule')} in force: `,...names(inForce,readsRules(ctx)&&o.parts[0]!==inForce[0].definition.rule.id),'.');
-  if(waiting.length)box.append(inForce.length?' ':'',waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting,false),` (${WAITING.toLowerCase()}).`);
+  // Active v2 rows are rendered inline in the Rules list. Only pending rows
+  // belong in this supplementary note, so no active rule is hidden behind a
+  // "more rules in force" count.
+  const waiting=rules.filter(p=>p.status!=='active');
+  if(!waiting.length)return '';
+  const box=note('');
+  const names=(list:Row[])=>list.flatMap((p,i)=>[i?', ':'',
+    button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);
+  box.append(waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting),` (${WAITING.toLowerCase()}).`);
   return box;}
 const recordName=(ctx:Context)=>(kind:string,id:string)=>{const r=(ctx.catalogues[kind]||[]).find(r=>r.id===id);return r?labelOf(r):tagLabel(ctx,id)||labelOf(r);};
 /** What an older rule does, in words (its Effect in Other pending rules). */

@@ -1,5 +1,5 @@
 import {el,checkTarget,icon,notify,popover,menu,opens,menuItem,button,showDialog,plural,note,select,latestReading,whenPageMounts,reportError,type IconName,type Choice} from './dom.js';
-import {request,onSessionReset,sessionChanged} from './api.js';
+import {request,onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {selectionBar} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {conditionBuilder,isTyped,type ConditionField} from './conditions.js';
@@ -122,7 +122,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{
 });
 const post=<T>(path:string,body:unknown,signal?:AbortSignal)=>request<T>(path,{method:'POST',body:JSON.stringify(body),signal});
 export const resolveSelection=(sel:SelectionValue,signal?:AbortSignal)=>post<Resolved>('/api/bulk/resolve',sel,signal);
-export const bulkRows=(selection:SelectionValue,o:{columns?:string[];offset?:number;limit?:number;q?:string;sort_by?:string;sort_dir?:'asc'|'desc'}={})=>
+export const bulkRows=(selection:SelectionValue,o:{columns?:string[];offset?:number;limit?:number;q?:string;sort_by?:string;sort_dir?:'asc'|'desc';include_ids?:string[]}={})=>
   post<{count:number;total?:number;rows:Record<string,any>[];offset?:number;limit?:number;has_more?:boolean;token?:string}>('/api/bulk/rows',{
     selection,limit:o.limit??200,...o,
   });
@@ -133,7 +133,7 @@ export async function selectionIds(sel:SelectionValue,r?:Resolved):Promise<strin
   const page=Math.max(25,Math.min(1000,(await bulkSettings()).settings.bulk_page_size||BULK_DEFAULTS.bulk_page_size));
   const ids:string[]=[];for(let offset=0;offset<got.count;offset+=page){
     const result=await bulkRows(sel,{columns:[],offset,limit:Math.min(page,got.count-offset)});
-    ids.push(...result.rows.map(x=>String(x.id)));if(!result.has_more&&ids.length>=got.count)break;
+    ids.push(...result.rows.map(x=>String(x.id)));if(!result.has_more||!result.rows.length)break;
   }
   return ids;
 }
@@ -299,11 +299,11 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
     if(allMatching){const n=e?.count||every.length;banner.replaceChildren(icon('check'),el('span',{},`All ${n} matching ${noun[1]} are selected.`),button('Clear selection',clear,'',{class:'link-button'}));return;}
     if(!srv){banner.replaceChildren(icon('check'),el('span',{},`All ${shown.length} shown are selected.`),button(`Select all ${every.length} matching`,()=>void selectAllMatching(),'',{class:'link-button'}));return;}
     banner.replaceChildren(icon('check'),el('span',{},`All ${shown.length} shown are selected.`),el('span',{class:'muted'},'Counting…'));
-    const asked=JSON.stringify(srv);
-    count(srv).then(n=>{if(banner.hidden||everything||JSON.stringify(o.server?.()||null)!==asked)return;
+    const asked=JSON.stringify(srv),started=sessionKey();
+    count(srv).then(n=>{if(banner.hidden||everything||sessionKey()!==started||JSON.stringify(o.server?.()||null)!==asked)return;
       if(n<=every.length){banner.replaceChildren(icon('check'),el('span',{},`All ${shown.length} shown are selected.`),...(every.length>shown.length?[button(`Select all ${every.length} matching`,()=>void selectAllMatching(),'',{class:'link-button'})]:[]));return;}
       banner.replaceChildren(icon('check'),el('span',{},`All ${shown.length} shown are selected.`),button(`Select all ${n} matching`,()=>void selectAllMatching(),'',{class:'link-button'}));},
-      e=>{if(!banner.hidden){const reason=e instanceof Error?e.message:String(e);banner.replaceChildren(icon('alert'),el('span',{class:'field-error'},`Could not count matching ${noun[1]}. ${reason}`),el('span',{class:'muted'},' Narrow the filter or adjust department bulk limits in Settings.'));}});
+      e=>{if(!banner.hidden&&!everything&&sessionKey()===started&&JSON.stringify(o.server?.()||null)===asked){const reason=e instanceof Error?e.message:String(e);banner.replaceChildren(icon('alert'),el('span',{class:'field-error'},`Could not count matching ${noun[1]}. ${reason}`),el('span',{class:'muted'},' Narrow the filter or adjust department bulk limits in Settings.'));}});
   }
   const tick=(ids:string[],on:boolean)=>{for(const id of ids)mark(id,on);sync();};
   /** "Select all N matching" (banner, menu, Ctrl A twice): every match; on a list paged on the server, the server's
@@ -325,10 +325,10 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
   const replace=(ids:string[])=>{bump();everything=null;selected.clear();boxes.forEach((_,id)=>paint(id));tick(ids,true);};
   /** Select from a paste or a condition: on a paged list the server's selection (its count), ticking the rows loaded. */
   const takeAll=(ids:string[],whole?:SelectionValue,n?:number,members?:string[])=>{const srv=o.server?.();replace(ids);
-    if(whole&&srv&&n!==undefined){everything={sel:whole,count:n,base:JSON.stringify(srv),members:new Set(members||ids),include:new Set(),exclude:new Set()};sync();}};
+    if(whole&&srv&&n!==undefined){const listed=members||ids;everything={sel:whole,count:n,base:JSON.stringify(srv),...(n<=listed.length?{members:new Set(listed)}:{}),include:new Set(),exclude:new Set()};sync();}};
   /** Invert, within every match: on a list paged on the server, every server match except the ones selected now (a server
    *  selection with them excluded); inverting that again gives back just those. */
-  const invert=()=>bulkWork(invertNow);
+  const invert=()=>bulkWork(invertNow).catch(e=>{if(!sessionChanged(e))showSelectionError(e);});
   async function invertNow(){
     if(held())return;
     const every=matching(),srv=o.server?.()||null,e=everything;
@@ -439,8 +439,15 @@ export function pasteNamesDialog(noun:[string,string],base:SelectionValue,known:
     // A line naming two people with the same name: the choice is a person; in a list of their records (clinic
     // permissions, leave) it stands for that person's records within this list's scope.
     const via=base.collection!=='people'?registry(base.collection)?.parent_of?.people:undefined;
-    const recordsOf=async(people:string[])=>via&&people.length?(await Promise.all(people.map(id=>
-      paged?resolveSelection({...base,where:{...base.where,filters:{...base.where?.filters,[via]:[id]}}}).then(r=>(r.sample||[]).map(x=>String(x.id))):selectionIds({...base,where:{...base.where,filters:{...base.where?.filters,[via]:[id]}}})))).flat():people;
+    const recordsOf=async(people:string[])=>{
+      if(!via||!people.length)return people;
+      const out=await Promise.all(people.map(async id=>{
+        const sel={...base,where:{...base.where,filters:{...base.where?.filters,[via]:[id]}}};
+        const r=await resolveSelection(sel);
+        return selectionIds(sel,r);
+      }));
+      return out.flat();
+    };
     const finish=async(more:boolean)=>{const mine=reads.start();let picked:string[];
       try{picked=[...new Set(await recordsOf(extra()))];}catch(e){if(!sessionChanged(e)&&reads.current(mine))result.replaceChildren(note((e as Error).message,'error',e));return;}
       if(!reads.current(mine))return;

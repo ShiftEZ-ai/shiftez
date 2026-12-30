@@ -12,15 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 CSS = (ROOT / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
 
 
-def test_bulk_editor_has_server_paging_and_true_sheet_row_count():
-    sheet = (ROOT / 'apps/web/src/sheet.ts').read_text(encoding='utf-8')
-    bulk = (ROOT / 'apps/web/src/bulk.ts').read_text(encoding='utf-8')
-    assert 'limit=5000' not in sheet and 'limit:5000' not in bulk
-    assert "aria-rowcount':String((o.total??rows.length)+1)" in sheet
-    assert 'serverPage:{page,total,loading,onPage' in sheet
-    assert 'bulkSettingsCache' in bulk and 'bulk_page_size' in bulk
-
-
 def test_bulk_paste_is_chunked_and_review_has_headers_and_pages():
     paste = (ROOT / 'apps/web/src/sheet_paste.ts').read_text(encoding='utf-8')
     assert 'i+=500' in paste

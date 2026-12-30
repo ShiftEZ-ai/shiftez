@@ -138,7 +138,10 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
         ...keys.map((k):SettingEntry=>{const f=BULK_SETTING_FIELDS[k];
           return [k,k==='bulk_direct_max'?direct:k==='bulk_max_items'?maxItems:numberControl(defOf('changes',k),limits?.[k]??'',{min:f.minimum,max:f.maximum,disabled:!limits,required:!!limits}),limits?{}:{fallback:undefined}];})],
       // The resolved-row guard belongs to Most items per change, so the browser reports it beside that input.
-      check:now=>(maxItems.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_max_items)>Number(now.bulk_resolve_max)?`At most the resolved rows limit (${now.bulk_resolve_max}).`:'')};
+      check:now=>{
+        (direct.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_direct_max)>Number(now.bulk_max_items)?`At most the items per change limit (${now.bulk_max_items}).`:'');
+        (maxItems.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_max_items)>Number(now.bulk_resolve_max)?`At most the resolved rows limit (${now.bulk_resolve_max}).`:'');
+      }};
   },
   reminders(_,v){
     const d=(k:string)=>defOf('reminders',k);

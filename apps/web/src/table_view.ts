@@ -174,7 +174,7 @@ export interface TableSpec<T>{
   /** A list paged on the server with a read on its way: an empty list meanwhile shows loading, never its empty state. */
   loading?:()=>boolean;
   /** A fixed server page, with explicit Previous / Next navigation instead of materialising all rows. */
-  serverPage?:{page:number;total:number;loading?:boolean;onPage:(page:number)=>unknown};
+  serverPage?:{page:number;total:number;pageSize?:number;hasMore?:boolean;loading?:boolean;onPage:(page:number)=>unknown}|(()=>{page:number;total:number;pageSize?:number;hasMore?:boolean;loading?:boolean;onPage:(page:number)=>unknown});
   /** How many records a group (by `groupKey`, value `group`) holds in all, for a list paged on the server. */
   groupTotal?:(groupKey:string,group:string)=>number|undefined;
   defaults?:{group?:string;then?:string;sort?:[string,'asc'|'desc'];layout?:Layout;hidden?:string[];filters?:Record<string,string[]>;wrap?:string[]};
@@ -311,7 +311,7 @@ const LAYOUTS:[Layout,string,IconName][]=[['table','Table','menu'],['cards','Car
 /** The Sheet layout (View settings › Layout) of a list in the bulk registry: the Bulk editor's grid (sheet.ts) draws
  *  the same collection in place, loaded with its first use (openers.ts sheetCode). */
 export type SheetLayout=(o:{collection:string;table:string;rows:unknown[];rowId:(row:unknown)=>string;refresh:()=>void;
-  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;total?:number;
+  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;total?:number;offset?:number;
   /** Staged-change status shown beside the list's row count in the footer. */onStatus?:(text:string)=>void})=>HTMLElement;
 type Node=Condition|Conditions;
 const isGroup=(n:Node):n is Conditions=>'conditions' in n;
@@ -2171,7 +2171,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       void sheetCode.load().then(()=>draw(),e=>{if(layoutNow().layout==='sheet')body.replaceChildren(readFailed('the Sheet',e,()=>draw()));});}
     else if(sheet)body.replaceChildren(sheet.sheetLayout({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),total:spec.serverTotal?.(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
-      columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,
+      columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,offset:(typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage)?.pageSize&&((typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage)!.page)*((typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage)!.pageSize||0),
       onStatus:s=>{footStatus.textContent=s;},
       ...(groupKey?{rows:[...new Set(grouped(rows,groupKey).flatMap(([,x])=>x))]}:{})}));
     else if(layout==='cards'){const then=v.then&&v.then!==groupKey?v.then:'';
@@ -2188,12 +2188,12 @@ export function dataTable<T>(spec:TableSpec<T>){
           sub:r=>shownCols().slice(1,4).map(c=>c.text?.(r)||'').filter(Boolean).join(' · ')}));}
     else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items,name])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},name==='—'?'None':name),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
     }
-    const serverPage=spec.serverPage;
+    const serverPage=typeof spec.serverPage==='function'?spec.serverPage():spec.serverPage;
     renderPager(pager,serverPage?{
-      show:serverPage.total>0,
-      status:`Page ${serverPage.page+1} of ${Math.max(1,Math.ceil(serverPage.total/Math.max(1,spec.rows.length)))}`,
+      show:serverPage.total>0&&(Math.max(1,Math.ceil(serverPage.total/Math.max(1,serverPage.pageSize||spec.rows.length||1)))>1||serverPage.page>0),
+      status:`Page ${serverPage.page+1} of ${Math.max(1,Math.ceil(serverPage.total/Math.max(1,serverPage.pageSize||spec.rows.length||1)))}`,
       hasPrevious:serverPage.page>0,
-      hasNext:(serverPage.page+1)*Math.max(1,spec.rows.length)<serverPage.total,
+      hasNext:serverPage.hasMore??((serverPage.page+1)*Math.max(1,serverPage.pageSize||spec.rows.length||1)<serverPage.total),
       loading:serverPage.loading,
       style:'button',prevLabel:'Previous',nextLabel:'Next',statusRole:true,
       onPrevious:()=>serverPage.onPage(serverPage.page-1),onNext:()=>serverPage.onPage(serverPage.page+1),

@@ -109,20 +109,21 @@ export async function relatedPage(target:HTMLElement,child:string){
   // Paged on the server (/api/bulk/rows): the first page, then "Show N more"; the search and the Status filter are the
   // server's, so the count, "Select all N matching" and Change… all mean the same records.
   // `want`: how many rows the reader has asked for (Show more); a reload after a save reads them all again, not just the first page.
-  let PAGE=200,rows:Record<string,any>[]=[];let pageIndex=0,total=0,q='',so:SearchOptions|undefined,states:string[]=[],tree='',read=0,table:ReturnType<typeof dataTable<Record<string,any>>>|null=null,loading=false;
+  let PAGE=200,rows:Record<string,any>[]=[];let pageIndex=0,total=0,hasMore=false,q='',so:SearchOptions|undefined,states:string[]=[],tree='',read=0,table:ReturnType<typeof dataTable<Record<string,any>>>|null=null,loading=false;
   // The list's Or / is-not conditions are the server's too (tableServerConditions), as on every paged list.
   const selection=()=>({collection:child,parent:parentSelection(p!),where:{...(day?{as_of:day}:{}),...(q?{q}:{}),...(so?{search_options:so}:{}),...(states.length?{filters:{status:states.map(value)}}:{}),...(tree?{conditions:JSON.parse(tree)}:{})}});
   // Each read is numbered: a slower earlier search or page never overwrites a newer one's rows, total or Show more.
-  const page=async(index:number,limit=PAGE)=>{const mine=read,r=await bulkRows(selection(),{offset:index*limit,limit});if(mine!==read)return null;total=r.total??r.count;return r.rows;};
+  const page=async(index:number,limit=PAGE)=>{const mine=read,r=await bulkRows(selection(),{offset:index*limit,limit});if(mine!==read)return null;total=r.total??r.count;hasMore=r.has_more??((index+1)*limit<total);return r.rows;};
   // Resolves false when the read failed and was reported (a search's busy rows clear).
   async function load(nextPage=0):Promise<boolean|void>{
     if(!table)section.replaceChildren(skeleton('table'));
     // A re-read starts from the first page: Show more's offset and count are stale until it lands (a click now would
     // add a page the re-read then drops). One already out is dropped by the read number.
-    let first:Record<string,any>[]|null;const mine=++read;loading=true;
+    let first:Record<string,any>[]|null;const mine=++read;loading=true;if(table)table.refresh(true);
     try{PAGE=Math.max(25,Math.min(1000,(await bulkSettings()).settings.bulk_page_size||200));first=await page(nextPage,PAGE);if(!first)return;}
     catch(e){if(sessionChanged(e)||mine!==read)return;section.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>void load(0),'secondary small'));table=null;return false;}
     rows.splice(0,rows.length,...first);
+    pageIndex=nextPage;
     // Nothing at all (not just nothing for this status): the parents have none of these records.
     // (a search, Status or a condition that matches nothing keeps the list and its toolbar, to clear it)
     // Filtered to nothing: does the unfiltered list hold any? (a failed count keeps the list; another account's reply ends here)
@@ -130,19 +131,19 @@ export async function relatedPage(target:HTMLElement,child:string){
     if(!asked||mine!==read)return;
     const none=!rows.length&&!q&&!so&&(!states.length&&!tree||!asked.count);
     if(none){table=null;section.replaceChildren(empty(`None of the ${plural(p!.ids.length,p!.noun[0],p!.noun[1])} has ${spec!.label.toLowerCase()}`,'',button(`Back to ${p!.label}`,back,'secondary small'),'layers'));return;}
-    if(table){table.refresh(true);return;}
+    if(table){loading=false;table.refresh(true);return;}
     if(carry){
-      // Kept: the picks still in the narrowed list, checked against all of it (picks on later pages too), not only the first page.
-      let members=rows;
-      if(carry.length&&total>rows.length){
-        // Keep the canonical child selection. The table revalidates these ids on its next server page, without
-        // materialising the entire related collection in the browser.
-        members=rows;
+      // Parent narrowing must validate the old picks against the complete narrowed scope. The rows endpoint applies
+      // the parent selection and include_ids, so later-page picks survive without loading the whole child collection.
+      const valid:string[]=[];
+      for(let i=0;i<carry.length;i+=500){
+        const chunk=carry.slice(i,i+500),r=await bulkRows(selection(),{include_ids:chunk,limit:chunk.length});
+        valid.push(...r.rows.map(row=>String(row.id)));
       }
-      const scope=new Set(members.map(r=>String(r.id)));
-      keepSelection(selectionKey('related-'+child,parentSelection(p!)),carry.filter(id=>scope.has(id)));carry=null;}
+      keepSelection(selectionKey('related-'+child,parentSelection(p!)),[...new Set(valid)]);carry=null;
+    }
     table=dataTable<Record<string,any>>({id:'related-'+child,noun:nounOf(child),rows,rowId:r=>String(r.id),
-      collection:child,parent:()=>parentSelection(p!),controls:[chip],serverPaged:true,serverTotal:()=>total,serverPage:{page:pageIndex,total,loading,onPage:(next:number)=>load(next)},serverFilters:['status'],
+      collection:child,parent:()=>parentSelection(p!),controls:[chip],serverPaged:true,serverTotal:()=>total,serverPage:()=>({page:pageIndex,total,pageSize:PAGE,hasMore,loading,onPage:(next:number)=>load(next)}),serverFilters:['status'],
       // A record is named by its first two properties ("Staff 01(test) · Continuity clinic").
       rowLabel:r=>columns.slice(0,2).map(c=>c.text?.(r)).filter(Boolean).join(' · ')||String(r.id),
       asOf:spec!.dated?d=>{day=d===departmentToday()?'':d;void load(0);return true;}:undefined,
@@ -151,8 +152,7 @@ export async function relatedPage(target:HTMLElement,child:string){
         if(next.join()!==states.join()||t!==tree){states=[...next];tree=t;void load(0);}},
       afterChange:load,columns:columns.length?columns:[{key:'id',label:'Record',text:r=>String(r.id),cell:r=>String(r.id)}],
       defaults:{...(firstStates.length?{filters:{status:firstStates}}:{})}});
-    pageIndex=nextPage;section.replaceChildren(table.root);
-    loading=false;
+    loading=false;section.replaceChildren(table.root);
   }
   // The list starts with its own Status filter (one cleared stays cleared), else the collection's first statuses, read
   // by the server from the first page.

@@ -233,6 +233,7 @@ def authentication_read_scope(actor):
             paired.department_id == e.department_id,
             paired.action == 'auth.session_revoke',
             paired.correlation_id == e.correlation_id,
+            paired.target_id == e.target_id,
             paired.detail['identity_id'].as_string() == actor.identity_id,
         ).exists()
         stored_session_owner = select(m.Session.id).where(

@@ -249,6 +249,7 @@ def test_missing_email_delivery_records_terminal_failure(h):
 
     with transaction(h.app.state.engine) as db:
         child = db.get(m.Outbox, child_id)
+        assert db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child_id)) is None
         assert child.state == "failed"
         assert child.last_error == child.dead_letter_reason == "EMAIL_DELIVERY_MISSING"
         assert child.first_failed_at is not None and child.dead_lettered_at is not None

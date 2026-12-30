@@ -62,7 +62,7 @@ export function selectControl(d:SettingDef,value:unknown,choices:Choice[],o:{req
 }
 export function switchControl(d:SettingDef,value:unknown,o:{disabled?:boolean}={}):SettingControl{
   const f=field(d.label,'checkbox','on',{class:'switch',checked:value===true,...(o.disabled?{disabled:true}:{})}),input=f.input as HTMLInputElement;
-  return single(f,{read:()=>input.checked,write:v=>{input.checked=v===true;},say:v=>v?'On':'Off'});
+  return single(f,{read:()=>input.checked,write:v=>{input.checked=v===true;changed(input);},say:v=>v?'On':'Off'});
 }
 /** A few choices shown at once, each on or off (weekdays, swap kinds). `short`: what a chip shows when its full name is
  *  long; it is still named in full. */

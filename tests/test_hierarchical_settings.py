@@ -10,6 +10,7 @@ from apps.api.errors import Problem
 from apps.api.services.hierarchical_settings import Scope, platform_upsert, resolve, upsert
 from apps.api.settings import new_department_timezone
 from packages.contracts import schemas as s
+from .test_postgres_roles import runtime  # noqa: F401 (runtime NOBYPASSRLS fixture)
 
 
 def test_hierarchy_inherits_and_keeps_provenance(database_template):
@@ -19,8 +20,10 @@ def test_hierarchy_inherits_and_keeps_provenance(database_template):
         with transaction(engine, write=True) as db:
             organisation_id, department_id = seed["organisation_id"], seed["department_id"]
             actor_id = seed["identities"]["admin"]
+            _grant_platform_admin(db, seed)
             platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                            setting_key="timezone", value="UTC", state="override")
+                            setting_key="timezone", value="UTC", state="override", updated_by=actor_id)
+            bind_organisation(db, organisation_id)
             upsert(db, organisation_id=organisation_id, scope_type="organisation", scope_id=organisation_id,
                    setting_key="timezone", value="Etc/GMT-2", state="override", updated_by=actor_id)
             inherited = resolve(db, organisation_id, "timezone", department_id=department_id)
@@ -47,6 +50,7 @@ def test_locked_compliance_floor_cannot_be_overridden(database_template):
     try:
         with transaction(engine, write=True) as db:
             org, dept = seed["organisation_id"], seed["department_id"]
+            bind_organisation(db, org)
             floor = m.OrganisationComplianceFloor(
                 organisation_id=org, name="Minimum rest", kind="min_rest", status="active",
                 definition={"severity": "mandatory", "rule": {"kind": "min_rest", "hours": 11}},
@@ -74,6 +78,7 @@ def test_locked_provenance_fits_every_hierarchy_scope(database_template):
     try:
         with transaction(engine, write=True) as db:
             org = seed["organisation_id"]
+            _grant_platform_admin(db, seed)
             floor = m.OrganisationComplianceFloor(
                 organisation_id=org, name="Minimum rest", kind="min_rest", status="active",
                 definition={"severity": "mandatory", "rule": {"kind": "min_rest", "hours": 11}},
@@ -90,9 +95,12 @@ def test_locked_provenance_fits_every_hierarchy_scope(database_template):
                 writer = platform_upsert if scope_type == "system" else upsert
                 row = writer(db, organisation_id=None if scope_type == "system" else org,
                              scope_type=scope_type, scope_id=scope_id, setting_key="default_timezone",
-                             value="UTC", state="locked", compliance_floor_id=None if scope_type == "system" else floor.id)
+                             value="UTC", state="locked", updated_by=seed["identities"]["admin"],
+                             compliance_floor_id=None if scope_type == "system" else floor.id)
                 assert row.locked_by == f"{scope_type}:{scope_id or 'system'}"
                 assert len(row.locked_by) <= 120
+                if scope_type == "system":
+                    bind_organisation(db, org)
             db.execute(delete(m.HierarchicalSetting).where(m.HierarchicalSetting.setting_key == "default_timezone"))
     finally:
         engine.dispose()
@@ -104,6 +112,7 @@ def test_compliance_floor_retirement_releases_and_restore_relocks(database_templ
     try:
         with transaction(engine, write=True) as db:
             org = seed["organisation_id"]
+            bind_organisation(db, org)
             floor = m.OrganisationComplianceFloor(
                 organisation_id=org, name="Minimum rest", kind="min_rest", status="active",
                 definition={"severity": "mandatory", "rule": {"kind": "min_rest", "hours": 11}},
@@ -125,6 +134,13 @@ def test_compliance_floor_retirement_releases_and_restore_relocks(database_templ
             with pytest.raises(Problem):
                 upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
                        setting_key="default_timezone", value="Etc/GMT-2", state="override")
+            with pytest.raises(Problem):
+                upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                       setting_key="default_timezone", value=None, state="inherit")
+            with pytest.raises(Problem):
+                upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                       setting_key="default_timezone", value="Etc/GMT-2", state="locked",
+                       compliance_floor_id=floor.id)
     finally:
         engine.dispose()
 
@@ -140,6 +156,7 @@ def test_resolver_rejects_foreign_department(database_template):
             foreign_department = m.Department(organisation_id=foreign.id, name="Other synthetic department")
             db.add(foreign_department)
             db.flush()
+            bind_organisation(db, seed["organisation_id"])
             with pytest.raises(Problem):
                 resolve(db, seed["organisation_id"], "timezone", department_id=foreign_department.id)
     finally:
@@ -161,6 +178,7 @@ def test_system_writes_and_aliases_are_fail_closed(database_template):
     engine = make_engine("sqlite:///" + str(path))
     try:
         with transaction(engine, write=True) as db:
+            bind_organisation(db, seed["organisation_id"])
             with pytest.raises(Problem):
                 upsert(db, organisation_id=None, scope_type="system", scope_id=None,
                        setting_key="timezone", value="UTC", state="override")
@@ -191,6 +209,66 @@ def test_hierarchy_input_contract_matches_lock_authority():
         })
 
 
+def test_tenant_context_is_required_for_hierarchy_reads_and_writes(database_template):
+    path, seed = database_template
+    engine = make_engine("sqlite:///" + str(path))
+    try:
+        org = seed["organisation_id"]
+        with transaction(engine, write=True) as db:
+            db.execute(delete(m.HierarchicalSetting).where(
+                m.HierarchicalSetting.setting_key == "default_timezone"))
+            with pytest.raises(Problem, match="bound to this organisation"):
+                resolve(db, org, "default_timezone")
+            with pytest.raises(Problem, match="bound to this organisation"):
+                upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                       setting_key="default_timezone", value="UTC", state="override")
+            bind_organisation(db, org)
+            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                   setting_key="default_timezone", value="UTC", state="override")
+        with transaction(engine, write=True) as db:
+            foreign = m.Organisation(name="Context mismatch", timezone="Etc/GMT+3", week_start=0)
+            db.add(foreign)
+            db.flush()
+            bind_organisation(db, org)
+            with pytest.raises(Problem, match="bound to this organisation"):
+                resolve(db, foreign.id, "default_timezone")
+            with pytest.raises(Problem, match="bound to this organisation"):
+                upsert(db, organisation_id=foreign.id, scope_type="organisation", scope_id=foreign.id,
+                       setting_key="default_timezone", value="UTC", state="override")
+    finally:
+        engine.dispose()
+
+
+def test_platform_write_requires_installation_admin_and_can_manage_system_locks(database_template):
+    path, seed = database_template
+    engine = make_engine("sqlite:///" + str(path))
+    try:
+        actor = seed["identities"]["admin"]
+        with transaction(engine, write=True) as db:
+            with pytest.raises(Problem, match="installation administrator"):
+                platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                                setting_key="timezone", value="UTC", state="override")
+            _grant_platform_admin(db, seed)
+            row = platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                                  setting_key="timezone", value="UTC", state="locked", updated_by=actor)
+            assert row.state == "locked"
+            row = platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                                  setting_key="timezone", value="Etc/GMT-2", state="override", updated_by=actor)
+            assert row.state == "override" and row.value == "Etc/GMT-2"
+            bind_organisation(db, seed["organisation_id"])
+            with pytest.raises(Problem, match="tenant-bound"):
+                platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                                setting_key="timezone", value="UTC", state="override", updated_by=actor)
+    finally:
+        engine.dispose()
+
+
+def _grant_platform_admin(db, seed):
+    db.add(m.RoleBinding(identity_id=seed["identities"]["admin"], department_id=seed["department_id"],
+                         role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+    db.flush()
+
+
 @pytest.mark.postgres
 def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
     """Exercise the hierarchy through a NOBYPASSRLS role, including every lock scope."""
@@ -201,6 +279,9 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
     actor = pg.seed["identities"]["admin"]
     with transaction(pg.app.state.engine, write=True) as owner:
         other = second_organisation(owner, "synthetic-password-hash")
+        owner.add(m.RoleBinding(identity_id=actor, department_id=pg.seed["department_id"],
+                                role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+        owner.flush()
         owner.execute(text("""INSERT INTO hierarchical_settings
             (id, revision, created_at, scope_type, scope_id, setting_key, value, state, updated_at)
             VALUES (:id, 1, CURRENT_TIMESTAMP, 'system', 'system', 'platform-only', :value,
@@ -208,9 +289,9 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
     with transaction(engine, write=True) as db:
         assert not db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"))
         platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                        setting_key="default_timezone", value="UTC", state="override")
+                        setting_key="default_timezone", value="UTC", state="override", updated_by=actor)
         system_row = platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
-                                     setting_key="timezone", value="UTC", state="locked")
+                                     setting_key="timezone", value="UTC", state="locked", updated_by=actor)
         assert system_row.locked_by == "system:system"
         assert db.scalar(text("SELECT current_setting('rota.platform_write', true)")) == ""
     with transaction(engine, write=True) as db:
@@ -233,6 +314,7 @@ def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
         db.flush()
         scopes = [("organisation", org), ("location", pg.seed["locations"][0]),
                   ("department", pg.seed["department_id"]), ("user", actor)]
+        bind_organisation(db, org)
         for scope_type, scope_id in scopes:
             row = upsert(db, organisation_id=org, scope_type=scope_type, scope_id=scope_id,
                          setting_key="timezone", value="UTC", state="locked",

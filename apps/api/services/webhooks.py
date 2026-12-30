@@ -7,7 +7,7 @@ import json
 import logging
 import secrets
 import time
-from datetime import timedelta, timezone
+from datetime import UTC, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -186,9 +186,9 @@ def _project_public_data(value, schema):
     if isinstance(value, dict):
         properties = schema.get("properties")
         if not isinstance(properties, dict):
-            # JSON Schema permits additional properties by default. A catalog entry
-            # without a property map therefore remains an explicit, open contract.
-            return value if schema.get("additionalProperties") is not False else {}
+            # Public catalogs fail closed. JSON Schema's default for
+            # additionalProperties is unsafe for internal event payloads.
+            return {}
         projected = {key: _project_public_data(value[key], child)
                      for key, child in properties.items() if key in value}
         if schema.get("additionalProperties") is True:
@@ -222,7 +222,7 @@ def queue_for_event(db, event: m.Outbox):
             continue
         endpoint = db.get(m.WebhookEndpoint, sub.endpoint_id)
         payload = {"id": event.id, "type": event.kind, "version": sub.catalog_version,
-                   "occurred_at": event.created_at.astimezone(timezone.utc).isoformat(),
+                   "occurred_at": event.created_at.astimezone(UTC).isoformat(),
                    "data": _project_public_data(event.payload, schema)}
         db.add(m.WebhookDelivery(organisation_id=endpoint.organisation_id, department_id=event.department_id,
             endpoint_id=endpoint.id, subscription_id=sub.id, event_id=event.id, delivery_key=key,
@@ -281,7 +281,7 @@ def ping(db, actor, endpoint_id, settings, correlation_id=""):
     delivery = SimpleNamespace(organisation_id=actor.organisation_id, department_id=actor.department_id,
         endpoint_id=endpoint.id, delivery_key=f"ping:{endpoint.id}:{m.uid()}",
         payload={"id": "ping", "type": "webhook.test", "version": 1,
-        "occurred_at": m.now().astimezone(timezone.utc).isoformat(), "data": {"test": True}})
+        "occurred_at": m.now().astimezone(UTC).isoformat(), "data": {"test": True}})
     # Test ping is not retained as a normal event delivery and never changes retry state.
     try:
         status, outcome, _ = post_delivery(db, delivery, settings)

@@ -5418,11 +5418,63 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return organisation_settings.overview(db, actor_for(request, db))
 
+    @app.post("/api/organisation/export")
+    def organisation_export(request: Request):
+        """Create an encrypted, expiring export artifact for the signed-in organisation admin."""
+        from .services import organisation_export as export_service
+        request.state.database.write_intent = True  # the export access audit is a durable write
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            require_role(actor, "admin")
+            artifact = export_service.create_export_artifact(
+                db, actor.organisation_id, settings=settings, actor=actor,
+                correlation_id=request.state.correlation_id)
+        artifact = {**artifact, "ciphertext": base64.urlsafe_b64encode(artifact["ciphertext"]).decode("ascii")}
+        return JSONResponse(artifact, headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/api/organisation/export/access")
+    def organisation_export_access(value: dict, request: Request):
+        """Download a previously issued artifact only inside its authenticated tenant."""
+        from .services import organisation_export as export_service
+        request.state.database.write_intent = True
+        try:
+            value = {**value, "ciphertext": base64.urlsafe_b64decode(value.get("ciphertext", ""))}
+        except (ValueError, TypeError):
+            raise Problem(400, "INVALID_EXPORT_ARTIFACT", "The export artifact is invalid")
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            bundle = export_service.read_export_artifact(value, settings=settings, actor=actor, db=db,
+                                                         correlation_id=request.state.correlation_id)
+        return Response(export_service._canonical(bundle) + b"\n", media_type="application/json",
+                        headers={"Cache-Control": "private, no-store",
+                                 "Content-Disposition": 'attachment; filename="organisation-export.json"'})
+
     @app.get("/api/organisation/members", response_model=s.OrganisationMembers)
     def organisation_members(request: Request):
         from .services import organisation_settings
         with transaction(engine) as db:
             return organisation_settings.members(db, actor_for(request, db))
+
+    @app.post("/api/people/{person_id}/dsar-export")
+    def person_dsar_export(person_id: s.ID, request: Request):
+        """Self-service GDPR access export for the authenticated person."""
+        from .services import organisation_export as export_service
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            payload = export_service.dsar_export(db, person_id, actor=actor,
+                                                 correlation_id=request.state.correlation_id)
+        return Response(payload, media_type="application/json", headers={"Cache-Control": "private, no-store",
+                         "Content-Disposition": 'attachment; filename="personal-data-export.json"'})
+
+    @app.get("/api/people/{person_id}/dsar-erasure")
+    def person_dsar_erasure(person_id: s.ID, request: Request):
+        from .services import organisation_export as export_service
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require(actor.person_id == person_id or actor.permits("admin"), "FORBIDDEN",
+                    "You may only inspect your own erasure status", 403)
+            return export_service.verify_erasure(db, person_id, organisation_id=actor.organisation_id)
 
     @app.get("/api/organisation/compliance-floors")
     def organisation_compliance_floors(request: Request):

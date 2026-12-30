@@ -23,7 +23,7 @@ _KINDS = {
     'catalogue': ('setting', 'settings', 'config', 'warn', 'create update bulk_update undo_create'),
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
-    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
+    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate export export_access restore dsar_export dsar_access'),
     'organisation.compliance_floor': ('organisation compliance floor', 'organisation compliance floors', 'organisation', 'warn', 'propose activate retire restore'),
     'organisation.policy_blueprint': ('organisation policy blueprint', 'organisation policy blueprints', 'organisation', 'warn', 'create update publish archive adopt resync'),
     'support': ('support access', 'support access', 'organisation', 'warn', 'request approve decline end open leave'),
@@ -98,7 +98,8 @@ _KINDS = {
 }
 _VERBS = {
     'edit': 'changed', 'undo_edit': 'undid a change in',
-    'export': 'exported',
+    'export': 'exported', 'export_access': 'accessed an export',
+    'dsar_export': 'exported personal data', 'dsar_access': 'accessed an export',
     'import_reference': 'imported',
     'create': 'added', 'create_many': 'added', 'bulk_create': 'added', 'update': 'changed', 'bulk_update': 'changed',
     'update_dates': 'changed the dates of', 'publish': 'published', 'approve': 'approved', 'request': 'requested', 'open': 'opened', 'leave': 'left', 'submit': 'submitted',

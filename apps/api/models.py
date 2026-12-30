@@ -1888,6 +1888,9 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_error: Mapped[str | None] = mapped_column(String(500))
+    # Transport metadata is kept outside the business payload so consumers can rely on
+    # the payload's exact contract while workers still inherit the originating trace.
+    trace_metadata: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),)
 
 
@@ -1903,6 +1906,26 @@ def capture_outbox_delivery_switches(db, _context, _instances):
         if row.department_id not in switches:
             switches[row.department_id] = delivery_switches(db, row.department_id, pending_departments.get(row.department_id))
         row.payload = {**row.payload, 'delivery_at_enqueue': switches[row.department_id]}
+
+
+@event.listens_for(OrmSession, "before_flush")
+def capture_trace_metadata(db, _context, _instances):
+    """Attach only validated correlation identifiers to durable async work."""
+    from .tracing import trace_metadata
+    metadata = trace_metadata()
+    if not metadata:
+        return
+    for row in db.new:
+        if isinstance(row, Outbox):
+            existing = (
+                row.trace_metadata if isinstance(row.trace_metadata, dict) else {}
+            )
+            row.trace_metadata = {**metadata, **existing}
+        elif isinstance(row, Job):
+            existing = (
+                row.trace_metadata if isinstance(row.trace_metadata, dict) else {}
+            )
+            row.trace_metadata = {**metadata, **existing}
 
 
 def delivery_switches(db, department_id, department=None):
@@ -2307,6 +2330,7 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     status: Mapped[str] = mapped_column(String(24), default="queued")
     input_fingerprint: Mapped[str] = mapped_column(String(64))
     input_snapshot: Mapped[dict] = mapped_column(JSON)
+    trace_metadata: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     resume_state: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True)
     resume_checkpoint: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True)
     search_control: Mapped[dict | None] = mapped_column(JSON)

@@ -1,7 +1,7 @@
 """A quota in the older format, with rows of its own for some people: a row replaces everyone's number on its own days only (#4887).
 
-In this format a row is a block of its own: a period of seven days begins with the row, not with the rule. The judge below counts by
-hand: everyone's number on the days no row covers, and each row's number on its days."""
+On each day one number holds. The one of the last duty in a period counts all duties there, one before it those of its own days
+(#5044). A quota of one whole block is the exception: there a row is a block of its own."""
 import copy
 import random
 from collections import Counter
@@ -15,8 +15,10 @@ from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
 from packages.domain.rule_catalogue_migration import after_snapshot, plan, plan_v2
 from packages.domain.rule_lines import bound_policies
+from packages.domain.rule_migration_proof import strict_expanded
 from packages.domain.validation import evaluate, finding_observations
 
+from .last_number import counted
 from .rota_strategies import CLINIC, DEPARTMENT, uid
 from .test_blank_dated import DAYS, KINDS, WEEKS, on, world
 from .test_rule_catalogue_migration import same
@@ -45,11 +47,20 @@ def periods(kind, first, end):
 
 
 def judged(kind, everyone, rows, days):
-    """How often each (number, count) is broken."""
+    """How often each (number, count) is broken: in each period the number of the last duty has all of it (last_number.py)."""
     spans = [(everyone if number is None else number, 0 if a is None else a, DAYS if b is None else b) for number, a, b in rows]
-    free = [d for d in days if not any(a <= d < b for _, a, b in spans)]
-    return Counter((number, count) for number, first, end, counted in [(everyone, 0, DAYS, free), *((*span, days) for span in spans)]
-                   for a, b in periods(kind, first, end) if (count := sum(a <= d < b for d in counted)) > number)
+    whole, broken = kind == 'a quota of the whole block', Counter()
+
+    def holds(day):
+        return [n for n, (_, a, b) in enumerate(spans) if a <= day < b] or ['everyone']
+    for (who, count), times in counted(periods(kind, 0, DAYS), days, holds).items():
+        number = everyone if who == 'everyone' else spans[who][0]
+        if count > number and (who == 'everyone' or not whole):
+            broken[number, count] += times
+    for number, a, b in spans if whole else ():  # the row is a block of its own, and that block its period
+        if (count := sum(a <= day < b for day in days)) > number:
+            broken[number, count] += 1
+    return broken
 
 
 def told(data, *policies):
@@ -87,15 +98,15 @@ def test_drawn_rows_break_exactly_what_the_meaning_breaks(kind):
     ([(4, 0, 14), (4, 14, None)], range(14, 19), 'day', {(4, 5): 1}),
     ([(9, 0, 15), (9, 16, None)], range(14, 19), 'day', {}),
     ([(0, 0, 15), (0, 16, None)], [15], 'day', {}),
-    ([(4, 0, 17)], range(14, 21), 'day', {(2, 4): 1}),
-    ([(4, 17, None)], range(14, 21), 'day', {(2, 3): 1}),
-    ([(1, 0, 17)], [16, 17, 18], 'night', {}),
-    ([(1, 0, 17)], [15, 16, 17, 18], 'night', {(1, 2): 1}),
-    ([(4, 0, 17)], [16, 17, 18, 19], 'night', {(2, 3): 1}),
+    ([(4, 0, 17)], range(14, 21), 'day', {(2, 7): 1}),
+    ([(4, 17, None)], range(14, 21), 'day', {(2, 3): 1, (4, 7): 1}),
+    ([(1, 0, 17)], [16, 17, 18], 'night', {(2, 3): 1}),
+    ([(1, 0, 17)], [15, 16, 17, 18], 'night', {(1, 2): 1, (2, 4): 1}),
+    ([(4, 0, 17)], [16, 17, 18, 19], 'night', {(2, 4): 1}),
 ], ids=['after the row', 'before the row', 'two rows without a gap', 'one free day is one of everyone', 'the free day is allowed two', 'a row that ends on a Thursday',
         'a row that begins on a Thursday', 'the night over its last day is its own', 'two nights of the row', 'three nights after it'])
 def test_everyones_number_holds_on_each_day_no_row_covers(rows, days, duty, expected):
-    """Everyone at most two duties each calendar week."""
+    """Everyone at most two duties each calendar week. Of two numbers in one week the later one counts all of it."""
     days, policy = list(days), older(2, rows)
     assert told(world(days, duty=duty), policy) == Counter(expected)
     for engine in (cp_sat, basic):
@@ -157,6 +168,15 @@ def converted(data, policy):
     after = after_snapshot(before, plan_)
     entries = {next(iter(fact['data']['line']['source_bindings'].values()))['line_index']: fact for fact in after['scheduling_facts'] if fact.get('person_id')}
     return after, [entries[n] for n in range(len(policy['definition']['per_person']))]
+
+
+@pytest.mark.parametrize('rows', [[(4, 10, None)], [(4, None, 10)], [(1, None, 10), (4, 10, None)], [(4, None, None)]], ids=['from', 'until', 'one after the other', 'throughout'])
+@pytest.mark.parametrize('kind', [WEEKLY, 'a quota each calendar month'])
+def test_the_proof_of_a_conversion_reads_the_numbers_beside_a_row_as_the_rows(kind, rows):
+    """A number that begins or ends inside a week knows the ones beside it. What the conversion notes on those is no difference."""
+    data, policy = world([8, 9, 11]), older(2, rows, kind)
+    before, (after, _) = {**data, 'policies': [policy], 'scheduling_facts': [], 'source_bindings': []}, converted(data, policy)
+    assert strict_expanded(before, after)['equal']
 
 
 def redated(entry, number, a, b):

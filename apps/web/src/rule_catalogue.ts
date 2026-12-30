@@ -575,7 +575,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const beside=o.parts[0]?unlistedRules(ctx,data).filter(p=>p.definition.rule.id===o.parts[0]):[];
   // In force beside an older rule: this list has no row for it, but it is an ordinary rule with the ordinary page and
   // proposal (the server takes them), not a detail that can only be retired (issue 4640).
-  if(beside.some(p=>p.status==='active')&&!o.bench&&readsRules(ctx)&&await openDetail())return;
+  if(beside.some(p=>p.status==='active')&&readsRules(ctx)&&await openDetail())return;
   const unlisted=unlistedNote(ctx,beside,o);
   if(entry&&!o.bench){target.append(unlisted);rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
   if(o.parts[0]&&!entry){

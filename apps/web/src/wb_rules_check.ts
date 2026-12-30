@@ -77,7 +77,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     // What is said for this person or their groups comes first; what everyone gets follows.
     return [...groups.values()].sort((a,b)=>Number(b.e?.id===desk.current())-Number(a.e?.id===desk.current())||Number(own(b))-Number(own(a))).map(({e,name,rows})=>{
       const lineOf=(r:Applies)=>lineIn(e,r),personal=rows.some(r=>named(e,r))||!e;
-      const head=e?wbHead(e):el('h3',{},name);
+      const head=e?wbHead(e):el('h3',{},el('bdi',{},name));
       if(!personal&&rows.length>4&&!rows.some(r=>r.exception))return el('section',{},head,el('p',{class:'wr-hint'},`${plural(rows.length,'line')} by place, the same for everyone`));
       // A line gives a number each for its minimum and its maximum: the ones it won for them, which need not be all it says.
       const wins=new Map<string,{l:RuleLine;n:number;rs:Applies[]}>(),plain:Applies[]=[],lost:RuleLine[]=[],given=new Map<RuleLine,Applies[]>();

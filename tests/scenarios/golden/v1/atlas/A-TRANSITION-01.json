@@ -1,7 +1,7 @@
 {
   "id": "A-TRANSITION-01",
   "check": "check_safety",
-  "revision": 1,
+  "revision": 2,
   "title": "Overtime on a prohibited next-day pair",
   "intent": "Overtime on a prohibited next-day pair",
   "pressure": "The preferred assignee takes the first duty as fixed overtime and would otherwise also take the next duty.",
@@ -33,7 +33,11 @@
       "counterfactual",
       "seed_robustness",
       "safety"
-    ]
+    ],
+    "kind.forbidden_transition.from_where": ["boundary", "validator", "counterfactual", "seed_robustness", "safety"],
+    "kind.forbidden_transition.to_where": ["boundary", "validator", "counterfactual", "seed_robustness", "safety"],
+    "kind.shift_succession.from_where": ["directional_succession"],
+    "kind.shift_succession.to_where": ["directional_succession"]
   },
   "commands": [
     {"key": "rank", "role": "admin", "kind": "catalogue.create",
@@ -63,8 +67,12 @@
     {"key": "next_type", "role": "admin", "kind": "catalogue.create",
      "payload": {"catalogue": "assignment_types", "value": {"name": "A-TRANSITION-01 next_type duty", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 1, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
     {"key": "strict", "role": "coordinator", "kind": "policy.create",
-     "payload": {"name": "A-TRANSITION-01 strict", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "forbidden_transition", "from_type_ids": ["$first_type"], "to_type_ids": ["$next_type"], "overtime_only": true}, "scope": {}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+     "payload": {"name": "A-TRANSITION-01 strict", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "forbidden_transition", "from_type_ids": ["$first_type"], "to_type_ids": ["$next_type"], "overtime_only": true, "from_where": {"conditions": [{"field": "service_ids", "op": "any", "values": ["$service"]}]}, "to_where": {"conditions": [{"field": "service_ids", "op": "any", "values": ["$service"]}]}}, "scope": {}, "severity": "mandatory", "workspace_id": "$workspace"}}},
     {"key": "strict_active", "role": "approver", "kind": "policy.activate", "target": "$strict", "revision": "$strict.revision",
+     "payload": {"reason": "Independent synthetic approval"}},
+    {"key": "succession", "role": "coordinator", "kind": "policy.create",
+     "payload": {"name": "Directional succession (golden warning)", "owner": "Scenario coordinator", "source": "Synthetic scenario; directional session scopes", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "shift_succession", "mode": "avoid", "from_type_ids": ["$first_type"], "to_type_ids": ["$next_type"], "within_days": 1, "from_where": {"conditions": [{"field": "service_ids", "op": "any", "values": ["$service"]}]}, "to_where": {"conditions": [{"field": "service_ids", "op": "any", "values": ["$service"]}]}}, "scope": {}, "severity": "advisory", "workspace_id": "$workspace"}}},
+    {"key": "succession_active", "role": "approver", "kind": "policy.activate", "target": "$succession", "revision": "$succession.revision",
      "payload": {"reason": "Independent synthetic approval"}},
     {"key": "bait", "role": "coordinator", "kind": "policy.create",
      "payload": {"name": "A-TRANSITION-01 bait", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "allocation_preference", "priority": 9}, "scope": {"person_ids": ["$p0"]}, "severity": "advisory", "workspace_id": "$workspace"}}},
@@ -79,6 +87,7 @@
     "binding_rules": [
       "strict"
     ],
+    "directional_succession": {"code": "SHIFT_SUCCESSION", "person": "p0", "session": "next"},
     "boundary": {
       "assignments": {
         "next": [

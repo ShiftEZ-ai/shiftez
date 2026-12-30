@@ -48,10 +48,10 @@ def _offer_limits(db, actor, rows):
             for ident in value['required_policy_ids']}
 
 
-def _conversion_reason(db, actor, older):
+def _conversion_reason(db, actor, older, *, native=False):
     """The step rule.propose names; its preview is for rule managers and needs every rule of the department to read."""
     try:
-        return older_form_refusal(db, actor, older)
+        return older_form_refusal(db, actor, older, allow_move=not native)
     except (Problem, AttributeError, KeyError, TypeError, ValueError):
         return s.RULE_MIGRATION_REASONS['catalogue_conversion']
 
@@ -106,7 +106,7 @@ class Family:
         if self.version == 2 and self.current is None and self.sources:
             state = catalogue_state(db, actor.department_id, [row for row in [*rows, *damaged] if row['status'] == 'active'])
             if state.version == 1 and not (state.native and catalogue_id in NATIVE_LINE_ENTRIES):
-                self.needs_conversion = _conversion_reason(db, actor, state.older)
+                self.needs_conversion = _conversion_reason(db, actor, state.older, native=bool(state.native))
 
     def _within_current(self, applied):
         """A new version keeps its rule's dates: a source it would not cover from today on would stop applying."""

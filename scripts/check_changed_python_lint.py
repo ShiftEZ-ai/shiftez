@@ -64,14 +64,38 @@ def filter_added_line_findings(
 
 
 def changed_diff_range(base: str, head: str) -> tuple[str, str]:
-    merge_parent = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD^2"],
+    merge_parents = subprocess.run(
+        ["git", "rev-list", "--parents", "-n", "1", head],
         check=False,
         capture_output=True,
         text=True,
     )
-    if merge_parent.returncode == 0:
-        return ("HEAD^1", "HEAD")
+    parents = merge_parents.stdout.split()
+    if len(parents) == 3:
+        # A locally synchronized branch has the feature head as parent 1,
+        # while GitHub's synthetic PR merge has the target branch as parent 1.
+        # Select the parent that contains the requested base so only the PR
+        # changes are linted in either merge direction.
+        for parent in parents[1:]:
+            if parent == base:
+                return (parent, head)
+        base_parents = []
+        for parent in parents[1:]:
+            contains_base = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", base, parent],
+                check=False,
+            )
+            if contains_base.returncode == 0:
+                distance = subprocess.run(
+                    ["git", "rev-list", "--count", f"{base}..{parent}"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if distance.returncode == 0:
+                    base_parents.append((int(distance.stdout.strip()), parent))
+        if base_parents:
+            return (min(base_parents)[1], head)
     return (f"{base}...{head}", "")
 
 

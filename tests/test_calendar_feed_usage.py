@@ -1,26 +1,12 @@
 """Subscription polls keep calendar reads and usage off the global writer."""
-from dataclasses import replace
-from datetime import timedelta
 from time import monotonic
 
-import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, select, text
+from sqlalchemy import event
 
 from apps.api import models as m
-from apps.api.db import WRITE_LOCK_KEY, liveness_write, transaction
+from apps.api.db import transaction
 from apps.api.services import calendar_feeds
-from packages.domain.time import aware
-from .clock_support import freeze_clock
-
-
-BACKENDS = ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)]
-
-
-def feed_state(h, feed_id):
-    with transaction(h.app.state.engine) as db:
-        row = db.get(m.CalendarFeed, feed_id)
-        return aware(row.last_used_at) if row.last_used_at else None, row.revision
 
 
 def test_calendar_render_is_read_only_and_usage_is_bounded(h, monkeypatch):
@@ -53,6 +39,19 @@ def test_calendar_render_is_read_only_and_usage_is_bounded(h, monkeypatch):
     assert 0 < seen['remaining'] <= calendar_feeds.USAGE_WRITE_SECONDS
 
 
+def test_calendar_response_survives_usage_write_failure(h, monkeypatch):
+    feed = h.command('staff', 'calendar_feed.create', {})
+
+    def refused(*args, **kwargs):
+        raise RuntimeError('synthetic usage failure')
+
+    monkeypatch.setattr(calendar_feeds, 'liveness_write', refused)
+    with TestClient(h.app, base_url=h.settings.public_origin) as client:
+        response = client.get(feed['path'])
+    assert response.status_code == 200
+    assert 'BEGIN:VCALENDAR' in response.text
+
+
 def test_calendar_usage_binds_the_feed_organisation(h, monkeypatch):
     feed = h.command('staff', 'calendar_feed.create', {})
     observed = []
@@ -66,3 +65,24 @@ def test_calendar_usage_binds_the_feed_organisation(h, monkeypatch):
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         assert client.get(feed['path']).status_code == 200
     assert observed == [h.seed['organisation_id']]
+
+
+def test_calendar_usage_rejects_cross_organisation_and_paused_writes(h):
+    feed = h.command('staff', 'calendar_feed.create', {})
+    engine = h.app.state.engine
+
+    with transaction(engine) as db:
+        assert db.get(m.CalendarFeed, feed['feed_id']).last_used_at is None
+    calendar_feeds.record_feed_use(
+        engine, feed['feed_id'], '00000000-0000-4000-8000-000000000000'
+    )
+    with transaction(engine) as db:
+        assert db.get(m.CalendarFeed, feed['feed_id']).last_used_at is None
+
+    with transaction(engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).paused_at = (
+            calendar_feeds.utc_now()
+        )
+    calendar_feeds.record_feed_use(engine, feed['feed_id'], h.seed['organisation_id'])
+    with transaction(engine) as db:
+        assert db.get(m.CalendarFeed, feed['feed_id']).last_used_at is None

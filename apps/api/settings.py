@@ -386,6 +386,13 @@ class Settings:
     rate_exports_per_minute: int = 30
     rate_feed_per_hour: int = 60
     rate_feed_address_per_hour: int = 3000  # calendar services (and a reverse proxy) share addresses across many feeds
+    # One weighted ceiling per organisation, shared by API, exports, commands, workers and notifications.
+    abuse_budget_credits_per_hour: int = 3600
+    abuse_budget_api_weight: int = 1
+    abuse_budget_export_weight: int = 10
+    abuse_budget_command_weight: int = 5
+    abuse_budget_background_weight: int = 10
+    abuse_budget_outbound_weight: int = 2
     feedback_github_token: str = field(default="", repr=False)
     feedback_github_repo: str = ""
     fmuc_data_key: str = field(default="", repr=False)
@@ -469,6 +476,8 @@ class Settings:
                             "rate_agent_token_deployment_per_minute", "rate_agent_metadata_host_per_minute",
                             "rate_agent_metadata_peer_per_minute", "rate_agent_metadata_deployment_per_minute",
                             "rate_feed_per_hour", "rate_feed_address_per_hour",
+                            "abuse_budget_credits_per_hour", "abuse_budget_api_weight", "abuse_budget_export_weight",
+                            "abuse_budget_command_weight", "abuse_budget_background_weight", "abuse_budget_outbound_weight",
                             "bulk_max_items", "bulk_direct_max", "bulk_staged_days", "rate_bulk_preview_per_minute",
                             "generation_resume_days", "push_acceptance_max_age_days", "feasibility_second_pass_seconds", "proposal_subset_search_percent",
                             "static_cache_seconds", "worker_poll_seconds", "worker_claim_max_defer_seconds", "worker_notification_poll_seconds", "worker_idle_max_seconds", "worker_batch_size",
@@ -612,6 +621,12 @@ class Settings:
                                        ("generation_resume_days", 1, 365)):
             if not minimum <= getattr(self, name) <= maximum:
                 raise RuntimeError(f"ROTA_{name.upper()} must be from {minimum} to {maximum}")
+        if not 1 <= self.abuse_budget_credits_per_hour <= 10_000_000:
+            raise RuntimeError("ROTA_ABUSE_BUDGET_CREDITS_PER_HOUR must be from 1 to 10000000")
+        for name in ("abuse_budget_api_weight", "abuse_budget_export_weight", "abuse_budget_command_weight",
+                     "abuse_budget_background_weight", "abuse_budget_outbound_weight"):
+            if not 1 <= getattr(self, name) <= 1000:
+                raise RuntimeError(f"ROTA_{name.upper()} must be from 1 to 1000")
         if self.feedback_github_repo and not valid_feedback_github_repo(self.feedback_github_repo):
             raise RuntimeError("FEEDBACK_GITHUB_REPO must name owner/repository")
         if self.feedback_github_token and not self.feedback_github_repo:

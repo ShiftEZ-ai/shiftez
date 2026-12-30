@@ -610,6 +610,31 @@ class RateLimit(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
 
 
+class OrganisationAbuseBudget(Base):
+    """One weighted, tenant-visible abuse budget window.
+
+    The row is deliberately organisation-owned and keeps category totals beside the
+    atomic total.  This lets the admission path enforce one shared ceiling while the
+    organisation usage endpoint explains where its budget went without exposing
+    identity or address keys.
+    """
+    __tablename__ = "organisation_abuse_budgets"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    consumed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    api_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    export_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    command_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    background_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    outbound_units: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    __table_args__ = (
+        CheckConstraint("consumed >= 0"),
+        CheckConstraint("api_units >= 0 AND export_units >= 0 AND command_units >= 0"),
+        CheckConstraint("background_units >= 0 AND outbound_units >= 0"),
+    )
+
+
 class EventStreamLease(Base):
     """Disposable sign-in scoped admission for one open stream."""
     __tablename__ = "event_stream_leases"

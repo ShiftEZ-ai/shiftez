@@ -16,6 +16,7 @@ NON_INPUT_CORE_TABLES = {
     m.Session.__tablename__: 'Authentication liveness writes do not change scheduling inputs.',
     m.SessionActivity.name: 'Admitted session activity is independent of scheduling inputs.',
     m.RateLimit.__tablename__: 'Request admission counters do not change scheduling inputs.',
+    m.OrganisationAbuseBudget.__tablename__: 'Tenant abuse accounting does not change scheduling inputs.',
     m.FeedbackReport.__tablename__: 'Expired feedback screenshot retention does not change scheduling inputs.',
     m.LoginAttempt.__tablename__: 'Expired authentication throttling records are not scheduling inputs.',
     m.AuthLoginEvent.__tablename__: 'Authentication history retention is independent of scheduling inputs.',

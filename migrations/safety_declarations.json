@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_organisation_abuse_budgets": {
+    "class": "additive",
+    "sha256": "17df975ffaf2542826682d746a2abfdc0df9a0abd5b76909f0fb278d2cf4c5a9",
+    "review": "Creates the empty organisation-owned weighted abuse budget table with tenant row-level security and disposable window index. Existing organisations and counters are unchanged."
   }
 }

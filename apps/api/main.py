@@ -54,6 +54,7 @@ from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, 
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
+from . import abuse_budget
 from .errors import Problem, constraint_name, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, response_model_value, without_round_evidence
@@ -297,6 +298,11 @@ def create_app(settings: Settings | None = None, engine=None):
     session_header = "X-Session-Id"
 
     def limit_exports(request):
+        organisation_id = abuse_budget.organisation_for_session(engine, request.cookies.get(cookie_name))
+        if organisation_id:
+            abuse_budget.consume(engine, organisation_id, "export", abuse_budget.weight(settings, "export"),
+                                 settings.abuse_budget_credits_per_hour)
+            request.state.organisation_budget_charged = True
         enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
                 "Too many reports or exports in a short time; wait a minute and try again")
 
@@ -321,6 +327,11 @@ def create_app(settings: Settings | None = None, engine=None):
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
+        if not getattr(request.state, "organisation_budget_charged", False):
+            category = getattr(request.state, "organisation_budget_category", "api")
+            abuse_budget.consume(engine, actor.organisation_id, category, abuse_budget.weight(settings, category),
+                                 settings.abuse_budget_credits_per_hour)
+            request.state.organisation_budget_charged = True
         return actor
 
     def admit_before_writer(request, *, csrf=False, deadline=None):
@@ -1104,6 +1115,12 @@ def create_app(settings: Settings | None = None, engine=None):
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
                     "version": __version__, "release": build()["release"],
                     "latest_release_version": releases.latest_published_version_from(published_releases)}  # the web client compares its own build at start
+
+    @app.get("/api/organisation/abuse-budget")
+    def organisation_abuse_budget(request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+        return abuse_budget.usage(engine, actor.organisation_id, settings.abuse_budget_credits_per_hour)
 
     @app.get("/api/about")
     def about(request: Request):
@@ -6073,10 +6090,17 @@ def create_app(settings: Settings | None = None, engine=None):
         if account:
             enforce(engine, "account-commands", [subject], 60, 3600,
                     "Too many account changes in a short time; try again later", deadline=deadline)
+        organisation_id = abuse_budget.organisation_for_session(engine, token, deadline=deadline)
+        if organisation_id:
+            category = getattr(request.state, "organisation_budget_category", "command")
+            abuse_budget.consume(engine, organisation_id, category, abuse_budget.weight(settings, category),
+                                 settings.abuse_budget_credits_per_hour, deadline=deadline)
+            request.state.organisation_budget_charged = True
 
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
         request.state.database.write_intent = True
+        request.state.organisation_budget_category = "command"
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
         fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}

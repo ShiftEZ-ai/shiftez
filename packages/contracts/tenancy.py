@@ -217,6 +217,7 @@ TABLES = {
     "push_transport_leases": Table(via("outbox_id", "outbox")),
     "pwa_system_versions": Table(platform("Installation push configuration"), "definition"),
     "rate_limits": Table(platform("Service throttling")),
+    "organisation_abuse_budgets": Table(DIRECT),
     "read_projection_warm_cursors": Table(platform("Worker scan position")),
     "record_insertions": Table(platform("Global insertion ordinals")),
     "recurring_series": Table(DEPARTMENT, "definition"),

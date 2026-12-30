@@ -1237,6 +1237,10 @@ def rotate_session(db, actor, settings, *, presented_token):
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     session.token_hash, session.csrf_hash = digest(token), digest(csrf)
     session.revision += 1
+    # Keep credential rotation in the same tenant-scoped transaction as the CAS update.
+    from .services.audit_log import record_event
+    record_event(db, actor, "auth.session.rotate", reason="Session credentials rotated", target_id=session.id,
+                 detail={"session_id": session.id, "revision": session.revision})
     deadline = session_deadline(state, limits)
     cookie_deadline = deadline if session.remember_me else session_expiry(aware(session.created_at), now(), None, limits[1])
     return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,

@@ -9,14 +9,15 @@ def lock_agent_identity(db, identity_id):
     return db.scalar(select(m.Identity.person_id).where(m.Identity.id == identity_id).with_for_update(key_share=True))
 
 
-def grant_audit(db, grant, action, *, acted_by=None, reason=None, correlation_id=None):
+def grant_audit(db, grant, action, *, acted_by=None, reason=None, correlation_id=None, outcome="success"):
     db.add(m.AuditEvent(department_id=grant.department_id, actor_id=acted_by or grant.identity_id,
                        action="agent_grant." + action, target_id=grant.id, reason=reason or action,
-                       detail={"client_id": grant.client_id, "scopes": list(grant.scopes)},
+                       detail={"client_id": grant.client_id, "scopes": list(grant.scopes),
+                               **({"outcome": outcome} if outcome != "success" else {})},
                        correlation_id=correlation_id or db.info.get("correlation_id") or "agent-grant"))
 
 
-def revoke_grants(db, *filters, action="revoke", acted_by=None, reason=None, correlation_id=None):
+def revoke_grants(db, *filters, action="revoke", acted_by=None, reason=None, correlation_id=None, outcome="success"):
     """Revoke current rows and keep one scoped audit event for each actual state change."""
     G = m.AgentGrant
     # Identity-wide and leaver revocations can overlap on grants for a formerly linked person.
@@ -24,7 +25,8 @@ def revoke_grants(db, *filters, action="revoke", acted_by=None, reason=None, cor
     grants = list(db.scalars(update(G).where(G.id.in_(current), G.revoked_at.is_(None))
                              .values(revoked_at=m.now(), revision=G.revision + 1).returning(G)))
     for grant in grants:
-        grant_audit(db, grant, action, acted_by=acted_by, reason=reason, correlation_id=correlation_id)
+        grant_audit(db, grant, action, acted_by=acted_by, reason=reason, correlation_id=correlation_id,
+                    outcome=outcome)
     return len(grants)
 
 

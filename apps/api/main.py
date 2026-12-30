@@ -46,7 +46,7 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
 from .data_crypto import decrypt_secret, encrypt_secret
-from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
+from .auth import (Actor, authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
@@ -349,6 +349,16 @@ def create_app(settings: Settings | None = None, engine=None):
                 response.set_cookie(name, route, httponly=True, secure=secure, samesite="lax", path=path, max_age=300)
             else:
                 response.delete_cookie(name, path=path, secure=secure, httponly=True, samesite="lax")
+
+    def audit_oidc(request, db, action, reason, *, outcome="success", detail=None):
+        """Audit OIDC transitions when a trusted session supplies tenant attribution."""
+        try:
+            actor = actor_for(request, db, write=False, support_too=True)
+        except Problem:
+            return
+        from .services.audit_log import record_event
+        record_event(db, actor, action, reason=reason, outcome=outcome, correlation_id=request.state.correlation_id,
+                     detail=detail)
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -938,9 +948,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 auth_configuration.require_institutional(latest)
                 require(latest.auth_configuration_revision == configured.auth_configuration_revision,
                         "AUTH_CONFIG_CHANGED", "Authentication settings changed; restart sign-in", 409)
-                return oidc.start_flow(db, latest, config,
+                values = oidc.start_flow(db, latest, config,
                                       force_login=request.cookies.get(oidc_reauth_cookie) == "yes",
                                       browser=request.cookies.get(oidc_browser_cookie), remember_me=remember_me)
+                login_event(db, [digest("oidc-flow"), login_digest("peer:" + peer(request), settings)],
+                            "OIDC_FLOW_START", request.state.correlation_id,
+                            window=settings.password_login_window_seconds, record_each=True)
+                audit_oidc(request, db, "auth.oidc.start", "OIDC sign-in flow started",
+                           detail={"remember_me": remember_me})
+                return values
             location, browser = liveness_write(engine, start, context={"route": "auth.oidc_start"})
         except Problem:
             raise
@@ -1011,9 +1027,12 @@ def create_app(settings: Settings | None = None, engine=None):
                         "cause_type": type(cause).__name__ if cause else None,
                         "cause_traceback": traceback.format_tb(cause.__traceback__) if cause else []})
             try:
-                liveness_write(engine, lambda db: login_event(
-                    db, [digest("oidc-callback"), login_digest("peer:" + peer(request), settings)], outcome,
-                    request.state.correlation_id, window=settings.password_login_window_seconds),
+                def audit_failure(db):
+                    login_event(db, [digest("oidc-callback"), login_digest("peer:" + peer(request), settings)], outcome,
+                                request.state.correlation_id, window=settings.password_login_window_seconds)
+                    audit_oidc(request, db, "auth.oidc.callback_failure", "OIDC callback failed", outcome="failure",
+                               detail={"phase": phase, "error_code": outcome})
+                liveness_write(engine, audit_failure,
                     context={"route": "auth.oidc_callback", "phase": "fallback_audit"})
             except (SQLAlchemyError, DatabaseWriteTimeout, DatabaseWriterBusy):
                 log.error("login_audit_unavailable", extra={"correlation_id": request.state.correlation_id,
@@ -1048,6 +1067,19 @@ def create_app(settings: Settings | None = None, engine=None):
                 user_agent=request.headers.get('user-agent'), peer=peer(request),
                 correlation_id=request.state.correlation_id)
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})
+        with transaction(engine, write=True) as db:
+            session = db.get(m.Session, values["session_id"])
+            identity = db.get(m.Identity, session.identity_id) if session else None
+            department = db.get(m.Department, data.department_id)
+            if session and identity and department:
+                login_event(db, [digest("oidc-flow"), login_digest("peer:" + peer(request), settings)],
+                            "OIDC_DEPARTMENT_CHOICE", request.state.correlation_id, session_id=session.id,
+                            window=settings.password_login_window_seconds, record_each=True)
+                from .services.audit_log import record_event
+                record_event(db, Actor(identity.id, department.id, department.organisation_id, "", frozenset(),
+                                       identity.person_id, session.id), "auth.oidc.department",
+                             reason="OIDC department selected", target_id=department.id,
+                             correlation_id=request.state.correlation_id)
         response = JSONResponse(s.OIDCDepartmentSession(expires_at=values['expires_at'],
             display_name=values['display_name'],
             return_to="/" + oidc_return_route(request)).model_dump(mode="json"))
@@ -1059,8 +1091,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def oidc_cancel(data: s.OIDCContinuation, request: Request):
         limit_oidc_peer(request, "oidc-cancel")
         request.state.database.write_intent = True
-        liveness_write(engine, lambda db: oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie),
-            request.state.correlation_id, continuation=data.continuation), context={"route": "auth.oidc_cancel"})
+        def cancel(db):
+            oidc.cancel_flow(db, request.cookies.get(oidc_browser_cookie), request.state.correlation_id,
+                             continuation=data.continuation)
+            login_event(db, [digest("oidc-flow"), login_digest("peer:" + peer(request), settings)],
+                        "OIDC_FLOW_CANCEL", request.state.correlation_id,
+                        window=settings.password_login_window_seconds, record_each=True)
+            audit_oidc(request, db, "auth.oidc.cancel", "OIDC sign-in flow cancelled")
+        liveness_write(engine, cancel, context={"route": "auth.oidc_cancel"})
         response = JSONResponse({"cancelled": True})
         response.delete_cookie(oidc_browser_cookie, path="/", secure=secure, httponly=True, samesite="lax")
         set_oidc_return(response, "")

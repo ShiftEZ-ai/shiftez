@@ -1543,20 +1543,28 @@ def note_changes(db, changes):
 
 
 def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
-                 correlation_id=None):
+                 correlation_id=None, outcome="success"):
     """Record one audit event for a change made outside the command bus, in the caller's transaction.
 
     Register the action in packages/contracts/audit.py first: its wording, filter group and reach come from there.
-    `changes` is `{field: (before, after)}`; unchanged fields are left out. An event can never be edited or erased, so
+    `changes` is `{field: (before, after)}`; unchanged fields are left out. `outcome` is one of success, denied, or
+    failure and is retained in the redacted detail until the audit envelope migration lands. An event can never be edited or erased, so
     `changes`, `target_label` and `detail` hold settings and record names, never a secret or private request text; name
     a person by id (`target_id`, or `person_id` in `detail`) so that removing their details also hides them here.
     """
     if action not in AUDIT_ACTION_CATALOGUE:
         raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
+    if outcome not in {"success", "denied", "failure"}:
+        raise ValueError("Audit outcome must be success, denied, or failure")
     rows = change_list(changes or {})
-    event = m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action,
+    event = m.AuditEvent(
+        department_id=actor.department_id, actor_id=actor.identity_id, action=action,
         target_id=target_id, reason=reason, correlation_id=correlation_id or db.info.get('correlation_id') or m.uid(),
-        detail={**(detail or {}), **({'target_label': target_label} if target_label else {}),
+        detail={**(detail or {}),
+                **({'support_grant_id': actor.support_grant_id} if getattr(actor, "support_grant_id", None) else {}),
+                **({'impersonator_id': actor.impersonator_id} if getattr(actor, "impersonator_id", None) else {}),
+                **({'outcome': outcome} if outcome != "success" else {}),
+                **({'target_label': target_label} if target_label else {}),
                 **({'changes': rows} if rows else {})})
     db.add(event)
     return event

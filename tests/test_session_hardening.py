@@ -73,6 +73,17 @@ def test_foreground_get_refreshes_idle_activity_for_an_ordinary_read(h, monkeypa
     assert expiry(h, key) == start + timedelta(minutes=9)
 
 
+def test_session_refresh_records_rotation_audit(h):
+    staff = h.client("staff")
+    session_id = staff.head("/auth/session").headers["x-session-id"]
+    response = staff.post("/auth/refresh", headers={"x-csrf-token": staff.cookies["rota_csrf"]})
+    assert response.status_code == 200
+    with transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == "auth.session.rotate",
+                                                     m.AuditEvent.target_id == session_id))
+    assert event is not None and event.detail["session_id"] == session_id
+
+
 def test_background_checks_do_not_count_as_activity(h):
     key = session_of(h, "staff")
     shift_session(h, key, expires_in=timedelta(minutes=5))

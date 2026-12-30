@@ -23,7 +23,7 @@ _KINDS = {
     'catalogue': ('setting', 'settings', 'config', 'warn', 'create update bulk_update undo_create'),
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
-    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
+    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate export restore'),
     'organisation.compliance_floor': ('organisation compliance floor', 'organisation compliance floors', 'organisation', 'warn', 'propose activate retire restore'),
     'organisation.policy_blueprint': ('organisation policy blueprint', 'organisation policy blueprints', 'organisation', 'warn', 'create update publish archive adopt resync'),
     'support': ('support access', 'support access', 'organisation', 'warn', 'request approve decline end open leave'),
@@ -60,7 +60,7 @@ _KINDS = {
     'wish': ('wish', 'wishes', 'people', 'info', 'create update withdraw restore override'),
     'request': ('request', 'requests', 'people', 'info', 'create edit undo_edit decide decide_many withdraw restore undo link_rota'),
     'swap': ('swap', 'swaps', 'people', 'info', 'offer counteroffer accept confirm reject withdraw prepare undo'),
-    'person': ('person record', 'person records', 'people', 'info', 'anonymise overtime workload contact.set'),
+    'person': ('person record', 'person records', 'people', 'info', 'anonymise overtime workload contact.set dsar.export dsar.verify dsar.erase'),
     'rotation': ('rotation', 'rotations', 'people', 'info', 'plan copy import_reference remove restore request_change swap undo_plan'),
     'timeline': ('rotation', 'rotations', 'people', 'info', 'rotation'),
     'trainee_note': ('trainee note', 'trainee notes', 'people', 'info', 'create update delete restore'),
@@ -99,6 +99,8 @@ _KINDS = {
 _VERBS = {
     'edit': 'changed', 'undo_edit': 'undid a change in',
     'export': 'exported',
+    'verify': 'verified',
+    'erase': 'erased',
     'import_reference': 'imported',
     'create': 'added', 'create_many': 'added', 'bulk_create': 'added', 'update': 'changed', 'bulk_update': 'changed',
     'update_dates': 'changed the dates of', 'publish': 'published', 'approve': 'approved', 'request': 'requested', 'open': 'opened', 'leave': 'left', 'submit': 'submitted',
@@ -167,6 +169,19 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'noun': 'Refused changes', 'plural': 'Refused changes',
     'group': 'access', 'colour': 'err', 'verb': 'was refused a change',
 }
+# Data portability and erasure operations are explicit audit actions so command permissions and client contracts stay aligned.
+AUDIT_ACTION_CATALOGUE['organisation.export'] |= {
+    'noun': 'organisation export', 'plural': 'organisation exports', 'colour': 'neutral', 'verb': 'exported',
+}
+AUDIT_ACTION_CATALOGUE['organisation.restore'] |= {
+    'noun': 'organisation', 'plural': 'organisations', 'colour': 'warn', 'verb': 'restored',
+}
+for _action, _noun, _plural, _colour, _verb in (
+    ('person.dsar.export', 'personal data export', 'personal data exports', 'neutral', 'exported'),
+    ('person.dsar.verify', 'personal data erasure verification', 'personal data erasure verifications', 'info', 'verified'),
+    ('person.dsar.erase', 'personal data erasure', 'personal data erasures', 'warn', 'erased'),
+):
+    AUDIT_ACTION_CATALOGUE[_action] |= {'noun': _noun, 'plural': _plural, 'colour': _colour, 'verb': _verb}
 # One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
 for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP

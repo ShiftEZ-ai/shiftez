@@ -56,6 +56,7 @@
   "tests/test_mailboxes.py": 14,
   "tests/test_monitor_events.py": 6,
   "tests/test_oidc_logout.py": 1,
+  "tests/test_organisation_export.py": 1,
   "tests/test_password_login.py": 5,
   "tests/test_password_login_configuration.py": 10,
   "tests/test_password_login_throttle.py": 2,

@@ -15,8 +15,9 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import make_url
 
 from apps.api import models as m
-from apps.api.auth import PASSWORDS
+from apps.api.auth import PASSWORDS, digest
 from apps.api.db import make_engine, transaction
+from apps.api.services.auth_assurance import PHISHING_RESISTANT
 from packages.contracts import schemas as s
 from .api_security_support import ActorClient
 from .conftest import TEST_PASSWORD, Harness, postgres_database
@@ -34,7 +35,34 @@ def sign_in(app, origin, username):
     with TestClient(app, base_url=origin) as client:
         reply = client.post('/auth/login', headers={'origin': origin}, json={'username': username, 'password': TEST_PASSWORD})
         assert reply.status_code == 200, reply.text
+        with transaction(app.state.engine, write=True) as db:
+            session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies['rota_session'])))
+            privileged = db.scalar(select(m.RoleBinding.id).where(
+                m.RoleBinding.identity_id == session.identity_id,
+                m.RoleBinding.role.in_(('operator', s.INSTALLATION_ADMIN_ROLE)),
+                m.RoleBinding.revoked.is_(False)))
+            if privileged:
+                session.auth_assurance = PHISHING_RESISTANT
+                session.auth_assurance_at = m.now()
         return client.cookies['rota_session'], client.cookies['rota_csrf']
+
+
+def refresh_privileged_assurance(h, cookies):
+    """Refresh assurance in restored snapshots for the synthetic privileged sessions only."""
+    tokens = [token for token, _ in cookies.values()]
+    if not tokens:
+        return
+    with transaction(h.app.state.engine, write=True) as db:
+        sessions = list(db.scalars(select(m.Session).where(
+            m.Session.token_hash.in_([digest(token) for token in tokens]))))
+        for session in sessions:
+            privileged = db.scalar(select(m.RoleBinding.id).where(
+                m.RoleBinding.identity_id == session.identity_id,
+                m.RoleBinding.role.in_(('operator', s.INSTALLATION_ADMIN_ROLE)),
+                m.RoleBinding.revoked.is_(False)))
+            if privileged:
+                session.auth_assurance = PHISHING_RESISTANT
+                session.auth_assurance_at = m.now()
 
 
 def build_world(h):
@@ -82,6 +110,9 @@ class CommandWorld:
 
     def __init__(self, setup, api, cookies):
         self.setup, self.api, self.cookies = setup, api, dict(cookies)
+        refresh_privileged_assurance(setup, self.cookies)
+        if api is not setup:
+            refresh_privileged_assurance(api, self.cookies)
         self._stack = ExitStack()
         self._transport = self._stack.enter_context(
             TestClient(api.app, base_url=api.settings.public_origin, follow_redirects=False))

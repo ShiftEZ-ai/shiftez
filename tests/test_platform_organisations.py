@@ -116,6 +116,12 @@ def test_revoked_operator_session_cannot_write_even_with_step_up(platform):
     assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
 
 
+def test_platform_write_rejects_a_mismatched_session_header(platform):
+    client = platform.client("operator")
+    refused = client.post(PATH, json=value(), headers={"x-session-id": str(uuid4())})
+    assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
+
+
 def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     h, organisation, client = harbour
     me = client.get("/api/me").json()

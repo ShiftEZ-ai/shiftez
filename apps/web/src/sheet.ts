@@ -556,7 +556,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   const counts=new Map<string,number>();
   let countsRead:Promise<{collections:Record<string,{count:number}>}>|null=null;
   // Each type's list keeps its As of day in the shared View: the rows read start from it, also on re-entry.
-  const collectionDefaults=(key:string)=>{const fs=sheetFields(key,[]),e=REGISTRY[key],defaultStatuses=[...(e.status?.defaults||[])];return {sort:[fs.some(f=>f.key==='person.display_name')?'person.display_name':fs.some(f=>f.key==='display_name')?'display_name':'name','asc'] as [string,'asc'|'desc'],filters:defaultStatuses.length?{status:defaultStatuses}:{} as Record<string,string[]>};};
+  const collectionDefaults=(key:string)=>{const fs=sheetFields(key,[]),e=REGISTRY[key],defaultStatuses=key==='eligibilities'?[...(e.status?.defaults||[])]:[];return {sort:[fs.some(f=>f.key==='person.display_name')?'person.display_name':fs.some(f=>f.key==='display_name')?'display_name':'name','asc'] as [string,'asc'|'desc'],filters:defaultStatuses.length?{status:defaultStatuses}:{} as Record<string,string[]>};};
   const initialDefaults=collectionDefaults(editorType);
   let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],displayRows:SheetRow[]=[],read=0,total=0,unfilteredTotal=0,page=0,loaded=false,showAllPermissions=false,pageSize=200,q=tableSearch('bulk-editor-'+editorType).trim(),sort:[string,'asc'|'desc']|null=(tableSort('bulk-editor-'+editorType) as [string,'asc'|'desc']|null)||initialDefaults.sort,filters:Record<string,string[]>=tableFiltered('bulk-editor-'+editorType)?tableFilters('bulk-editor-'+editorType):{...initialDefaults.filters},hasMore=false,table:ReturnType<typeof dataTable<SheetRow>>|null=null;
   let loading=false;
@@ -616,10 +616,10 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       .sort((a,b)=>String(a['person.display_name']||'').localeCompare(String(b['person.display_name']||''))||statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
     displayRows.splice(0,displayRows.length,...nextRows);
     const views=isPermissions?()=>[
-      {label:'Current & upcoming',filters:{status:[...(e.status!.defaults||[])]},open:()=>{filters={status:[...(e.status!.defaults||[])]};showAllPermissions=false;void load(0);},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
-      {label:statusWord('current'),filters:{status:['current']},open:()=>{filters={status:['current']};showAllPermissions=false;void load(0);},empty:['No current clinic permissions',''] as [string,string]},
-      {label:statusWord('ended'),filters:{status:['ended']},open:()=>{filters={status:['ended']};showAllPermissions=true;void load(0);},empty:['No ended clinic permissions',''] as [string,string]},
-      {label:'All permissions',filters:{status:[]},open:()=>{filters={};showAllPermissions=true;void load(0);}},
+      {label:'Current & upcoming',filters:{status:[...(e.status!.defaults||[])]},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
+      {label:statusWord('current'),filters:{status:['current']},empty:['No current clinic permissions',''] as [string,string]},
+      {label:statusWord('ended'),filters:{status:['ended']},empty:['No ended clinic permissions',''] as [string,string]},
+      {label:'All permissions',filters:{status:[]}},
     ]:undefined;
     if(table){table.refresh(true);if(host.isConnected)liftFooterStatus(host);return;}
     table=dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:displayRows,rowId:r=>r.id,columns,
@@ -634,7 +634,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       countWords:rs=>{const n=unfilteredTotal||total;return rs.length===n?`${n} ${n===1?noun[0]:noun[1]}`:`${rs.length} of ${n} ${noun[1]}`},
       onSearch:(text)=>{q=text.trim();return load(0);},
       onSort:(value)=>{sort=value?value as [string,'asc'|'desc']:null;return load(0);},
-      onFilter:(next)=>{if(loaded&&isPermissions&&Object.hasOwn(next,'status')&&!next.status.length)showAllPermissions=true;else if(next.status?.length)showAllPermissions=false;filters={...next};return load(0);},
+      onFilter:(next)=>{if(loaded&&isPermissions&&!next.status?.length)showAllPermissions=true;else if(next.status?.length)showAllPermissions=false;filters={...next};return load(0);},
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.

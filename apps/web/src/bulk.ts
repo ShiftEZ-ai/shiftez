@@ -335,7 +335,12 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
     // All matching less some: just those some.
     if(e&&!e.members){replace([...e.exclude]);return;}
     // A condition or paste (its members, less and plus the hand-made changes): every other match of the list.
-    const was=e?new Set([...[...e.members!].filter(id=>!e.exclude.has(id)),...e.include]):new Set(every.filter(id=>selected.has(id)));
+    let was: Set<string>;
+    if(e?.subset){
+      const mine=generation(),members=await selectionIds(e.sel);
+      if(generation()!==mine)return;
+      was=new Set([...members.filter(id=>!e.exclude.has(id)),...e.include]);
+    }else was=e?new Set([...[...e.members!].filter(id=>!e.exclude.has(id)),...e.include]):new Set(every.filter(id=>selected.has(id)));
     if(srv){const asked=JSON.stringify(srv),mine=generation(),n=await count(srv);if(generation()!==mine)return;
       if(JSON.stringify(o.server?.()||null)===asked&&(e||n>every.length)){replace(every.filter(id=>!was.has(id)));
         everything={sel:srv,count:n,base:asked,include:new Set(),exclude:was};sync();return;}}

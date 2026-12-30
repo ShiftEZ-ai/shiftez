@@ -45,6 +45,8 @@ def chunked_ids(values, size=None, *, db=None):
 
 def query_in_chunks(db, query, column, values, *, size=None):
     """Execute a query with an IN predicate in dialect-safe batches and concatenate rows."""
+    if size is None:
+        size = sql_in_read_chunk_size(db)
     rows = []
     for batch in chunked_ids(values, size, db=db):
         rows.extend(db.execute(query.where(column.in_(batch))))

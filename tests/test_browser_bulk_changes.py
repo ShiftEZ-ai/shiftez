@@ -1726,8 +1726,8 @@ def test_a_child_list_reads_its_kept_as_of_day_after_navigating_away_and_back(br
     try:
         their_leave_of(page, 'Staff 01(test)')
         current_only(page)
-        more = page.locator('.bulk-more')
-        expect(more).to_contain_text('Showing 200 of 205')
+        pager = page.locator('.dt-pager')
+        expect(pager).to_contain_text('Page 1 of 2')
         expect(page.locator('#main tbody tr', has_text=re.compile(r'15 Sept? 2026')).first).to_be_visible()
         pop = toolbar(page.locator('#main'), 'Filter')
         pop.locator('.dt-as-of input').fill('15/09/2030')
@@ -1737,7 +1737,7 @@ def test_a_child_list_reads_its_kept_as_of_day_after_navigating_away_and_back(br
         navigate(page, 'people')
         sent.clear()
         page.go_back()  # back in the app (no reload): the shared View keeps its As of day
-        expect(more).to_contain_text('Showing 200 of 205')
+        expect(pager).to_contain_text('Page 1 of 2')
         # The rows read on re-entry are September's (the shared View still says As of 15 Sep 2030).
         expect(page.locator('#main tbody tr', has_text=re.compile(r'1 Sept? 2030')).first).to_be_visible()
         expect(page.locator('#main tbody tr', has_text=re.compile(r'15 Sept? 2026'))).to_have_count(0)
@@ -1974,7 +1974,7 @@ def test_select_all_matching_by_ctrl_a_twice_takes_every_server_match(browser, l
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         main.locator('tbody td').first.click()
         page.keyboard.press('Control+a')
         expect(bar(page)).to_contain_text('200')  # the first Ctrl A: every row shown (all 200 loaded)
@@ -1996,7 +1996,7 @@ def test_a_server_selection_with_an_exclusion_survives_leaving_the_list_and_comi
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         page.get_by_role('checkbox', name=re.compile('^Select all .* shown')).check()
         page.locator('.dt-select-banner').get_by_role('button', name='Select all 210 matching').click()
         expect(bar(page)).to_contain_text('210')
@@ -2006,7 +2006,7 @@ def test_a_server_selection_with_an_exclusion_survives_leaving_the_list_and_comi
         expect(bar(page)).to_contain_text('209')
         navigate(page, 'people')
         page.go_back()
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         expect(bar(page)).to_contain_text('209')
         expect(main.locator(f'tr[data-row="{dropped_id}"] .bulk-check')).not_to_be_checked()
         retyped = retype_selected(page, h, kinds, 209)
@@ -2197,7 +2197,7 @@ def test_a_late_select_all_reply_never_undoes_a_clear(browser, live_server, h):
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         page.route('**/api/bulk/resolve', lambda route: held.append(route))
         caret(main).get_by_role('menuitem', name=re.compile('^Select all matching')).click()
         expect(bar(page)).to_contain_text('200')  # the rows loaded, at once
@@ -2497,13 +2497,13 @@ def test_a_late_count_never_revives_a_selection_cleared_after_a_rebuild(browser,
     try:
         their_leave(page)
         main = page.locator('#main')
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         page.route('**/api/bulk/resolve', lambda route: held.append(route))
         caret(main).get_by_role('menuitem', name=re.compile('^Select all matching')).click()
         expect(bar(page)).to_contain_text('200')
         navigate(page, 'people')
         page.go_back()
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         expect(bar(page)).to_contain_text('200')
         caret(main).get_by_role('menuitem', name='Select none').click()
         expect(bar(page)).to_be_hidden()
@@ -2515,7 +2515,7 @@ def test_a_late_count_never_revives_a_selection_cleared_after_a_rebuild(browser,
         settled(page)  # the replies are handled
         navigate(page, 'people')
         page.go_back()
-        expect(page.locator('.bulk-more')).to_contain_text('Showing 200 of 210')
+        expect(page.locator('.dt-pager')).to_contain_text('Page 1 of 2')
         expect(bar(page)).to_be_hidden()
         assert not errors, errors
     finally:

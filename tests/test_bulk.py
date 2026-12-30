@@ -2,7 +2,7 @@
 from collections import Counter
 import uuid
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import Column, MetaData, String, Table, create_engine, event, func, select
 from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import transaction
@@ -13,6 +13,31 @@ from .test_bulk_single_commands import relationship
 
 
 REASON = "Department bulk change test"
+
+
+@pytest.mark.parametrize(('count', 'queries'), [(500, 1), (2_000, 1), (5_001, 2)])
+def test_read_preload_chunks_use_the_sql_read_limit(count, queries):
+    """Ordinary reads stay single-query through 5,000 IDs and split above that limit."""
+    from apps.api.services.common import query_in_chunks
+
+    engine = create_engine('sqlite://')
+    table = Table('synthetic_targets', MetaData(), Column('id', String, primary_key=True))
+    table.create(engine)
+    statements = []
+
+    def counted(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', counted)
+    try:
+        with Session(engine) as db:
+            query_in_chunks(db, select(table), table.c.id, [str(index) for index in range(count)])
+    finally:
+        event.remove(engine, 'before_cursor_execute', counted)
+        engine.dispose()
+
+    assert len(statements) == queries
 
 
 def preview(h, role, payload):
@@ -409,7 +434,9 @@ def test_rule_line_selection_groups_changes_into_governed_rule_proposal(h):
     payload = {"item_kind": "rule.propose", "selection": {"collection": "policy_lines",
         "where": {"filters": {"status": ["active"], "policy_id": [active["id"]]}}}, "changes": [{"field": "numbers", "value": {"max": {"value": 7}}}], "reason": REASON}
     check = preview(h, "coordinator", payload)
+    s.BulkPreview.model_validate(check)
     assert check["count"] == 1 and check["counts"]["waiting"] == 1
+    assert check["items"][0]["leavers"]["complete"] is True
     response = h.client("coordinator").post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
         json={"kind": "bulk.apply", "payload": payload, "expected_fingerprint": check["source_fingerprint"]})
     assert response.status_code == 200, response.text

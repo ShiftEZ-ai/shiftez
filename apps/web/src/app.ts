@@ -177,6 +177,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
+import {globalStatusStrip} from './status_strip.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
 import type {BaselineRefreshPreview,WorkspaceBaselineDependenciesPage} from './generated.js';
@@ -464,12 +465,13 @@ function forgetWholeRead(id:string){
  *  #3846: every reply meets the newest revision of the rota this page knows (its own save, a newer read) before it is
  *  held, marked seen or warm, or answered: one behind it is read once more, fresh, and one still behind is refused
  *  (ROTA_CHANGED, said as the rota's read failing), never drawn or kept for the next draw. */
-function wholeRota(id:string,quiet=false,seen=true,fresh=false):Promise<WorkspaceData>{
+function wholeRota(id:string,quiet=false,seen=true,fresh=false,prefetched?:Promise<WorkspaceData>|null):Promise<WorkspaceData>{
   const epoch=scheduleEpoch,going=wholeReads.get(id);
   if(!fresh&&going&&!going.stale&&going.epoch===epoch){going.seen||=seen;return going.read;}
   if(fresh)forgetWholeRead(id);
   // A reply that started before an edit or check must not replace a newer copy already held.
-  const read:Promise<WorkspaceData>=rotaWhole(id,path=>get<WorkspaceData>(path,fresh?{quiet,fresh}:{quiet})).then(d=>{
+  const source=!fresh&&prefetched?prefetched:rotaWhole(id,path=>get<WorkspaceData>(path,fresh?{quiet,fresh}:{quiet}));
+  const read:Promise<WorkspaceData>=source.then(d=>{
     const held=scheduleCache.drafts.get(id);
     const newest=keepNewerDraft(held,d);
     if(behindKnown(newest)){
@@ -519,7 +521,7 @@ function drawSavingSessions(rota:string,ids:string[]):boolean{
 type RotaList={workspaces:Row[];total:number;has_more:boolean};
 type PartsAhead={range:string}&Record<'shifts'|'validation',Promise<WorkspacePartPage>>;
 const partPath=(id:string,part:WorkspacePart,range:string,offset=0)=>`/api/workspaces/${encodeURIComponent(id)}/parts?part=${part}&${range}&offset=${offset}`;
-let ahead:{id:string;epoch:number;list:Promise<RotaList>|null;meta:Promise<Awaited<ReturnType<typeof rotaMeta>>>|null;range:string;window:Promise<ScheduleWindow>|null;parts?:PartsAhead|null;draw?:number}|null=null;
+let ahead:{id:string;epoch:number;list:Promise<RotaList>|null;meta:Promise<Awaited<ReturnType<typeof rotaMeta>>>|null;whole?:Promise<WorkspaceData>|null;range:string;window:Promise<ScheduleWindow>|null;parts?:PartsAhead|null;draw?:number}|null=null;
 function readAhead(boot=false){
   // At boot an app read (the first page change must not abort it); on opening the Schedule a page read, so a kept reply
   // (keptReads) answers it at once.
@@ -529,12 +531,16 @@ function readAhead(boot=false){
   const dated=planDayFromRoute&&schedView!=='year'&&layerMode!=='side'&&!sourcePublication;
   const days=dated?periodNow(planDay,me!.organisation.week_start).days:null,range=days?`start=${days[0]}&end=${addDays(days.at(-1)!,1)}`:'';
   const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>{});return p;};  // each is awaited (and its failure handled) where it is used
+  // Non-window views (People × Days, Coverage, List, Timeline) always read the whole rota (?view=schedule), never
+  // ?view=compact: at boot start the whole read directly alongside catalogues instead of wasting a compact round trip.
+  const wholeView=boot&&!['week','day','month','year'].includes(schedView)&&layerMode==='edit'&&!sourcePublication&&!phoneQuery.matches;
   // A reload of a draft's days draws from its window (schedulePage windowFirst): those parts too, as for a picked draft.
   // Whether it is an amendment (read whole) is known only from the detail: then they go unused.
   const part=(name:'shifts'|'validation')=>quiet(reader<WorkspacePartPage>(partPath(id,name,range)));
   const parts=boot&&range&&['week','day','month'].includes(schedView)&&layerMode==='edit'&&!routeShift&&!routeQuery.has('shift')&&routeQuery.get('panel')!=='session'&&!phoneQuery.matches
     ?{range,shifts:part('shifts'),validation:part('validation')}:null;
-  ahead={id,epoch:scheduleEpoch,range,parts,list:boot&&!workspaceListOffset?quiet(reader<RotaList>('/api/workspaces?limit=50&offset=0')):null,meta:quiet(rotaMeta(id,reader)),
+  ahead={id,epoch:scheduleEpoch,range,parts,list:boot&&!workspaceListOffset?quiet(reader<RotaList>('/api/workspaces?limit=50&offset=0')):null,
+    meta:wholeView?null:quiet(rotaMeta(id,reader)),whole:wholeView?quiet(rotaWhole(id,reader)):null,
     window:range?quiet(reader<ScheduleWindow>('/api/schedule/sessions?'+range)):null};
 }
 const colleaguesNow=()=>canBrowsePublishedDuties()&&staffAllDuties?'&include_colleagues=true':'';
@@ -665,13 +671,48 @@ const rulesListFirst=()=>view==='rules'&&!routeParts.length&&!routeQuery.has('so
  *  the client never sees, WORKSPACE_READ_WINDOW). */
 async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[],started?:PartsAhead|null):Promise<WorkspaceData|null>{
   const id=meta.workspace.id,range=`start=${days[0]}&end=${addDays(days.at(-1)!,1)}`;
-  // Findings (items) and coverage are paged side by side: read on while either has more, by the page size (a page can
-  // hold coverage and no findings).
+  // Findings (items) and coverage are paged side by side: once page 0 returns `total`/`coverage_total` and `limit`,
+  // fetch all remaining pages in parallel (bounded concurrency) instead of serial round trips.
   const pages=async(part:'shifts'|'validation')=>{const items:Row[]=[],coverage:Row[]=[];let wishes:WorkspaceData['wishes']=[];
-    for(let offset=0;;){const p=await (!offset&&started?.range===range?started[part]:get<WorkspacePartPage>(partPath(id,part,range,offset)));
+    const p0=await (started?.range===range?started[part]:get<WorkspacePartPage>(partPath(id,part,range,0)));
+    if(p0.revision!==meta.workspace.revision)return null;
+    items.push(...p0.items as Row[]);coverage.push(...(p0.coverage||[]) as Row[]);
+    if(part==='shifts')wishes=(p0.wishes||[]) as WorkspaceData['wishes'];
+    if((!p0.has_more&&!p0.coverage_has_more)||!p0.limit)return {items,coverage,wishes};
+    const limit=p0.limit,knownTotal=Math.max(Number(p0.total||0),Number(p0.coverage_total||0));
+    let offset=limit,last:WorkspacePartPage=p0;
+    if(knownTotal>limit){
+      const offsets:number[]=[];
+      for(let o=limit;o<knownTotal;o+=limit)offsets.push(o);
+      const results:(WorkspacePartPage|undefined)[]=new Array(offsets.length);
+      let cursor=0,stale=false,firstErr:unknown=null,hasErr=false;
+      const workers=Array.from({length:Math.min(6,offsets.length)},async()=>{
+        while(cursor<offsets.length&&!stale&&!hasErr){
+          const idx=cursor++,o=offsets[idx];
+          try{
+            const p=await get<WorkspacePartPage>(partPath(id,part,range,o));
+            if(p.revision!==meta.workspace.revision){stale=true;return;}
+            results[idx]=p;
+          }catch(e){
+            if(!hasErr){hasErr=true;firstErr=e;}
+            return;
+          }
+        }
+      });
+      await Promise.all(workers);
+      if(hasErr)throw firstErr;
+      if(stale)return null;
+      for(const p of results){
+        if(!p)return null;
+        items.push(...p.items as Row[]);coverage.push(...(p.coverage||[]) as Row[]);
+        last=p;
+      }
+      offset=offsets[offsets.length-1]+limit;
+      if(!last.has_more&&!last.coverage_has_more)return {items,coverage,wishes};
+    }
+    for(;;){const p=await get<WorkspacePartPage>(partPath(id,part,range,offset));
       if(p.revision!==meta.workspace.revision)return null;items.push(...p.items as Row[]);coverage.push(...(p.coverage||[]) as Row[]);
-      if(part==='shifts'&&!offset)wishes=(p.wishes||[]) as WorkspaceData['wishes'];
-      if(!p.has_more&&!p.coverage_has_more||!p.limit)return {items,coverage,wishes};offset+=p.limit;}};
+      if((!p.has_more&&!p.coverage_has_more)||!p.limit)return {items,coverage,wishes};offset+=p.limit;}};
   // A window-length refusal (422 WORKSPACE_READ_WINDOW) is caught per part: one or both parts so refused read whole.
   // Any other error from either part (another refusal, a left page, a changed account, a fault) fails the read, in
   // whichever order the parts answer.
@@ -1254,6 +1295,11 @@ function liftWhenChecked(who:string){
 /** Support access opened or left: this browser holds a session in another organisation, so nothing of the last one stays. */
 function movedSession(){
   clearOfflineDuties();root.replaceChildren();forgetSession();writeAddress('/');location.reload();
+}
+/** A support session must be ended server-side before the shell leaves it. */
+async function leaveSupportSession(){
+  await request('/api/support-access/leave',{method:'POST'});
+  movedSession();
 }
 
 /** The same account (and department) is back: the sign-in lifts off the kept page (Save again sends what was typed); another account
@@ -2129,7 +2175,7 @@ function shell(){
   const footer=el('footer',{class:'app-footer',role:'contentinfo','aria-label':'Status'},updatingState(),el('div',{class:'page-status'}),
     el('div',{class:'service-status'},allowed('feedback')?feedbackButton():null,saveState(),el('span',{id:'connection',role:'status'}),
       deploymentBadge(me.deployment,`Release ${me.version}`)));
-  const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},me.support?supportBar({organisation:me.organisation.name,department:me.department.name,until:me.support.expires_at,zone:zone()},movedSession):null,top,content,footer));
+  const shellRoot=el('div',{class:'shell','data-nav':pinned?'pinned':'rail'},sidebar,scrim,el('div',{class:'workspace-shell'},globalStatusStrip(me,zone(),me.support?leaveSupportSession:movedSession),top,content,footer));
   const refocus=keepDock(shellRoot);root.replaceChildren(shellRoot);refocus();
   frame={key,root:shellRoot,nav,drawer,sidebar,top,actions,footer};
   paintConnection();
@@ -5140,7 +5186,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const versionShown=()=>!!sourcePublication&&publishedShown()===publishedNow('')&&publishedOnScreen.join()===sourcePublication;
   const publishedAgain=(e:unknown)=>!weekView.forPrint&&(publishedShown()===publishedNow()?notReadable(e)||notAnswered(e):versionShown()&&notAnswered(e));
   const publishedFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return e;};
-  const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
+  const readDraft=(id:string,seen=true,prefetched?:Promise<WorkspaceData>|null)=>wholeRota(id,false,seen,false,prefetched).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
   // whole rota, so their explicit open reads it with the page.
@@ -5159,7 +5205,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // What a pick started is for the draw it asked, not for a later visit. After a pick the address still names the rota left.
   if(ahead?.draw&&ahead.draw!==mySerial)ahead=null;
   if(!memo&&!ahead&&(routeQuery.get('edit')||workspaceId)===workspaceId)readAhead();
-  const earlyId=workspaceId,earlyData=early(earlyId);
+  const earlyWhole=ahead?.id===workspaceId&&ahead.epoch===scheduleEpoch?ahead.whole||null:null;
+  if(earlyWhole&&ahead)ahead.whole=null;
+  const earlyId=workspaceId,earlyData=!earlyId?Promise.resolve(undefined):warm(earlyId)?Promise.resolve(scheduleCache.drafts.get(earlyId)):needDraft&&!windowFirst(earlyId)?readDraft(earlyId,true,earlyWhole).catch(e=>{earlyError=e;return undefined;}):Promise.resolve(undefined);
   // The open rota's auto-schedule jobs are asked for with its sessions, not after the page is drawn (one round trip
   // less before the Auto-schedule panel can show its setup or a run in progress); the panel takes this read once.
   // A remote edit lacks the reader's Undo target. Share the panel's activity read only when it already needs one.
@@ -5254,11 +5302,24 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const cached=workspaceId?heldNow(workspaceId):undefined;
   let draftData:WorkspaceData|null=!workspaceId?null:selectedData||(earlyId===workspaceId?await earlyData:undefined)||(warm(workspaceId)||!needDraft)&&cached||null;
   // An amendment opens on its change's week (change_diff, in the whole detail only): it is read whole.
-  const pre=workspaceId&&mySerial===renderSerial?takeAhead(workspaceId):null;  // a newer pick's reads are not this draw's
+  let pre=workspaceId&&mySerial===renderSerial?takeAhead(workspaceId):null;  // a newer pick's reads are not this draw's
   // A draft's window read this visit (compact detail and parts, per range) is reused by a redraw; a save or refresh forgets it.
   const windowKey=(id:string)=>{const days=periodNow(planDay||today,ws).days;return `rota-window:${id}:${days[0]}:${days.at(-1)}`;};
   const keptWindow=memo&&workspaceId?scheduleCache.windows.get(windowKey(workspaceId)) as Promise<{meta:Awaited<ReturnType<typeof rotaMeta>>;data:WorkspaceData}>|undefined:undefined;
   const keptAt=keptWindow?windowKey(workspaceId):'';
+  // Start /parts (shifts + validation) in parallel with ?view=compact whenever the target day range is already known
+  // (SPA navigation, view switches, next/prev period clicks, or default draft landing) so compact detail never gates /parts.
+  if(workspaceId&&!draftData&&needDraft&&windowFirst(workspaceId)&&!keptWindow&&!pre?.parts){
+    const row=work.find(r=>r.id===workspaceId);
+    const knownDay=!jumpToDraft||planDayFromRoute?(planDay||today)
+      :row&&!row.base_publication_id?((planDay||today)>=row.starts_on&&(planDay||today)<row.ends_on?(planDay||today):String(row.starts_on)):'';
+    if(knownDay&&!routeShift){
+      const pDays=periodNow(knownDay,ws).days,pRange=`start=${pDays[0]}&end=${addDays(pDays.at(-1)!,1)}`;
+      const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>{});return p;};
+      const localParts:PartsAhead={range:pRange,shifts:quiet(get<WorkspacePartPage>(partPath(workspaceId,'shifts',pRange))),validation:quiet(get<WorkspacePartPage>(partPath(workspaceId,'validation',pRange)))};
+      pre=pre?{...pre,parts:localParts}:{id:workspaceId,epoch:scheduleEpoch,list:null,meta:null,range:pRange,window:null,parts:localParts};
+    }
+  }
   let meta=workspaceId&&!draftData&&needDraft&&windowFirst(workspaceId)?await (keptWindow?.then(k=>k.meta)||pre?.meta||rotaMeta(workspaceId)).catch(e=>{throw rotaFailed(e);}):null;
   if(meta?.workspace.base_publication_id)meta=null;
   // A whole read from another surface can already be held.
@@ -5387,6 +5448,21 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Start the People-view academic calendar read in parallel with draft/window reads once planDay is settled.
   const academicRead=schedView==='people'&&peopleView.leave&&!(layerMode==='side'&&!!w)&&!useGrid()?academicBand(periodNow(planDay,ws).days):null;
   const peopleBand=tabs?.view.layout==='people'&&tabs.view.layers.leave&&!(layerMode==='side'&&!!w)&&useGrid()?academicBand(periodNow(planDay,ws).days):null;
+  // Start the published-layer sessions read in parallel with draft window /parts reads once planDay is settled.
+  const preWindowed=schedView!=='year'&&!(layerMode==='side'&&!!w)&&!source&&!(weekView.forPrint&&viewDays.weekdays);
+  const preColleagueQuery=colleaguesNow();
+  const earlyPubCache=new Map<string,Promise<ScheduleWindow>>();
+  if(meta&&preWindowed){
+    const pDays=periodNow(planDay,ws).days,pFirst=pDays[0],pEnd=addDays(pDays.at(-1)!,1);
+    for(const [a,b] of sessionPieces(pFirst,pEnd,SCHEDULE_SESSIONS_MAX_DAYS)){
+      const rk=`start=${a}&end=${b}${preColleagueQuery}`,held=memo&&scheduleCache.windows.get(rk);
+      if(held)continue;
+      const path='/api/schedule/sessions?'+rk;
+      const p=pre?.range===rk&&pre.window||path===daysPath&&daysEarly||get<ScheduleWindow>(path);
+      p.catch(()=>{});
+      earlyPubCache.set(rk,p);
+    }
+  }
   if(meta){const key=windowKey(meta.workspace.id),reuse=keptWindow&&keptAt===key?await keptWindow.then(k=>k.data):null,epoch=scheduleEpoch,cuts=windowCuts;
     draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days,pre?.parts).catch(e=>{throw rotaFailed(e);});
     if(mySerial!==renderSerial)return;  // left or signed out meanwhile: no whole read for a page no longer shown
@@ -5453,7 +5529,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(held)return held as Promise<ScheduleWindow>;
     if(scheduleCache.windows.size>=24)scheduleCache.windows.delete(scheduleCache.windows.keys().next().value!);
     const path='/api/schedule/sessions?'+range;
-    const read=fresh?request<ScheduleWindow>(path,{signal:pageReadSignal()}):pre?.range===range&&pre.window||path===daysPath&&daysEarly||get<ScheduleWindow>(path);
+    const read=fresh?request<ScheduleWindow>(path,{signal:pageReadSignal()}):earlyPubCache.get(range)||pre?.range===range&&pre.window||path===daysPath&&daysEarly||get<ScheduleWindow>(path);
     scheduleCache.windows.set(range,read);
     read.catch(()=>{if(scheduleCache.windows.get(range)===read)scheduleCache.windows.delete(range);});
     return read;
@@ -5985,12 +6061,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
               empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(pUnfiltered,period.days,zone(),false).length>0,hooks:pHooks,published:false}),
               open:(kind,id,siblings)=>{const s=kind==='session'&&pSession(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)pHooks.details(s);else if(p)personDetails(p);else if(kind==='person')openDetails({kind,id},{siblings});else if(kind==='day')pOpenDay(id,siblings);},
               go:pGoTo,away:awayDays?((d:string)=>awayDays.get(d)||0):undefined};
-            dryOk=layouts.patchLayout(liveHost,pMonthInput,true);
+            const monthPlan:{commit?:()=>boolean}={};
+            dryOk=layouts.patchLayout(liveHost,pMonthInput,true,monthPlan);
             if(dryOk){
               runPatch=()=>{
+                const commit=monthPlan.commit;monthPlan.commit=undefined;
                 if(!liveHost.isConnected)return false;
                 void wb!.dressSchedule(liveView,pBoard);
-                if(!layouts.patchLayout(liveHost,pMonthInput,false))return false;
+                if(!(commit?commit():layouts.patchLayout(liveHost,pMonthInput,false)))return false;
                 monthPanelSyncs.get(liveView)?.(sctx(),pVisibleData,pHooks);
                 highlightFocus(liveHost,w.id);
                 return true;
@@ -6003,12 +6081,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         weekView.thenBy=schedView==='week'?gridSubgroup:'none';
         const pRange:PlanRange=schedView==='week'?'week':'month';
         if(pBoard){await wb!.dressSchedule(liveView,pBoard);if(mySerial!==renderSerial)return;}
-        dryOk=patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,true);
+        const gridPlan:{commit?:()=>boolean}={};
+        dryOk=patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,true,gridPlan);
         if(dryOk){
           runPatch=()=>{
+            const commit=gridPlan.commit;gridPlan.commit=undefined;
             if(!liveView.isConnected)return false;
             if(pBoard)void wb!.dressSchedule(liveView,pBoard);
-            return patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,false);
+            return commit?commit():patchScheduleView(sctx(),liveView,pVisibleData,pFilters,'week',pRange,pHooks,period,false);
           };
         }
       }
@@ -6054,11 +6134,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
               if(slot?.reload)void slot.reload().catch(e=>{reportError(e);});
               else if(slot)slot.pendingOpen=true;}})));
         }
-        const commitPatch=runPatch,pBody=liveBody,pMainCol=liveMainCol,pView=liveView,pRefs=liveRefs;
+        let commitPatch:(()=>boolean)|null=runPatch;
+        runPatch=null;
+        const pBody=liveBody,pMainCol=liveMainCol,pView=liveView,pRefs=liveRefs;
         if(patchCtx&&activeSchedulePatch===patchCtx)patchCtx.commit=()=>{
-          if(!pView.isConnected||!pBody.isConnected||!pMainCol.isConnected)return false;
+          const run=commitPatch;commitPatch=null;
+          if(!run||!pView.isConnected||!pBody.isConnected||!pMainCol.isConnected)return false;
           pRefs.board=pBoard;pRefs.unfiltered=pUnfiltered;pRefs.visibleData=pVisibleData;pRefs.seeksPeople=pSeeksPeople;
-          if(!commitPatch())return false;
+          if(!run())return false;
           if(pubHooks)markChanges(pView,pubHooks);
           markDiff(pView,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
           (pView as HTMLElement&{__drawRev?:number}).__drawRev=++scheduleDrawRev;
@@ -7031,7 +7114,7 @@ const merged=(list:Row[],extra?:Record<string,{id:string;revision?:number}>)=>{i
 // calendar entry or membership bumps it, so a refresh reads the new entries).
 const academicCache=new Map<string,Promise<Row[]>>();
 let academicRevision='';
-let pendingMembershipPreset:{programme_id:string;starts_on:string;ends_on:string}|null=null;
+let pendingMembershipPreset:{person_id?:string;programme_id?:string;starts_on?:string;ends_on?:string}|null=null;
 /** Whether this viewer may add people to a programme (server: enrolment_access: membership gives a lead
  *  authority over the person, so a coordinator or admin starts it). */
 const canEnrol=()=>catalogueEditable('programme_memberships')&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR);
@@ -7964,6 +8047,22 @@ function showAffected(data:WorkspaceData,found:Row[]){
     scrollPlannerTo(spots[0],{block:'center',inline:'nearest'});spots[0]?.focus({preventScroll:true});
     for(const n of spots){n.classList.remove('issue-spot');void n.offsetWidth;n.classList.add('issue-spot');}}));
 }
+function openPersonProgrammes(personId?:string|null,programmeIds?:readonly string[]|null,dates?:{starts_on?:string|null;ends_on?:string|null}){
+  const person=personId?find('people',personId):undefined;
+  if(allowed('programmes')){
+    const progLabels=(programmeIds||[]).map(id=>find('programmes',id)).filter((p):p is Row=>!!p).map(labelOf);
+    const filters:Record<string,string[]>={...(progLabels.length?{programme_id:progLabels}:{})};
+    const search=person?name('people',person.id):'';
+    if(person||programmeIds?.length===1){
+      pendingMembershipPreset={...(person?{person_id:person.id}:{}),...(programmeIds?.length===1?{programme_id:programmeIds[0]}:{}),...(dates?.starts_on?{starts_on:dates.starts_on}:{}),...(dates?.ends_on?{ends_on:dates.ends_on}:{})};
+    }
+    openFiltered('catalogue-programme_memberships',filters,search);
+    navigate('programmes/programme_memberships');
+    return;
+  }
+  if(person){personDetails(person);return;}
+  if(allowed('people'))navigate('people');
+}
 /** A cause's fixes from the server's fix hints, each opening the existing form or screen with its context: the first is
  *  the main one. Hints for the same fix in several checked windows (a weekly rule) are one fix over all their days. */
 /** `o.except`: an action already offered beside these (a Fix list row's own), skipped except for its series choices;
@@ -7984,6 +8083,7 @@ function fixActions(data:WorkspaceData,hints:FindingFixHint[]=[],done:()=>void,r
         // Recurring sessions are admin-only: others add the whole pattern to this rota's draft.
         if(o.except!=='add_sessions')go(`Add ${causeWhat([h])||'matching'} sessions${catalogueEditable('recurring_series')?'':' to this rota'}`,()=>void newSeries(data,p).catch(reportError));break;
       case 'open_eligibility':if(o.except==='open_eligibility')break;if(person)go('Open eligibility'+whose,()=>personDetails(person));else go('Open People',()=>navigate('people'));break;
+      case 'open_programmes':if(o.except==='open_programmes')break;go('Open programmes'+whose,()=>openPersonProgrammes(p.person_id,p.programme_ids,{starts_on:p.starts_on,ends_on:p.ends_on}));break;
       case 'open_leave':if(person)go('Open leave'+whose,()=>personDetails(person,undefined,'leave'));break;
       case 'open_rotation':go('Open rotations',()=>navigate('programmes/rotations'));break;
       // The rota's own rules dock beside its schedule: from the Fix list, the schedule opens first.
@@ -8762,13 +8862,18 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
     else if(l)openCauseRule(id,l,one);return;}
   // The server's exact fix hints (maintenance scope.prefills): the sessions the rule needs, or who may work them. Several
   // hints are alternatives, offered side by side (fixActions), never merged into one wider scope.
-  if(a.kind==='add_sessions'||a.kind==='open_eligibility'){
+  if(a.kind==='add_sessions'||a.kind==='open_eligibility'||a.kind==='open_programmes'){
     // A session pattern does not depend on whose check asked for it: the same pattern for two people is one choice.
     const seen=new Map((sc.prefills||[]).map(p=>[a.kind==='add_sessions'?JSON.stringify({...p,person_id:null}):JSON.stringify(p),p]));
     const hints=[...seen.values()].map(prefill=>({action:a.kind,prefill})) as FindingFixHint[];
     void (data?Promise.resolve(data):rotaWhole(id)).then(d=>{
       if(hints.length===1&&a.kind==='add_sessions')return newSeries(d,hints[0].prefill);
       const person=hints.length===1?hints[0].prefill.person_id:sc.person_ids?.length===1?sc.person_ids[0]:'',row=person?find('people',person):undefined;
+      if(a.kind==='open_programmes'&&(hints.length<=1||row)){
+        const prefill=hints[0]?.prefill;
+        openPersonProgrammes(person||null,prefill?.programme_ids,{starts_on:prefill?.starts_on||sc.starts_on,ends_on:prefill?.ends_on||sc.ends_on});
+        return;
+      }
       if(a.kind==='open_eligibility'&&(row||!hints.length)){if(row)personDetails(row);else navigate('people');return;}
       showDialog(actionLabel(c),c.sentence,(body,close)=>body.append(el('div',{class:'actions'},...fixActions(d,hints,close))));}).catch(reportError);return;}
   // TYPE_VERSION_CHANGED (SCHEDULING bcf0c3a64): the sessions take their duty type's current settings, through the same
@@ -12355,7 +12460,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     const id=[...n].sort((a,b)=>b[1]-a[1])[0]?.[0],rule=id?find('policies',id)?.name:'';
     return id&&rule?button(`Open ${rule}`,()=>{close();void openRuleSource(id).catch(reportError);},'secondary small'):null;};
   const fix=(p:Row,shift:Row|undefined,kind:PlaceFix)=>kind==='free'?use(p,shift):kind==='exception'?exception(p)||limitRule(p)
-    :kind==='eligibility'?people(credentialed?'Give eligibility':'Open People',{status:['Active']}):kind==='programme'?(allowed('programmes')?button('Open programmes',()=>{close();openFiltered('catalogue-programme_memberships',p.person_id?{person:[name('people',p.person_id)]}:{});navigate('programmes/programme_memberships');},'secondary small'):people('Open People',{status:['Active']}))
+    :kind==='eligibility'?people(credentialed?'Give eligibility':'Open People',{status:['Active']}):kind==='programme'?(allowed('programmes')?button('Open programmes',()=>{close();openPersonProgrammes(p.person_id,p.detail?.programme_ids);},'secondary small'):people('Open People',{status:['Active']}))
     :kind==='skill'?people(credentialed?'Grant a skill':'Open People',{status:['Active']})
     :kind==='rank'?people('Open People',{status:['Active']}):kind==='inactive'?people('Open inactive people',{status:['Inactive']})
     :kind==='rule'?(typedRule(p)?button(`Open ${name('policies',typedRule(p)!)}`,()=>{close();void openRuleSource(typedRule(p)!).catch(reportError);},'secondary small')

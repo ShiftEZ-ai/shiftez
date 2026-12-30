@@ -46,7 +46,7 @@ const sent=async()=>{await press('Change…',main);const form=document.querySele
   change(form.querySelector('select'),'a:retract');await settle();form.querySelector('textarea').value='Synthetic reason';
   await press('Preview',form);assert.ok(previewed,form.textContent);return selects(previewed).map(r=>r.id);};
 const others=(...ids)=>all.filter(r=>r.status==='future'&&!ids.includes(r.id)).map(r=>r.id);
-await open();assert.match(main.querySelector('.bulk-more').textContent,/Showing 200 of 210/);
+await open();assert.match(main.querySelector('.dt-pager').textContent,/Page 1 of 2/);
 """
 
 
@@ -86,7 +86,7 @@ const only=async word=>{await press('Filter',main);const pop=document.querySelec
   await choose(pop,word);await press('Filter',main);await settle();};
 const drawn=()=>main.querySelectorAll('tr').map(r=>r.getAttribute('data-row')).filter(Boolean);
 await only('Future');assert.deepEqual(drawn(),['ended']);
-await only('Ended');assert.match(main.querySelector('.bulk-more').textContent,/Showing 200 of 210/);
+await only('Ended');assert.match(main.querySelector('.dt-pager').textContent,/Page 1 of 2/);
 assert.match(await byPerson(ONE),/^195 /);assert.equal(counted(),195);
 assert.deepEqual(await sent(),many(195,'one').map(r=>r.id));
 """)
@@ -96,8 +96,8 @@ assert.deepEqual(await sent(),many(195,'one').map(r=>r.id));
 def test_rows_loaded_later_join_the_selection_that_holds_them(client_modules, how):
     run(client_modules, LIST + f"""
 await {how};const before=counted();
-await press('Show 10 more',main);
-assert.equal(main.querySelector('.bulk-more').textContent,'');assert.equal(counted(),before);
+await press('Next',main);
+assert.match(main.querySelector('.dt-pager').textContent,/Page 2 of 2/);assert.equal(counted(),before);
 assert.equal((await sent()).length,before);
 const ticked=bulk.keptSelection((await mod('table_view.js')).selectionKey('related-availability',children.parentSelection({{collection:'people',ids:[ONE,TWO]}})));
 assert.equal(ticked.length,before);  // the 10 just loaded as well
@@ -110,7 +110,7 @@ all=[...many(5,'two',TWO),...many(210,'one',ONE)];
 const search=async words=>{const field=main.querySelectorAll('input').find(n=>n.getAttribute('type')==='search');
   field.value=words;field.dispatchEvent(new Event('input',{bubbles:true}));for(const ms of new Set([...timers.values()].map(t=>t.ms)))await tick(ms);};
 await search(TWO);assert.equal(main.querySelectorAll('tr').filter(r=>r.getAttribute('data-row')).length,5);await set(box('two-3'),true);
-await search(ONE);assert.match(main.querySelector('.bulk-more').textContent,/Showing 200 of 210/);
+await search(ONE);assert.match(main.querySelector('.dt-pager').textContent,/Page 1 of 2/);
 await everyMatch();assert.equal(counted(),211);
 assert.deepEqual(await sent(),['two-3',...many(210,'one').map(r=>r.id)]);
 """)

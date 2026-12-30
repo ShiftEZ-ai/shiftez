@@ -182,6 +182,12 @@ def test_bulk_row_results_keep_the_documented_preview_and_apply_states():
             s.BulkPreviewItem(index=0, result=retired)
 
 
+def test_bulk_preview_item_accepts_rule_leavers_from_checked_rule_proposals():
+    leavers = {'complete': True, 'leave': [], 'join': []}
+    row = s.BulkPreviewItem(index=0, result='waiting', leavers=leavers)
+    assert row.leavers.model_dump(mode='json') == leavers
+
+
 def test_generated_registry_and_types_share_the_exact_server_inputs():
     source, schemas = render()
     for name in ('BulkApply', 'BulkApplyResult', 'BulkPreview', 'BulkSelection', 'BulkResolved', 'BulkRowsInput', 'BulkRows',
@@ -217,7 +223,7 @@ def test_bulk_setting_fields_export_matches_schema_metadata():
         'bulk_staged_days': 'Days staged changes are kept',
         'rate_bulk_preview_per_minute': 'Previews per minute',
         'bulk_resolve_max': 'Most records resolved',
-        'bulk_page_size': 'Bulk page size',
+        'bulk_page_size': 'Rows per bulk page',
         'bulk_chunk_size': 'Bulk query chunk size',
         'bulk_async_threshold': 'Async bulk threshold',
     }

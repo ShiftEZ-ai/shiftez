@@ -229,6 +229,11 @@ def test_missing_address_records_failed_recipient_without_provider_call(h, monke
     assert queued(h, parent_id) == 1
     assert dispatch(h) == set()
     assert evidence(h) == [("failed", "EMAIL_ADDRESS_MISSING", "failed", 0)]
+    with transaction(h.app.state.engine) as db:
+        child = db.scalar(select(m.Outbox).where(m.Outbox.kind == "email"))
+        assert child.first_failed_at is not None
+        assert child.dead_lettered_at is not None
+        assert child.dead_letter_reason == "EMAIL_ADDRESS_MISSING"
 
 
 @pytest.mark.parametrize('cloud, graph', [

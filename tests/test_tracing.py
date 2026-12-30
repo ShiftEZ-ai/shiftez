@@ -73,3 +73,37 @@ def test_durable_trace_metadata_is_validated_before_worker_use():
     assert extract_trace_refs({"_trace": {"traceparent": parent,
                                            "trace_id": "c" * 32}}) == {}
     assert extract_trace_refs({"_trace": {"request_id": "contains spaces"}}) == {}
+
+
+def test_housekeeping_clears_previous_organisation_trace_before_flush(monkeypatch):
+    """Global housekeeping must not stamp organisation B with a completed A job."""
+    from types import SimpleNamespace
+
+    from apps.api import models as m
+    from apps.api.models import capture_trace_metadata
+    from apps.worker import main as worker
+    from apps.worker import push_delivery
+
+    for name in (
+        "issue_invoices", "prune_security_state", "prune_feedback_screenshots",
+        "prune_bulk_staged", "resume_refused_offers", "watch_agreed_swaps",
+        "tell_swaps_ended_earlier", "tell_published_limit_notices", "fill_supersessions",
+    ):
+        monkeypatch.setattr(worker, name, lambda *args, **kwargs: None)
+    rows = []
+
+    def write_organisation_b_outbox(_engine):
+        row = m.Outbox(event_key="b-event", department_id="dept-b", kind="notification", payload={})
+        capture_trace_metadata(SimpleNamespace(new=[row]), None, None)
+        rows.append(row)
+        return set()
+
+    monkeypatch.setattr(worker, "dispatch_pending", write_organisation_b_outbox)
+    monkeypatch.setattr(push_delivery, "dispatch_pending", lambda *args, **kwargs: set())
+
+    with trace_context({"trace_id": "a" * 32, "span_id": "b" * 16,
+                        "organisation_id": "org-a", "actor_id": "actor-a"}):
+        worker.housekeeping(object(), object())
+
+    assert rows
+    assert rows[0].payload == {}

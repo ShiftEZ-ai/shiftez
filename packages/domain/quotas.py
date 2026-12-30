@@ -28,7 +28,10 @@ from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, 
                          quota_target_scope, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, witness_scope_key,
                          ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
-from .time import aware, dated_span, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
+from .time import (
+    aware, dated_span, local_midnight, local_stamp, overlaps, union_hours,
+    duration_hours, week_start_of, zone_info,
+)
 
 METRIC_VERSION = "block-quota-v6"
 _ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
@@ -337,15 +340,18 @@ def applicable_policies(data, *, active=None):
                     first = max(first, nearby)
                     horizon = hi + timedelta(days=rule['window_days'])
                 elif alignment == 'calendar_week':
-                    first = max(first, lo - timedelta(days=(lo.weekday() - data['organisation'].get('week_start', 0)) % 7))
+                    ws = week_start_of(data)
+                    first = max(first, lo - timedelta(days=(lo.weekday() - ws) % 7))
                     horizon = hi + timedelta(days=7)
                 else:
                     first = max(first, date(lo.year, lo.month, 1))
                     final = hi - timedelta(days=1)
                     horizon = date(final.year + final.month // 12, final.month % 12 + 1, 1)
                 last = min(last, horizon) if last else horizon
-            for start, end in window_blocks(first, last, alignment,
-                                            rule.get('window_days'), data['organisation'].get('week_start', 0), anchor):
+            ws = week_start_of(data)
+            for start, end in window_blocks(
+                first, last, alignment, rule.get('window_days'), ws, anchor,
+            ):
                 if start < hi and lo < end:
                     window = dated(policy, starts_on=start.isoformat(), ends_on=end.isoformat(), window_days=None, window_alignment='rolling',
                                  **({'window_anchor_on': None, 'prorate_partial_windows': False}
@@ -355,7 +361,8 @@ def applicable_policies(data, *, active=None):
                         full_start = anchor + timedelta(days=((start - anchor).days // rule['window_days']) * rule['window_days'])
                         full_end = full_start + timedelta(days=rule['window_days'])
                     elif alignment == 'calendar_week':
-                        full_start = start - timedelta(days=(start.weekday() - data['organisation'].get('week_start', 0)) % 7)
+                        offset = (start.weekday() - ws) % 7
+                        full_start = start - timedelta(days=offset)
                         full_end = full_start + timedelta(days=7)
                     else:
                         full_start = start.replace(day=1)

@@ -52,7 +52,8 @@ def upgrade():
         op.execute('ALTER TABLE payment_webhook_events ENABLE ROW LEVEL SECURITY')
         op.execute('ALTER TABLE payment_webhook_events FORCE ROW LEVEL SECURITY')
         # Event identity and evidence are append-only. Processing fields remain mutable so a
-        # retried worker can finish the event without allowing replay/tampering rewrites.
+        # retried worker can finish the event. Signature result is mutable only to let an
+        # event recorded while the webhook secret was unavailable recover after configuration.
         op.execute("""
             CREATE FUNCTION payment_webhook_events_identity_guard() RETURNS trigger
             LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
@@ -63,7 +64,6 @@ def upgrade():
                    OR OLD.event_type IS DISTINCT FROM NEW.event_type
                    OR OLD.payload_hash IS DISTINCT FROM NEW.payload_hash
                    OR OLD.payload IS DISTINCT FROM NEW.payload
-                   OR OLD.signature_result IS DISTINCT FROM NEW.signature_result
                    OR OLD.received_at IS DISTINCT FROM NEW.received_at THEN
                     RAISE EXCEPTION 'immutable payment webhook identity';
                 END IF;
@@ -85,7 +85,6 @@ def upgrade():
               OR OLD.event_type <> NEW.event_type
               OR OLD.payload_hash <> NEW.payload_hash
               OR OLD.payload <> NEW.payload
-              OR OLD.signature_result <> NEW.signature_result
               OR OLD.received_at <> NEW.received_at
             BEGIN SELECT RAISE(ABORT, 'immutable payment webhook identity'); END;
         """)

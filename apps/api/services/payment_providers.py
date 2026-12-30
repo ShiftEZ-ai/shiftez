@@ -50,6 +50,11 @@ class AuthoritativeStatus:
     currency: str | None = None
     customer_id: str | None = None
     subscription_id: str | None = None
+    # These values come from the provider response, never from the callback body. The
+    # webhook reconciler matches them to the tenant-bound local checkout before money moves.
+    organisation_id: str | None = None
+    checkout_reference: str | None = None
+    refund_reference: str | None = None
 
 
 class PaymentProviderAdapter(Protocol):
@@ -132,9 +137,19 @@ class Moyasar:
         except (KeyError, TypeError, ValueError):
             raise unavailable() from None
         source = data.get('source') if isinstance(data.get('source'), dict) else {}
+        metadata = data.get('metadata') if isinstance(data.get('metadata'), dict) else {}
+        invoice = data.get('invoice') if isinstance(data.get('invoice'), dict) else {}
+        organisation_id = (data.get('organisation_id') or data.get('organisationId')
+                           or metadata.get('organisation_id') or metadata.get('organisationId'))
+        checkout_reference = (data.get('invoice_id') or data.get('invoiceId') or invoice.get('id')
+                              or metadata.get('invoice_id') or metadata.get('invoiceId'))
+        refund = data.get('refund') if isinstance(data.get('refund'), dict) else {}
+        refund_reference = (data.get('refund_id') or data.get('refundId') or refund.get('id')
+                            or metadata.get('refund_id') or metadata.get('refundId'))
         return AuthoritativeStatus(reference, status, amount, currency,
                                    data.get('customer_id') or source.get('customer_id'),
-                                   data.get('subscription_id'))
+                                   data.get('subscription_id'), organisation_id, checkout_reference,
+                                   refund_reference)
 
 
 PROVIDERS = {'moyasar': Moyasar}

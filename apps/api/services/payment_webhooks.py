@@ -23,6 +23,7 @@ EVENT_ID = re.compile(r'^[A-Za-z0-9_.:-]{1,160}$')
 PAID = frozenset({'paid', 'captured', 'succeeded', 'authorized'})
 REFUNDED = frozenset({'refunded', 'partially_refunded', 'refund'})
 FAILED = frozenset({'failed', 'canceled', 'cancelled', 'expired', 'voided'})
+TERMINAL = frozenset({'applied', 'ignored'})
 
 
 def _header(headers, *names):
@@ -61,18 +62,43 @@ def _payload_parts(payload):
 
 
 def _secret(row, settings):
-    ciphertext = row.webhook_secret_ciphertext or row.secret_ciphertext
+    # Webhook delivery has its own credential boundary. The hosted checkout key is
+    # never a valid fallback because it cannot identify a webhook configuration.
+    ciphertext = row.webhook_secret_ciphertext
     if not ciphertext:
         return None
-    context = SECRET_CONTEXT + ':webhook' if row.webhook_secret_ciphertext else SECRET_CONTEXT
     try:
-        return decrypt_secret(ciphertext, context, settings)
+        return decrypt_secret(ciphertext, SECRET_CONTEXT + ':webhook', settings)
     except RuntimeError:
         raise Problem(503, 'PAYMENT_WEBHOOK_SECRET', 'The payment webhook secret cannot be read on this server') from None
 
 
 def _received_at(value):
     return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _owning_organisation(db, organisation_id, state: AuthoritativeStatus):
+    """Resolve provider ownership from fetched state and local tenant records.
+
+    A callback path is only a routing hint. A payment can cross that path after a
+    provider misroute, so an absent or conflicting authoritative owner refuses the
+    money transition instead of crediting the URL tenant.
+    """
+    candidates = []
+    if state.organisation_id:
+        candidates.append(state.organisation_id)
+    references = tuple(reference for reference in (state.checkout_reference, state.reference) if reference)
+    for reference in references:
+        candidates.extend(db.scalars(select(m.BillingCheckout.organisation_id).where(
+            m.BillingCheckout.provider == 'moyasar', m.BillingCheckout.reference == reference)).all())
+    if state.reference:
+        candidates.extend(db.scalars(select(m.BillingPayment.organisation_id).where(
+            m.BillingPayment.source == 'moyasar', m.BillingPayment.reference == state.reference)).all())
+    owners = {str(candidate) for candidate in candidates if candidate}
+    require(owners, 'PAYMENT_WEBHOOK_TENANT',
+            'The provider payment is not associated with an organisation', 409)
+    require(owners == {organisation_id}, 'PAYMENT_WEBHOOK_TENANT',
+            'The provider payment belongs to another organisation', 403)
 
 
 def _apply_payment(db, organisation_id, state: AuthoritativeStatus, event):
@@ -83,21 +109,35 @@ def _apply_payment(db, organisation_id, state: AuthoritativeStatus, event):
                 'The provider reported another currency', 409)
     status = state.status.casefold()
     if status in PAID:
+        require(isinstance(state.amount_minor, int) and state.amount_minor > 0,
+                'PAYMENT_AMOUNT', 'The provider reported an invalid captured amount', 409)
         amount = state.amount_minor
+        source, reference = 'moyasar', state.reference
     elif status in REFUNDED:
-        amount = -abs(state.amount_minor or 0)
+        require(isinstance(state.amount_minor, int) and state.amount_minor > 0,
+                'PAYMENT_AMOUNT', 'The provider reported an invalid refund amount', 409)
+        captured = db.scalar(select(m.BillingPayment).where(
+            m.BillingPayment.organisation_id == organisation_id,
+            m.BillingPayment.source == 'moyasar',
+            m.BillingPayment.reference == state.reference,
+            m.BillingPayment.amount_minor > 0))
+        require(captured is not None, 'PAYMENT_REFUND_ORDER',
+                'The captured payment has not been recorded yet; retry the refund', 409)
+        amount = -state.amount_minor
+        source = 'moyasar_refund'
+        reference = state.refund_reference or state.reference
     else:
         return False
     if not amount:
         return False
-    _, new = invoices.add_payment(db, organisation_id, 'moyasar', state.reference, amount,
+    _, new = invoices.add_payment(db, organisation_id, source, reference, amount,
                                   _received_at(m.now()).date())
     return new
 
 
 def process_event(db, event, settings, *, adapter=None):
     """Reconcile one stored event. Safe to call repeatedly after a worker retry."""
-    if event.processing_status in {'applied', 'ignored', 'rejected'}:
+    if event.processing_status in TERMINAL:
         return event.processing_status
     event.processing_status = 'processing'
     row = db.scalar(select(m.PaymentProviderSettings))
@@ -106,6 +146,7 @@ def process_event(db, event, settings, *, adapter=None):
         adapter = PROVIDERS[event.provider](key)
     try:
         state = adapter.authoritative_status(event.payload)
+        _owning_organisation(db, event.organisation_id, state)
         event.customer_id = state.customer_id
         event.subscription_id = state.subscription_id
         event.processing_status = 'applied' if _apply_payment(db, event.organisation_id, state, event) else 'ignored'
@@ -149,12 +190,19 @@ def receive(engine, organisation_id, raw, headers, settings):
         existing = db.scalar(select(m.PaymentWebhookEvent).where(
             m.PaymentWebhookEvent.organisation_id == organisation_id,
             m.PaymentWebhookEvent.provider == 'moyasar',
-            m.PaymentWebhookEvent.provider_event_id == event_id))
+            m.PaymentWebhookEvent.provider_event_id == event_id).with_for_update())
         if existing is not None:
             require(existing.payload_hash == digest, 'PAYMENT_WEBHOOK_REPLAY',
                     'The provider event identity was already used with different evidence', 409)
             require(signature == 'valid', 'PAYMENT_WEBHOOK_SIGNATURE',
                     'The webhook signature is invalid', 401)
+            if existing.processing_status in TERMINAL:
+                return 'duplicate'
+            # A corrected webhook secret or a provider retry can recover the same
+            # durable evidence. Only terminal successes stay idempotently untouched.
+            existing.signature_result = 'valid'
+            existing.processing_status = 'received'
+            process_event(db, existing, settings)
             return 'duplicate'
         event = m.PaymentWebhookEvent(organisation_id=organisation_id, provider='moyasar',
             provider_event_id=event_id, event_type=event_type, payload_hash=digest, payload=payload,

@@ -262,14 +262,15 @@ def webhook(h, organisation_id, payload, secret='synthetic-webhook-secret', **he
     signature = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
     request = TestClient(h.app, base_url=h.settings.public_origin)
     return request.post(f'/api/billing/webhooks/moyasar/{organisation_id}', content=raw,
-                        headers={'x-moyasar-signature': signature, **headers})
+                        headers={'origin': h.settings.public_origin, 'x-moyasar-signature': signature, **headers})
 
 
 def test_signed_webhook_is_durable_and_duplicate_safe(h, provider, monkeypatch):
     owed = owing(h)
     connect(h, webhook_secret='synthetic-webhook-secret')
     monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status',
-                        lambda _self, _payload: AuthoritativeStatus('payment-evt-1', 'paid', owed, 'SAR'))
+                        lambda _self, _payload: AuthoritativeStatus(
+                            'payment-evt-1', 'paid', owed, 'SAR', organisation_id=h.seed['organisation_id']))
     payload = {'id': 'event-evt-1', 'type': 'payment_paid', 'data': {'id': 'payment-evt-1'}}
     first = webhook(h, h.seed['organisation_id'], payload)
     assert first.status_code == 204 and first.headers['x-payment-webhook'] == 'accepted'
@@ -292,31 +293,94 @@ def test_invalid_webhook_signature_is_rejected_and_recorded(h, provider):
         assert event.signature_result == 'invalid' and event.processing_status == 'rejected'
 
 
-def test_webhook_provider_state_wins_for_out_of_order_refund(h, provider, monkeypatch):
+def test_failed_webhook_retries_and_succeeded_delivery_stays_idempotent(h, provider, monkeypatch):
     owed = owing(h)
     connect(h, webhook_secret='synthetic-webhook-secret')
-    states = iter((AuthoritativeStatus('payment-evt-2', 'refunded', owed, 'SAR'),))
-    monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status', lambda _self, _payload: next(states))
-    payload = {'id': 'event-evt-2', 'type': 'payment_paid', 'data': {'id': 'payment-evt-2'}}
-    assert webhook(h, h.seed['organisation_id'], payload).status_code == 204
-    assert account(h)['balance_minor'] == owed * 2
+    organisation_id = h.seed['organisation_id']
+    state = AuthoritativeStatus('payment-retry', 'paid', owed, 'SAR', organisation_id=organisation_id)
+    calls = []
+
+    def reconcile(_self, _payload):
+        calls.append(1)
+        if len(calls) == 1:
+            raise payment_providers.unavailable()
+        return state
+
+    monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status', reconcile)
+    payload = {'id': 'event-retry', 'type': 'payment_paid', 'data': {'id': 'payment-retry'}}
+    assert webhook(h, organisation_id, payload).status_code == 204
     with transaction(h.app.state.engine) as db:
-        payment = db.scalars(select(m.BillingPayment)).one()
-        assert payment.amount_minor == -owed
+        event = db.scalar(select(m.PaymentWebhookEvent))
+        assert event.processing_status == 'failed' and event.processing_error == 'PAYMENT_PROVIDER_UNAVAILABLE'
+    assert webhook(h, organisation_id, payload).headers['x-payment-webhook'] == 'duplicate'
+    assert webhook(h, organisation_id, payload).headers['x-payment-webhook'] == 'duplicate'
+    assert len(calls) == 2 and len(account(h)['payments']) == 1 and account(h)['balance_minor'] == 0
+
+
+def test_unconfigured_webhook_recovers_after_secret_is_saved(h, provider, monkeypatch):
+    owed = owing(h)
+    saved = connect(h)
+    organisation_id = h.seed['organisation_id']
+    monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status',
+                        lambda _self, _payload: AuthoritativeStatus(
+                            'payment-secret-retry', 'paid', owed, 'SAR', organisation_id=organisation_id))
+    payload = {'id': 'event-secret-retry', 'type': 'payment_paid', 'data': {'id': 'payment-secret-retry'}}
+    assert webhook(h, organisation_id, payload).status_code == 503
+    with transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.PaymentWebhookEvent))
+        assert event.signature_result == 'unconfigured' and event.processing_status == 'rejected'
+    connect(h, saved['record']['revision'], webhook_secret='synthetic-webhook-secret')
+    assert webhook(h, organisation_id, payload).headers['x-payment-webhook'] == 'duplicate'
+    with transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.PaymentWebhookEvent))
+        assert event.signature_result == 'valid' and event.processing_status == 'applied'
+    assert account(h)['balance_minor'] == 0 and len(account(h)['payments']) == 1
+
+
+def test_webhook_refund_waits_for_capture_and_then_records_once(h, provider, monkeypatch):
+    owed = owing(h)
+    connect(h, webhook_secret='synthetic-webhook-secret')
+    organisation_id = h.seed['organisation_id']
+    refund = AuthoritativeStatus('payment-evt-2', 'refunded', owed, 'SAR', organisation_id=organisation_id,
+                                 refund_reference='refund-evt-2')
+    capture = AuthoritativeStatus('payment-evt-2', 'paid', owed, 'SAR', organisation_id=organisation_id)
+    states = iter((refund, capture, refund))
+    monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status', lambda _self, _payload: next(states))
+    refund_payload = {'id': 'event-refund-evt-2', 'type': 'payment_refunded', 'data': {'id': 'payment-evt-2'}}
+    capture_payload = {'id': 'event-capture-evt-2', 'type': 'payment_paid', 'data': {'id': 'payment-evt-2'}}
+    assert webhook(h, organisation_id, refund_payload).status_code == 204
+    with transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.PaymentWebhookEvent).where(
+            m.PaymentWebhookEvent.provider_event_id == 'event-refund-evt-2'))
+        assert event.processing_status == 'failed' and event.processing_error == 'PAYMENT_REFUND_ORDER'
+        assert db.scalars(select(m.BillingPayment)).all() == []
+    assert webhook(h, organisation_id, capture_payload).status_code == 204
+    assert webhook(h, organisation_id, refund_payload).headers['x-payment-webhook'] == 'duplicate'
+    assert account(h)['balance_minor'] == owed
+    with transaction(h.app.state.engine) as db:
+        payments = db.scalars(select(m.BillingPayment).order_by(m.BillingPayment.amount_minor)).all()
+        assert [(payment.source, payment.reference, payment.amount_minor) for payment in payments] == [
+            ('moyasar_refund', 'refund-evt-2', -owed), ('moyasar', 'payment-evt-2', owed)]
 
 
 def test_webhook_event_cannot_cross_organisation_boundary(tenants, monkeypatch):  # noqa: F811
     h, owner, other, _ = tenants
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    monkeypatch.setenv('ROTA_DATA_KEY', '17' * 32)
     connect(h, webhook_secret='synthetic-webhook-secret')
     monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status',
-                        lambda _self, _payload: AuthoritativeStatus('payment-cross', 'paid', 1, 'SAR'))
-    payload = {'id': 'event-cross', 'type': 'payment_paid', 'organisation_id': other.seed['organisation_id'],
+                        lambda _self, _payload: AuthoritativeStatus(
+                            'payment-cross', 'paid', 1, 'SAR', organisation_id=h.seed['organisation_id']))
+    payload = {'id': 'event-cross', 'type': 'payment_paid', 'organisation_id': other['organisation_id'],
                'data': {'id': 'payment-cross'}}
     response = webhook(h, other['organisation_id'], payload)
-    assert response.status_code == 403
-    with transaction(owner.app.state.engine) as db:
-        assert db.scalar(select(m.PaymentWebhookEvent).where(
-            m.PaymentWebhookEvent.organisation_id == other['organisation_id'])) is None
+    assert response.status_code == 204
+    with transaction(owner) as db:
+        event = db.scalar(select(m.PaymentWebhookEvent).where(
+            m.PaymentWebhookEvent.organisation_id == other['organisation_id']))
+        assert event is not None and event.processing_status == 'failed'
+        assert db.scalar(select(m.BillingPayment).where(
+            m.BillingPayment.organisation_id == other['organisation_id'])) is None
 
 
 def test_the_next_pass_starts_after_the_organisation_asked_about_last(tenants, monkeypatch):  # noqa: F811

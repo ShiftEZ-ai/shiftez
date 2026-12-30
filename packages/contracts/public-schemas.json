@@ -15405,9 +15405,9 @@
         "additionalProperties": false,
         "properties": {
           "bulk_max_items": {
-            "default": 2000,
+            "default": 10000,
             "description": "Maximum affected records in one bulk change.",
-            "maximum": 5000,
+            "maximum": 50000,
             "minimum": 1,
             "title": "Most items per change",
             "type": "integer"
@@ -15415,7 +15415,7 @@
           "bulk_direct_max": {
             "default": 50,
             "description": "Maximum ready items applied without opening the review panel; 0 always opens it.",
-            "maximum": 2000,
+            "maximum": 5000,
             "minimum": 0,
             "title": "Most applied directly",
             "type": "integer"
@@ -15434,6 +15434,38 @@
             "maximum": 10000,
             "minimum": 0,
             "title": "Previews per minute",
+            "type": "integer"
+          },
+          "bulk_resolve_max": {
+            "default": 50000,
+            "description": "Maximum records selected or browsed in one operation.",
+            "maximum": 100000,
+            "minimum": 100,
+            "title": "Most records resolved",
+            "type": "integer"
+          },
+          "bulk_page_size": {
+            "default": 200,
+            "description": "Default number of rows returned by bulk pages.",
+            "maximum": 1000,
+            "minimum": 25,
+            "title": "Rows per bulk page",
+            "type": "integer"
+          },
+          "bulk_chunk_size": {
+            "default": 250,
+            "description": "Maximum identifiers per bulk database query.",
+            "maximum": 2000,
+            "minimum": 50,
+            "title": "Bulk query chunk size",
+            "type": "integer"
+          },
+          "bulk_async_threshold": {
+            "default": 1000,
+            "description": "Affected-record count that uses asynchronous processing.",
+            "maximum": 50000,
+            "minimum": 0,
+            "title": "Async bulk threshold",
             "type": "integer"
           }
         },
@@ -56903,9 +56935,9 @@
     "additionalProperties": false,
     "properties": {
       "bulk_max_items": {
-        "default": 2000,
+        "default": 10000,
         "description": "Maximum affected records in one bulk change.",
-        "maximum": 5000,
+        "maximum": 50000,
         "minimum": 1,
         "title": "Most items per change",
         "type": "integer"
@@ -56913,7 +56945,7 @@
       "bulk_direct_max": {
         "default": 50,
         "description": "Maximum ready items applied without opening the review panel; 0 always opens it.",
-        "maximum": 2000,
+        "maximum": 5000,
         "minimum": 0,
         "title": "Most applied directly",
         "type": "integer"
@@ -56932,6 +56964,38 @@
         "maximum": 10000,
         "minimum": 0,
         "title": "Previews per minute",
+        "type": "integer"
+      },
+      "bulk_resolve_max": {
+        "default": 50000,
+        "description": "Maximum records selected or browsed in one operation.",
+        "maximum": 100000,
+        "minimum": 100,
+        "title": "Most records resolved",
+        "type": "integer"
+      },
+      "bulk_page_size": {
+        "default": 200,
+        "description": "Default number of rows returned by bulk pages.",
+        "maximum": 1000,
+        "minimum": 25,
+        "title": "Rows per bulk page",
+        "type": "integer"
+      },
+      "bulk_chunk_size": {
+        "default": 250,
+        "description": "Maximum identifiers per bulk database query.",
+        "maximum": 2000,
+        "minimum": 50,
+        "title": "Bulk query chunk size",
+        "type": "integer"
+      },
+      "bulk_async_threshold": {
+        "default": 1000,
+        "description": "Affected-record count that uses asynchronous processing.",
+        "maximum": 50000,
+        "minimum": 0,
+        "title": "Async bulk threshold",
         "type": "integer"
       }
     },
@@ -56942,9 +57006,9 @@
     "additionalProperties": false,
     "properties": {
       "bulk_max_items": {
-        "default": 2000,
+        "default": 10000,
         "description": "Maximum affected records in one bulk change.",
-        "maximum": 5000,
+        "maximum": 50000,
         "minimum": 1,
         "title": "Most items per change",
         "type": "integer"
@@ -56952,7 +57016,7 @@
       "bulk_direct_max": {
         "default": 50,
         "description": "Maximum ready items applied without opening the review panel; 0 always opens it.",
-        "maximum": 2000,
+        "maximum": 5000,
         "minimum": 0,
         "title": "Most applied directly",
         "type": "integer"
@@ -56971,6 +57035,38 @@
         "maximum": 10000,
         "minimum": 0,
         "title": "Previews per minute",
+        "type": "integer"
+      },
+      "bulk_resolve_max": {
+        "default": 50000,
+        "description": "Maximum records selected or browsed in one operation.",
+        "maximum": 100000,
+        "minimum": 100,
+        "title": "Most records resolved",
+        "type": "integer"
+      },
+      "bulk_page_size": {
+        "default": 200,
+        "description": "Default number of rows returned by bulk pages.",
+        "maximum": 1000,
+        "minimum": 25,
+        "title": "Rows per bulk page",
+        "type": "integer"
+      },
+      "bulk_chunk_size": {
+        "default": 250,
+        "description": "Maximum identifiers per bulk database query.",
+        "maximum": 2000,
+        "minimum": 50,
+        "title": "Bulk query chunk size",
+        "type": "integer"
+      },
+      "bulk_async_threshold": {
+        "default": 1000,
+        "description": "Affected-record count that uses asynchronous processing.",
+        "maximum": 50000,
+        "minimum": 0,
+        "title": "Async bulk threshold",
         "type": "integer"
       },
       "reason": {
@@ -57609,7 +57705,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -57624,7 +57720,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -57633,7 +57729,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -58233,7 +58329,7 @@
         "items": {
           "$ref": "#/$defs/BulkItem"
         },
-        "maxItems": 5000,
+        "maxItems": 50000,
         "title": "Items",
         "type": "array"
       },
@@ -58272,7 +58368,7 @@
         "additionalProperties": {
           "type": "string"
         },
-        "maxProperties": 5000,
+        "maxProperties": 50000,
         "title": "Resolutions",
         "type": "object"
       },
@@ -58289,7 +58385,7 @@
               "minimum": 0,
               "type": "integer"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "type": "array"
           },
           {
@@ -58336,7 +58432,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "type": "object"
           },
           {
@@ -58542,7 +58638,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -58581,7 +58677,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -58598,7 +58694,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -58645,7 +58741,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -59398,6 +59494,17 @@
             "title": "Issues",
             "type": "array"
           },
+          "leavers": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RuleLeavers"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "record": {
             "additionalProperties": true,
             "title": "Record",
@@ -59695,7 +59802,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -59710,7 +59817,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -59719,7 +59826,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -60871,6 +60978,202 @@
           "token"
         ],
         "title": "RelativeOperand",
+        "type": "object"
+      },
+      "RuleDays": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive; null: from then on.",
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RuleDays",
+        "type": "object"
+      },
+      "RuleLeaver": {
+        "additionalProperties": false,
+        "description": "People for whom one mandatory number of a line stops, or begins, to hold with the proposed version.",
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "after": {
+            "description": "What holds instead (for who joins: what held before): nothing, only a wish, fewer days, hours or places, or a weaker mandatory number.",
+            "enum": [
+              "nothing",
+              "wish",
+              "partly",
+              "weaker"
+            ],
+            "title": "After",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 0,
+            "title": "People",
+            "type": "integer"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "now": {
+            "description": "The numbers that hold instead.",
+            "items": {
+              "$ref": "#/$defs/RuleNumberAfter"
+            },
+            "title": "Now",
+            "type": "array"
+          },
+          "days": {
+            "description": "The days it stops, when the person keeps the number on others; empty: on every day it held.",
+            "items": {
+              "$ref": "#/$defs/RuleDays"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "left_out_of": {
+            "description": "The mandatory lines that would hold these people if they were not left out of them (\"is not\").",
+            "items": {
+              "$ref": "#/$defs/RuleLeftOut"
+            },
+            "title": "Left Out Of",
+            "type": "array"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "after",
+          "people",
+          "person_ids",
+          "now",
+          "days",
+          "left_out_of"
+        ],
+        "title": "RuleLeaver",
+        "type": "object"
+      },
+      "RuleLeavers": {
+        "additionalProperties": false,
+        "description": "Whom a proposed version of a rule takes out of, or brings under, a mandatory line, from today on. Not complete: it could not\nbe worked out, which never means nobody.",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "leave": {
+            "items": {
+              "$ref": "#/$defs/RuleLeaver"
+            },
+            "title": "Leave",
+            "type": "array"
+          },
+          "join": {
+            "items": {
+              "$ref": "#/$defs/RuleLeaver"
+            },
+            "title": "Join",
+            "type": "array"
+          }
+        },
+        "required": [
+          "complete",
+          "leave",
+          "join"
+        ],
+        "title": "RuleLeavers",
+        "type": "object"
+      },
+      "RuleLeftOut": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 1,
+            "title": "People",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line_id",
+          "people"
+        ],
+        "title": "RuleLeftOut",
+        "type": "object"
+      },
+      "RuleNumberAfter": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "mandatory",
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "off"
+            ],
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "level"
+        ],
+        "title": "RuleNumberAfter",
         "type": "object"
       },
       "SearchOptions": {
@@ -62103,7 +62406,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -62118,7 +62421,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -62127,7 +62430,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -63039,6 +63342,17 @@
             "title": "Issues",
             "type": "array"
           },
+          "leavers": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RuleLeavers"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "record": {
             "additionalProperties": true,
             "title": "Record",
@@ -63487,6 +63801,202 @@
         ],
         "title": "FindingRecitation",
         "type": "object"
+      },
+      "RuleDays": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive; null: from then on.",
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RuleDays",
+        "type": "object"
+      },
+      "RuleLeaver": {
+        "additionalProperties": false,
+        "description": "People for whom one mandatory number of a line stops, or begins, to hold with the proposed version.",
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "after": {
+            "description": "What holds instead (for who joins: what held before): nothing, only a wish, fewer days, hours or places, or a weaker mandatory number.",
+            "enum": [
+              "nothing",
+              "wish",
+              "partly",
+              "weaker"
+            ],
+            "title": "After",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 0,
+            "title": "People",
+            "type": "integer"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "now": {
+            "description": "The numbers that hold instead.",
+            "items": {
+              "$ref": "#/$defs/RuleNumberAfter"
+            },
+            "title": "Now",
+            "type": "array"
+          },
+          "days": {
+            "description": "The days it stops, when the person keeps the number on others; empty: on every day it held.",
+            "items": {
+              "$ref": "#/$defs/RuleDays"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "left_out_of": {
+            "description": "The mandatory lines that would hold these people if they were not left out of them (\"is not\").",
+            "items": {
+              "$ref": "#/$defs/RuleLeftOut"
+            },
+            "title": "Left Out Of",
+            "type": "array"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "after",
+          "people",
+          "person_ids",
+          "now",
+          "days",
+          "left_out_of"
+        ],
+        "title": "RuleLeaver",
+        "type": "object"
+      },
+      "RuleLeavers": {
+        "additionalProperties": false,
+        "description": "Whom a proposed version of a rule takes out of, or brings under, a mandatory line, from today on. Not complete: it could not\nbe worked out, which never means nobody.",
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "leave": {
+            "items": {
+              "$ref": "#/$defs/RuleLeaver"
+            },
+            "title": "Leave",
+            "type": "array"
+          },
+          "join": {
+            "items": {
+              "$ref": "#/$defs/RuleLeaver"
+            },
+            "title": "Join",
+            "type": "array"
+          }
+        },
+        "required": [
+          "complete",
+          "leave",
+          "join"
+        ],
+        "title": "RuleLeavers",
+        "type": "object"
+      },
+      "RuleLeftOut": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 1,
+            "title": "People",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line_id",
+          "people"
+        ],
+        "title": "RuleLeftOut",
+        "type": "object"
+      },
+      "RuleNumberAfter": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "mandatory",
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "off"
+            ],
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "level"
+        ],
+        "title": "RuleNumberAfter",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -63832,7 +64342,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -63847,7 +64357,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -63856,7 +64366,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -64387,7 +64897,7 @@
       },
       "offset": {
         "default": 0,
-        "maximum": 5000,
+        "maximum": 100000,
         "minimum": 0,
         "title": "Offset",
         "type": "integer"
@@ -64398,6 +64908,48 @@
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
+      },
+      "q": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Q"
+      },
+      "sort_by": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Sort By"
+      },
+      "sort_dir": {
+        "anyOf": [
+          {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Sort Dir"
       }
     },
     "required": [
@@ -64668,7 +65220,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -64707,7 +65259,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -64724,7 +65276,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -64771,7 +65323,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -65355,7 +65907,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -65370,7 +65922,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -65379,7 +65931,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -66063,7 +66615,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -66102,7 +66654,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -66119,7 +66671,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -66166,7 +66718,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -66750,7 +67302,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -66765,7 +67317,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -66774,7 +67326,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -67525,7 +68077,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -67564,7 +68116,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -67581,7 +68133,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -67628,7 +68180,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -68212,7 +68764,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -68227,7 +68779,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -68236,7 +68788,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }

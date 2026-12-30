@@ -5867,6 +5867,44 @@
             ],
             "default": null,
             "title": "Protected Side"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -6642,6 +6680,44 @@
             "maximum": 168,
             "title": "Hours",
             "type": "number"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -8310,6 +8386,44 @@
             "minimum": 1,
             "title": "Rest Days",
             "type": "integer"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -23068,6 +23182,44 @@
             ],
             "default": null,
             "title": "Protected Side"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -23610,6 +23762,44 @@
             "maximum": 168,
             "title": "Hours",
             "type": "number"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -25036,6 +25226,44 @@
             "minimum": 1,
             "title": "Rest Days",
             "type": "integer"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [

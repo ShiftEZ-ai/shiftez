@@ -1620,7 +1620,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
         names = pair_scope(data, policy, pid)
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
-        for observation in workload_gaps(data, rule, selected, focus, names):
+        for observation in workload_gaps(data, rule, selected, focus, names, policy=policy, pid=pid):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
                          'actual': None if observation['unknown_location'] else round(observation['actual_hours'] * factor, 4),
                          'limit': observation['required_hours'] * factor, 'comparison': 'minimum',

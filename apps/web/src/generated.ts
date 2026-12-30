@@ -3176,6 +3176,8 @@ export type ForbiddenTransition = {
   "from_type_ids": Array<string>;
   "to_type_ids": Array<string>;
   "protected_side"?: "earlier" | "later" | null;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type GapAcknowledgement = {
@@ -4097,6 +4099,8 @@ export type MentorshipInput = {
 export type MinRest = {
   "kind": "min_rest";
   "hours": number;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type MinimumCover = {
@@ -8072,6 +8076,8 @@ export type ShiftSuccession = {
   "within_days"?: number;
   "series_length"?: number;
   "rest_days"?: number;
+  "from_where"?: Conditions | null;
+  "to_where"?: Conditions | null;
 };
 
 export type SkippedPriorityCandidate = {

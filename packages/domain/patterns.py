@@ -67,6 +67,15 @@ def shape_duties(data, policy, pid, entries):
             if policy_applies(data, counted, pid, shift, a, b)]
 
 
+def shape_pair_rows(data, policy, pid, entries):
+    """All dated duties needed by directional succession rules, including an unrestricted target side."""
+    rule = policy['definition']['rule']
+    if rule['kind'] != 'shift_succession' or not ('from_where' in rule or 'to_where' in rule):
+        return None
+    zone = data['organisation']['timezone']
+    return [(day_of(a, zone), shift, participant, a, b) for shift, participant, a, b, *choice in entries]
+
+
 def shape_types(rows):
     types = defaultdict(set)
     for day, shift in rows:
@@ -87,7 +96,7 @@ def shape_counts(rule, types):
     return []
 
 
-def breaches(rule, types):
+def breaches(rule, types, *, pair_rows=None, data=None, policy=None, pid=None):
     """Every breach of one shape rule for one person: (first day, last day, code, words); the days span the work involved.
     `types`: day -> duty type ids worked (counted duties only). Together/apart is handled by the caller."""
     kind, days, out = rule['kind'], set(types), []
@@ -120,6 +129,41 @@ def breaches(rule, types):
             if rule['shape'] == 'identical_types' and len({frozenset(types[d]) for d in worked}) > 1:
                 out.append((span[0], span[-1], 'WEEKEND_TYPES_DIFFER', 'different duties across the weekend'))
     elif kind == 'shift_succession':
+        if pair_rows is not None:
+            from .validation import pair_matches
+            if rule['mode'] == 'avoid':
+                for day, shift, participant, a, b in pair_rows:
+                    if shift.get('assignment_type_id') not in rule['from_type_ids']:
+                        continue
+                    for other_day, other, other_participant, c, d in pair_rows:
+                        distance = (other_day - day).days
+                        if (other.get('assignment_type_id') in rule['to_type_ids'] and 1 <= distance <= rule['within_days']
+                                and pair_matches(data, policy, pid, (shift, participant, a, b), (other, other_participant, c, d))):
+                            out.append((day, day + rule['within_days'] * ONE, 'SHIFT_SUCCESSION', 'a duty that should not follow so soon'))
+                            break
+            else:
+                n, r = rule['series_length'], rule['rest_days']
+                by_day = defaultdict(list)
+                for row in pair_rows:
+                    by_day[row[0]].append(row)
+                for day in sorted(by_day):
+                    series = [by_day.get(day - i * ONE) for i in range(n)]
+                    if not all(rows for rows in series):
+                        continue
+                    from_row = next((row for rows in by_day[day]
+                                     if row[1].get('assignment_type_id') in rule['from_type_ids']), None)
+                    if from_row is None or any(row[1].get('assignment_type_id') in rule['from_type_ids'] for row in by_day.get(day + ONE, ())):
+                        continue
+                    for offset in range(1, r + 1):
+                        for target in by_day.get(day + offset * ONE, ()):
+                            if pair_matches(data, policy, pid, from_row, target):
+                                out.append((day - (n - 1) * ONE, day + r * ONE, 'REST_AFTER_SERIES',
+                                            f'work within {r} day{"s" if r > 1 else ""} after a series'))
+                                break
+                        else:
+                            continue
+                        break
+            return out
         mode, first = rule['mode'], set(rule['from_type_ids'])
         if mode == 'forward':
             rank = {t: i for i, t in enumerate(rule['type_order'])}
@@ -465,6 +509,7 @@ def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None
             if rule['kind'] == 'together_apart' and pid not in rule['person_ids']:
                 continue
             rows = shape_duties(data, policy, pid, entries)
+            pair_rows = shape_pair_rows(data, policy, pid, entries)
             if rows:
                 counted[pid] = rows
                 focal[pid] = [(day_of(a, zone), s) for s, _, a, b in entries if s['id'] in focus
@@ -495,7 +540,7 @@ def evaluate_shapes(data, commitments, focus, add, *, policies=None, wishes=None
             continue
         for pid, rows in counted.items():
             types = shape_types(rows)
-            for a, b, code, words in breaches(rule, types):
+            for a, b, code, words in breaches(rule, types, pair_rows=pair_rows, data=data, policy=policy, pid=pid):
                 report(pid, a, b, code, words)
 
     shape_wishes = data.get('wishes') if wishes is None else wishes

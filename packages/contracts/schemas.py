@@ -3488,6 +3488,10 @@ class MaxDuties(Schema):
 class MinRest(Schema):
     kind: Literal["min_rest"]
     hours: float = Field(gt=0, le=168)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
 
 
 class DutyRun(Schema):
@@ -3541,6 +3545,10 @@ class ForbiddenTransition(Schema):
     from_type_ids: list[ID] = Field(min_length=1, max_length=32)
     to_type_ids: list[ID] = Field(min_length=1, max_length=32)
     protected_side: Literal['earlier', 'later'] | None = Field(default=None, exclude_if=lambda value: value is None)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
 
     @field_validator('from_type_ids', 'to_type_ids')
     @classmethod
@@ -4304,6 +4312,10 @@ class ShiftSuccession(Schema):
     within_days: int = Field(default=1, ge=1, le=3, strict=True)
     series_length: int = Field(default=1, ge=1, le=7, strict=True)
     rest_days: int = Field(default=2, ge=1, le=3, strict=True)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
 
     @model_validator(mode='after')
     def configured(self):

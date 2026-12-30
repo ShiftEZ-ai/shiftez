@@ -747,6 +747,8 @@ def _text(copy, who, where, when, number, *, audience='', condition='', level='m
             phrase = 'must have no duties'
     elif kind in {'forbidden_transition', 'shift_succession'}:
         phrase = number if kind == 'forbidden_transition' else f'must follow {number}'
+        if copy['definition']['rule'].get('from_where') or copy['definition']['rule'].get('to_where'):
+            phrase = f'after the configured from-scope, block the configured to-scope ({phrase})'
     elif kind == 'minimum_cover':
         phrase = ' '.join(part for part in (number, audience, 'per session') if part)
         subject = f'{who} across all clinics and duties' if where == 'All clinics and duties' else where

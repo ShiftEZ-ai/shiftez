@@ -25,7 +25,7 @@ from ortools.sat.python import cp_model
 from .candidate_evidence import PrepareCandidateEvidence, candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope, role_on_duty,
+from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_matches, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
@@ -1878,7 +1878,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 continue
             rows = timeline[pid]
             if rule['kind'] == 'forbidden_transition':
-                for i, j in forbidden_transition_pairs(rule, rows, local_tz, focus, lambda row: row[0]['id'] in focal):
+                for i, j in forbidden_transition_pairs(
+                        rule, rows, local_tz, focus, lambda row: row[0]['id'] in focal,
+                        lambda previous, current: pair_matches(data, policy, pid, previous, current)):
                     s, _, a, b, x = rows[i]
                     t, _, c, d, y = rows[j]
                     if (has_exceptions and exception_for(data, policy, pid, a, d)
@@ -1901,7 +1903,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     if r['person_id'] != pid or r['kind'] != 'external_commitment':
                         continue
                     day = aware(r['start']).astimezone(local_tz).date()
-                    for s, _, a, b, x in rows:
+                    candidates = rows if ('from_where' in rule or 'to_where' in rule) else rows
+                    for s, _, a, b, x in candidates:
                         target_day = a.astimezone(local_tz).date()
                         if s['id'] in focal and s['id'] in focus and (
                             s['assignment_type_id'] in rule['to_type_ids'] and (target_day - day).days == 1
@@ -1919,10 +1922,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 (s, _, _, b, _), (t, _, c, _, _) = rows[u], rows[v]
                 return s['id'] == t['id'] or c < b and (s['id'] in focus or t['id'] in focus)
 
+            directional = 'from_where' in rule or 'to_where' in rule
+
             def rested(u, v):
                 """The rule keeps rows u < v apart: too close, one of them in its scope, one in focus, no exception."""
                 (s, _, _, b, _), (t, _, c, _, _) = rows[u], rows[v]
-                return (c - b < rest_reach and (s['id'] in focal or t['id'] in focal)
+                applies = pair_matches(data, policy, pid, rows[u], rows[v]) if directional else (s['id'] in focal or t['id'] in focal)
+                return (c - b < rest_reach and applies
                         and (s['id'] in focus or t['id'] in focus)
                         and (not check_exc or not exception_for(data, policy, pid, min(b, c), max(b, c))))
             window_end = -1  # the rows up to here are in the last window added
@@ -1946,8 +1952,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue  # in the last window, or exclusive already, or not the rule's concern
                     if blockers is None:
                         blockers = workload_gap_blockers(rows, i)
-                    gap_choices = [choice for k, choice in blockers if k < j and answers_for_rest(
-                        rows[k], rows[i], rows[j], lambda row: row[0]['id'] in focal)]
+                    gap_choices = [choice for k, choice in blockers if k < j and (
+                        pair_matches(data, policy, pid, rows[k], rows[j])
+                        if directional else answers_for_rest(rows[k], rows[i], rows[j], lambda row: row[0]['id'] in focal))]
                     expression = x + rows[j][4] - (cp_model.LinearExpr.sum(gap_choices) if gap_choices else 0)
                     if mandatory:
                         bound = 1 + allowance(1) if 'MIN_REST' in breaches else 1

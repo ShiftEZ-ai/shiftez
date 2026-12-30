@@ -151,3 +151,34 @@ def test_outbox_trace_metadata_does_not_mutate_business_payload():
         "trace_id": "a" * 32, "span_id": "b" * 16,
         "organisation_id": "org-a", "actor_id": "actor-a",
     }
+
+
+def test_job_trace_metadata_does_not_mutate_frozen_input_snapshot():
+    from types import SimpleNamespace
+
+    from apps.api import models as m
+    from apps.api.models import capture_trace_metadata
+
+    row = m.Job(input_snapshot={"fingerprint": "frozen"}, trace_metadata=None)
+    with trace_context({"trace_id": "a" * 32, "span_id": "b" * 16,
+                        "organisation_id": "org-a", "actor_id": "actor-a"}):
+        capture_trace_metadata(SimpleNamespace(new=[row]), None, None)
+
+    assert row.input_snapshot == {"fingerprint": "frozen"}
+    assert row.trace_metadata["organisation_id"] == "org-a"
+
+
+def test_formatter_keeps_explicit_correlation_without_injecting_it_into_unrelated_records():
+    token = bind_trace(traceparent="00-" + "a" * 32 + "-" + "b" * 16 + "-01",
+                       request_id="request-1")
+    try:
+        implicit = json.loads(JsonFormatter().format(logging.makeLogRecord({
+            "name": "test", "levelno": logging.INFO, "levelname": "INFO", "msg": "db"})))
+        explicit = json.loads(JsonFormatter().format(logging.makeLogRecord({
+            "name": "test", "levelno": logging.INFO, "levelname": "INFO", "msg": "request",
+            "correlation_id": "request-1"})))
+    finally:
+        reset_trace(token)
+
+    assert "correlation_id" not in implicit
+    assert explicit["correlation_id"] == "request-1"

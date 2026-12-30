@@ -1,4 +1,4 @@
-"""Keep originating trace metadata separate from durable outbox business payloads."""
+"""Keep originating trace metadata separate from durable async business payloads."""
 from alembic import op
 import sqlalchemy as sa
 
@@ -11,6 +11,7 @@ SAFETY_CLASS = 'additive'
 
 def upgrade():
     op.add_column('outbox', sa.Column('trace_metadata', sa.JSON(), nullable=True))
+    op.add_column('jobs', sa.Column('trace_metadata', sa.JSON(), nullable=True))
 
 
 def downgrade():

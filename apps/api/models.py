@@ -1911,9 +1911,8 @@ def capture_trace_metadata(db, _context, _instances):
             existing = row.trace_metadata if isinstance(row.trace_metadata, dict) else {}
             row.trace_metadata = {**metadata, **existing}
         elif isinstance(row, Job):
-            existing = row.input_snapshot if isinstance(row.input_snapshot, dict) else {}
-            if "_trace" not in existing:
-                row.input_snapshot = {**existing, "_trace": metadata}
+            existing = row.trace_metadata if isinstance(row.trace_metadata, dict) else {}
+            row.trace_metadata = {**metadata, **existing}
 
 
 def delivery_switches(db, department_id, department=None):
@@ -2318,6 +2317,7 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     status: Mapped[str] = mapped_column(String(24), default="queued")
     input_fingerprint: Mapped[str] = mapped_column(String(64))
     input_snapshot: Mapped[dict] = mapped_column(JSON)
+    trace_metadata: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     resume_state: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True)
     resume_checkpoint: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), deferred=True)
     search_control: Mapped[dict | None] = mapped_column(JSON)

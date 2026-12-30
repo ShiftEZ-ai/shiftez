@@ -84,6 +84,7 @@ class _PrepareRoleIndex:
     def __init__(self, data, shifts, commitments):
         self.data = data
         self.commitments = commitments
+        self.shifts = {shift['id']: shift for shift in shifts}
         zone = data['organisation']['timezone']
         self.zone = zone
         self.has_duty_cats = '_duty_categories' in data
@@ -256,27 +257,39 @@ class _PrepareRoleIndex:
             return False
         return True
 
-    def is_trainee_pid(self, supervision, pid, a, b):
+    def is_trainee_pid(self, supervision, pid, a, b, shift=None):
         sup_key, ranks = self._sup_key_and_ranks(supervision)
         if not ranks:
             return False
         if self._is_cat_const(pid, a, b):
-            tkey = (pid, sup_key[1])
+            tkey = (pid, sup_key[1], a, b, None if shift is None else (
+                shift.get('assignment_type_id'), tuple(shift.get('service_ids') or ()),
+                shift.get('location_id')))
             cached = self._const_trainee.get(tkey)
             if cached is not None:
                 return cached
             ans = bool(ranks & self._cat_const.get(pid, self._empty_set)) or (
                 self.has_duty_cats and bool(ranks & self._duty_cat_const.get(pid, self._empty_set)))
+            if not ans and shift is not None:
+                from .role_equivalence import categories_for_requirement
+                ans = categories_for_requirement(self.data, pid, shift, ranks, a, b)
             self._const_trainee[tkey] = ans
             return ans
         if ranks & self.categories(pid, a, b):
             return True
-        return self.has_duty_cats and bool(ranks & self.categories(pid, a, b, for_duty=True))
+        if (self.has_duty_cats
+                and bool(ranks & self.categories(pid, a, b, for_duty=True))):
+            return True
+        if shift is not None:
+            from .role_equivalence import categories_for_requirement
+            return categories_for_requirement(self.data, pid, shift, ranks, a, b)
+        return False
 
-    def is_trainee(self, supervision, participant, a, b):
+    def is_trainee(self, supervision, participant, a, b, shift=None):
         if chosen_role(participant) == 'trainee':
             return True
-        return self.is_trainee_pid(supervision, participant['person_id'], a, b)
+        shift = shift or self.shifts.get(participant.get('shift_id'))
+        return self.is_trainee_pid(supervision, participant['person_id'], a, b, shift)
 
     def _is_person_const(self, pid, dept, a, b):
         if not self._is_cat_const(pid, a, b):
@@ -291,13 +304,13 @@ class _PrepareRoleIndex:
         if sup_key is None:
             sup_key, _ = self._sup_key_and_ranks(supervision)
         if self.min_a is not None and self.min_a <= a and b <= self.max_b and pid in self._const_people_for_dept(dept):
-            ckey = (pid, dept, service_ids, sup_key)
+            ckey = (pid, dept, service_ids, a, b, sup_key)
             result = self._const_participation.get(ckey)
             if result is not None:
                 return result
             intervals = self.authority_intervals(a, b)
             lo, hi = intervals[0]
-            if self.is_trainee_pid(supervision, pid, lo, hi):
+            if self.is_trainee_pid(supervision, pid, lo, hi, self.shifts.get(sid)):
                 result = 'trainee'
             elif supervision['capability_id'] in self.capabilities(pid, dept, service_ids, lo, hi):
                 result = 'supervisor'
@@ -312,14 +325,15 @@ class _PrepareRoleIndex:
         intervals = self.authority_intervals(a, b)
         if len(intervals) == 1:
             lo, hi = intervals[0]
-            if self.is_trainee_pid(supervision, pid, lo, hi):
+            if self.is_trainee_pid(supervision, pid, lo, hi, self.shifts.get(sid)):
                 result = 'trainee'
             elif supervision['capability_id'] in self.capabilities(pid, dept, service_ids, lo, hi):
                 result = 'supervisor'
             else:
                 result = 'staff'
         else:
-            if all(self.is_trainee_pid(supervision, pid, lo, hi) for lo, hi in intervals):
+            if all(self.is_trainee_pid(supervision, pid, lo, hi, self.shifts.get(sid))
+                   for lo, hi in intervals):
                 result = 'trainee'
             else:
                 cap_id = supervision['capability_id']
@@ -345,15 +359,15 @@ class _PrepareRoleIndex:
             return False
         if self._is_person_const(pid, dept, a, b):
             sup_key, _ = self._sup_key_and_ranks(rule)
-            ckey = (pid, dept, service_ids, sup_key)
+            ckey = (pid, dept, service_ids, a, b, sup_key)
             cached = self._const_supervisor.get(ckey)
             if cached is not None:
                 return cached
-            result = (not self.is_trainee_pid(rule, pid, a, b)
+            result = (not self.is_trainee_pid(rule, pid, a, b, self.shifts.get(sid))
                       and rule['capability_id'] in self.capabilities(pid, dept, service_ids, a, b))
             self._const_supervisor[ckey] = result
             return result
-        if self.is_trainee_pid(rule, pid, a, b):
+        if self.is_trainee_pid(rule, pid, a, b, self.shifts.get(sid)):
             return False
         cap_id = rule['capability_id']
         intervals = self.authority_intervals(a, b)
@@ -1765,7 +1779,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             (lambda pid, s, lo, hi: role_index.capabilities(pid, shift_depts[s['id']], shift_services[s['id']], lo, hi))
             if role_index is not None else None),
         trainee_checker=(
-            (lambda sup, pid, lo, hi: role_index.is_trainee_pid(sup, pid, lo, hi))
+            (lambda sup, pid, lo, hi, shift: role_index.is_trainee_pid(
+                sup, pid, lo, hi, shift))
             if role_index is not None else None),
     ) if minimum_repair_people is None and not _for_reconciliation else [])
     publish_issues(shortages, 'unresolved', 'preparing')
@@ -2401,7 +2416,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     def _fast_is_trainee(supervision, participant, a, b):
         if role_index is not None:
-            return role_index.is_trainee(supervision, participant, a, b)
+            return role_index.is_trainee(supervision, participant, a, b, shift)
         return is_trainee(data, supervision, participant, a, b)
 
     def counted_pairing(shift, supervision, intervals, *, sensitive):

@@ -6926,6 +6926,14 @@
             "title": "Schema Version",
             "type": "integer"
           },
+          "role_equivalence_policies": {
+            "items": {
+              "$ref": "#/$defs/RoleEquivalencePolicy"
+            },
+            "maxItems": 200,
+            "title": "Role Equivalence Policies",
+            "type": "array"
+          },
           "scope": {
             "$ref": "#/$defs/Scope"
           },
@@ -7441,6 +7449,127 @@
           "kind"
         ],
         "title": "Restriction",
+        "type": "object"
+      },
+      "RoleEquivalencePolicy": {
+        "additionalProperties": false,
+        "description": "Versioned, dated and service-scoped evidence that satisfies one target rank.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_evidence": {
+            "$ref": "#/$defs/RoleEquivalenceSource"
+          },
+          "target_rank_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Target Rank Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "duty_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Duty Type Ids",
+            "type": "array"
+          },
+          "location_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Location Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "source_evidence",
+          "target_rank_id",
+          "service_ids",
+          "starts_on"
+        ],
+        "title": "RoleEquivalencePolicy",
+        "type": "object"
+      },
+      "RoleEquivalenceSource": {
+        "additionalProperties": false,
+        "description": "The person-side evidence that may satisfy a target rank on an explicitly scoped session.",
+        "properties": {
+          "category_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Category Ids",
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tags",
+            "type": "array"
+          },
+          "capability_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Capability Ids",
+            "type": "array"
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RoleEquivalenceSource",
         "type": "object"
       },
       "RuleCheckChange": {
@@ -23894,6 +24023,14 @@
             "title": "Schema Version",
             "type": "integer"
           },
+          "role_equivalence_policies": {
+            "items": {
+              "$ref": "#/$defs/RoleEquivalencePolicy"
+            },
+            "maxItems": 200,
+            "title": "Role Equivalence Policies",
+            "type": "array"
+          },
           "scope": {
             "$ref": "#/$defs/Scope"
           },
@@ -24348,6 +24485,127 @@
           "kind"
         ],
         "title": "Restriction",
+        "type": "object"
+      },
+      "RoleEquivalencePolicy": {
+        "additionalProperties": false,
+        "description": "Versioned, dated and service-scoped evidence that satisfies one target rank.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_evidence": {
+            "$ref": "#/$defs/RoleEquivalenceSource"
+          },
+          "target_rank_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Target Rank Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "duty_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Duty Type Ids",
+            "type": "array"
+          },
+          "location_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Location Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "source_evidence",
+          "target_rank_id",
+          "service_ids",
+          "starts_on"
+        ],
+        "title": "RoleEquivalencePolicy",
+        "type": "object"
+      },
+      "RoleEquivalenceSource": {
+        "additionalProperties": false,
+        "description": "The person-side evidence that may satisfy a target rank on an explicitly scoped session.",
+        "properties": {
+          "category_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Category Ids",
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tags",
+            "type": "array"
+          },
+          "capability_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Capability Ids",
+            "type": "array"
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RoleEquivalenceSource",
         "type": "object"
       },
       "RuleLine": {

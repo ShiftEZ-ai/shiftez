@@ -462,9 +462,19 @@ def is_trainee(data, supervision, participant, a, b):
         return True
     pid = participant['person_id']
     ranks = set(supervision['trainee_category_ids'])
-    # Either authority can require supervision; only current authority can qualify someone to work.
-    return bool(ranks & categories_for(data, pid, a, b) or (
-        "_duty_categories" in data and ranks & categories_for(data, pid, a, b, for_duty=True)))
+    # Either authority can require supervision. Scoped equivalence uses the
+    # same helper as eligibility.
+    from .role_equivalence import categories_for_requirement
+    shift = participant.get('_shift') or next(
+        (row for row in data.get('shifts', ())
+         if row.get('id') == participant.get('shift_id')), None)
+    if shift is None:
+        return bool(ranks & categories_for(data, pid, a, b) or (
+            "_duty_categories" in data
+            and ranks & categories_for(data, pid, a, b, for_duty=True)))
+    return bool(categories_for_requirement(data, pid, shift, ranks, a, b) or (
+        "_duty_categories" in data and categories_for_requirement(
+            data, pid, shift, ranks, a, b, for_duty=True)))
 
 
 def trainee_cap(cap, trainees):
@@ -939,8 +949,10 @@ def lead_qualified(data, person_id, shift, lead, a, b):
     """Who may lead: any one listed skill and any one listed rank (an empty list allows anyone), and the conditions."""
     if '_requirements' in lead:
         return leadership.qualified(data, person_id, shift, a, b)
+    from .role_equivalence import categories_for_requirement
     return ((not lead['capability_ids'] or bool(set(lead['capability_ids']) & capabilities_for(data, person_id, shift, a, b)))
-            and (not lead['category_ids'] or bool(set(lead['category_ids']) & categories_for(data, person_id, a, b, for_duty=True)))
+            and (not lead['category_ids'] or categories_for_requirement(
+                data, person_id, shift, lead['category_ids'], a, b, for_duty=True))
             # A duty type's own requirement: its conditions name today's lists in an open draft, like its ranks and skills.
             and conditions_match(safety_scope_inputs(data, {'_current_safety_scope': True}), lead.get('conditions'), person_id, shift, a, b))
 
@@ -1142,7 +1154,9 @@ def qualification_failures(data, person_id, shift, definition, a, b):
                          "department_id": dept})
     allowed = definition.get("allowed_category_ids", [])
     if allowed and not any(m["category_id"] in allowed for m in memberships):
-        findings.append({"code": "RANK_NOT_ALLOWED", "person_id": person_id,
+        from .role_equivalence import categories_for_requirement
+        if not categories_for_requirement(data, person_id, shift, allowed, a, b):
+            findings.append({"code": "RANK_NOT_ALLOWED", "person_id": person_id,
                          "allowed_category_ids": list(allowed)})
     for service_id in shift["service_ids"]:
         if not any(e["service_id"] == service_id

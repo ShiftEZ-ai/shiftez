@@ -2682,6 +2682,47 @@ COMPANION_NO_QUALIFIED_SUPERVISOR = ('Adds no cover yet: nobody who triggers thi
                                      'it covers. Give a trigger person the supervising skill, or change who triggers cover')
 
 
+def _companion_affected_sessions(data, rule, scope, a, b, *, limit=100):
+    """Concrete, bounded session evidence for a companion line before approval."""
+    from packages.domain.conditions import cover_trigger_ids, scope_matches_throughout
+    from packages.domain.validation import session_scope
+    from packages.domain.role_equivalence import role_equivalence_applies
+    from packages.domain.time import aware
+    sessions = []
+    for shift in data.get('shifts') or ():
+        start, end = aware(shift['start']), aware(shift['end'])
+        if start >= end or end <= a or b <= start:
+            continue
+        lo, hi = max(start, a), min(end, b)
+        if not scope_matches_throughout(
+                data, session_scope(scope), None, shift, lo, hi):
+            continue
+        people = [p.get('person_id') for p in shift.get('participants') or ()
+                  if p.get('person_id')]
+        triggers = sorted(cover_trigger_ids(data, rule, shift, people))
+        if not triggers:
+            continue
+        equivalence = any(
+            role_equivalence_applies(data, pid, shift, target, lo, hi)
+            for pid in triggers
+            for policy in data.get('policies') or ()
+            for target in ((policy.get('definition') or {}).get(
+                'role_equivalence_policies') or ())
+            if target.get('target_rank_id')
+        )
+        sessions.append({
+            'session_id': shift['id'], 'start': start.isoformat(),
+            'end': end.isoformat(),
+            'service_ids': list(shift.get('service_ids') or ()),
+            'duty_type_id': shift.get('assignment_type_id'),
+            'trigger_person_ids': triggers,
+            'companion_role': 'supervisor', 'equivalence_applies': equivalence,
+        })
+        if len(sessions) >= limit:
+            break
+    return sessions
+
+
 def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
     """Per-supervisor Companion cover lines that would add no cover: they never block a proposal, so supervision
     or skills can follow the rule (issue 2197). The validator and schedulers stay as they are. As on a duty, anyone
@@ -2710,12 +2751,27 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
             period = SimpleNamespace(department_id=actor.department_id, starts_on=lo.astimezone(local).date(),
                                      ends_on=hi.astimezone(local).date())
             inputs = {**data, 'staffing_role_bindings': generation_role_bindings(db, period)}
+        preview_data = data
+        if not data.get('shifts'):
+            from apps.api.snapshots import shift_records
+            preview_rows = db.scalars(
+                select(m.Shift).join(
+                    m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
+                    m.Workspace.department_id == actor.department_id,
+                    m.Workspace.archived_at.is_(None),
+                    m.Shift.start < hi, m.Shift.end > lo).order_by(
+                        m.Shift.start, m.Shift.id).limit(101))
+            preview_data = {**data, 'shifts': shift_records(db, preview_rows)}
+        affected_sessions = _companion_affected_sessions(
+            preview_data, rule, copy['definition']['scope'], lo, hi)
         supervised, qualified = companion_supervision_preview(inputs, rule, copy['definition']['scope'], actor.department_id,
                                                               data['people'], lo, hi)
         for kind, message, applies in (('companion_no_supervised_duty', COMPANION_NO_SUPERVISED_DUTY, not supervised),
                                        ('companion_no_qualified_supervisor', COMPANION_NO_QUALIFIED_SUPERVISOR, not qualified)):
             if applies:
-                found.append({'kind': kind, 'line': position[line_id], 'line_id': line_id, 'message': message})
+                found.append({'kind': kind, 'line': position[line_id],
+                              'line_id': line_id, 'message': message,
+                              'affected_sessions': affected_sessions})
     return found
 
 

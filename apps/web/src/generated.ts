@@ -5313,6 +5313,7 @@ export type PolicyActivationDecision = {
 export type PolicyDefinition = {
   "legacy_lead_conversion"?: LegacyLeadConversion | null;
   "schema_version"?: 1;
+  "role_equivalence_policies"?: Array<RoleEquivalencePolicy>;
   "scope"?: Scope;
   "severity"?: "mandatory" | "advisory";
   "strength"?: "low" | "medium" | "high" | "critical" | "off";
@@ -6323,6 +6324,24 @@ export type ReviewedRuleChanges = {
 export type RevisionRef = {
   "id": string;
   "revision": number;
+};
+
+export type RoleEquivalencePolicy = {
+  "schema_version"?: 1;
+  "source_evidence": RoleEquivalenceSource;
+  "target_rank_id": string;
+  "service_ids": Array<string>;
+  "duty_type_ids"?: Array<string>;
+  "location_ids"?: Array<string>;
+  "starts_on": string;
+  "ends_on"?: string | null;
+};
+
+export type RoleEquivalenceSource = {
+  "category_ids"?: Array<string>;
+  "tags"?: Array<string>;
+  "capability_ids"?: Array<string>;
+  "conditions"?: Conditions | null;
 };
 
 export type RoleInput = {

@@ -4471,6 +4471,8 @@ class AbsenceClosurePolicy(Schema):
     auto_close: bool = False
     exclude_from_workload_targets: bool = True
     block_when_mandatory_cover_affected: bool = True
+    mandatory_cover_block_scope: Literal['external_only', 'all_mandatory'] = Field(
+        default='external_only', exclude_if=lambda value: value == 'external_only')
 
     @model_validator(mode='after')
     def consistent_auto_close(self):
@@ -6306,6 +6308,21 @@ class OpposingMaximum(Schema):
     text: str
 
 
+class OpenPlaceLimitBlock(Schema):
+    """How many eligible people one mandatory limit stops from covering an open place.
+    Personal-record limits omit name and rule_id so private record content is never exposed."""
+    name: str | None = None
+    rule_id: str | None = None
+    personal: bool = False
+    count: int = Field(ge=1)
+
+
+class OpenPlaceLimitBlocks(Schema):
+    """Mandatory limits that stop every unassigned eligible person from taking an open place."""
+    eligible_people: int = Field(ge=1)
+    limits: list[OpenPlaceLimitBlock] = Field(min_length=1)
+
+
 class LeadPoolBreakdown(Schema):
     category: int = Field(ge=0)
     service_eligibility: int = Field(ge=0)
@@ -6317,6 +6334,7 @@ class LeadPoolBreakdown(Schema):
 class FindingCause(Schema):
     code: FindingCauseCode
     maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
+    limit_blocks: OpenPlaceLimitBlocks | None = Field(default=None, exclude_if=lambda value: value is None)
     eligible_people_basis: Literal['potential_cover_known_records'] | None = None
     eligible_people_breakdown: LeadPoolBreakdown | None = Field(default=None, exclude_if=lambda value: value is None)
     sessions_found: int = Field(ge=0)

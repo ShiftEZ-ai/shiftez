@@ -266,7 +266,8 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   allow_closure:'Allow closure when all usual assignees are unavailable',
   auto_close:'Automatically close eligible draft sessions',
   exclude_from_workload_targets:'Exclude closed sessions from workload targets',
-  block_when_mandatory_cover_affected:'Block auto-closure when mandatory cover is affected'};
+  block_when_mandatory_cover_affected:'Block auto-closure when mandatory cover is affected',
+  mandatory_cover_block_scope:'Mandatory cover scope for auto-closure'};
 /** A field that means something different in two kinds of one rule reads differently in each (QA, 13 Oct 2026: a
  *  quota's counting block and a limit's run were both "Days in the run", side by side with different values). */
 const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days in each counting block','block_quota.window_alignment':'Counting blocks start',

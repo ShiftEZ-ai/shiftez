@@ -111,3 +111,97 @@ def test_rest_continuation_on_a_staffed_open_duty_stays_feasible(h):
     assert result['status'] == 'candidate_feasible', result
     staffed = {shift['start']: {p['person_id'] for p in shift['participants']} for shift in apply(data, result)['shifts']}
     assert first in next(people for start, people in staffed.items() if aware(start) == aware(two[0])), result
+
+
+@pytest.mark.parametrize('starts_on,ends_on,expected_code', [
+    pytest.param('2026-12-01', None, 'CONSECUTIVE_DUTY_DAYS', id='starts-mid-run'),
+    pytest.param('2026-11-01', '2026-12-01', 'CONSECUTIVE_DUTY_DAYS', id='ends-mid-run'),
+    pytest.param('2026-12-02', None, None, id='entirely-before-effective'),
+    pytest.param('2026-11-01', '2026-11-29', None, id='entirely-after-effective'),
+])
+def test_consecutive_duty_days_preserves_qualifying_history_across_effective_dates(starts_on, ends_on, expected_code):
+    person = 'person'
+    data = {'organisation': {'timezone': 'UTC', 'week_start': 0},
+            'types': {'night': {'department_id': 'department'}},
+            'availability': []}
+    policy = {'id': 'cap', 'status': 'active', 'name': 'Max nights', 'department_id': 'department',
+              'starts_on': starts_on, 'ends_on': ends_on,
+              'definition': {'scope': {}, 'rule': {'kind': 'max_consecutive_duty_days',
+                                                   'assignment_type_ids': ['night'], 'maximum': 2}}}
+    entries = [
+        ({'id': f's{i}', 'assignment_type_id': 'night', 'service_ids': []}, {},
+         aware(f'{day}T08:00:00+00:00'), aware(f'{day}T16:00:00+00:00'))
+        for i, day in enumerate(('2026-11-29', '2026-11-30', '2026-12-01'))
+    ]
+    findings = []
+    evaluate_duty_run(data, policy, person, entries, {'s0', 's1', 's2'}, lambda *row: findings.append(row))
+    if expected_code is None:
+        assert not findings
+    else:
+        [violation] = findings
+        assert violation[0] == expected_code
+        assert violation[-1] == {'maximum': 2, 'actual_days': 3}
+
+
+@pytest.mark.parametrize('starts_on,ends_on,expected', [
+    pytest.param('2026-12-01', None, True, id='starts-mid-run'),
+    pytest.param('2026-12-02', None, True, id='starts-on-following-work'),
+    pytest.param('2026-11-01', '2026-12-01', True, id='ends-before-last-run-day'),
+    pytest.param('2026-12-03', None, False, id='entirely-before-effective'),
+])
+def test_rest_after_duty_run_preserves_qualifying_history_across_effective_dates(starts_on, ends_on, expected):
+    person = 'person'
+    data = {'organisation': {'timezone': 'UTC', 'week_start': 0},
+            'types': {'night': {'department_id': 'department'}, 'day': {'department_id': 'department'}},
+            'availability': []}
+    policy = {'id': 'rest', 'status': 'active', 'name': 'Rest after run', 'department_id': 'department',
+              'starts_on': starts_on, 'ends_on': ends_on,
+              'definition': {'scope': {}, 'rule': {'kind': 'rest_after_duty_run',
+                                                   'assignment_type_ids': ['night'], 'run_days': 2, 'hours': 24}}}
+    entries = [
+        ({'id': 'r1', 'assignment_type_id': 'night', 'service_ids': []}, {},
+         aware('2026-11-30T08:00:00+00:00'), aware('2026-11-30T20:00:00+00:00')),
+        ({'id': 'r2', 'assignment_type_id': 'night', 'service_ids': []}, {},
+         aware('2026-12-01T08:00:00+00:00'), aware('2026-12-01T20:00:00+00:00')),
+        ({'id': 'work', 'assignment_type_id': 'day', 'service_ids': []}, {},
+         aware('2026-12-02T08:00:00+00:00'), aware('2026-12-02T12:00:00+00:00')),
+    ]
+    findings = []
+    evaluate_duty_run(data, policy, person, entries, {'r2', 'work'}, lambda *row: findings.append(row))
+    if not expected:
+        assert not findings
+    else:
+        [violation] = findings
+        assert violation[0] == 'REST_AFTER_DUTY_RUN'
+        assert violation[-1] == {'run_days': 2, 'required_hours': 24, 'actual_hours': 12.0}
+
+
+def test_cp_sat_enforces_duty_run_cap_when_effective_date_starts_mid_run():
+    from packages.domain.cp_sat import generate
+    from packages.domain.validation import evaluate
+    from tests.rota_strategies import participant, policy as make_policy, snapshot, uid
+
+    data = snapshot({'zone': 'Etc/UTC', 'first': '2026-12-01', 'people': 1, 'duties': [[0, 'day']],
+                     'rules': [], 'leave': [], 'cover': {'day': [1, 1]}, 'placed': []})
+    person = next(iter(data['people']))
+    night_type = data['shifts'][0]['assignment_type_id']
+    focal = data['shifts'][0]
+    focal.update(start='2026-12-01T08:00:00+00:00', end='2026-12-01T16:00:00+00:00', participants=[])
+    history = []
+    for day in ('2026-11-29', '2026-11-30'):
+        prior = {**focal, 'id': uid(f'prior-{day}'), 'workspace_id': uid('prior-ws'),
+                 'start': f'{day}T08:00:00+00:00', 'end': f'{day}T16:00:00+00:00'}
+        prior['participants'] = [participant(prior['id'], person, prior['start'], prior['end'])]
+        history.append(prior)
+    data['shifts'] = [*history, focal]
+    data['focus_ids'] = [focal['id']]
+    cap = make_policy('Max nights', {'kind': 'max_consecutive_duty_days', 'assignment_type_ids': [night_type], 'maximum': 2})
+    cap['starts_on'] = '2026-12-01'
+    data['policies'] = [cap]
+    data['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0}
+
+    # Assigning the third consecutive day must fail both CP-SAT and validation.
+    solved = generate(data, 5, workers=1, deterministic=True, feasibility_only=True)
+    assert solved['solver_status'] == 'INFEASIBLE', solved
+    focal['participants'] = [participant(focal['id'], person, focal['start'], focal['end'])]
+    assert [f['code'] for f in evaluate(data)['findings'] if f['code'] == 'CONSECUTIVE_DUTY_DAYS'] == ['CONSECUTIVE_DUTY_DAYS']

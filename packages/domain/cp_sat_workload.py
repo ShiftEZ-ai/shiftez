@@ -225,7 +225,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 weekends, focused, overtime = defaultdict(list), defaultdict(list), defaultdict(list)
                 context_weekends, context_overtime = defaultdict(bool), defaultdict(bool)
                 focal_ids = {id(row) for row in focal}
-                for first, rows in workload_weekend_groups(data, policy, pid, selected).items():
+                weekend_groups = workload_weekend_groups(data, policy, pid, selected)
+                for first, rows in weekend_groups.items():
                     for row in rows:
                         x = row[4]
                         weekends[first].append(x)
@@ -252,12 +253,17 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         context_count = sum((context_overtime if rule['overtime_only'] else context_weekends).get(day, False)
                                             for day in window)
                         bound = kept_bound(rule['maximum'], context_count, enabled)
-                        # The check excuses this window while one of its weeks holds only work with a reason: it breaks
-                        # the limit only if every weekend is worked and new work starts in every such week.
-                        ended = reasoned_groups([row for row in selected if overlaps(*span, row[2], row[3])],
-                                                lambda day: day - timedelta(days=day.weekday()))
+                        # The check excuses this window while one of its actual weekends holds only work with a reason:
+                        # it breaks the limit only if every weekend is worked and new work enters every such weekend.
+                        ended = {}
+                        for day in window:
+                            kept_rows = [row for row in weekend_groups[day] if fixed(row)]
+                            if kept_rows and all(excused(row) for row in kept_rows):
+                                added = [row[4] for row in weekend_groups[day] if not fixed(row)]
+                                ended[day] = either(added) if added else 0
                         if ended:
-                            expression, bound = expression + sum(ended.values()), rule['maximum'] + len(ended)
+                            expression = expression + sum(ended.values())
+                            bound = kept_bound(rule['maximum'] + len(ended), context_count, enabled)
                         model.add(expression <= bound).with_name(focal_name()).only_enforce_if(enabled)
                     else:
                         violation = soft_excess(expression, rule['maximum'], enabled, 1, 'weekend_preference')

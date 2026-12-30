@@ -3699,16 +3699,11 @@ def workload_actual(rule, selected, a, b, zone):
 
 
 def workload_day_groups(selected, zone):
-    """Reserved duties on each touched local day, shared by concrete and symbolic run counting."""
+    """Reserved duties on each local start day, matching pattern and duty-run day counting."""
     days = defaultdict(list)
     tz = zone_info(zone)
     for row in selected:
-        _, _, a, b, *_ = row
-        day = a.astimezone(tz).date()
-        last = (b - timedelta(microseconds=1)).astimezone(tz).date()
-        while day <= last:
-            days[day].append(row)
-            day += timedelta(days=1)
+        days[row[2].astimezone(tz).date()].append(row)
     return days
 
 
@@ -3747,6 +3742,16 @@ def workload_weekend_groups(data, policy, pid, selected):
         for first in presence_weekends(intervals, zone, rule):
             weekends[first].append(row)
     return weekends
+
+
+def _overridden_weekend_count(data, policy, pid, selected, unoverridden, a, b, zone):
+    """Number of actual worked weekends in [a, b) whose duties are completely excused."""
+    wk_span = timedelta(days=policy['definition']['rule']['weekend_days'])
+    wk_days = {first for first in workload_weekend_groups(data, policy, pid, selected)
+               if overlaps(a, b, local_midnight(first, zone), local_midnight(first + wk_span, zone))}
+    un_wk_days = {first for first in workload_weekend_groups(data, policy, pid, unoverridden)
+                  if overlaps(a, b, local_midnight(first, zone), local_midnight(first + wk_span, zone))}
+    return len(wk_days - un_wk_days)
 
 
 def workload_weekend_runs(data, policy, pid, selected, focus):
@@ -5768,7 +5773,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         p_scope = policy['definition']['scope']
         p_req_people = _required_committed_people(p_scope) if policy_setups is not None else None
 
-        def check_person(pid, entries, add):
+        def check_person(pid, entries, add, *, _policy=policy):
             if kind in DUTY_RUN_CODES:
                 evaluate_duty_run(data, policy, pid, entries, focus, add)
                 return
@@ -5867,13 +5872,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             elif kind == 'max_consecutive_weekends':
                                 count_wk = (detail or {}).get('weekends')
                                 if count_wk is not None:
-                                    tz = ZoneInfo(zone)
-                                    in_window = [(s, p, c, d) for s, p, c, d in selected if overlaps(a, b, c, d)]
-                                    wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
-                                               for _, _, c, _ in in_window}
-                                    un_wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
-                                                  for _, _, c, d in unoverridden if overlaps(a, b, c, d)}
-                                    overridden_wks = len(wk_days - un_wk_days)
+                                    overridden_wks = _overridden_weekend_count(
+                                        data, _policy, pid, selected, unoverridden, a, b, zone)
                                     overridden = (count_wk - overridden_wks) <= rule['maximum']
                                 else:
                                     overridden = not any(overlaps(a, b, wa, wb)
@@ -5882,9 +5882,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 tz = ZoneInfo(zone)
                                 counted_days = (detail or {}).get('days')
                                 if counted_days is not None:
-                                    in_window = [(s, p, c, d) for s, p, c, d in selected if overlaps(a, b, c, d)]
-                                    all_days = {c.astimezone(tz).date() for _, _, c, _ in in_window}
-                                    un_days = {c.astimezone(tz).date() for _, _, c, d in unoverridden if overlaps(a, b, c, d)}
+                                    all_days = {c.astimezone(tz).date() for _, _, c, _ in selected if a <= c < b}
+                                    un_days = {c.astimezone(tz).date() for _, _, c, _ in unoverridden if a <= c < b}
                                     overridden_days = len(all_days - un_days)
                                     overridden = (counted_days - overridden_days) <= rule['maximum']
                                 else:
@@ -5970,7 +5969,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     counted = consecutive_day_count(rule, len(run), ordinary)
                     if counted > rule["maximum"]:
                         a, b = local_midnight(run[0], zone), local_midnight(run[-1] + timedelta(days=1), zone)
-                        if any(overlaps(a, b, c, d) for _, _, c, d in focal):
+                        if any(a <= c < b for _, _, c, _ in focal):
                             detail = {"days": counted, "maximum": rule["maximum"]}
                             if rule.get('overtime_extension_days'):
                                 detail.update(total_days=len(run), ordinary_days=ordinary,

@@ -167,3 +167,22 @@ def test_a_check_stored_before_this_reading_is_renewed(h, monkeypatch):
     report = renewed['validation']['quota_report']
     assert report['rows'] and report['metric_version'] == old_report['metric_version']
     assert h.detail(draft)['workspace']['validation']['quota_report'] == report
+
+
+def test_all_day_weekday_rule_across_skipped_midnight_never_errors(working_data):  # noqa: F811
+    """Issue #4538: an all-day weekday-subset rule in a spring-forward skipped-midnight zone uses local_midnight semantics."""
+    # Africa/Cairo skips 2027-04-30 00:00 (Friday, weekday=4) -> 01:00+03:00.
+    slots = [
+        ('2027-04-29T20:00:00+02:00', '2027-04-29T23:30:00+02:00'),  # Thursday (outside weekdays=[4])
+        ('2027-04-30T01:00:00+03:00', '2027-04-30T05:00:00+03:00'),  # Friday after skipped midnight (inside)
+        ('2027-05-01T00:00:00+03:00', '2027-05-01T04:00:00+03:00'),  # Saturday (outside)
+    ]
+    data, pid, sessions = rota(working_data, CAIRO, *slots)
+    fri_only = policy(data, {'kind': 'restriction', 'weekdays': [4], 'start_time': '00:00', 'end_time': '24:00'},
+                      {'person_id': pid}, name='friday-all-day')
+    scoped_cap = policy(data, {'kind': 'max_duties', 'window': 'week', 'maximum': 0},
+                        {'person_id': pid, 'weekdays': [4], 'start_time': '00:00', 'end_time': '24:00'},
+                        name='friday-all-day-scope')
+    found = evaluate(book(data, pid, sessions))['findings']
+    assert {f['shift_id'] for f in found if f.get('rule_id') == fri_only['id']} == {sessions[1]['id']}
+    assert {f['code'] for f in found if f.get('rule_id') == scoped_cap['id']} == {'MAX_DUTIES'}

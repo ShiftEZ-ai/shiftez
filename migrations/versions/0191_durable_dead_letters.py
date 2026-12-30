@@ -9,10 +9,9 @@ SAFETY_CLASS = 'additive'
 
 
 def upgrade():
-    op.add_column('jobs', sa.Column('first_failed_at', sa.DateTime(timezone=True), nullable=True))
-    op.add_column('jobs', sa.Column('dead_lettered_at', sa.DateTime(timezone=True), nullable=True))
-    op.add_column('outbox', sa.Column('first_failed_at', sa.DateTime(timezone=True), nullable=True))
-    op.add_column('outbox', sa.Column('dead_lettered_at', sa.DateTime(timezone=True), nullable=True))
+    for table in ('jobs', 'outbox'):
+        op.add_column(table, sa.Column('first_failed_at', sa.DateTime(timezone=True), nullable=True))
+        op.add_column(table, sa.Column('dead_lettered_at', sa.DateTime(timezone=True), nullable=True))
     op.add_column('jobs', sa.Column('terminal_failure_code', sa.String(80), nullable=True))
     op.add_column('outbox', sa.Column('dead_letter_reason', sa.String(80), nullable=True))
     op.create_index('ix_jobs_dead_letter_department', 'jobs', ['department_id', 'dead_lettered_at'])

@@ -208,11 +208,30 @@ export type HealthUnavailable={what:string;error:unknown;retry?:()=>void;hasLast
 export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]|ReadOutcome<RankCodeClash[]>|null=[]):HealthItem[]{
   const clashList=Array.isArray(clashes)?clashes:outcomeData(clashes)||[];
   const all=(kind:string)=>(ctx.catalogues[kind]||[]) as {[k:string]:any}[];
-  const day=departmentToday(),current=(r:{[k:string]:any})=>r.starts_on<=day&&(!r.ends_on||r.ends_on>day)&&!r.revoked;
+  const day=ctx.planningWindow?.starts_on||departmentToday(),windowEnd=ctx.planningWindow?.ends_on||day,
+    current=(r:{[k:string]:any})=>(!r.starts_on||r.starts_on<=day)
+      &&(!r.ends_on||(windowEnd>day?r.ends_on>=windowEnd:r.ends_on>day))&&!r.revoked&&!r.withdrawn&&r.active!==false,
+    state=(r:{[k:string]:any}):'current'|'future'|'historical'|'inactive'|'missing'=>{
+      if(r.active===false||r.revoked||r.withdrawn)return 'inactive';
+      if(!r.starts_on&&!r.ends_on)return 'current';
+      if(current(r))return 'current';
+      if(r.starts_on&&r.starts_on>day&&r.starts_on<windowEnd)return 'future';
+      if(r.ends_on&&r.ends_on<=day)return 'historical';
+      return r.starts_on&&r.starts_on>day?'future':'historical';
+    },
+    byPerson=(kind:string,predicate:(r:{[k:string]:any})=>boolean)=>{
+      const out=new Map<string,ReturnType<typeof state>>(),priority:ReturnType<typeof state>[]=['current','future','historical','inactive','missing'];
+      for(const row of all(kind).filter(predicate)){const id=String(row.person_id||'');if(!id)continue;
+        const next=state(row),previous=out.get(id);if(!previous||priority.indexOf(next)<priority.indexOf(previous))out.set(id,next);
+      }
+      return out;
+    };
   const people=all('people').filter(p=>p.active!==false);
-  const eligible=new Set(all('eligibilities').filter(current).map(r=>r.person_id));
-  // Current rank: the server's fact (current_category_ids), the one Home's "without a rank" counts.
-  const noRank=people.filter(p=>!(p.current_category_ids||[]).length),noClinic=people.filter(p=>!eligible.has(p.id));
+  const rankState=byPerson('memberships',r=>!!r.person_id);
+  const eligibilityState=byPerson('eligibilities',r=>!!r.person_id);
+  const rankStateOf=(p:{[k:string]:any})=>rankState.get(p.id)||((p.current_category_ids||[]).length?'current':'missing');
+  const eligibilityStateOf=(p:{[k:string]:any})=>eligibilityState.get(p.id)||'missing';
+  const peopleWith=(which:'rank'|'eligibility',wanted:string)=>people.filter(p=>(which==='rank'?rankStateOf(p):eligibilityStateOf(p))===wanted).length;
   const waiting=all('policies').filter(r=>r.status==='proposed');
   // An item whose setup step is not done yet is that step's to say, not a data problem (no ranks: nobody has one).
   // Clinics without opening hours always leave the Opening hours step undone (stepDone), so the step says it, once.
@@ -220,20 +239,26 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   const canPeople=canCap(ctx,open,CAPABILITY.CATALOGUE_READ);
   const canRanks=canCap(ctx,open,'catalogue.update','categories');
   const canRules=canCap(ctx,open,CAPABILITY.RULES_PAGE);
-  return [
-    {title:'People without a current rank',count:has('categories')?noRank.length:0,
-      fix:canPeople?()=>{openOnce('people',{rank:['No current rank'],status:['Active']});open.page('people');}:undefined,
-      fixLabel:'Show them',ownerNote:'An admin or coordinator fixes this'},
-    {title:'People not eligible for any clinic',count:has('services')?noClinic.length:0,
-      fix:canPeople?()=>{openOnce('people',{services:['No current eligibility'],status:['Active']});open.page('people');}:undefined,
-      fixLabel:'Show them',ownerNote:'A credentialer fixes this'},
+  const showNoRank=canPeople?()=>{openOnce('people',{rank:['No current rank'],status:['Active']});open.page('people');}:undefined;
+  const showNoClinic=canPeople?()=>{openOnce('people',{services:['No current eligibility'],status:['Active']});open.page('people');}:undefined;
+  const reviewPeople=canPeople?()=>{openOnce('people',{status:['Active']});open.page('people');}:undefined;
+  const health:HealthItem[]=[
+    {title:'People missing rank records',count:has('categories')?peopleWith('rank','missing'):0,fix:showNoRank,fixLabel:'Show them',ownerNote:'An admin or coordinator fixes this'},
+    {title:'People missing clinic eligibility records',count:has('services')?peopleWith('eligibility','missing'):0,fix:showNoClinic,fixLabel:'Show them',ownerNote:'A credentialer fixes this'},
+    {title:'People with future rank records',count:has('categories')?peopleWith('rank','future'):0,fix:reviewPeople,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
+    {title:'People with historical rank records',count:has('categories')?peopleWith('rank','historical'):0,fix:reviewPeople,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
+    {title:'People with inactive rank records',count:has('categories')?peopleWith('rank','inactive'):0,fix:reviewPeople,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
+    {title:'People with future clinic eligibility',count:has('services')?peopleWith('eligibility','future'):0,fix:reviewPeople,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
+    {title:'People with historical clinic eligibility',count:has('services')?peopleWith('eligibility','historical'):0,fix:reviewPeople,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
+    {title:'People with inactive clinic eligibility',count:has('services')?peopleWith('eligibility','inactive'):0,fix:reviewPeople,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
     {title:'Ranks sharing a short code',detail:clashList.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · '),
       count:clashList.length,fix:canRanks?()=>open.catalogue('categories'):undefined,
       fixLabel:'Open ranks',ownerNote:'An admin fixes this'},
     {title:'Rules waiting for approval',count:waiting.length,
       fix:canRules?()=>open.page('rules'):undefined,
       fixLabel:'Review rules',ownerNote:'An approver reviews these'},
-  ].filter(i=>i.count>0);
+  ];
+  return health.filter(i=>i.count>0);
 }
 
 /** Left-side footer status for Setup guide: required steps completed out of total (matching the ring and nav). */

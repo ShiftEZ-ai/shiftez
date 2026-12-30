@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import re
+import secrets
 from collections import OrderedDict
 from collections.abc import Iterable
 from threading import Lock
 
 _DEFAULT_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
 _MAX_SERIES = 2048
+_HTTP_METHOD_LABELS = frozenset({
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
+})
 _SAFE_LABEL = re.compile(r"^[A-Za-z0-9_.:/{}-]{1,96}$")
 _SAFE_ORGANISATION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
 
@@ -134,6 +138,23 @@ def _format_labels(labels: tuple[tuple[str, str], ...]) -> str:
                            for name, value in labels) + "}"
 
 
+def normalize_http_method(method: str) -> str:
+    """Map request methods to the finite set exposed by HTTP metrics."""
+    return method if method in _HTTP_METHOD_LABELS else "OTHER"
+
+
+def metrics_token_matches(authorization: str, configured_token: str) -> bool:
+    """Compare bearer credentials as UTF-8 bytes and fail closed on malformed text."""
+    if not configured_token or not authorization.startswith("Bearer "):
+        return False
+    try:
+        presented = authorization[7:].encode("utf-8")
+        expected = configured_token.encode("utf-8")
+    except UnicodeError:
+        return False
+    return secrets.compare_digest(presented, expected)
+
+
 REGISTRY = MetricsRegistry()
 for _name, _kind, _labels in (
     ("http_requests", "counter", ("method", "route", "status_class", "organisation_id")),
@@ -157,7 +178,11 @@ for _name, _kind, _labels in (
 
 
 def observe_request(*, method: str, route: str, status: int, duration: float, organisation_id=None):
-    labels = {"method": method, "route": route, "status_class": f"{status // 100}xx"}
+    labels = {
+        "method": normalize_http_method(method),
+        "route": route,
+        "status_class": f"{status // 100}xx",
+    }
     REGISTRY.inc("http_requests", labels={**labels, "organisation_id": organisation_id or "none"})
     REGISTRY.observe("http_request_duration_seconds", duration, labels=labels)
 

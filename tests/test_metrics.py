@@ -1,9 +1,12 @@
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
 from apps.api.metrics import (
     REGISTRY,
     MetricsRegistry,
+    metrics_token_matches,
+    normalize_http_method,
     record_worker_job,
     record_worker_queue,
 )
@@ -66,6 +69,63 @@ def test_metrics_endpoint_is_disabled_without_configured_token():
     app = create_app(settings)
     with TestClient(app, base_url=settings.public_origin) as client:
         assert client.get("/metrics").status_code == 404
+
+
+def test_metrics_auth_compares_encoded_bytes_and_fails_closed_for_non_ascii_text():
+    token = "synthetic-metrics-token-01234567890123456789"  # noqa: S105
+    assert metrics_token_matches(f"Bearer {token}", token)
+    assert metrics_token_matches("Bearer café", "café")
+    assert not metrics_token_matches("Bearer café", token)
+    assert not metrics_token_matches("Bearer \ud800", token)
+    assert not metrics_token_matches(f"Bearer {token}", "\ud800")
+
+
+def test_metrics_endpoint_rejects_malformed_authorization_bytes_without_raising():
+    settings = Settings(
+        environment="test", database_url="sqlite:///:memory:",
+        metrics_token="synthetic-metrics-token-01234567890123456789",  # noqa: S106
+    )
+    app = create_app(settings)
+    route = next(
+        route for route in app.routes if getattr(route, "path", None) == "/metrics"
+    )
+    for credential in (b"Bearer \xff", b"Bearer \xc3\xa9"):
+        request = Request({"type": "http", "method": "GET", "path": "/metrics",
+                           "headers": [(b"authorization", credential)]})
+        assert route.endpoint(request).status_code == 401
+
+
+def test_http_method_metrics_use_other_bucket_without_suppressing_known_methods(
+    monkeypatch,
+):
+    from apps.api import metrics
+
+    registry = MetricsRegistry(max_series=2)
+    registry.register(
+        "http_requests", "counter",
+        ("method", "route", "status_class", "organisation_id"),
+    )
+    registry.register(
+        "http_request_duration_seconds", "histogram",
+        ("method", "route", "status_class"),
+    )
+    monkeypatch.setattr(metrics, "REGISTRY", registry)
+
+    assert normalize_http_method("GET") == "GET"
+    assert normalize_http_method("custom-method") == "OTHER"
+    for index in range(500):
+        metrics.observe_request(
+            method=f"ATTACKER-{index}", route="/health/live", status=405, duration=0.01,
+        )
+    metrics.observe_request(
+        method="GET", route="/health/live", status=405, duration=0.01,
+    )
+
+    output = registry.render()
+    assert 'method="OTHER"' in output
+    assert 'method="GET"' in output
+    assert 'method="ATTACKER-' not in output
+    assert output.count('http_requests_total{') == 2
 
 
 def test_worker_metrics_use_only_kind_outcome_and_organisation_id_labels():

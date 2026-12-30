@@ -603,7 +603,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def prometheus_metrics(request: Request):
         token = settings.metrics_token
         presented = request.headers.get("authorization", "")
-        valid = bool(token) and presented.startswith("Bearer ") and secrets.compare_digest(presented[7:], token)
+        valid = metrics.metrics_token_matches(presented, token)
         if not token:
             return Response(status_code=404)
         if not valid:

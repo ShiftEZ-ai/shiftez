@@ -128853,6 +128853,10 @@
             "type": "string"
           },
           {
+            "const": "system",
+            "type": "string"
+          },
+          {
             "type": "null"
           }
         ],
@@ -128885,6 +128889,19 @@
         ],
         "title": "State",
         "type": "string"
+      },
+      "compliance_floor_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Compliance Floor Id"
       },
       "reason": {
         "maxLength": 500,

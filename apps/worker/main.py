@@ -58,8 +58,9 @@ from apps.api.services.generation_resume import (clear_candidate_evidence, clear
                                                  attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
-                                         queued_job_admission)
+from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, SHORT_KINDS, check_slot_limit, expire_validation, expired_lease,
+                                         fair_share_pick, heavy_job_counts, is_heavy_kind, organisation_worker_policy,
+                                         queued_job_admission, worker_policy_from_values)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
 from packages.domain.input_manifest import digest
@@ -1788,6 +1789,7 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
 
 _CLAIM_FAIRNESS_LOCK = threading.Lock()
 _CLAIM_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, object]]] = WeakKeyDictionary()
+_HEAVY_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, object]]] = WeakKeyDictionary()
 
 
 def _claim_fairness_key(db, kinds):
@@ -1823,6 +1825,12 @@ def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=No
             'last_edit_id': job_id if was_edit else prev.get('last_edit_id'),
             'last_edit_org': edit_org if was_edit else prev.get('last_edit_org'),
         }
+
+
+def _read_heavy_fairness(db, kinds):
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        return _HEAVY_FAIRNESS.setdefault(engine, {}).setdefault(lane, {'deficits': {}})
 
 
 def recover_job(db, old):
@@ -2035,13 +2043,58 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             (validation_edit, 1),
             else_=2,
         )
-    job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
-                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    # Read a bounded head of the queue without holding locks, then choose the heavy organisation separately. This keeps
+    # one noisy tenant's deep backlog from hiding every other organisation while retaining a short, indexed poll.
+    candidate_rows = db.execute(select(m.Job, m.Department.organisation_id).join(
+        m.Department, m.Department.id == m.Job.department_id).where(
+            *queued._where_criteria).order_by(priority, m.Job.created_at, m.Job.id)
+        .limit(max(settings.worker_batch_size, 32))).all()
+    # A worker that just recovered a lease must get its own rows back first. They are already bounded by the recovery
+    # pass and this preserves hand-over semantics without letting the recovery list bypass per-organisation caps.
+    preferred_rows = [row for row in candidate_rows if row[0].id in first]
+    selectable_rows = preferred_rows or candidate_rows
+    short_rows = [row for row in selectable_rows if row[0].kind in SHORT_KINDS]
+    if short_rows:
+        selected_id = short_rows[0][0].id
+    else:
+        heavy_rows = [row for row in selectable_rows if is_heavy_kind(row[0].kind)]
+        policies = {}
+        running = {}
+        if heavy_rows:
+            organisation_ids = {row[1] for row in heavy_rows}
+            stored = db.execute(select(m.OrganisationSettings.organisation_id, m.OrganisationSettings.values).where(
+                m.OrganisationSettings.organisation_id.in_(organisation_ids))).all()
+            policies = {organisation_id: worker_policy_from_values(values)
+                        for organisation_id, values in stored}
+            # A policy row is sparse. Resolving absent rows through the same reader gives every organisation a bounded
+            # default without a per-job query, while this grouped count avoids N+1 admission checks.
+            count_rows = db.execute(select(m.Department.organisation_id, func.count()).select_from(m.Job).join(
+                m.Department, m.Department.id == m.Job.department_id).where(
+                    m.Department.organisation_id.in_(organisation_ids), ~m.Job.kind.in_(SHORT_KINDS),
+                    m.Job.status == 'running', expired_lease(now).is_not(True)).group_by(m.Department.organisation_id)).all()
+            running = dict(count_rows)
+            state = _read_heavy_fairness(db, kinds)
+            selected = fair_share_pick(
+                ({'job_id': row[0].id, 'organisation_id': row[1], 'created_at': aware(row[0].created_at)}
+                 for row in heavy_rows), policies, running, state, aware(now))
+            selected_id = selected['job_id'] if selected else None
+        else:
+            selected_id = None
+    job = db.scalar(select(m.Job).where(m.Job.id == selected_id, m.Job.status == 'queued')
+                    .with_for_update(skip_locked=True).execution_options(populate_existing=True)) if selected_id else None
     if job is None:
         return None
     department = db.get(m.Department, job.department_id)
     organisation_id = department.organisation_id
     bind_organisation(db, organisation_id)
+    if is_heavy_kind(job.kind):
+        # Serialize the per-organisation running-cap check across worker processes. Global slot admission remains the
+        # fast read-side filter, while this row lock is the source-of-truth guard just before the status transition.
+        db.execute(select(m.Organisation.id).where(m.Organisation.id == organisation_id).with_for_update()).scalar_one()
+        policy = organisation_worker_policy(db, organisation_id)
+        running = heavy_job_counts(db, organisation_id)['running']
+        if running >= policy.heavy_running_cap:
+            return None
     if not department.score_check_enabled and benchmark_job(db, job.id):
         return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)

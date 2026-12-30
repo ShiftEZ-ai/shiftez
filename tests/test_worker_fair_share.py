@@ -1,0 +1,87 @@
+"""Deterministic tenant admission and weighted worker fairness tests."""
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services.job_slots import DEFAULT_WORKER_FAIR_SHARE, fair_share_pick, heavy_queue_allowed
+from apps.api.services.job_slots import heavy_queue_admission
+from packages.contracts.schemas import WorkerFairSharePolicy
+
+
+NOW = datetime(2026, 12, 29, 12, tzinfo=UTC)
+
+
+def candidates(organisation_id, count, *, age=0):
+    return [{'job_id': f'{organisation_id}-{index}', 'organisation_id': organisation_id,
+             'created_at': NOW - timedelta(seconds=age) + timedelta(microseconds=index)} for index in range(count)]
+
+
+def take(rows, policies=None, running=None, *, count):
+    policies = policies or {}
+    running = running or {}
+    state = {}
+    picked = []
+    for _ in range(count):
+        row = fair_share_pick(rows, policies, running, state, NOW)
+        if row is None:
+            break
+        picked.append(row['job_id'])
+        rows.remove(row)
+    return picked
+
+
+def test_unequal_workloads_alternate_organisations_before_draining_the_busy_queue():
+    rows = candidates('busy', 8, age=60) + candidates('quiet', 2, age=1)
+
+    assert take(rows, count=4) == ['busy-0', 'quiet-0', 'busy-1', 'quiet-1']
+
+
+def test_weighted_policy_gives_a_tenant_two_turns_for_each_quiet_turn():
+    rows = candidates('busy', 8) + candidates('quiet', 3)
+    policies = {'busy': WorkerFairSharePolicy(weight=2), 'quiet': WorkerFairSharePolicy(weight=1)}
+
+    assert take(rows, policies, count=6) == ['busy-0', 'quiet-0', 'busy-1', 'busy-2', 'quiet-1', 'busy-3']
+
+
+def test_running_cap_refuses_a_noisy_tenant_but_keeps_other_work_admissible():
+    rows = candidates('busy', 2) + candidates('quiet', 1)
+    policies = {'busy': WorkerFairSharePolicy(heavy_running_cap=1), 'quiet': WorkerFairSharePolicy(heavy_running_cap=1)}
+
+    assert fair_share_pick(rows, policies, {'busy': 1}, {}, NOW)['organisation_id'] == 'quiet'
+
+
+def test_policy_has_bounded_safe_defaults_and_rejects_invalid_caps():
+    assert DEFAULT_WORKER_FAIR_SHARE.model_dump() == {'heavy_running_cap': 1, 'heavy_queued_cap': 20, 'weight': 1}
+    with pytest.raises(ValueError):
+        WorkerFairSharePolicy(heavy_running_cap=0)
+    with pytest.raises(ValueError):
+        WorkerFairSharePolicy(heavy_queued_cap=10_001)
+
+
+def test_queue_cap_refuses_the_next_heavy_job_with_a_safe_default():
+    assert heavy_queue_allowed({'queued': 19}, DEFAULT_WORKER_FAIR_SHARE)
+    assert not heavy_queue_allowed({'queued': 20}, DEFAULT_WORKER_FAIR_SHARE)
+
+
+def test_database_queue_cap_reports_a_safe_actionable_refusal(h):
+    workspace = h.workspace('Fair-share queue cap')
+    with transaction(h.app.state.engine, write=True) as db:
+        settings = db.scalar(select(m.OrganisationSettings).where(
+            m.OrganisationSettings.organisation_id == h.seed['organisation_id']))
+        values = dict(settings.values) if settings else {}
+        values['worker_fair_share'] = {'heavy_queued_cap': 1, 'heavy_running_cap': 1, 'weight': 1}
+        if settings is None:
+            db.add(m.OrganisationSettings(organisation_id=h.seed['organisation_id'], values=values))
+        else:
+            settings.values = values
+        db.add(m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                     requested_by=h.seed['identities']['coordinator'], kind='generation',
+                     input_fingerprint='a' * 64, input_snapshot={}, status='queued'))
+        db.flush()
+        admission = heavy_queue_admission(db, h.seed['department_id'])
+
+    assert not admission['allowed']
+    assert admission['queued'] == 1 and admission['queued_cap'] == 1

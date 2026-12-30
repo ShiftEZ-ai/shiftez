@@ -2636,23 +2636,34 @@ class GenerationOptions(Schema):
         return value
 
 
-BULK_MAX_ITEMS = 5000
+BULK_MAX_ITEMS = 50_000
+BULK_RESOLVE_MAX = 100_000
 
 
 class BulkSettings(Schema):
-    bulk_max_items: int = Field(default=2000, ge=1, le=BULK_MAX_ITEMS, strict=True, title='Most items per change',
+    bulk_max_items: int = Field(default=10_000, ge=1, le=BULK_MAX_ITEMS, strict=True, title='Most items per change',
         description='Maximum affected records in one bulk change.')
-    bulk_direct_max: int = Field(default=50, ge=0, le=2000, strict=True, title='Most applied directly',
+    bulk_direct_max: int = Field(default=50, ge=0, le=5_000, strict=True, title='Most applied directly',
         description='Maximum ready items applied without opening the review panel; 0 always opens it.')
     bulk_staged_days: int = Field(default=14, ge=1, le=365, strict=True, title='Days staged changes are kept',
         description='Days to keep unapplied staged changes before they expire.')
     rate_bulk_preview_per_minute: int = Field(default=30, ge=0, le=10000, strict=True, title='Previews per minute',
         description='Previews allowed per person per minute in each session; 0 means no limit.')
+    bulk_resolve_max: int = Field(default=50_000, ge=100, le=BULK_RESOLVE_MAX, strict=True,
+        title='Most records resolved', description='Maximum records selected or browsed in one operation.')
+    bulk_page_size: int = Field(default=200, ge=25, le=1_000, strict=True, title='Rows per bulk page',
+        description='Default number of rows returned by bulk pages.')
+    bulk_chunk_size: int = Field(default=250, ge=50, le=2_000, strict=True, title='Bulk query chunk size',
+        description='Maximum identifiers per bulk database query.')
+    bulk_async_threshold: int = Field(default=1_000, ge=0, le=BULK_MAX_ITEMS, strict=True,
+        title='Async bulk threshold', description='Affected-record count that uses asynchronous processing.')
 
     @model_validator(mode='after')
     def direct_limit(self):
         if self.bulk_direct_max > self.bulk_max_items:
             raise ValueError('The direct-change limit cannot exceed the bulk item limit')
+        if self.bulk_max_items > self.bulk_resolve_max:
+            raise ValueError('The bulk item limit cannot exceed the resolve limit')
         return self
 
 
@@ -2663,7 +2674,11 @@ class BulkSettingsInput(BulkSettings):
     def direct_limit(self):
         # Partial updates are checked against the saved settings after the service merges them.
         if {'bulk_direct_max', 'bulk_max_items'} <= self.model_fields_set:
-            return super().direct_limit()
+            if self.bulk_direct_max > self.bulk_max_items:
+                raise ValueError('The direct-change limit cannot exceed the bulk item limit')
+        if {'bulk_max_items', 'bulk_resolve_max'} <= self.model_fields_set:
+            if self.bulk_max_items > self.bulk_resolve_max:
+                raise ValueError('The bulk item limit cannot exceed the resolve limit')
         return self
 
 
@@ -13950,7 +13965,8 @@ BULK_REVERSE_KINDS = {
 }
 BULK_ITEM_KINDS: tuple[str, ...] = tuple(BULK_REVERSE_KINDS)
 BulkItemKind = Literal[tuple(BULK_ITEM_KINDS)]
-BULK_LIMITS = {'payload_bytes': 1024 * 1024, 'resolve_candidates': 5000, 'sample_rows': 100}
+BULK_LIMITS = {'payload_bytes': 4 * 1024 * 1024, 'resolve_candidates': BULK_RESOLVE_MAX,
+               'sample_rows': 100, 'max_items_ceiling': BULK_MAX_ITEMS, 'page_size_max': 5_000}
 
 
 _BULK_FIELD_LABELS = {
@@ -14533,9 +14549,9 @@ class BulkSelection(Schema):
     collection: BulkCollection
     parent: BulkParent | None = None
     where: BulkWhere = Field(default_factory=BulkWhere)
-    names: list[Annotated[str, StringConstraints(min_length=1, max_length=500)]] | None = Field(default=None, max_length=5000)
-    include_ids: list[ID] = Field(default_factory=list, max_length=5000)
-    exclude_ids: list[ID] = Field(default_factory=list, max_length=5000)
+    names: list[Annotated[str, StringConstraints(min_length=1, max_length=500)]] | None = Field(default=None, max_length=BULK_MAX_ITEMS)
+    include_ids: list[ID] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
+    exclude_ids: list[ID] = Field(default_factory=list, max_length=BULK_MAX_ITEMS)
 
     @model_validator(mode='before')
     @classmethod
@@ -14749,8 +14765,11 @@ class BulkRowsInput(Schema):
     columns: list[str] = Field(default_factory=list, max_length=100)
     sort: list[BulkSort] = Field(default_factory=list, max_length=10)
     group: str | None = Field(default=None, max_length=160)
-    offset: int = Field(default=0, ge=0, le=5000, strict=True)
-    limit: int = Field(default=100, ge=1, le=5000, strict=True)
+    offset: int = Field(default=0, ge=0, le=BULK_RESOLVE_MAX, strict=True)
+    limit: int = Field(default=100, ge=1, le=5_000, strict=True)
+    q: str | None = Field(default=None, max_length=200)
+    sort_by: str | None = Field(default=None, max_length=64)
+    sort_dir: Literal['asc', 'desc'] | None = None
 
 
 class BulkRows(Schema):

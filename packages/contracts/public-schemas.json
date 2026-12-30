@@ -15405,9 +15405,9 @@
         "additionalProperties": false,
         "properties": {
           "bulk_max_items": {
-            "default": 2000,
+            "default": 10000,
             "description": "Maximum affected records in one bulk change.",
-            "maximum": 5000,
+            "maximum": 50000,
             "minimum": 1,
             "title": "Most items per change",
             "type": "integer"
@@ -15415,7 +15415,7 @@
           "bulk_direct_max": {
             "default": 50,
             "description": "Maximum ready items applied without opening the review panel; 0 always opens it.",
-            "maximum": 2000,
+            "maximum": 5000,
             "minimum": 0,
             "title": "Most applied directly",
             "type": "integer"
@@ -15434,6 +15434,38 @@
             "maximum": 10000,
             "minimum": 0,
             "title": "Previews per minute",
+            "type": "integer"
+          },
+          "bulk_resolve_max": {
+            "default": 50000,
+            "description": "Maximum records selected or browsed in one operation.",
+            "maximum": 100000,
+            "minimum": 100,
+            "title": "Most records resolved",
+            "type": "integer"
+          },
+          "bulk_page_size": {
+            "default": 200,
+            "description": "Default number of rows returned by bulk pages.",
+            "maximum": 1000,
+            "minimum": 25,
+            "title": "Rows per bulk page",
+            "type": "integer"
+          },
+          "bulk_chunk_size": {
+            "default": 250,
+            "description": "Maximum identifiers per bulk database query.",
+            "maximum": 2000,
+            "minimum": 50,
+            "title": "Bulk query chunk size",
+            "type": "integer"
+          },
+          "bulk_async_threshold": {
+            "default": 1000,
+            "description": "Affected-record count that uses asynchronous processing.",
+            "maximum": 50000,
+            "minimum": 0,
+            "title": "Async bulk threshold",
             "type": "integer"
           }
         },
@@ -56903,9 +56935,9 @@
     "additionalProperties": false,
     "properties": {
       "bulk_max_items": {
-        "default": 2000,
+        "default": 10000,
         "description": "Maximum affected records in one bulk change.",
-        "maximum": 5000,
+        "maximum": 50000,
         "minimum": 1,
         "title": "Most items per change",
         "type": "integer"
@@ -56913,7 +56945,7 @@
       "bulk_direct_max": {
         "default": 50,
         "description": "Maximum ready items applied without opening the review panel; 0 always opens it.",
-        "maximum": 2000,
+        "maximum": 5000,
         "minimum": 0,
         "title": "Most applied directly",
         "type": "integer"
@@ -56932,6 +56964,38 @@
         "maximum": 10000,
         "minimum": 0,
         "title": "Previews per minute",
+        "type": "integer"
+      },
+      "bulk_resolve_max": {
+        "default": 50000,
+        "description": "Maximum records selected or browsed in one operation.",
+        "maximum": 100000,
+        "minimum": 100,
+        "title": "Most records resolved",
+        "type": "integer"
+      },
+      "bulk_page_size": {
+        "default": 200,
+        "description": "Default number of rows returned by bulk pages.",
+        "maximum": 1000,
+        "minimum": 25,
+        "title": "Rows per bulk page",
+        "type": "integer"
+      },
+      "bulk_chunk_size": {
+        "default": 250,
+        "description": "Maximum identifiers per bulk database query.",
+        "maximum": 2000,
+        "minimum": 50,
+        "title": "Bulk query chunk size",
+        "type": "integer"
+      },
+      "bulk_async_threshold": {
+        "default": 1000,
+        "description": "Affected-record count that uses asynchronous processing.",
+        "maximum": 50000,
+        "minimum": 0,
+        "title": "Async bulk threshold",
         "type": "integer"
       }
     },
@@ -56942,9 +57006,9 @@
     "additionalProperties": false,
     "properties": {
       "bulk_max_items": {
-        "default": 2000,
+        "default": 10000,
         "description": "Maximum affected records in one bulk change.",
-        "maximum": 5000,
+        "maximum": 50000,
         "minimum": 1,
         "title": "Most items per change",
         "type": "integer"
@@ -56952,7 +57016,7 @@
       "bulk_direct_max": {
         "default": 50,
         "description": "Maximum ready items applied without opening the review panel; 0 always opens it.",
-        "maximum": 2000,
+        "maximum": 5000,
         "minimum": 0,
         "title": "Most applied directly",
         "type": "integer"
@@ -56971,6 +57035,38 @@
         "maximum": 10000,
         "minimum": 0,
         "title": "Previews per minute",
+        "type": "integer"
+      },
+      "bulk_resolve_max": {
+        "default": 50000,
+        "description": "Maximum records selected or browsed in one operation.",
+        "maximum": 100000,
+        "minimum": 100,
+        "title": "Most records resolved",
+        "type": "integer"
+      },
+      "bulk_page_size": {
+        "default": 200,
+        "description": "Default number of rows returned by bulk pages.",
+        "maximum": 1000,
+        "minimum": 25,
+        "title": "Rows per bulk page",
+        "type": "integer"
+      },
+      "bulk_chunk_size": {
+        "default": 250,
+        "description": "Maximum identifiers per bulk database query.",
+        "maximum": 2000,
+        "minimum": 50,
+        "title": "Bulk query chunk size",
+        "type": "integer"
+      },
+      "bulk_async_threshold": {
+        "default": 1000,
+        "description": "Affected-record count that uses asynchronous processing.",
+        "maximum": 50000,
+        "minimum": 0,
+        "title": "Async bulk threshold",
         "type": "integer"
       },
       "reason": {
@@ -57609,7 +57705,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -57624,7 +57720,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -57633,7 +57729,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -58233,7 +58329,7 @@
         "items": {
           "$ref": "#/$defs/BulkItem"
         },
-        "maxItems": 5000,
+        "maxItems": 50000,
         "title": "Items",
         "type": "array"
       },
@@ -58272,7 +58368,7 @@
         "additionalProperties": {
           "type": "string"
         },
-        "maxProperties": 5000,
+        "maxProperties": 50000,
         "title": "Resolutions",
         "type": "object"
       },
@@ -58289,7 +58385,7 @@
               "minimum": 0,
               "type": "integer"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "type": "array"
           },
           {
@@ -58336,7 +58432,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "type": "object"
           },
           {
@@ -58542,7 +58638,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -58581,7 +58677,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -58598,7 +58694,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -58645,7 +58741,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -59706,7 +59802,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -59721,7 +59817,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -59730,7 +59826,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -62310,7 +62406,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -62325,7 +62421,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -62334,7 +62430,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -64246,7 +64342,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -64261,7 +64357,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -64270,7 +64366,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -64801,7 +64897,7 @@
       },
       "offset": {
         "default": 0,
-        "maximum": 5000,
+        "maximum": 100000,
         "minimum": 0,
         "title": "Offset",
         "type": "integer"
@@ -64812,6 +64908,48 @@
         "minimum": 1,
         "title": "Limit",
         "type": "integer"
+      },
+      "q": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Q"
+      },
+      "sort_by": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Sort By"
+      },
+      "sort_dir": {
+        "anyOf": [
+          {
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Sort Dir"
       }
     },
     "required": [
@@ -65082,7 +65220,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -65121,7 +65259,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -65138,7 +65276,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -65185,7 +65323,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -65769,7 +65907,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -65784,7 +65922,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -65793,7 +65931,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -66477,7 +66615,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -66516,7 +66654,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -66533,7 +66671,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -66580,7 +66718,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -67164,7 +67302,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -67179,7 +67317,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -67188,7 +67326,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }
@@ -67939,7 +68077,7 @@
             "items": {
               "$ref": "#/$defs/BulkItem"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Items",
             "type": "array"
           },
@@ -67978,7 +68116,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "maxProperties": 5000,
+            "maxProperties": 50000,
             "title": "Resolutions",
             "type": "object"
           },
@@ -67995,7 +68133,7 @@
                   "minimum": 0,
                   "type": "integer"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -68042,7 +68180,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "maxProperties": 5000,
+                "maxProperties": 50000,
                 "type": "object"
               },
               {
@@ -68626,7 +68764,7 @@
                   "minLength": 1,
                   "type": "string"
                 },
-                "maxItems": 5000,
+                "maxItems": 50000,
                 "type": "array"
               },
               {
@@ -68641,7 +68779,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Include Ids",
             "type": "array"
           },
@@ -68650,7 +68788,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 5000,
+            "maxItems": 50000,
             "title": "Exclude Ids",
             "type": "array"
           }

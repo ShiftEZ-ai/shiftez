@@ -113,6 +113,10 @@ def main() -> int:
             "check",
             "--select",
             "E,B,UP,S",
+            # --select explicitly enables E501, so carry the repository-wide
+            # formatting decision into this added-line invocation as well.
+            "--ignore",
+            "E501",
             "--output-format",
             "json",
             "--force-exclude",

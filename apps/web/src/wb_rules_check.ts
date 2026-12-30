@@ -77,7 +77,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     // What is said for this person or their groups comes first; what everyone gets follows.
     return [...groups.values()].sort((a,b)=>Number(b.e?.id===desk.current())-Number(a.e?.id===desk.current())||Number(own(b))-Number(own(a))).map(({e,name,rows})=>{
       const lineOf=(r:Applies)=>lineIn(e,r),personal=rows.some(r=>named(e,r))||!e;
-      const head=e?wbHead(e):el('h3',{},name);
+      const head=e?wbHead(e):el('h3',{},el('bdi',{},name));
       if(!personal&&rows.length>4&&!rows.some(r=>r.exception))return el('section',{},head,el('p',{class:'wr-hint'},`${plural(rows.length,'line')} by place, the same for everyone`));
       // A line gives a number each for its minimum and its maximum: the ones it won for them, which need not be all it says.
       const wins=new Map<string,{l:RuleLine;n:number;rs:Applies[]}>(),plain:Applies[]=[],lost:RuleLine[]=[],given=new Map<RuleLine,Applies[]>();
@@ -107,7 +107,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     const names=desk.list().names,stored=storedNumber(desk.list(),e,l),drawn=part?rs.map(r=>copyNumbers(r.rule,r.severity,off.includes(r))):[],where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
     const said=part?drawn.map((x,i)=>`${x.textContent}${off.includes(rs[i])?' (lifted)':''}`).join(', '):stored.number.textContent+(off.length?' (lifted)':'');
     const b=el('button',{type:'button',class:'wr-num','aria-label':`${said} ${stored.unit}: open this line`},part?el('span',{},...drawn.flatMap(x=>[x,' '])):lost?el('s',{},stored.number):stored.number,...(stored.unit?[' ',el('small',{},stored.unit)]:[]));b.addEventListener('click',()=>desk.open(e.id,l.id));
-    return el('li',{},b,el('span',{class:'wr-applies-level'},...(part||lost?[]:stored.levels)),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why?el('small',{class:'wr-applies-why'},why):'');
+    return el('li',{},b,el('span',{class:'wr-applies-level'},...(part||lost?[]:stored.levels)),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},el('bdi',{},[where,when].filter(Boolean).join(' · ')))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why?el('small',{class:'wr-applies-why'},why):'');
   }
   context.addEventListener('toggle',()=>{if(context.open!==traceRequested){traceRequested=context.open;void run();}});
   for(const control of [who.input,day.input,workspace.input,service.input,location.input,assignment.input,time.input])control.addEventListener('change',()=>void run());

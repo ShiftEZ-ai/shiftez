@@ -339,6 +339,29 @@ def condition_references(db, actor, tree, tags=True, *, reference_rows=None):
 def policy_references(db, actor, definition, *, reference_rows=None):
     reference_rows = {} if reference_rows is None else reference_rows
     scope = definition.scope
+    # Role-equivalence evidence is stored inside the policy definition, so every
+    # referenced tenant record must be checked before the JSON can be persisted.
+    for equivalence in definition.role_equivalence_policies:
+        scoped(db, m.Category, equivalence.target_rank_id, actor)
+        for service_id in equivalence.service_ids:
+            scoped(db, m.Service, service_id, actor)
+        for duty_type_id in equivalence.duty_type_ids:
+            scoped(db, m.AssignmentType, duty_type_id, actor)
+        for location_id in equivalence.location_ids:
+            scoped(db, m.Location, location_id, actor)
+        source = equivalence.source_evidence
+        for category_id in source.category_ids:
+            scoped(db, m.Category, category_id, actor)
+        for capability_id in source.capability_ids:
+            scoped(db, m.Capability, capability_id, actor)
+        if source.conditions is not None:
+            condition_references(db, actor, source.conditions, reference_rows=reference_rows)
+        if source.tags:
+            rows = list(db.scalars(select(m.Tag).where(
+                m.Tag.department_id == actor.department_id,
+                func.lower(m.Tag.name).in_({tag.lower() for tag in source.tags}))))
+            require({row.name.lower() for row in rows} == {tag.lower() for tag in source.tags}, 'NOT_FOUND',
+                    'Record not found', 404)
     direct_people = []
     if isinstance(definition.rule, s.AllocationPreference):
         direct_people = definition.rule.supervisor_ids
@@ -492,6 +515,34 @@ def reads_retired_policies(data):
         fact['data'].get('goal_ref') or (fact['data'].get('line') or {}).get('source_bindings')
         for fact in data.get('scheduling_facts') or ()
         if fact.get('status', 'active') == 'active' and fact.get('on', True)))
+
+
+def _retired_policy_is_referenced(data, policy):
+    """Keep only retired policy rows that live facts or bindings actually name."""
+    target = policy.get('id')
+
+    def binding_references(value):
+        if not isinstance(value, dict):
+            return False
+        if value.get('policy_id') == target or value.get('source_policy_id') == target:
+            return True
+        destinations = value.get('destinations') or ()
+        return any(isinstance(destination, dict) and destination.get('id') == target
+                   for destination in destinations)
+
+    for raw in data.get('source_bindings') or ():
+        if binding_references(raw) or binding_references(raw.get('data') if isinstance(raw, dict) else None):
+            return True
+    for fact in data.get('scheduling_facts') or ():
+        if fact.get('status', 'active') != 'active' or not fact.get('on', True):
+            continue
+        fact_data = fact.get('data') or {}
+        if binding_references(fact_data.get('goal_ref')):
+            return True
+        line = fact_data.get('line') or {}
+        if any(binding_references(pin) for pin in (line.get('source_bindings') or {}).values()):
+            return True
+    return False
 
 
 def people_data(db, actor, day, *, last=None, whole=None):
@@ -918,7 +969,9 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             query = query.where(m.Policy.status.in_(('active', 'proposed')))
         policies = seeded_rows(db, [record(p) for p in db.scalars(query)])
         data['policies'] = [p for p in policies if not p['definition'].get('workspace_id')]
-        policies = [p for p in with_tags(data)['policies'] if p['status'] in ('active', 'proposed')]
+        retained = reads_retired_policies(data)
+        policies = [p for p in with_tags(data)['policies']
+                    if p['status'] in ('active', 'proposed') or retained and _retired_policy_is_referenced(data, p)]
     require(a < b, 'REACH_PERIOD', 'The end date must be after the start date', 422)
     selected = [p for p in policies if policy_id is None or p['id'] == policy_id]
     validation_selected = selected

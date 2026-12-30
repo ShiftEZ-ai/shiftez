@@ -428,6 +428,7 @@ def render():
                  'PRINT_PAGE_PARTS', 'PRINT_PAGE_ASKED',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
                  'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS', 'PUBLISHED_CHANGE_DEFAULTS',
+                 'ABSENCE_OPEN_POINT_KINDS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"
@@ -452,7 +453,8 @@ def render():
     content += "export const QUESTION_GROUP_ORDER: readonly string[] = " + json.dumps(QUESTION_GROUP_ORDER) + ";\n"
     content += ("export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;\n"
                 "fix_template: {sentence: string; meta: string; [variant: string]: string};\n"
-                "  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;\n"
+                "  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; "
+                "advisory: boolean; combining?: string}[]>;\n"
                 "  levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;\n"
                 "  suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;\n"
                 "  safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;\n"

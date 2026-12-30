@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import secrets
 import sys
+import uuid
 from urllib.parse import parse_qsl
 from urllib.request import url2pathname
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -25,7 +26,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from apps.api.settings import (Settings, new_department_session_limits,
                                new_department_timezone, refuse_test_flags, secret_from_env)
-from apps.api.db import make_engine, transaction
+from apps.api.db import bind_organisation, make_engine, organisation_engine, transaction
 from apps.api.errors import Problem
 from apps.api.auth import PASSWORDS
 from apps.api import models as m
@@ -360,6 +361,45 @@ def demo_data(db, passwords=None, empty=False, *, timezone=None):
     return result
 
 
+def reencrypt_email_settings(db, settings, organisation_id, limit):
+    """Re-encrypt one tenant's email settings in a stable, idempotent batch.
+
+    The table is FORCE RLS, so this operation must bind a tenant before its first
+    statement. Filtering by the active envelope key makes each committed pass
+    advance to the next rows instead of rewriting the same prefix forever.
+    """
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    bind_organisation(db, organisation_id)
+    active_kid = settings.fmuc_data_key_kid or "default"
+    from apps.api.data_crypto import reencrypt_versioned
+    from apps.api.services.email_settings import _context
+
+    rows = list(db.scalars(select(m.OrganisationEmailSettings).where(
+        m.OrganisationEmailSettings.organisation_id == organisation_id,
+        m.OrganisationEmailSettings.envelope_kid != active_kid,
+    ).order_by(m.OrganisationEmailSettings.id).limit(limit)))
+    for row in rows:
+        row.encrypted_value = reencrypt_versioned(row.encrypted_value, _context(row.organisation_id), settings)
+        row.envelope_kid = active_kid
+        row.revision += 1
+    return {"processed": len(rows), "limit": limit, "organisation_id": organisation_id}
+
+
+def reencrypt_email_settings_batch(engine, settings, organisation_ids, limit):
+    """Re-encrypt a bounded set of organisations using one tenant-bound transaction each."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    processed = 0
+    for organisation_id in sorted(organisation_ids):
+        if processed >= limit:
+            break
+        with transaction(organisation_engine(engine, organisation_id), write=True) as db:
+            result = reencrypt_email_settings(db, settings, organisation_id, limit - processed)
+        processed += result["processed"]
+    return {"processed": processed, "limit": limit}
+
+
 BOOTSTRAP_AUDIT_ACTION = "installation.bootstrap"
 UNVERIFIED_BOOTSTRAP = ("No unique pending first administrator with verifiable setup evidence. "
                         "Use the original setup link if it still works. Otherwise ask the installation "
@@ -628,6 +668,8 @@ def main():
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
     parser.add_argument("--empty", action="store_true", help="Demo identities/people only, no operational catalogues")
     parser.add_argument("--organisation", help="Name for bootstrap; id or name to reactivate")
+    parser.add_argument("--all-organisations", action="store_true",
+                        help="For email key rotation, scan the tenant directory and bind each organisation separately")
     parser.add_argument("--department")
     parser.add_argument("--username", help="Sign-in name for bootstrap or operator grant")
     parser.add_argument("--email", help="First administrator's email")
@@ -754,18 +796,25 @@ def main():
     engine = make_engine(args.database_url)
     try:
         if args.action == "reencrypt-email-settings":
-            from apps.api.data_crypto import reencrypt_versioned
-            from apps.api.services.email_settings import _context
             if args.limit < 1:
                 parser.error("--limit must be positive")
+            if bool(args.organisation) == args.all_organisations:
+                parser.error("reencrypt-email-settings requires exactly one of --organisation <UUID> or --all-organisations")
             active = replace(Settings.from_env(), database_url=args.database_url)
-            with transaction(engine, write=True) as db:
-                rows = list(db.scalars(select(m.OrganisationEmailSettings).order_by(m.OrganisationEmailSettings.id).limit(args.limit)))
-                for row in rows:
-                    row.encrypted_value = reencrypt_versioned(row.encrypted_value, _context(row.organisation_id), active)
-                    row.envelope_kid = active.fmuc_data_key_kid or "default"
-                    row.revision += 1
-                print(json.dumps({"processed": len(rows), "limit": args.limit}, sort_keys=True))
+            if args.all_organisations:
+                # The tenant directory is installation metadata and is not the
+                # FORCE-RLS ciphertext table. Every settings read below is still
+                # performed in a transaction bound to the selected organisation.
+                with transaction(engine) as db:
+                    organisation_ids = list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
+                result = reencrypt_email_settings_batch(engine, active, organisation_ids, args.limit)
+            else:
+                try:
+                    organisation_id = str(uuid.UUID(args.organisation))
+                except (ValueError, AttributeError):
+                    parser.error("--organisation must be a canonical organisation UUID")
+                result = reencrypt_email_settings_batch(engine, active, [organisation_id], args.limit)
+            print(json.dumps(result, sort_keys=True))
             return
         if args.action == "rebuild-fairness":
             # Backfill (or repair) the fairness ledger from every current publication; safe to repeat.

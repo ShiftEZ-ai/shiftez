@@ -1,0 +1,13 @@
+export type CapabilitySet = ReadonlySet<string> | readonly string[]
+export type Person = { id: string; display_name: string; rank?: string; area?: string; email?: string; phone?: string; status?: string; workload?: number }
+export type TimelineSegment = { id: string; label: string; starts_on: string; ends_on?: string; area?: string; hue?: string; kind?: string }
+export type TimelinePerson = Person & { segments?: TimelineSegment[] }
+export type Programme = { id: string; name: string; status?: string; cohort_count?: number; rotation_count?: number }
+export type BoardRow = { id: string; label: string; person_id?: string; cohort_id?: string; cells: Record<string, { label: string; rotation_id?: string; conflict?: boolean }> }
+export type BoardData = { blocks: Array<{ id: string; label: string; starts_on?: string }>; rows: BoardRow[] }
+export type InsightPoint = { label: string; value: number; target?: number; unit?: string }
+export type ExportFormat = 'xlsx' | 'ics' | 'pdf' | 'json'
+export type BulkSelection = { collection: string; ids: string[]; where?: Record<string, unknown> }
+export type BulkPreview = { fingerprint: string; affected: number; changes: Array<{ field: string; before: string; after: string }>; refusal?: string }
+export type SheetRow = { id: string; revision?: number; [key: string]: unknown }
+export type SheetColumn = { key: string; label: string; editable?: boolean }

@@ -4,7 +4,7 @@ from zoneinfo import ZoneInfo
 
 from .conditions import change_points, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
 from .recurrence import inactive, series_candidate_allowed
-from .time import aware, dated_span, local_midnight, overlaps
+from .time import aware, dated_span, local_midnight, overlaps, week_start_of
 
 
 def _opportunities(data, policy, shift, a, b):
@@ -14,7 +14,7 @@ def _opportunities(data, policy, shift, a, b):
         return [(shift, a, b)]
     zone = data['organisation']['timezone']
     day = a.astimezone(ZoneInfo(zone)).date()
-    first = day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)
+    first = day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)
     lo, hi = local_midnight(first, zone), local_midnight(first + timedelta(days=7), zone)
     lo, hi = dated_span(policy, lo, hi, zone)
     department = policy['department_id']
@@ -50,7 +50,7 @@ def selected_tier(data, policy, shift, a, b):
     zone = data['organisation']['timezone']
     if rule.get('selection_period', 'duty') == 'week':
         day = a.astimezone(ZoneInfo(zone)).date()
-        period = day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)
+        period = day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)
     else:
         period = shift['id'], a, b
     key = id(policy), period
@@ -78,7 +78,8 @@ def selected_tier(data, policy, shift, a, b):
                             and scope_matches_throughout(scope_data, {'conditions': conditions}, pid, peer, lo, hi)
                             and qualified(data, pid, peer, definition, lo, hi)
                             and (not paired or is_trainee(data, supervision, {
-                                'person_id': pid, 'participation': participation_for(data, pid, peer, lo, hi)}, lo, hi))
+                                'person_id': pid, 'participation': participation_for(data, pid, peer, lo, hi),
+                                '_shift': peer}, lo, hi, peer))
                             and not rotation_blocks(data, pid, lo, hi)
                             and not any(overlaps(lo, hi, aware(row['start']), aware(row['end']))
                                         for row in person_rows(data, 'availability', pid))

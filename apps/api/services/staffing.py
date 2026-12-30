@@ -187,10 +187,13 @@ def _candidate_finding_key(finding):
     """Keep the complete checked constraint identity, including session-only findings."""
     detail = finding.get('detail') or {}
     # Keep the rule, line/slot, interval and bucket while the measured attendance can change.
-    detail_identity = {key: value for key, value in detail.items() if key not in {
+    ignored_detail = {
         'actual', 'amount', 'difference', 'required', 'available', 'maximum', 'scheduled',
         'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
-        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier', 'stood_on'}}
+        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display',  # noqa: E501
+        'rule_tier', 'stood_on', 'lead_rejection_dimensions', 'lead_tier_summary',
+        'lead_candidate_count', 'lead_rejected_candidate_count'}
+    detail_identity = {key: value for key, value in detail.items() if key not in ignored_detail}  # noqa: E501
     if (direction := quota_deviation_direction(finding)) is not None:
         # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound;
         # per-assignment attribution varies as duties are added or removed.
@@ -1178,7 +1181,9 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
             'FULL_ASSIGNMENT_REQUIRED', 'Staffing options must cover the complete assignment; configure a separate shorter duty when needed')
     if 'policies' in evidence:
         source['_active_policies'] = evidence['policies']
-    source = prepare_assignment_trials(source)
+    # Staffing only consumes candidate findings. Aggregate lead diagnostics belong to the
+    # full rota check and would rebuild the same duty boundaries for every candidate trial.
+    source = prepare_assignment_trials({**source, '_skip_lead_diagnostics': True})
     # Candidate trials change participants only, so what they leave alone answers from one complete check: the stored
     # one while it is current, else a fresh one. A change to a published rota narrows its focus per trial instead.
     session_cache, trial_cache = {}, {}
@@ -1313,7 +1318,10 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     """
     workspace = fill_options_workspace(db, actor, value)
     bundle = _get_staffing_bundle(db, actor, workspace)
-    source = bundle['source']
+    # Candidate trials only need their exact findings. Aggregate lead rejection
+    # diagnostics are returned by the complete rota check and would repeat the
+    # same boundary work for every candidate here.
+    source = {**bundle['source'], '_skip_lead_diagnostics': True}
     focus_ids = bundle['focus_ids']
     require(len(focus_ids) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT',
             'Narrow the planning period to use staffing options.', 409)
@@ -1357,6 +1365,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     else:
         shift = {**shift, 'closed': False, 'series_state_frozen': True}
         index = _checkout_staffing_index(bundle['base_index'], target_shift=shift, share_ro_caches=True)
+    index['fast']['_skip_lead_diagnostics'] = True
     if value.finding_key is not None:
         from packages.domain.finding_identity import names_finding
         eval_source = source if shift_was_closed else {
@@ -2805,11 +2814,11 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                   progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    from packages.domain.time import aware, zone_info
+    from packages.domain.time import aware, week_start_of, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
-        pair_scope, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
-        workload_selected, workload_gaps, workload_weekend_violations, exception_for,
+        pair_scope, pair_matches, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
+        workload_selected, workload_gaps, workload_weekend_violations, deciding, exception_for,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
@@ -2843,7 +2852,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     near = {row['id'] for row in live if times[row['id']][0] < end and start < times[row['id']][1]}
     zone = ZoneInfo(source['organisation']['timezone'])
     local = start.astimezone(zone)
-    week_lo = (local - timedelta(days=(local.weekday() - source['organisation'].get('week_start', 0)) % 7)).replace(hour=0, minute=0, second=0, microsecond=0)
+    week_offset = (local.weekday() - week_start_of(source)) % 7
+    week_lo = (local - timedelta(days=week_offset)).replace(
+        hour=0, minute=0, second=0, microsecond=0,
+    )
     week_hi = week_lo + timedelta(days=7)
     definition = effective_type_definition(source, shift)
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
@@ -3260,7 +3272,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                         selected = rest_selected
                     else:
                         selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
-                    for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}, names):
+                    for gap in workload_gaps(index['fast'], rule, selected, {shift['id']}, names,
+                                             policy=policy, pid=pid):
                         if gap['actual_hours'] < gap['required_hours']:
                             previous, current = gap['previous'], gap['current']
                             return {'code': 'MIN_REST' if kind == 'min_rest' else 'TRAVEL_BUFFER',
@@ -3271,7 +3284,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                                                'previous_shift_id': previous['id'],
                                                'next_shift_id': current['id']}}
                 else:
-                    for i, j in forbidden_transition_pairs(rule, cand_entries, local_zone, {shift['id']}, names):
+                    for i, j in forbidden_transition_pairs(
+                            rule, cand_entries, local_zone, {shift['id']}, names,
+                            lambda previous, current, policy=policy, pid=pid: pair_matches(
+                                index['fast'], policy, pid, previous, current)):
                         (earlier, _, detail_start, _), (later, _, _, detail_end) = cand_entries[i], cand_entries[j]
                         return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
                                 'start': detail_start.isoformat(), 'end': detail_end.isoformat(),
@@ -3281,7 +3297,9 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 continue
             _, cand_entries = candidate_entries()
             selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
-            proposed = list(workload_weekend_violations(index['fast'], policy, pid, selected, {shift['id']}))
+            proposed = list(workload_weekend_violations(
+                index['fast'], policy, pid, selected, {shift['id']},
+                deciding(index['fast'], policy, pid, cand_entries)))
             if not proposed:
                 continue
             key = (pid, policy['id'], repr(policy.get('template_line')), counting_key(policy),
@@ -3290,7 +3308,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             if key not in known:
                 selected, _ = workload_selected(index['fast'], policy, pid, mine)
                 known[key] = {window for window in workload_weekend_violations(
-                    index['fast'], policy, pid, selected, {row['id'] for row, _, _, _ in mine})
+                    index['fast'], policy, pid, selected, {row['id'] for row, _, _, _ in mine},
+                    deciding(index['fast'], policy, pid, mine))
                     if not exception_for(index['fast'], policy, pid, window[0], window[1])}
             if any(window not in known[key] and not exception_for(index['fast'], policy, pid, window[0], window[1])
                    for window in proposed):
@@ -3942,7 +3961,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         fills = False
         supervision = definition.get('supervision') or {}
         trainee = bool(supervision) and is_trainee(index['fast'], supervision,
-                                               {'person_id': pid, 'participation': 'staff'}, start, end)
+                                               {'person_id': pid, 'participation': 'staff', '_shift': mine},
+                                               start, end, mine)
         # Recheck session/global safety with coverage enabled: whoever can't take the duty also reads what stops everybody
         # (a full session). The best mode names no reasons, so it skips this expensive path for them.
         if (trainee or not best and strict_session_safety

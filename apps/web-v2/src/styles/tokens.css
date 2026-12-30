@@ -1,0 +1,125 @@
+:root,.export-sheet,.splash-mini.light{
+  color-scheme:light;
+  /* The brand emblem and app icon sit on white in both themes (D33/D36). */
+  --emblem-bg:#FFFFFF;
+  --font:Geist,"Geist Fallback",Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"Geist Mono","Geist Mono Fallback",ui-monospace,"SF Mono","Cascadia Mono",Consolas,monospace;
+  --bg:#F8FAFC;--surface:#FFFFFF;--subtle:#F9FAFB;--sub:#F1F5F9;--hover:#F1F5F9;--overlay:rgba(15,23,42,.42);--bg-dimmed:#969BA4;
+  --line:#E4E7EC;--line-2:#D0D5DD;--line-soft:#EEF1F4;
+  /* Boundary of a control you type in, pick from or switch (3:1 on every surface, WCAG 1.4.11); --line/--line-2 are dividers. */
+  --control-line:#838C9B;
+  --ink:#0F172A;--ink-2:#344054;--muted:#5B6576;--faint:#98A2B3;
+  --tip-bg:#0F172A;--tip-ink:#FFFFFF;--tip-line:transparent;--tip-warn:#FED7AA;--tip-err:#FECDCA;
+  --accent:#0F7B6C;--accent-hover:#0C6559;--accent-ink:#FFFFFF;--accent-soft:#E3F4F0;--accent-text:#0B5E53;--accent-ring:#CCEBE4;
+  --ok:#15803D;--ok-soft:#E8F5EC;--ok-text:#166534;--ok-line:#BBF7D0;
+  --warn:#B45309;--warn-soft:#FEF4E2;--warn-text:#8A4B06;--warn-line:#FED7AA;
+  --err:#B42318;--err-soft:#FDECEA;--err-text:#912018;--err-line:#FECDCA;--err-solid:#B42318;--on-err:#FFFFFF;
+  --info:#3538CD;--info-soft:#EEF0FC;--info-text:#2D31A6;--info-line:#C7D2FE;
+  /* duty hues: background, dot/stripe, text */
+  --coral-bg:#FDEEE9;--coral:#E1552F;--coral-ink:#8F2F12;
+  --amber-bg:#FDF1E0;--amber:#B86E06;--amber-ink:#7A4300;
+  --teal-bg:#E6F4F0;--teal-c:#11897A;--teal-ink:#0B5E53;
+  --sky-bg:#E6F3FA;--sky:#1C8CC4;--sky-ink:#0B5578;
+  --indigo-bg:#ECEDFB;--indigo:#5A5FD4;--indigo-ink:#34309A;
+  --violet-bg:#F3ECFB;--violet:#8B55D0;--violet-ink:#62239E;
+  --pink-bg:#FCEAF2;--pink:#D1437B;--pink-ink:#93194A;
+  --slate-bg:#EEF1F4;--slate:#64748B;--slate-ink:#334155;
+  /* Area hues beyond the duty hues (Where is everyone: one hue per area, D48) */
+  --magenta-bg:#FBEAF8;--magenta:#B8329E;--magenta-ink:#7D1A6A;
+  --green-bg:#E8F5E9;--green:#3C8A3F;--green-ink:#1F5E22;
+  --brown-bg:#F5EEE6;--brown:#9A6B3F;--brown-ink:#5E3E1F;
+  /* Rank tints (C21): their own palette, clear of every hue that means something else (clinic/duty, group, person,
+     area, status, accent); tests/test_web_rank_hues.py keeps it so. Olive, orchid, rose, sage at three strengths. */
+  --rank1-bg:#F1EFCD;--rank1:#8A8329;--rank1-ink:#494401;--rank2-bg:#F8E5FE;--rank2:#9B6AAB;--rank2-ink:#54345E;
+  --rank3-bg:#FFE4F1;--rank3:#B0638C;--rank3-ink:#612F4A;--rank4-bg:#E6F3D2;--rank4:#718B3D;--rank4-ink:#394914;
+  --rank5-bg:#DEDBA1;--rank5:#6D6600;--rank5-ink:#3B3700;--rank6-bg:#EDC9F8;--rank6:#7D4D8C;--rank6-ink:#462650;
+  --rank7-bg:#FEC4E0;--rank7:#90466E;--rank7-ink:#52223D;--rank8-bg:#CCE1AB;--rank8:#556E1C;--rank8-ink:#2C3C03;
+  --rank9-bg:#CAC577;--rank9:#554F02;--rank9-ink:#2D2A01;--rank10-bg:#DCADEB;--rank10:#653773;--rank10-ink:#391A42;
+  --rank11-bg:#F2A7CC;--rank11:#763058;--rank11-ink:#441530;--rank12-bg:#B2CD84;--rank12:#405603;--rank12-ink:#212E00;
+  /* Timeline: time away (hatched), weekend shading, duty density (heat strip, quiet to strong teal). */
+  --hatch:#D5DBE3;--wkend:#EDF2F7;--heat0:#EEF1F4;--heat1:#BFE5DD;--heat2:#5EBFAE;--heat3:#0F7B6C;
+  /* Spacing scale (4 px base unit, half-steps for dense controls, 1 px hairline for border/optical nudges). */
+  --space-0:0px;--space-px:1px;--space-0-5:2px;--space-1:4px;--space-1-5:6px;--space-2:8px;--space-2-5:10px;--space-3:12px;--space-3-5:14px;--space-4:16px;--space-4-5:18px;--space-5:20px;--space-6:24px;--space-7:28px;--space-8:32px;--space-9:36px;--space-10:40px;--space-12:48px;--space-14:56px;--space-16:64px;
+  /* Radius scale; --r-* aliases stay so existing selectors keep working. */
+  --radius-2xs:2px;--radius-xs:4px;--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:16px;--radius-full:999px;
+  --r-xs:var(--radius-xs);--r-sm:var(--radius-sm);--r:var(--radius-md);--r-lg:var(--radius-lg);--r-xl:var(--radius-xl);--r-full:var(--radius-full);
+  /* Type scale (14 px root, dense clinical UI steps, headings, and display metrics). */
+  --text-3xs:10px;--text-2xs:11px;--text-xs:12px;--text-sm:13px;--text-base:14px;--text-md:15px;--text-lg:16px;--text-xl:18px;--text-2xl:20px;--text-3xl:22px;--text-4xl:24px;--text-5xl:28px;
+  /* The one person pill and its team (D78): every surface reads these, none sets its own.
+     24 px is the WCAG 2.2 SC 2.5.8 target; a 20 px compact pill keeps a 24 px pitch with the 4 px gap. */
+  --pill-h:24px;--pill-h-compact:20px;--pill-gap:4px;--pill-pad:4px;--pill-r:5px;--pill-fs:11.5px;--team-indent:8px;
+  --sh-sm:0 1px 2px rgba(15,23,42,.06);--sh-md:0 8px 24px rgba(15,23,42,.10);--sh-lg:0 20px 50px rgba(15,23,42,.22);--sh-knob:0 1px 2px rgb(0 0 0/.3);--sh-emblem:0 0 0 1px rgb(0 0 0/.08);
+  --nav-w:248px;--rail-w:64px;--top-h:52px;
+  --ease:cubic-bezier(.2,.8,.2,1);
+  /* Shared values across themes, plus the light switch knob (dark overrides --knob below for >= 3:1 on --accent). */
+  --knob:#FFFFFF;--print-bg:#FFFFFF;--print-wkend:#F1F3F6;--print-line:#CCCCCC;--print-line-2:#AAAAAA;--preview-dark:#131517;
+  --toast-close-hover:rgba(127,127,127,.18);--toast-action-hover:rgba(127,127,127,.15);--sel-hover:rgba(127,127,127,.28);--armed-bar:rgba(255,255,255,.7);
+  --export-hatch:rgb(0 0 0/.18);--export-hatch-cross:rgb(0 0 0/.16);--export-hatch-dot:rgb(0 0 0/.25);
+  --icon-bg-light:#FFFFFF;--icon-bg-accent:#0F7B6C;--icon-bg-dark:#16191B;
+  --redact-a:#64748B;--redact-b:#475569;--redact-label:#334155;--redact-ink:#FFFFFF;
+}
+:root[data-theme=dark],.splash-mini.dark{
+  color-scheme:dark;
+  --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);--bg-dimmed:#060607;
+  --line:#26292D;--line-2:#33373C;--line-soft:#202326;--control-line:#737980;
+  --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
+  --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
+  --accent:#2BB39D;--accent-hover:#3CC3AD;--accent-ink:#06201B;--accent-soft:#16302B;--accent-text:#6FD6C3;--accent-ring:#1F4A42;
+  --ok:#4ADE80;--ok-soft:#12291B;--ok-text:#86EFAC;--ok-line:#1D4A2E;
+  --warn:#FBBF24;--warn-soft:#2A2310;--warn-text:#FCD34D;--warn-line:#4A3A12;
+  --err:#F87171;--err-soft:#2E1616;--err-text:#FCA5A5;--err-line:#4C2020;--err-solid:#D92D20;--on-err:#FFFFFF;
+  --info:#8A8EF0;--info-soft:#1B1C33;--info-text:#C3C5FA;--info-line:#2C2E55;
+  --coral-bg:#2E1C17;--coral:#F0795A;--coral-ink:#F6B39F;
+  --amber-bg:#2E2412;--amber:#E3A23C;--amber-ink:#F1D48C;
+  --teal-bg:#14261F;--teal-c:#3CC3AD;--teal-ink:#9FE3D6;
+  --sky-bg:#122530;--sky:#4FB3E0;--sky-ink:#A8DDF3;
+  --indigo-bg:#1B1C33;--indigo:#8A8EF0;--indigo-ink:#C3C5FA;
+  --violet-bg:#251B33;--violet:#B38BEE;--violet-ink:#D9C3F7;
+  --pink-bg:#2E1823;--pink:#EE6E9F;--pink-ink:#F6B5CE;
+  --slate-bg:#1F2328;--slate:#94A3B8;--slate-ink:#CBD5E1;
+  --magenta-bg:#2C1729;--magenta:#E07ACB;--magenta-ink:#F3BDE8;
+  --green-bg:#15261A;--green:#6CC070;--green-ink:#B5E3B7;
+  --brown-bg:#2A2119;--brown:#C9A27A;--brown-ink:#E8D3BC;
+  --rank1-bg:#2B2A14;--rank1:#B5AF57;--rank1-ink:#E1E0C2;--rank2-bg:#302334;--rank2:#C894D8;--rank2-ink:#EAD6F0;
+  --rank3-bg:#36222C;--rank3:#DE8EB7;--rank3-ink:#F3D4E3;--rank4-bg:#252C18;--rank4:#9BB768;--rank4-ink:#D8E3C7;
+  --rank5-bg:#423F15;--rank5:#CFC871;--rank5-ink:#EFEDCF;--rank6-bg:#4A3352;--rank6:#E2ADF3;--rank6-ink:#F7E3FD;
+  --rank7-bg:#543043;--rank7:#F9A7D1;--rank7-ink:#FFE2EF;--rank8-bg:#36431E;--rank8:#B4D181;--rank8-ink:#E5F0D4;
+  --rank9-bg:#5C571B;--rank9:#E2DC84;--rank9-ink:#F9F7D9;--rank10-bg:#684672;--rank10:#F1C5FE;--rank10-ink:#FBF1FE;
+  --rank11-bg:#76425D;--rank11:#FEC4E0;--rank11-ink:#FEF1F7;--rank12-bg:#4B5D28;--rank12:#C7E593;--rank12-ink:#EFFADD;
+  --hatch:#3A3F46;--wkend:#262C34;--heat0:#1F2328;--heat1:#174039;--heat2:#1F7F70;--heat3:#3CC3AD;
+  --sh-sm:0 1px 2px rgba(0,0,0,.4);--sh-md:0 8px 24px rgba(0,0,0,.45);--sh-lg:0 20px 50px rgba(0,0,0,.6);
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+  color-scheme:dark;
+  --bg:#0E1011;--surface:#16191B;--subtle:#131517;--sub:#1C1F22;--hover:#1F2327;--overlay:rgba(0,0,0,.6);--bg-dimmed:#060607;
+  --line:#26292D;--line-2:#33373C;--line-soft:#202326;--control-line:#737980;
+  --ink:#ECEDEE;--ink-2:#C9CDD1;--muted:#9BA1A8;--faint:#6B7178;
+  --tip-bg:#25292D;--tip-ink:#ECEDEE;--tip-line:#737980;--tip-warn:#FCD34D;--tip-err:#FCA5A5;--knob:#16191B;
+  --accent:#2BB39D;--accent-hover:#3CC3AD;--accent-ink:#06201B;--accent-soft:#16302B;--accent-text:#6FD6C3;--accent-ring:#1F4A42;
+  --ok:#4ADE80;--ok-soft:#12291B;--ok-text:#86EFAC;--ok-line:#1D4A2E;
+  --warn:#FBBF24;--warn-soft:#2A2310;--warn-text:#FCD34D;--warn-line:#4A3A12;
+  --err:#F87171;--err-soft:#2E1616;--err-text:#FCA5A5;--err-line:#4C2020;--err-solid:#D92D20;--on-err:#FFFFFF;
+  --info:#8A8EF0;--info-soft:#1B1C33;--info-text:#C3C5FA;--info-line:#2C2E55;
+  --coral-bg:#2E1C17;--coral:#F0795A;--coral-ink:#F6B39F;
+  --amber-bg:#2E2412;--amber:#E3A23C;--amber-ink:#F1D48C;
+  --teal-bg:#14261F;--teal-c:#3CC3AD;--teal-ink:#9FE3D6;
+  --sky-bg:#122530;--sky:#4FB3E0;--sky-ink:#A8DDF3;
+  --indigo-bg:#1B1C33;--indigo:#8A8EF0;--indigo-ink:#C3C5FA;
+  --violet-bg:#251B33;--violet:#B38BEE;--violet-ink:#D9C3F7;
+  --pink-bg:#2E1823;--pink:#EE6E9F;--pink-ink:#F6B5CE;
+  --slate-bg:#1F2328;--slate:#94A3B8;--slate-ink:#CBD5E1;
+  --magenta-bg:#2C1729;--magenta:#E07ACB;--magenta-ink:#F3BDE8;
+  --green-bg:#15261A;--green:#6CC070;--green-ink:#B5E3B7;
+  --brown-bg:#2A2119;--brown:#C9A27A;--brown-ink:#E8D3BC;
+  --rank1-bg:#2B2A14;--rank1:#B5AF57;--rank1-ink:#E1E0C2;--rank2-bg:#302334;--rank2:#C894D8;--rank2-ink:#EAD6F0;
+  --rank3-bg:#36222C;--rank3:#DE8EB7;--rank3-ink:#F3D4E3;--rank4-bg:#252C18;--rank4:#9BB768;--rank4-ink:#D8E3C7;
+  --rank5-bg:#423F15;--rank5:#CFC871;--rank5-ink:#EFEDCF;--rank6-bg:#4A3352;--rank6:#E2ADF3;--rank6-ink:#F7E3FD;
+  --rank7-bg:#543043;--rank7:#F9A7D1;--rank7-ink:#FFE2EF;--rank8-bg:#36431E;--rank8:#B4D181;--rank8-ink:#E5F0D4;
+  --rank9-bg:#5C571B;--rank9:#E2DC84;--rank9-ink:#F9F7D9;--rank10-bg:#684672;--rank10:#F1C5FE;--rank10-ink:#FBF1FE;
+  --rank11-bg:#76425D;--rank11:#FEC4E0;--rank11-ink:#FEF1F7;--rank12-bg:#4B5D28;--rank12:#C7E593;--rank12-ink:#EFFADD;
+  --hatch:#3A3F46;--wkend:#262C34;--heat0:#1F2328;--heat1:#174039;--heat2:#1F7F70;--heat3:#3CC3AD;
+  --sh-sm:0 1px 2px rgba(0,0,0,.4);--sh-md:0 8px 24px rgba(0,0,0,.45);--sh-lg:0 20px 50px rgba(0,0,0,.6);
+}}
+:root{--z-bottom-bar:60;--z-popover:2200;--phone-target:44px;--focus-ring:0 0 0 3px var(--accent-ring)}
+html{font-family:var(--font);font-size:var(--text-base);color:var(--ink);background:var(--bg)}
+body{margin:0;background:var(--bg);color:var(--ink);line-height:1.5}

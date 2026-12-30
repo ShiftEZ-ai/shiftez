@@ -143,9 +143,15 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     # The frozen run option is the policy owner.  The private flag remains an
     # escape hatch for existing proof callers and for a resumed "continue" run.
     _diagnostic_continuation = _diagnostic_continuation or options.on_conflict == 'continue_flagged'
-    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', DEFAULT_TIME_ZONE))
+    manifest_job = (snapshot.get('generation_manifest') or {}).get('job')
+    controls = control.search_control() or {}
+    stop_by_anchor = (controls.get('requeued_at')
+                      or (manifest_job.get('created_at') if isinstance(manifest_job, dict) else None))
+    control.configure_stop_conditions(options, (snapshot.get('organisation') or {}).get('timezone', DEFAULT_TIME_ZONE),
+                                      stop_by_anchor=stop_by_anchor)
     if time_budget_seconds is None:
-        time_budget_seconds = options.search_minutes * 60
+        control_minutes = controls.get('minutes') if not deterministic else None
+        time_budget_seconds = (control_minutes if type(control_minutes) is int else options.search_minutes) * 60
     if not 0 < time_budget_seconds <= AUTO_SCHEDULE_LIMITS['maximum_minutes'] * 60 or not 1 <= workers <= 8:
         raise ValueError('Search budget is outside the supported range or workers are outside 1-8')
     if diagnostic_proposal and feasibility_only:
@@ -187,7 +193,8 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                 control.poll()
                 return control.cancelled() or control.stopped or control.clock_stop_due()
             # It has its own allowance after the search time: named in the timings, never counted as search.
-            result = repair_minima(snapshot, result, time_budget_seconds, cancelled=repair_cancelled, deterministic=deterministic,
+            repair_budget = control.search_budget if control.search_budget is not None else time_budget_seconds
+            result = repair_minima(snapshot, result, repair_budget, cancelled=repair_cancelled, deterministic=deterministic,
                                    on_start=lambda: control.phase('minimum_repair'))
             if result.get('minimum_repair'):
                 control.validated_result = result

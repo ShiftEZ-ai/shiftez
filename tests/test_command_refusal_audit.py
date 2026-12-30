@@ -139,9 +139,12 @@ def test_a_duplicate_append_of_the_same_refusal_stores_one_minimal_event(h):
 def test_a_legacy_refusal_actor_without_envelope_fields_still_writes(h):
     args, ident = _refusal(h)
     assert command_refusals.record_refusal(*args) is True
-    with h.app.state.engine.connect() as connection:
-        event = connection.execute(select(m.AuditEvent).where(m.AuditEvent.id == ident)).scalars().one()
-    assert event.outcome == 'denied' and event.organisation_id is None and event.support_grant_id is None
+    with database.transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.AuditEvent).where(m.AuditEvent.id == ident))
+    assert (event.action, event.target_type, event.target_id, event.outcome) == (
+        'command.refused', 'command', None, 'denied')
+    assert (event.organisation_id, event.impersonator_id, event.support_grant_id, event.schema_version) == (
+        None, None, None, 1)
 
 
 @BOTH

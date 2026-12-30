@@ -20,24 +20,33 @@ from .catalogue import membership_covers
 from .training import catalogue_scope, led_programmes, span_scope
 
 
-def calendar(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
-             service_id=None, location_id=None, mode=None):
+def _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id):
+    """Validate the calendar request and resolve the people visible to it.
+
+    This is deliberately shared by the projection and its validator. A conditional
+    read must perform the same access and bounded-read checks before it can return
+    304, while avoiding the session and leave projection that dominates large reads.
+    """
     require_role(actor, "staff", "admin", "coordinator", "approver", "auditor", "programme_lead")
     require(0 <= (end - start).days <= 31 and start < date.max,
             "CALENDAR_RANGE", "Choose a period of 1–31 days")
     if start == end:
         end += timedelta(days=1)
-    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE', 'Choose a supported consultation mode')
     team = actor.permits("admin", "coordinator", "approver", "auditor", "programme_lead")
     restricted = led_programmes(db, actor) is not None
     if not team:
-        require(not workspace_id and (not person_id or person_id == actor.person_id), "FORBIDDEN", "Staff can view only their own published schedule", 403)
+        require(not workspace_id and (not person_id or person_id == actor.person_id), "FORBIDDEN",
+                "Staff can view only their own published schedule", 403)
         require(bool(actor.person_id), "PERSON_REQUIRED", "Your account is not linked to a person", 403)
         person_id = actor.person_id
-    timezone, input_revision, availability_revision = db.execute(select(
-        m.Organisation.timezone, m.Organisation.input_revision, m.Organisation.availability_revision
-    ).where(m.Organisation.id == actor.organisation_id)).one()
-    lo, hi = local_date_span(start, end, timezone)
+
+    organisation_id, timezone, input_revision, availability_revision, department_revision, catalogue_revision, leave_reason_display = db.execute(
+        select(m.Organisation.id, m.Organisation.timezone, m.Organisation.input_revision,
+               m.Organisation.availability_revision, m.Department.revision, m.Department.catalogue_revision,
+               m.Department.leave_reason_display)
+        .join(m.Department, m.Department.organisation_id == m.Organisation.id)
+        .where(m.Organisation.id == actor.organisation_id, m.Department.id == actor.department_id)
+    ).one()
     memberships = list(db.scalars(select(m.Membership).where(m.Membership.department_id == actor.department_id,
         m.Membership.person_id == person_id if person_id else True,
         m.Membership.starts_on < end, (m.Membership.ends_on.is_(None) | (m.Membership.ends_on > start)))))
@@ -59,6 +68,59 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                                                         department_person(actor.organisation_id, actor.department_id)))):
             ids.add(person_id)
     require(len(ids) <= 2000, "CALENDAR_LIMIT", "Filter the calendar to at most 2,000 people", 409)
+    draft = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
+    return {
+        'team': team,
+        'restricted': restricted,
+        'person_id': person_id,
+        'timezone': timezone,
+        'input_revision': input_revision,
+        'availability_revision': availability_revision,
+        'department_revision': department_revision,
+        'catalogue_revision': catalogue_revision,
+        'leave_reason_display': leave_reason_display,
+        'organisation_id': organisation_id,
+        'ids': ids,
+        'programme_members': programme_members,
+        'draft': draft,
+    }
+
+
+def calendar_etag(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
+                 service_id=None, location_id=None, mode=None):
+    """Return a revision-backed validator after applying calendar access checks."""
+    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE',
+            'Choose a supported consultation mode')
+    context = _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id)
+    from .conditional_reads import revision_etag
+    timezone = context['timezone']
+    local_today = m.now().astimezone(ZoneInfo(timezone)).date().isoformat()
+    actor_scope = (actor.identity_id, actor.department_id, actor.organisation_id, actor.person_id,
+                   tuple(sorted(actor.roles)), actor.agent_grant_id, actor.support_grant_id, actor.is_test)
+    draft = context['draft']
+    draft_stamp = ((draft.id, draft.revision, draft.content_revision, draft.status,
+                    draft.starts_on, draft.ends_on) if draft else None)
+    return 'W/' + revision_etag(
+        'calendar-v1', actor_scope, start, end, workspace_id, programme_id, category_id,
+        context['person_id'], service_id, location_id, mode, context['restricted'],
+        tuple(sorted(context['ids'])), timezone, local_today,
+        (context['input_revision'], context['availability_revision'], context['department_revision'],
+         context['catalogue_revision'], context['leave_reason_display']), draft_stamp)
+
+
+def calendar(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
+             service_id=None, location_id=None, mode=None):
+    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE', 'Choose a supported consultation mode')
+    context = _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id)
+    team = context['team']
+    restricted = context['restricted']
+    person_id = context['person_id']
+    timezone = context['timezone']
+    input_revision = context['input_revision']
+    availability_revision = context['availability_revision']
+    ids = context['ids']
+    programme_members = context['programme_members']
+    lo, hi = local_date_span(start, end, timezone)
     people = [{"id": person_id, "display_name": display_name} for person_id, display_name in db.execute(
         select(m.Person.id, m.Person.display_name).where(
             m.Person.organisation_id == actor.organisation_id, m.Person.id.in_(ids)
@@ -75,7 +137,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
             events.append(event)
             require(len(events) <= 10000, "CALENDAR_LIMIT", "Narrow the calendar period or people filter", 409)
 
-    draft = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
+    draft = context['draft']
     # Each rota on the days it is in force, read for this window only (Shift rows, not snapshots: design §9); one being
     # replaced from the shown draft's first day ends there. A duty that began in an earlier or archived one and still runs is
     # included.

@@ -15,6 +15,7 @@ from apps.api.auth import authenticate
 from apps.api.db import transaction
 from apps.api.services import conditional_reads
 from apps.api.services import bulk_selection
+from apps.api.services import calendar as calendar_service
 from packages.contracts import schemas as s
 from .clock_support import freeze_clock
 from .test_backend_scale import measure, scale_department
@@ -130,6 +131,7 @@ def test_calendar_revalidates_current_rows_and_checks_access_first(h):
     headers = {"if-none-match": first.headers["etag"]}
     repeat = client.get("/api/calendar", params=params, headers=headers)
     assert repeat.status_code == 304 and repeat.content == b""
+    assert repeat.headers["vary"] == "Cookie, Accept-Encoding"
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Location, h.seed["locations"][0]).name = "Changed calendar place"
     changed = client.get("/api/calendar", params=params, headers=headers)
@@ -139,6 +141,20 @@ def test_calendar_revalidates_current_rows_and_checks_access_first(h):
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Identity, h.seed["identities"]["coordinator"]).disabled = True
     assert client.get("/api/calendar", params=params, headers=headers).status_code == 401
+
+
+def test_calendar_304_validates_revisions_before_projecting(h, monkeypatch):
+    client = h.client("coordinator")
+    params = {"start": "2026-10-04", "end": "2026-10-05"}
+    first = client.get("/api/calendar", params=params)
+    assert first.status_code == 200 and first.headers["etag"].startswith("W/")
+
+    def projected(*args, **kwargs):
+        pytest.fail("unchanged calendar validators must not build the calendar projection")
+
+    monkeypatch.setattr(calendar_service, "calendar", projected)
+    repeat = client.get("/api/calendar", params=params, headers={"if-none-match": first.headers["etag"]})
+    assert repeat.status_code == 304 and repeat.content == b""
 
 
 def test_bulk_get_reuses_post_contract_and_keeps_conditional_methods_correct(h):

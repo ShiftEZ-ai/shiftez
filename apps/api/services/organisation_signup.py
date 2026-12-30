@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from sqlalchemy import delete, select, text
 
 from apps.api import models as m
-from apps.api.auth import digest
+from apps.api.auth import digest, login_digest
 from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -22,9 +22,9 @@ def _email(value: str) -> str:
     return value.strip().casefold()
 
 
-def _audit(db, signup, action, correlation_id, *, organisation_id=None, **detail):
+def _audit(db, signup, action, correlation_id, settings, *, organisation_id=None, **detail):
     db.add(m.OrganisationSignupAudit(signup_id=signup.id, action=action,
-                                     email_hash=digest("signup-email:" + signup.email_normalized),
+                                     email_hash=login_digest("signup-email:" + signup.email_normalized, settings),
                                      organisation_id=organisation_id, correlation_id=correlation_id, detail=detail))
 
 
@@ -35,14 +35,14 @@ def _lock_email(db, normalized):
                    {"email": normalized})
 
 
-def _prune(db, moment):
+def _prune(db, moment, settings):
     """Remove expired pending rows after their verification window, retaining the audit row."""
     stale = list(db.scalars(select(m.OrganisationSignup).where(
         m.OrganisationSignup.status == "pending", m.OrganisationSignup.token_expires_at <= moment)
         .with_for_update()))
     for signup in stale:
         signup.status, signup.revision = "expired", signup.revision + 1
-        _audit(db, signup, "expired", None)
+        _audit(db, signup, "expired", None, settings)
 
 
 def request(db, value, settings, correlation_id):
@@ -50,7 +50,7 @@ def request(db, value, settings, correlation_id):
     moment = m.now()
     normalized = _email(value.email)
     _lock_email(db, normalized)
-    _prune(db, moment)
+    _prune(db, moment, settings)
     existing = db.scalar(select(m.OrganisationSignup).where(
         m.OrganisationSignup.email_normalized == normalized,
         m.OrganisationSignup.status == "pending").order_by(m.OrganisationSignup.created_at.desc()).limit(1)
@@ -67,7 +67,7 @@ def request(db, value, settings, correlation_id):
         token_expires_at=moment + timedelta(hours=getattr(settings, "signup_verification_hours", 24)))
     db.add(signup)
     db.flush()
-    _audit(db, signup, "requested", correlation_id,
+    _audit(db, signup, "requested", correlation_id, settings,
            terms_version=signup.terms_version, privacy_version=signup.privacy_version)
     return {"signup_id": signup.id, "status": "pending", "expires_at": aware(signup.token_expires_at),
             "verification_token": token}
@@ -140,7 +140,7 @@ def promote(db, signup, settings, correlation_id):
     moment = m.now()
     signup.organisation_id, signup.status, signup.verified_at = organisation.id, "promoted", moment
     signup.revision += 1
-    _audit(db, signup, "promoted", correlation_id, organisation_id=organisation.id)
+    _audit(db, signup, "promoted", correlation_id, settings, organisation_id=organisation.id)
     return {"organisation_id": organisation.id, "department_id": department.id, "status": "promoted",
             "admin_invite_link": admin_invite_link}
 
@@ -154,13 +154,13 @@ def verify(db, token, settings, correlation_id):
         require(False, "SIGNUP_TOKEN_USED", "This signup link has already been used", 409)
     if signup.status == "expired" or aware(signup.token_expires_at) <= m.now():
         signup.status, signup.revision = "expired", signup.revision + 1
-        _audit(db, signup, "expired", correlation_id)
+        _audit(db, signup, "expired", correlation_id, settings)
         require(False, "SIGNUP_TOKEN_EXPIRED", SIGNUP_TOKEN_INVALID, 404)
     signup.token_used_at, signup.revision = m.now(), signup.revision + 1
     return promote(db, signup, settings, correlation_id)
 
 
-def prune_expired(db, batch=500):
+def prune_expired(db, batch=500, *, settings):
     """Remove a bounded, locked batch of expired disposable signups after audit is retained."""
     if not 1 <= batch <= 500:
         raise ValueError("Signup cleanup batch must be between 1 and 500")
@@ -176,7 +176,7 @@ def prune_expired(db, batch=500):
     for signup in stale:
         if signup.status == "pending":
             signup.status, signup.revision = "expired", signup.revision + 1
-            _audit(db, signup, "expired", None)
+            _audit(db, signup, "expired", None, settings)
     db.flush()
     result = db.execute(delete(m.OrganisationSignup).where(
         m.OrganisationSignup.id.in_(expired_ids),

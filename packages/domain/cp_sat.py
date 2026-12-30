@@ -468,6 +468,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     from .generation_outcome import GENERATION_RUN_ERROR_RESULTS
     coupled = snapshot.get('planning_group_id') and snapshot.get('lookahead') == 'coupled' and not feasibility_only
     stop_message = result = final_checkpoint = None
+    preserved_partial_conflict = False
     try:
         if coupled:
             from .group_generation import generate as group_generate, witness_progress
@@ -503,21 +504,29 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             if result.get('minimum_repair'):
                 control.validated_result = result
         if result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result and not coupled:
-            control.phase('summary')
-            control.stage('summarizing')
-            from .solver_summary import summarise
-            current = canonical_order(copy.deepcopy(snapshot))
-            current['_check_budget'] = control.check
-            current['generation_options'] = options.model_dump(mode='json')
-            selected = set(selected_session_ids(snapshot))
-            editable = {s['id'] for s in current['shifts'] if s['id'] in selected and not s['locked']
-                        and not snapshot['workspace'].get('base_publication_id')}
-            result['summary'] = summarise(current, evaluate(current, _skip_rounds=True), result.get('candidate_evidence', []), editable,
-                                           diagnostics=result.get('diagnostics', []))
-        if not (result['status'] in GENERATION_RUN_ERROR_RESULTS
+            conflict = result.get('conflict')
+            conflict_timed_out = (isinstance(conflict, dict)
+                                  and (conflict.get('timing') or {}).get('stop_reason') == 'deadline')
+            outer_deadline_reached = (control.hard_deadline is not None
+                                      and time.monotonic() >= control.hard_deadline)
+            preserved_partial_conflict = conflict_timed_out and outer_deadline_reached
+            if not preserved_partial_conflict:
+                control.phase('summary')
+                control.stage('summarizing')
+                from .solver_summary import summarise
+                current = canonical_order(copy.deepcopy(snapshot))
+                current['_check_budget'] = control.check
+                current['generation_options'] = options.model_dump(mode='json')
+                selected = set(selected_session_ids(snapshot))
+                editable = {s['id'] for s in current['shifts'] if s['id'] in selected and not s['locked']
+                            and not snapshot['workspace'].get('base_publication_id')}
+                result['summary'] = summarise(current, evaluate(current, _skip_rounds=True), result.get('candidate_evidence', []), editable,
+                                               diagnostics=result.get('diagnostics', []))
+        if not (preserved_partial_conflict
+                or result['status'] in GENERATION_RUN_ERROR_RESULTS
                 or coupled and result['status'] == 'requirements_conflict'):
             control.check()
-        elif control.cancelled():
+        elif control.cancelled() and not preserved_partial_conflict:
             raise Cancelled()
     except ScorePrecisionError as error:
         result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,

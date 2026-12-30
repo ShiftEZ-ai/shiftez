@@ -34000,11 +34000,6 @@
         "title": "Fingerprint",
         "type": "string"
       },
-      "release_evidence": {
-        "additionalProperties": true,
-        "title": "Release Evidence",
-        "type": "object"
-      },
       "observations": {
         "items": {
           "$ref": "#/$defs/FindingObservationSummary"
@@ -34062,11 +34057,6 @@
         "minimum": 1,
         "title": "Worker Heartbeat Max Age Seconds",
         "type": "integer"
-      },
-      "release_evidence": {
-        "additionalProperties": true,
-        "title": "Release Evidence",
-        "type": "object"
       },
       "checking": {
         "default": false,

@@ -6354,7 +6354,6 @@ export type RotaCauseSummary = {
   "workspace_id": string;
   "revision": number;
   "fingerprint": string;
-  "release_evidence"?: Record<string, unknown>;
   "observations"?: Array<FindingObservationSummary>;
   "repair_tasks"?: Array<RotaRepairTask>;
   "cause_groups"?: Array<FindingCauseGroup>;
@@ -9294,7 +9293,6 @@ export type WorkerSummary = {
   "revision": number;
   "worker_liveness": "running" | "not_responding" | "never_seen";
   "worker_heartbeat_max_age_seconds": number;
-  "release_evidence"?: Record<string, unknown>;
   "checking"?: boolean;
 };
 

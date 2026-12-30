@@ -58,7 +58,9 @@ def _catalogue_entry(row):
 
 def _earlier_versions(row):
     """What a new version stands in for: the rule it replaces, or those it merges."""
-    definition = row['definition']
+    definition = row.get('definition') if isinstance(row, dict) else None
+    if not isinstance(definition, dict):
+        return set()
     merged = definition.get('merged_ids')
     return {ident for ident in (definition.get('replaces_id'), *(merged if isinstance(merged, list) else ())) if isinstance(ident, str)}
 
@@ -152,7 +154,7 @@ def _rule_receipt(row, policy=None, *, change=None, successors=()):
     The receipt deliberately contains identifiers and rule metadata only. It never copies
     names, people, conditions, or raw definitions into the audit payload.
     """
-    policy = policy or {}
+    policy = policy if isinstance(policy, dict) else {}
     definition = policy.get('definition') if isinstance(policy.get('definition'), dict) else {}
     scope = definition.get('scope') if isinstance(definition.get('scope'), dict) else {}
     predecessor_ids = sorted(_earlier_versions(policy))

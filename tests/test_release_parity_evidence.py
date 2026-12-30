@@ -1,8 +1,8 @@
 """Release identity and approval evidence stay redacted and backward compatible."""
 
-from apps.api.services.approved_rules import recorded
+from apps.api.services.approved_rules import _rule_receipt, recorded
 from apps.api.version import release_evidence
-from packages.contracts.schemas import RotaSummary, WorkerSummary
+from packages.contracts.schemas import RotaCauseSummary, RotaSummary, WorkerSummary
 
 
 def test_release_evidence_is_a_redacted_immutable_release_identity(monkeypatch):
@@ -26,18 +26,26 @@ def test_rule_changes_keep_legacy_shape_when_release_evidence_is_absent():
         "changed": [{"id": "rule-1", "revision": 2, "name": "Synthetic rule", "change": "changed"}],
         "not_checked": [],
     }
-
     assert recorded(found) == {
         "state": "changed",
         "changed": [{"id": "rule-1", "revision": 2, "change": "changed"}],
     }
 
 
+def test_rule_receipt_handles_missing_or_malformed_policy_definition():
+    removed = _rule_receipt({'id': 'r1', 'revision': 1, 'change': 'removed'})
+    malformed = _rule_receipt({'id': 'r1', 'revision': 1}, {'definition': None})
+
+    assert removed['predecessor_ids'] == []
+    assert malformed['predecessor_ids'] == []
+    assert malformed['impact_summary']['safety'] is False
+
+
 def test_release_evidence_is_supported_on_rota_summary_contracts():
-    for contract in (RotaSummary, WorkerSummary):
-        field = contract.model_fields["release_evidence"]
-        assert field.default_factory is not None and field.default_factory() == {}
-    assert RotaSummary.model_fields["release_evidence"].annotation == WorkerSummary.model_fields["release_evidence"].annotation
+    field = RotaSummary.model_fields["release_evidence"]
+    assert field.default_factory is not None and field.default_factory() == {}
+    assert "release_evidence" not in RotaCauseSummary.model_fields
+    assert "release_evidence" not in WorkerSummary.model_fields
 
 
 def test_api_replies_identify_the_redacted_release(h):

@@ -5310,7 +5310,6 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['gap_acknowledgements'] = acknowledged_gaps.audit_rows(workspace)
         result['review_items'] = acknowledged_gaps.review_items(workspace)
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
-        result['rule_evidence'] = rule_evidence
         replacement_effective_until = None
         if workspace.replaces_publication_id:
             predecessor = db.get(m.Publication, workspace.replaces_publication_id)
@@ -5395,6 +5394,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 'review_items': acknowledged_gaps.review_items(workspace),
                 'review_item_decisions': result.get('review_item_decisions', []),
                 'rule_changes': rule_changes,
+                'rule_evidence': rule_evidence,
                 "message": "Publication committed. Notifications are queued, not acknowledged."}
     workspace.revision += 1
     if workspace.status != 'draft':

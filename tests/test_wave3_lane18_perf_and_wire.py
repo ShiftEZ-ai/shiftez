@@ -193,3 +193,55 @@ def test_compact_shifts_payload_edge_cases_and_immutability(client_modules):
     assert out["aliased"] is False and out["hydrated"] == before
     assert type(out["hydrated"]["shifts"][0]["locked"]) is bool and type(out["hydrated"]["shifts"][0]["revision"]) is int
     assert out["hydrated"]["shifts"][0]["revision"] == 0
+
+
+def test_rule_map_context_draft_handover_overlap_without_publications(h):
+    from sqlalchemy import func, select
+
+    from apps.api.services.rule_masks import rule_masks
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain.rule_map import rule_map
+    from tests.test_handover_overlap import KIND, activate, handover
+
+    engine = h.app.state.engine
+    row = handover(h, departure="20:00", arrival="08:00", days_before=1,
+                   who={"conditions": [{"field": "category_ids", "values": [h.seed["category"]]}]})
+    record = activate(h, row)
+
+    earlier = h.workspace("Earlier context draft", "2026-10-04", "2026-10-11")
+    earlier = h.shift(earlier, "2026-10-10T20:00:00+02:00", "2026-10-11T08:30:00+02:00",
+                      people=[h.seed["people"][0]])["workspace"]
+    later = h.command("coordinator", "workspace.create", {
+        "name": "Later linked draft", "starts_on": "2026-10-11", "ends_on": "2026-10-18",
+        "context_draft_id": earlier["id"],
+    })["workspace"]
+    later = h.shift(later, "2026-10-11T08:00:00+02:00", "2026-10-11T16:00:00+02:00",
+                    people=[h.seed["people"][1]], typ=row["settings"][KIND]["to_type_id"])["workspace"]
+
+    with transaction(engine) as db:
+        assert db.scalar(select(func.count(m.Publication.id))) == 0
+        ws_obj = db.get(m.Workspace, later["id"])
+        expected_snapshot = domain_snapshot(
+            db, ws_obj, include_fairness=False, include_external=True,
+            mandatory_rules=False, rule_map_bindings=True,
+        )
+        expected_map = rule_map(expected_snapshot, {}, masks=rule_masks(db, ws_obj))
+
+    serialization.clear_workspace_json_cache()
+    resp = h.client("coordinator").get(f"/api/workspaces/{later['id']}/rule-map")
+    assert resp.status_code == 200
+    body = resp.json()
+
+    assert len(expected_map["shifts"]) == 1
+    assert body["shifts"] == expected_map["shifts"]
+    assert body["days"] == expected_map["days"]
+    expected_rule = next(r for r in expected_map["rules"] if r["id"] == record["id"])
+    actual_rule = next(r for r in body["rules"] if r["id"] == record["id"])
+    assert expected_rule["sessions"] == [0]
+    assert actual_rule["sessions"] == expected_rule["sessions"]
+    assert actual_rule["days"] == expected_rule["days"]
+    assert actual_rule["people"] == expected_rule["people"]
+    assert actual_rule["lines"] == expected_rule["lines"]
+    assert [(r["id"], r["sessions"], r["days"], r["people"], r["lines"]) for r in body["rules"]] == [
+        (r["id"], r["sessions"], r["days"], r["people"], r["lines"]) for r in expected_map["rules"]
+    ]

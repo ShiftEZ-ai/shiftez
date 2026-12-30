@@ -3236,7 +3236,8 @@ def create_app(settings: Settings | None = None, engine=None):
             prepared = {}
             def build_map(_):
                 data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
-                                       include_manifest=False, include_external=bool(meta['dept_pub_count']),
+                                       include_manifest=False,
+                                       include_external=bool(meta['dept_pub_count'] or meta['has_context_draft']),
                                        mandatory_rules=False, rule_map_bindings=True)
                 prepared['data'] = data
                 return {**rule_map(data, originals, masks=rule_masks(db, workspace)),

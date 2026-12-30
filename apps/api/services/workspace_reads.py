@@ -712,6 +712,7 @@ def load_workspace_and_rule_map_etag(db, actor, workspace_id):
         department.revision, department.catalogue_revision,
         org.revision, org.input_revision, org.availability_revision, org.timezone,
         role_bindings_val, identities_val, self_approval_val,
+        active_stamp,
     ]
     if proposed_stamp[0]:
         inputs.append(str(m.now().astimezone(ZoneInfo(org.timezone)).date()))
@@ -727,6 +728,7 @@ def load_workspace_and_rule_map_etag(db, actor, workspace_id):
         'rule_map_proj_stamp': rm_stamp,
         'proposed_count': int(proposed_stamp[0] or 0),
         'dept_pub_count': dept_pubs,
+        'has_context_draft': bool(ctx_hint),
         'org_dept_count': org_depts,
         'timezone': org.timezone,
         'department': department,

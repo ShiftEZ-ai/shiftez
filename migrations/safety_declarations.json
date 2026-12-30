@@ -871,5 +871,10 @@
     "class": "additive",
     "sha256": "01b511fca1959ecf472c8a34f1e7f4a589cd2ad0821cf12296a81a1c64e6cd24",
     "review": "Creates empty platform-owned signup state and append-only keyed audit relations without changing existing tables or retained rows."
+  },
+  "0192_signup_idempotency_lock": {
+    "class": "destructive",
+    "sha256": "51bd68a7297d2f36ce560b82aeabc6431ac2040d410b1388040965ab80cd00ef",
+    "review": "Adds a partial unique index on normalized email for pending public signups. Existing signup rows are unchanged and expired or promoted rows remain eligible for cleanup or future requests."
   }
 }

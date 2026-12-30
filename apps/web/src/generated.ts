@@ -4425,6 +4425,7 @@ export type OrganisationSignupAccepted = {
   "signup_id": string;
   "status": "pending" | "already_pending";
   "expires_at": string;
+  "verification_token"?: string | null;
 };
 
 export type OrganisationSignupInput = {
@@ -4442,6 +4443,7 @@ export type OrganisationSignupVerification = {
   "organisation_id": string;
   "department_id": string;
   "status": "promoted";
+  "admin_invite_link"?: string | null;
 };
 
 export type OrganisationSignupVerificationInput = {

@@ -9594,6 +9594,7 @@ class OrganisationSignupAccepted(Schema):
     signup_id: ID
     status: Literal['pending', 'already_pending']
     expires_at: AwareDatetime
+    verification_token: str | None = None
 
 
 class OrganisationSignupVerificationInput(Schema):
@@ -9604,6 +9605,7 @@ class OrganisationSignupVerification(Schema):
     organisation_id: ID
     department_id: ID
     status: Literal['promoted']
+    admin_invite_link: str | None = None
 
 
 class PlatformOrganisationAdmin(Schema):

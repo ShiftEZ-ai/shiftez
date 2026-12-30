@@ -175,9 +175,9 @@ def request(engine, authorise, organisation_id, value, correlation_id):
 
 def end_as_operator(engine, authorise, organisation_id, grant_id, reason, correlation_id):
     def operation(db, actor):
-        grant = _locked(db, G.id == grant_id, _in_organisation(organisation_id))
+        grant = _locked(db, G.id == grant_id, _in_organisation(organisation_id), G.requested_by == actor.identity_id)
         _finish(db, actor, grant, reason, correlation_id)
-        return {'grants': _views(db, actor, G.id == grant.id)}
+        return {'grants': _views(db, actor, G.id == grant.id, redact=True)}
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 

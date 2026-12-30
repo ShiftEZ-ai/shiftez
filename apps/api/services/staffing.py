@@ -2805,7 +2805,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                   progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    from packages.domain.time import aware, zone_info
+    from packages.domain.time import aware, week_start_of, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         pair_scope, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
@@ -2843,7 +2843,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     near = {row['id'] for row in live if times[row['id']][0] < end and start < times[row['id']][1]}
     zone = ZoneInfo(source['organisation']['timezone'])
     local = start.astimezone(zone)
-    week_lo = (local - timedelta(days=(local.weekday() - source['organisation'].get('week_start', 0)) % 7)).replace(hour=0, minute=0, second=0, microsecond=0)
+    week_offset = (local.weekday() - week_start_of(source)) % 7
+    week_lo = (local - timedelta(days=week_offset)).replace(
+        hour=0, minute=0, second=0, microsecond=0,
+    )
     week_hi = week_lo + timedelta(days=7)
     definition = effective_type_definition(source, shift)
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()

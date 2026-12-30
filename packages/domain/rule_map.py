@@ -12,7 +12,9 @@ from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, SESSION_SETUP_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_person_lines, has_session_lines, read_for, replaced_people, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
-from .time import aware, dated_span, local_midnight, parse_date, zone_info
+from .time import (
+    aware, dated_span, local_midnight, parse_date, week_start_of, zone_info,
+)
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
@@ -97,19 +99,32 @@ def rule_number(rule):
     """The number a rule uses, its unit and which way is stricter (a quota target has no stricter side). None: no number."""
     if rule['kind'] == 'catalogue':
         from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
-        lines = rule.get('lines') or []
+        lines = rule.get('lines')
         # One rota-wide input cannot choose between different lines or minimum/maximum/target numbers.
-        if len(lines) != 1 or len(lines[0]['numbers']) != 1:
+        if not isinstance(lines, list) or len(lines) != 1 or not isinstance(lines[0], dict):
             return None
         line = lines[0]
-        key, value = next(iter(line['numbers'].items()))
+        numbers = line.get('numbers')
+        if not isinstance(numbers, dict) or len(numbers) != 1:
+            return None
+        key, value = next(iter(numbers.items()))
+        if not isinstance(value, dict):
+            return None
         catalogue = catalogue_entry(rule['id'], rule.get('catalogue_version', 1))
-        slot = slot_for_number(catalogue, key, rule, line, line['numbers'])
+        slot = slot_for_number(catalogue, key, rule, line, numbers)
         if not slot['field'] or value.get('value') is None:
             return None
         kind = slot['kind']
-        number = rule_number({**catalogue['default_settings'].get(kind, {}), **rule.get('settings', {}).get(kind, {}),
-                              **line.get('settings', {}).get(kind, {}), **slot['fixed'], 'kind': kind, slot['field']: value['value']})
+        rule_settings = rule.get('settings') if 'settings' in rule else {}
+        line_settings = line.get('settings') if 'settings' in line else {}
+        if not isinstance(rule_settings, dict) or not isinstance(line_settings, dict):
+            return None
+        rule_block = rule_settings.get(kind, {})
+        line_block = line_settings.get(kind, {})
+        if not isinstance(rule_block, dict) or not isinstance(line_block, dict):
+            return None
+        number = rule_number({**catalogue['default_settings'].get(kind, {}), **rule_block,
+                              **line_block, **slot['fixed'], 'kind': kind, slot['field']: value['value']})
         return {**number, 'field': key} if number else None
     if rule['kind'] not in NUMBERS:
         return None
@@ -1446,11 +1461,20 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                 if metric_key not in count_cache:
                     selected, unknown = workload_selected(view, copy, pid, duties.get(pid, ()))
                     decide = deciding(view, copy, pid, duties.get(pid, ()))
-                    windows = {window for _, _, lo, hi in selected for window in workload_windows(lo, hi, rule, zone, data['organisation'].get('week_start', 0))
-                               if overlaps(a, b, *window)}
-                    worked, windows = bool(windows), {window for window in windows if gives_number(rule, decide, *window)}
+                    ws = week_start_of(data)
+                    windows = {
+                        window
+                        for _, _, lo, hi in selected
+                        for window in workload_windows(lo, hi, rule, zone, ws)
+                        if overlaps(a, b, *window)
+                    }
+                    worked = bool(windows)
+                    windows = {
+                        window for window in windows
+                        if gives_number(rule, decide, *window)
+                    }
                     if not worked:
-                        windows = workload_windows(a, b, rule, zone, data['organisation'].get('week_start', 0))
+                        windows = workload_windows(a, b, rule, zone, ws)
                     for lo, hi in sorted(windows):
                         for group, actual in workload_actual(rule, counted_in(rule, decide, selected, lo, hi), lo, hi, zone):
                             counts.append({'starts_on': lo.isoformat(), 'ends_on': hi.isoformat(), 'actual': round(actual, 4),

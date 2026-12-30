@@ -23,7 +23,9 @@ from packages.domain.fairness import local_day, offered_amounts, offered_context
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
 from packages.domain.reports import workload
-from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
+from packages.domain.time import (
+    aware, duration_hours, local_midnight, now, overlaps, union_hours, week_start_of,
+)
 from packages.domain.weekends import participant_weekends, weekend_shape
 from packages.domain.validation import (
     _policy_scope_key, ancestor_ids, counted_in, deciding, evaluate, exception_for, gives_number, index_person_rows,
@@ -491,7 +493,7 @@ def _limit_usage(data, policy, person_id, entries, a, b):
         return
     rule = policy['definition']['rule']
     zone = data['organisation']['timezone']
-    week_start = data['organisation']['week_start']
+    week_start = week_start_of(data)
     selected, _ = workload_selected(data, policy, person_id, entries)
     # A replacement or clinic/duty-type limit may count a broader period when
     # deciding which number applies, while the workload page must still show
@@ -630,7 +632,7 @@ def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
         selected, _ = workload_selected(data, policy, person_id, entries)
         for _, _, start, end in selected:
             for window_start, window_end in workload_windows(
-                    start, end, rule, zone, data['organisation']['week_start']):
+                    start, end, rule, zone, week_start_of(data)):
                 if window_start < end and window_end > display:
                     display = window_end
     return display.astimezone(ZoneInfo(zone)).date()

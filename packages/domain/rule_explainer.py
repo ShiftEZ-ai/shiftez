@@ -463,7 +463,9 @@ def _when_text(copy, workspace, zone, source_line=None, source_rule=None, *, rot
             # Catalogue policy activation is lifecycle metadata; the authored line owns the rule's dates.
             from packages.domain.rule_lines import when
             starts_on, ends_on = when(rule, source_line)
-            block = (source_line.get('settings') or {}).get('block_quota') or {}
+            source_settings = source_line.get('settings') if isinstance(source_line, dict) else None
+            block = source_settings.get('block_quota') if isinstance(source_settings, dict) else None
+            block = block if isinstance(block, dict) else {}
             if (starts_on and not ends_on and block.get('repeat')
                     and str(starts_on) == str(copy.get('starts_on'))):
                 # This start is also the block anchor; rule.propose auto-filled it, so it will show in the counting-period field once that field exists.
@@ -507,8 +509,11 @@ def _period_words(rule, line):
     settings = dict(measured[kind])
     if entry:
         settings.update(entry.get('default_settings', {}).get(kind, {}))
-        settings.update((rule.get('settings') or {}).get(kind, {}))
-        settings.update((line.get('settings') or {}).get(kind, {}))
+        for holder in (rule, line):
+            holder_settings = holder.get('settings') if isinstance(holder, dict) else None
+            block = holder_settings.get(kind) if isinstance(holder_settings, dict) else None
+            if isinstance(block, dict):
+                settings.update(block)
         keys = list(line.get('numbers') or {})
         for key in keys:
             slot = slot_for_number(entry, key, rule, line, keys)

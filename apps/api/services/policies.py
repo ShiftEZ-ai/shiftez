@@ -618,7 +618,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, counted_periods, period_bounds
     from packages.domain.rule_map import session_side
-    from packages.domain.time import aware, local_midnight, zone_info
+    from packages.domain.time import aware, local_midnight, week_start_of, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
     person = person if person is not None else scoped(db, m.Person, person_id, actor)
@@ -721,7 +721,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                 days = timedelta(days=rule['window_days'])
                 lo, hi = min(a - days, local_midnight(day - days, zone)), max(reach + days, local_midnight(day + timedelta(days=1) + days, zone))
             else:
-                periods = workload_windows(a, reach, rule, zone, data['organisation']['week_start'])
+                periods = workload_windows(a, reach, rule, zone, week_start_of(data))
                 lo, hi = min(p[0] for p in periods), max(p[1] for p in periods)
         elif rule['kind'] == 'restriction':
             hi = end
@@ -742,7 +742,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
         elif rule['window'] == 'rolling':
             periods = [(local_midnight(day - timedelta(days=rule['window_days'] - 1), zone), local_midnight(day + timedelta(days=rule['window_days']), zone))]
         else:
-            periods = workload_windows(a, b, rule, zone, data['organisation']['week_start'])
+            periods = workload_windows(a, b, rule, zone, week_start_of(data))
         others = [c for c in mine if c is not copy and '_counted_scope' in c and c['kind'] == copy['kind'] and not matched(c)]
         edges = [local_midnight(date.fromisoformat(str(c[key])), zone) for c in mine for key in ('starts_on', 'ends_on') if c.get(key)]
         for c in others:

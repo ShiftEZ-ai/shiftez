@@ -874,7 +874,7 @@
   },
   "0191_enterprise_auth_context": {
     "class": "destructive",
-    "sha256": "34652fa95c99cae9445c6922513acd56f368857ccc9ac670de166cc1a6a29f5b",
+    "sha256": "fc23559d478b739cc5503425b6b3891a8fcf70218fe18675a1d9aabcbe3e9245",
     "review": "Adds organisation-scoped authentication policy and MFA tables, plus nullable session IP metadata. The migration is classified destructive because it alters the existing sessions table."
   },
   "0192_webauthn_assertion_state": {

@@ -1434,8 +1434,11 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
         role = v.participation_for(role_data, pid, shift, aware(new['start']), aware(new['end']))
         new['participation'] = role
     counted = _counted_window(data, policy, shift, new, a, b, role=role)
-    credit = (_quota_credit(data, policy, shift, new, *counted)
-              if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]) else None)
+    if counted is not None and '_counted_scope' in policy:
+        credit = _number_credit(data, policy, pid, shift, new, (a, b), *counted)
+    else:
+        credit = (_quota_credit(data, policy, shift, new, *counted)
+                  if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]) else None)
     # Nominal calendar demand and session selectors are independent of a person's current offers.
     return credit if nominal or pid is None else _permitted_offer(data, pid, shift, new, credit, can_lead)
 
@@ -2047,13 +2050,23 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         try:
             a, b = period_bounds(policy, report["timezone"])
             needed_start, needed_end = quota_context_bounds(policy, report["timezone"], effective=(a, b))
+            witness_a, witness_b = a, b
+            witness_starts, witness_ends = rule["starts_on"], rule["ends_on"]
+            if '_counted_scope' in policy:
+                held_start, held_end = policy.get('starts_on'), policy.get('ends_on')
+                if held_start and str(held_start) > str(witness_starts):
+                    witness_starts = str(held_start)
+                    witness_a = max(witness_a, local_midnight(date.fromisoformat(witness_starts), report["timezone"]))
+                if held_end and str(held_end) < str(witness_ends):
+                    witness_ends = str(held_end)
+                    witness_b = min(witness_b, local_midnight(date.fromisoformat(witness_ends), report["timezone"]))
         except ValueError:
             unresolved("QUOTA_TIME_AMBIGUOUS", "The quota block has an ambiguous or nonexistent local-midnight boundary", policy)
             continue
         if context_start > needed_start or context_end < needed_end:
             unresolved("QUOTA_CONTEXT_MISSING", "The complete configured quota interval was not loaded", policy)
             continue
-        if '_counted_scope' in policy and not _val().within_dates(policy, a, b, report['timezone']):
+        if '_counted_scope' in policy and (witness_a >= witness_b or not _val().within_dates(policy, a, b, report['timezone'])):
             continue
         competing = explicit_proration(rule) and (
             rule.get('prorate_department_days') or rule.get('target_calculation') is not None
@@ -2077,7 +2090,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             if kept is None or kept[0] is not scope:
                 kept = proration_cache['people', id(scope)] = scope, replaced_people(data, scope)
             people_scope = kept[1]
-        cache_key = (id(scope), rule["starts_on"], rule["ends_on"])
+        cache_key = (id(scope), witness_starts, witness_ends)
         known = proration_cache.get(cache_key)
         if known is not None and known[0] is scope:
             members, eligible, witnesses = known[1:]
@@ -2100,8 +2113,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         try:
             for pid in sorted(audience):
                 if pid not in witnesses:
-                    witnesses[pid] = bool(scope_intervals(data, people_scope, pid, a, b)) and duty_witness(
-                        data, people_scope, pid, a, b, dept, budget=subject_context_budget)
+                    witnesses[pid] = bool(scope_intervals(data, people_scope, pid, witness_a, witness_b)) and duty_witness(
+                        data, people_scope, pid, witness_a, witness_b, dept, budget=subject_context_budget)
         except ScopeContextLimit:
             unresolved('QUOTA_SCOPE_LIMIT', 'Clinic-scoped quota conditions exceed the bounded scope check; '
                        'narrow the rule scope or separately reconcile this quota before claiming compliance', policy)

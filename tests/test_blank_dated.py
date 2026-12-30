@@ -79,18 +79,32 @@ def world(days, placed=True, rank_from=None, duty='day'):
     return data
 
 
+@pytest.mark.parametrize('hours', [True, False], ids=['hours', 'duties'])
 @pytest.mark.parametrize('with_unrelated_rest', [False, True], ids=['two copies', 'three copies with unrelated rest'])
-def test_mandatory_and_advisory_workload_lines_never_share_counting_family(with_unrelated_rest):
+def test_mandatory_and_advisory_workload_lines_never_share_counting_family(hours, with_unrelated_rest):
     """An advisory line on Monday to Wednesday cannot add work to the mandatory Thursday to Sunday line."""
-    policy = rule('a limit a week', [(1, 5, ADVICE, None, None), (1, 1, MUST, None, None)], hours=True)
+    policy = rule('a limit a week', [(1, 5, ADVICE, None, None), (1, 1, MUST, None, None)], hours=hours)
     policy['definition']['rule']['lines'][0]['weekdays'] = [0, 1, 2]
     policy['definition']['rule']['lines'][1]['weekdays'] = [3, 4, 5, 6]
-    data = {**world([0, 3]), 'policies': [policy]}
+    data = {**world((0, 3)), 'policies': [policy]}
     if with_unrelated_rest:
         data['policies'].append(synthetic_policy('unrelated rest', {'kind': 'min_rest', 'hours': 1}))
     copies = active_rules(data['policies'], context=data)
     assert len(copies) == (3 if with_unrelated_rest else 2)
-    assert not [finding for finding in evaluate(data)['findings'] if finding['rule_id'] == policy['id']]
+    assert [finding for finding in evaluate(data)['findings'] if finding['rule_id'] == policy['id']] == []
+
+
+def test_dated_weekly_quota_keeps_linking_alongside_unrelated_count_each_rule():
+    """An unrelated `count='each'` max_duties rule must not prevent mandatory dated weekly block_quota lines from linking."""
+    quota = rule('a quota each calendar week', [(1, 3, MUST, None, 3), (1, 5, MUST, 3, None)], hours=True)
+    each_limit = synthetic_policy('each clinic duties', {'kind': 'max_duties', 'maximum': 10, 'window': 'week'},
+                                  {'conditions': {'match': 'all', 'conditions': [
+                                      {'field': 'service_ids', 'op': 'any', 'values': [CLINIC], 'count': 'each'},
+                                  ]}})
+    data = {**world(range(6)), 'policies': [quota, each_limit]}
+    found = [(f['code'], f['severity'], f['detail']['amount'], f['detail']['actual'])
+             for f in finding_observations(evaluate(data)) if f['rule_id'] == quota['id']]
+    assert found == [('QUOTA_ABOVE_MAXIMUM', 'error', 40.0, 48.0)]
 
 
 def errors(data, policy):

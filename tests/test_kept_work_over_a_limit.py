@@ -159,3 +159,19 @@ def test_a_longer_run_gets_no_ordinary_work_on_an_overtime_day(cause_data):
     result, new, _ = planned(data)
     assert result['status'] == 'candidate_with_gaps' and set(new) == {'09', '13'} and new['09'] != pid
     assert before and breaches(result['validation']) == before
+
+
+def test_a_satisfied_weekend_minimum_never_opens_an_already_breached_weekend_cap(cause_data):
+    """An already-satisfied minimum of 1 weekend must not let CP-SAT assign open Sat Oct 17 into an already-breached max 1 weekend."""
+    data, pid = cause_data
+    limit, kept, joining, apart = LIMITS['weekends in a period']
+    rota(data, pid, kept, joining, apart)
+    policy(data, limit)
+    policy(data, {**BLOCK, 'comparison': 'minimum', 'metric': 'weekends', 'amount': 1, **WEEKEND}, {'person_id': pid})
+    data['availability'] += [{'id': uid('leave ' + p), 'person_id': p, 'kind': 'approved_leave', 'start': '2026-10-01T00:00:00+02:00',
+                              'end': '2026-11-01T00:00:00+02:00'} for p in data['people'] if p != pid]
+    before = breaches(evaluate(data))
+    result, new, _ = planned(data, diagnostic_proposal=True)
+    assert result['status'] == 'candidate_with_gaps'
+    assert {day: who == pid for day, who in new.items()} == {'13': True}
+    assert '17' not in new and before and breaches(result['validation']) == before

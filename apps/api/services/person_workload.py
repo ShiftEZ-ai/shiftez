@@ -420,9 +420,26 @@ def _scope_mentions_person(scope, person_id):
 
 
 def _scope_mentions_person_dimension(scope):
+    """Whether a scope positively restricts to named people (ignoring exclusions like `none`/`is_not`)."""
     if scope.get('person_id') or scope.get('person_ids'):
         return True
-    return _scope_mentions_field(scope, 'person_ids') or _scope_mentions_field(scope, 'person_id')
+    tree = scope_tree(scope)
+
+    def walk(node):
+        results = []
+        for child in node.get('conditions', ()):
+            if 'conditions' in child:
+                results.append(walk(child))
+            elif (child.get('field') in {'person_id', 'person_ids'}
+                  and child.get('op', 'any') not in {'none', 'is_not', 'empty', 'not_empty'}):
+                results.append(True)
+            else:
+                results.append(False)
+        if not results:
+            return False
+        return any(results) if node.get('match', 'all') == 'all' else all(results)
+
+    return bool(tree and walk(tree))
 
 
 def _scope_mentions_session(scope):
@@ -438,19 +455,6 @@ def _scope_mentions_session(scope):
             child.get('field') in session_fields
             or ('conditions' in child and walk(child)
             )
-            for child in node.get('conditions', ())
-        )
-
-    return bool(tree and walk(tree))
-
-
-def _scope_mentions_field(scope, field):
-    tree = scope_tree(scope)
-
-    def walk(node):
-        return any(
-            child.get('field') == field
-            or ('conditions' in child and walk(child))
             for child in node.get('conditions', ())
         )
 
@@ -556,6 +560,7 @@ def _limits(data, person_id, first, last, *, active_rules_cache=None):
                             for identifier in _scope_field_values(scope, OWN_LINE)))):
             policy = {**policy, '_counted_scope': scope}
         policies.append(policy)
+    limit_data = data if resolved is data['policies'] else {**data, 'policies': resolved}
     for policy in policies:
         rule = policy['definition']['rule']
         if rule['kind'] not in {'max_hours', 'max_duties'}:
@@ -566,7 +571,7 @@ def _limits(data, person_id, first, last, *, active_rules_cache=None):
         key = (_person_workload_scope_key(policy), rule['kind'], rule.get('window'), rule.get('window_days'),
                rule.get('group_by', 'all'), rule.get('include_overtime', True))
         if key not in usage:
-            usage[key] = list(_limit_usage(data, policy, person_id, entries, a, b))
+            usage[key] = list(_limit_usage(limit_data, policy, person_id, entries, a, b))
         for start, end, group, actual in usage[key]:
             result.append({'policy_id': policy['id'], 'policy_revision': policy['revision'],
                            'policy_name': policy['name'], 'kind': rule['kind'],

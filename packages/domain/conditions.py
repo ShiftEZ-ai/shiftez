@@ -1954,64 +1954,56 @@ def _lines_count_together(copies, changes, ranked=False):
     differ (`_changes_on_a_date`) and, `ranked`, for people whose rank, skill or programme changes. Each then knows the numbers
     beside it (`_others`), and what it counts is decided period by period (`counted_in`, `quotas._of_number`). The others keep
     the count they have alone (`_last_counts_all`). A line for a clinic, a duty type or some days counts that work beside them."""
-    groups, rows, date_groups, group_relations, relation_readings = {}, {}, {}, {}, {}
-    count_each = {}
+    groups, rows = {}, {}
     for copy in copies:
         d = copy['definition']
-        count_each[id(copy)] = has_each(scope_tree(d.get('scope')))
+        scope = d.get('scope')
+        if scope is None:
+            scope = {}
         if '_by_rank' in copy or '_others' in copy or not _counts_all(d['rule']) or _whole_runs(copy) or copy.get('_live_zero') or (
-                '_counted_scope' in copy and copy['_counted_scope'] != work_of(d['scope'])):
+                '_counted_scope' in copy and copy['_counted_scope'] != work_of(scope)):
             continue  # no maximum, or it stands in for a limit of another rule and counts the work of that one
-        people, work = _people_and_work(d['scope'])
-        clock = {key: d['scope'].get(key) for key in _CLOCK_KEYS}
+        people, work = _people_and_work(scope)
+        clock = {key: scope.get(key) for key in _CLOCK_KEYS}
         # An advice never replaces a must, so each strength counts by itself. `_on_both_lists` reads a rule twice under its id.
         reading = _reading(copy)
-        relation_key = freeze_key([*reading[:2], d['rule']['kind'], d['rule'].get('metric'), clock, work])
-        key = freeze_key([reading, relation_key])
+        key = freeze_key([*reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
         line = copy, people, (copy.get('starts_on'), copy.get('ends_on'))
         groups.setdefault(key, []).append(line)
-        group_relations[key] = relation_key
-        relation_readings.setdefault(relation_key, set()).add(reading)
-        if not count_each[id(copy)] and d['rule'].get('metric') == 'scheduled_hours':
-            date_groups.setdefault(relation_key, []).append(line)
-        if not count_each[id(copy)]:
-            rows.setdefault(reading, []).append(line)
+        rows.setdefault(reading, []).append(line)
     together, turns = {}, {}
-    for key, lines in groups.items():
+    for lines in groups.values():
         if len(lines) > 1 and lines[0][0]['definition']['rule']['kind'] == 'block_quota':
             # A line with a blank strength also stands here as a must. Where it is one for nobody, it is no number beside the others.
-            lines = [line for line in lines if not _reading(line[0])[2] or not _asks_a_strength(line[0]['definition']['scope'].get('conditions'))
+            lines = [line for line in lines if not _reading(line[0])[2] or not _asks_a_strength((line[0]['definition'].get('scope') or {}).get('conditions'))
                      or changes.a_must(line[0], copies)]
-        linkable = [line for line in lines if not count_each[id(line[0])]]
-        near_people, holding = _lines_by_people(linkable), {id(line) for line, _, _ in linkable if changes.near(line)}
-        relation = group_relations[key]
-        all_near_people = _lines_by_people(date_groups.get(relation, lines) if len(relation_readings.get(relation, ())) > 1 else lines)
+        near_people, holding = _lines_by_people(lines), {id(line) for line, _, _ in lines if changes.near(line)}
         for copy, people, dates in lines:
-            if count_each[id(copy)]:
-                continue
             d = copy['definition']
+            scope = d.get('scope')
+            if scope is None:
+                scope = {}
             rule, run = d['rule'], d['rule']['kind'] in RUNS
             if not run and not _last_counts_all(rule, ranked):
                 continue
             near, by_rank, span = near_people(people)
-            date_near, date_by_rank, date_span = all_near_people(people)
             # Everyone's number in an older rule gives way to a person's own row whatever work that row names.
-            beside = rows[_reading(copy)] if has_session_lines(d['scope'].get('conditions'), {OWN_LINE}) else near
+            beside = rows[_reading(copy)] if has_session_lines(scope.get('conditions'), {OWN_LINE}) else near
             if id(beside) not in turns:
                 turns[id(beside)] = beside, changes.first(beside)
-            dated = (run or _last_counts_all(rule)) and any(when != dates and changes(copy, line) for line, _, when in date_near)
+            dated = (run or _last_counts_all(rule)) and any(when != dates and changes(copy, line) for line, _, when in turns[id(beside)][1])
             others = [line for line, _, _ in near if line is not copy and id(line) in holding]
-            if not dated and not (ranked and (by_rank or date_by_rank) and (others or rule['kind'] != 'block_quota')):
+            if not dated and not (ranked and by_rank and (others or rule['kind'] != 'block_quota')):
                 continue
             alone = copy.get('_lines_together')
             if not isinstance(alone, dict):  # else already read beside the others
                 alone = {'counted': '_counted_scope' in copy, 'dates': [rule.get('starts_on'), rule.get('ends_on')]}
-            joined = {'_counted_scope': d['scope'], **copy, '_lines_together': alone}
+            joined = {'_counted_scope': scope, **copy, '_lines_together': alone}
             if rule['kind'] == 'block_quota':
                 # Whole periods: a line with dates had only a part of them. A limit that repeats without dates of its own (as the
                 # rule editor writes it) has each line's as its period. One fixed block of dates is a period by itself: it is not
                 # made longer by the block of another line.
-                first, last = _span([copy]) if _one_block(rule) else date_span
+                first, last = _span([copy]) if _one_block(rule) else span
                 joined['definition'] = {**d, 'rule': {**rule, 'starts_on': first, 'ends_on': last}}
             # By itself a quota's line with dates counts its own days, every other number all work of its scope. Beside a looser
             # number for a clinic also that work belongs to those days (`_beside`).

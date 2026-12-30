@@ -257,17 +257,19 @@ def test_a_replaced_limit_counts_by_todays_places_in_an_open_draft(kind):
 
 @pytest.mark.parametrize('general,group', [('mandatory', 'mandatory'), ('mandatory', 'medium'), ('medium', 'mandatory')])
 def test_accepting_one_broken_number_of_a_week_never_lets_the_other_through(general, group):
-    """40 hours for everyone and 24 for everyone from Thursday: both count the whole week. It shows one line, a must before an
-    advice, and the other number beneath it. Every way to accept something judges each number by itself."""
-    rule, field, usual, _, lower = WEEKS_AS_QUOTA
-    limits = catalogue(rule, field, ('all', usual, None, {}), ('then', lower, None, {'starts_on': on(3)}))
+    """40 hours for everyone, 8 for a rank, and the rank changes on Thursday: both share the week while an advice never adds
+    to a must. It shows one line, a must before an advice, and the other number beneath it. Every way to accept something
+    judges each number by itself."""
+    rule, field, usual, _, _ = WEEKS_AS_QUOTA
+    lower = 8
+    limits = catalogue(rule, field, ('all', usual, None, {}), ('rank', lower, all_of(RANKED), {}))
     limits[0]['definition']['exception_allowed'] = True
     for line, level in zip(limits[0]['definition']['rule']['lines'], (general, group), strict=True):
         line['numbers']['max']['level'] = level
     musts = {number for number, level in ((usual, general), (lower, group)) if level == 'mandatory'}
 
     def week(days, reasons=0, **more):
-        data = {**world([(day, 'day', 'elsewhere', ('p0',)) for day in range(days)], limits), **more}
+        data = {**world([(day, 'day', 'elsewhere', ('p0',)) for day in range(days)], limits, [('p0', 'rank', 3)]), **more}
         for shift in data['shifts'][:reasons]:
             shift['participants'][0]['override_reason'] = 'Synthetic reason'
         return data

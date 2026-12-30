@@ -109,9 +109,6 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             continue
         rule, scope = policy['definition']['rule'], policy['definition']['scope']
         pid = row['person_id']
-        has_minimum_for_person = any(other.get('person_id') == pid and other.get('comparison') == 'minimum'
-                                     and other.get('metric') == row.get('metric')
-                                     for other in report['rows'])
         scored = score_items is not None and (row['severity'] == 'advisory' or row['comparison'] == 'target')
         if '_beside' in policy and not scored and not numbers_beside(data, policy, pid):
             continue  # no other number can hold for this person: the limit for all of the work says it already
@@ -354,13 +351,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if row['comparison'] == 'maximum' and (own is None or stands) and len(kept_weekends) * scale > upper:
                 # Kept work alone is over this limit, which stays as it is (cp_sat.keep_no_worse). A second duty on a
                 # weekend worked already adds no weekend, so no bound stops it, but it would join that breach.
-                context_weekends = {
-                    id(covered): any(kept([x]) for _, x in covered)
-                    for covered in weekends.values()
-                }
                 for covered in kept_weekends:
-                    if has_minimum_for_person and context_weekends.get(id(covered), False):
-                        continue
                     for x in {id(x): x for _, x in covered
                               if hasattr(x, 'domain') and x.domain.min() < x.domain.max()}.values():
                         model.add(x == 0).with_name(name)

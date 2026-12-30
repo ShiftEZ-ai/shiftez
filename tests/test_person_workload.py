@@ -62,6 +62,41 @@ def test_negative_person_selector_does_not_make_a_scope_person_specific():
     assert not _scope_mentions_person(scope, uid('alice'))
 
 
+@pytest.mark.parametrize('has_shifts', [True, False], ids=['with shifts', 'with zero shifts'])
+def test_workload_keeps_rank_limit_overridden_by_clinic_when_colleague_changes_rank(has_shifts):
+    """Rank-scoped 40 h overridden by Clinic A 48 h while p0 changes rank keeps p1's rank limit with or without shifts."""
+    general = synthetic_policy('rank max hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'},
+                               {'conditions': {'match': 'all', 'conditions': [
+                                   {'field': 'category_ids', 'op': 'any', 'values': [uid('rank')]},
+                               ]}})
+    clinic = synthetic_policy('clinic max hours', {'kind': 'max_hours', 'hours': 48, 'window': 'week'},
+                              DUTIES['a clinic'], overrides=[general['id']])
+    data = changed_rank_world(SUNDAY if has_shifts else [], [general, clinic], [('p0', 'rank', 7)])
+    for membership in data['memberships']:
+        if membership['person_id'] == uid('p1'):
+            membership['category_id'] = uid('rank')
+    rows = _limits(data, uid('p1'), date(2027, 6, 14), date(2027, 6, 21))
+    by_name = {row['policy_name']: (row['maximum'], row['actual']) for row in rows}
+    assert by_name['rank max hours'][0] == 40.0
+    assert by_name['clinic max hours'][0] == 48.0
+    if not has_shifts:
+        assert by_name == {'rank max hours': (40.0, 0), 'clinic max hours': (48.0, 0)}
+
+
+def test_workload_preserves_explicit_person_exclusion_rule_for_other_people():
+    """An explicit `person_ids op='none' [p0]` rule stays visible for p1 and hidden for p0."""
+    excluded = synthetic_policy('everyone except p0', {'kind': 'max_hours', 'hours': 36, 'window': 'week'},
+                                {'conditions': {'match': 'all', 'conditions': [
+                                    {'field': 'person_ids', 'op': 'none', 'values': [uid('p0')]},
+                                ]}})
+    data = changed_rank_world(SUNDAY, [excluded], [])
+    alice_rows = _limits(data, uid('p1'), date(2027, 6, 14), date(2027, 6, 21))
+    bob_rows = _limits(data, uid('p0'), date(2027, 6, 14), date(2027, 6, 21))
+    assert [(row['policy_name'], row['maximum'], row['actual']) for row in alice_rows] == [
+        ('everyone except p0', 36.0, 18.0)]
+    assert bob_rows == []
+
+
 
 def test_person_workload_does_not_mutate_the_input_snapshot():
     general = synthetic_policy('immutable max hours', {'kind': 'max_hours', 'hours': 40, 'window': 'week'})

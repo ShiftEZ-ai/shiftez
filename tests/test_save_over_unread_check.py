@@ -132,3 +132,24 @@ def test_two_unread_checks_keep_both_pending_sessions_and_do_not_restore_cleared
                    for f in two['workspace']['validation']['findings'])
     assert any(f.get('shift_id') == 's2' and f.get('code') == 'SKILL_GAP'
                for f in two['workspace']['validation']['findings'])
+
+
+def test_two_rapid_edits_keep_both_sessions_checking_until_second_check_is_read(h, client_modules, held):
+    """The real edit/check flow keeps both stale sessions pending and settles both from the second check."""
+    wid = held['workspace']['id']
+    first = patch(client_modules, held, remove_second(h, held, 0))
+    drain(h)  # The first check ends while this page has not read it.
+    second_reply = remove_second(h, first, 1)
+    pending = patch(client_modules, first, second_reply)
+    stale = set(pending['workspace']['validation']['stale_shift_ids'])
+    assert {pending['shifts'][0]['id'], pending['shifts'][1]['id']} <= stale
+    assert not any(f.get('shift_id') == pending['shifts'][0]['id'] for f in
+                   pending['workspace']['validation']['findings'])
+    assert pending.get('check_behind') is True
+
+    drain(h)  # The second check now completes, and its result is read by the client.
+    job = h.get('coordinator', f"/api/jobs/{second_reply['delta']['validation_job_id']}/status")['job']
+    settled = finish(client_modules, pending, job)
+    assert settled and 'check_behind' not in settled
+    assert not set(settled['workspace']['validation'].get('stale_shift_ids', [])) & stale
+    assert shown(settled) == shown(_schedule_read(h, wid))

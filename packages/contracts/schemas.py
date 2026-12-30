@@ -787,6 +787,91 @@ class SystemStatusFiles(Schema):
     alerts: list[str]
 
 
+# Public status is a platform projection. These fields deliberately contain no organisation, department, person,
+# deployment host, or raw monitor payload identifiers.
+STATUS_STATES = ("operational", "degraded", "outage", "unknown")
+StatusState = Literal["operational", "degraded", "outage", "unknown"]
+StatusNoticeKind = Literal["incident", "maintenance"]
+StatusNoticeLifecycle = Literal["investigating", "identified", "monitoring", "resolved", "scheduled", "in_progress", "completed"]
+STATUS_NOTICE_LIMITS = {"title": 120, "summary": 1000, "intake": 2000}
+
+
+class PublicStatusComponent(Schema):
+    name: Literal["api", "database", "worker"]
+    status: StatusState
+
+
+class PublicStatusNotice(Schema):
+    id: ID
+    kind: StatusNoticeKind
+    title: str
+    summary: str
+    state: StatusNoticeLifecycle
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime | None
+    updated_at: AwareDatetime
+
+
+class PublicStatus(Schema):
+    status: StatusState
+    observed_at: AwareDatetime
+    components: list[PublicStatusComponent]
+    notices: list[PublicStatusNotice]
+
+
+class StatusNoticeCreate(Schema):
+    kind: StatusNoticeKind
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=STATUS_NOTICE_LIMITS["title"])]
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=STATUS_NOTICE_LIMITS["summary"])]
+    state: StatusNoticeLifecycle
+    starts_at: AwareDatetime
+    ends_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def valid_window(self):
+        if self.ends_at is not None and self.ends_at <= self.starts_at:
+            raise ValueError("The end must be after the start")
+        if self.kind == "incident" and self.state in {"scheduled", "in_progress", "completed"}:
+            raise ValueError("Incidents use investigating, identified, monitoring, or resolved")
+        if self.kind == "maintenance" and self.state in {"investigating", "identified", "monitoring", "resolved"}:
+            raise ValueError("Maintenance uses scheduled, in_progress, or completed")
+        return self
+
+
+class StatusNoticeUpdate(StatusNoticeCreate):
+    expected_revision: int = Field(ge=1)
+
+
+class StatusNoticeEntry(PublicStatusNotice):
+    revision: int
+    created_at: AwareDatetime
+
+
+class StatusNoticeList(Schema):
+    notices: list[StatusNoticeEntry]
+
+
+class StatusIntakeCreate(Schema):
+    kind: Literal["support", "incident"]
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=STATUS_NOTICE_LIMITS["intake"])]
+
+
+class StatusIntakeCreated(Schema):
+    id: ID
+    received_at: AwareDatetime
+
+
+class StatusIntakeEntry(Schema):
+    id: ID
+    kind: Literal["support", "incident"]
+    message: str
+    received_at: AwareDatetime
+
+
+class StatusIntakeList(Schema):
+    intakes: list[StatusIntakeEntry]
+
+
 class AuthLoginDayBucket(Schema):
     date: str
     total: int

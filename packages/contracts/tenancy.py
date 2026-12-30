@@ -222,6 +222,8 @@ TABLES = {
     "recurring_series": Table(DEPARTMENT, "definition"),
     "reference_imports": Table(DEPARTMENT, "manifest"),
     "release_notes": Table(platform("Product release notes, the same for every organisation"), "items"),
+    "status_intakes": Table(platform("Redacted public support and incident intake")),
+    "status_notices": Table(platform("Public incident and maintenance notices")),
     "requests": Table(DEPARTMENT, "overtime details"),
     "resource_pools": Table(DEPARTMENT),
     "review_decisions": Table(WORKSPACE),

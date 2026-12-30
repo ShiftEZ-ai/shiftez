@@ -146,6 +146,8 @@ class BodyLimitMiddleware:
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
+            elif path == "/api/status/intake":
+                maximum = 64 * 1024
         try:
             declared = int(headers.get(b"content-length", b"0"))
         except ValueError:
@@ -583,6 +585,60 @@ def create_app(settings: Settings | None = None, engine=None):
         if live_updates.is_draining():
             return JSONResponse({"status": "draining"}, status_code=503)
         return await background_io(readiness, True)
+
+    @app.get("/api/status", response_model=s.PublicStatus)
+    def public_status(request: Request):
+        """Unauthenticated status projection with an allowlisted component vocabulary."""
+        from .services import public_status as status_service
+        try:
+            with transaction(engine) as db:
+                return status_service.public_projection(db, settings)
+        except SQLAlchemyError:
+            # The status endpoint itself remains useful during a database outage. It contains no tenant data and
+            # reports only the failed component plus the API process that answered this request.
+            return {"status": "outage", "observed_at": m.now(),
+                    "components": [{"name": "api", "status": "operational"},
+                                   {"name": "database", "status": "outage"},
+                                   {"name": "worker", "status": "unknown"}], "notices": []}
+
+    @app.post("/api/status/intake", response_model=s.StatusIntakeCreated, status_code=201)
+    def public_status_intake(value: s.StatusIntakeCreate, request: Request):
+        from .services import public_status as status_service
+        request.state.database.write_intent = True
+        enforce(engine, "public-status-intake", [peer_key(request)], settings.public_status_intake_per_hour, 3600,
+                "Too many status reports in a short time; try again later")
+        return retry_write(engine, lambda db: status_service.create_intake(db, value))
+
+    @app.get("/api/status/notices", response_model=s.StatusNoticeList)
+    def status_notice_list(request: Request):
+        from .services import public_status as status_service
+        with transaction(engine) as db:
+            return status_service.list_notices(db, actor_for(request, db))
+
+    def status_operator_write(request, operation):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes in a short time; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
+
+    @app.post("/api/status/notices", response_model=s.StatusNoticeEntry, status_code=201)
+    def status_notice_create(value: s.StatusNoticeCreate, request: Request):
+        from .services import public_status as status_service
+        return status_operator_write(request, lambda db, actor: status_service.create_notice(
+            db, actor, value, request.state.correlation_id))
+
+    @app.put("/api/status/notices/{notice_id}", response_model=s.StatusNoticeEntry)
+    def status_notice_update(notice_id: s.ID, value: s.StatusNoticeUpdate, request: Request):
+        from .services import public_status as status_service
+        return status_operator_write(request, lambda db, actor: status_service.update_notice(
+            db, actor, notice_id, value, request.state.correlation_id))
+
+    @app.get("/api/status/intake", response_model=s.StatusIntakeList)
+    def status_intake_list(request: Request):
+        from .services import public_status as status_service
+        with transaction(engine) as db:
+            return status_service.list_intakes(db, actor_for(request, db))
 
     @app.get("/auth/config", response_model=s.AuthConfig)
     def auth_config():

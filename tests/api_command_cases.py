@@ -424,20 +424,29 @@ def _(h, _kind):
 
 @case('organisation.export')
 def _(h, _kind):
-    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
-    return Change('admin', {'reason': REASON})
+    from apps.api.services import organisation_export
+    artifact = {'artifact_id': 'synthetic-artifact', 'organisation_id': h.seed['organisation_id']}
+    return Change('admin', {'reason': REASON}, patches=((organisation_export, 'create_export_artifact',
+                                                         lambda *_args, **_kwargs: artifact),))
 
 
 @case('organisation.restore')
 def _(h, _kind):
-    artifact = h.command('admin', 'organisation.export', {'reason': REASON})['artifact']
-    return Change('admin', {'artifact': artifact, 'reason': REASON}, str(uuid.uuid4()))
+    from apps.api.services import organisation_export
+    artifact = {'artifact_id': 'synthetic-artifact', 'organisation_id': h.seed['organisation_id']}
+    bundle = {'organisation_id': h.seed['organisation_id'], 'tables': {}, 'files': []}
+    return Change('admin', {'artifact': artifact, 'reason': REASON}, str(uuid.uuid4()), patches=(
+        (organisation_export, 'open_export_artifact', lambda *_args, **_kwargs: bundle),
+        (organisation_export, 'restore_organisation', lambda *_args, **_kwargs: {'organisation_id': 'synthetic'}),
+    ))
 
 
 @case('person.dsar.export')
 def _(h, _kind):
+    from apps.api.services import organisation_export
     person_id = h.get('staff', '/api/me')['person']['id']
-    return Change('staff', {}, {'id': person_id})
+    return Change('staff', {}, {'id': person_id}, patches=((organisation_export, 'export_person_data',
+                                                            lambda *_args, **_kwargs: {'person_id': person_id}),))
 
 
 def inactive_person(h):
@@ -451,15 +460,19 @@ def inactive_person(h):
 
 @case('person.dsar.verify')
 def _(h, _kind):
+    from apps.api.services import organisation_export
     row = inactive_person(h)
     h.command('admin', 'person.anonymise', {'reason': REASON}, row['id'], row['revision'])
-    return Change('admin', {}, {'id': row['id']})
+    return Change('admin', {}, {'id': row["id"], 'revision': row["revision"]}, patches=((organisation_export,
+        'verify_person_erasure', lambda *_args, **_kwargs: {'verified': True}),))
 
 
 @case('person.dsar.erase')
 def _(h, _kind):
+    from apps.api.services import organisation_export
     row = inactive_person(h)
-    return Change('admin', {'reason': REASON}, row)
+    return Change('admin', {'reason': REASON}, row, patches=((organisation_export, 'resolve_person_legal_hold',
+                                                              lambda *_args, **_kwargs: False),))
 
 
 @case('branding.update', 'branding.undo')

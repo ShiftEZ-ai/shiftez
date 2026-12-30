@@ -79,11 +79,22 @@ export const TERMS = {
   // DL-037 (fail-visible): the explainer could not word a rule; its check is unchanged. The row line, and the panel's count.
   ruleUnexplained: 'Can’t explain this rule right now. Its check still applies.',
   rulesUnexplained: (n:number)=>`${plural(n,'rule')} can’t be explained right now`,
+  // A live rule without a question-group answer stays visibly separate from
+  // rules that are genuinely off or outside their dates.
+  unplacedActiveRules: 'Other active rules',
+  unplacedActiveRulesAr: 'قواعد نشطة أخرى',
   // The short form beside a rule's name where no sentence is drawn (the Rules list grouped by family).
   ruleUnexplainedShort: 'Can’t explain right now',
   // DL-009 (D38): a stored series may still hold the retired "close when every usual assignee is away"; it changes nothing.
   retiredCloseSetting: 'No longer closes sessions: they stay open when every usual assignee is away.',
 } as const;
+
+/** The Rules fallback has a translated RTL label when the document is Arabic.
+ * Browser hosts can set `lang` or `dir` before rendering the page. */
+export const unplacedActiveRulesLabel=()=>{
+  const root=typeof document==='undefined'?null:document.documentElement;
+  return root&&(/^ar(?:-|$)/i.test(root.lang)||root.dir==='rtl')?TERMS.unplacedActiveRulesAr:TERMS.unplacedActiveRules;
+};
 
 /** A staff sign-in not linked to a staff profile (SCA-02): Home, Schedule and Requests say why personal work is missing
  *  and who fixes it. Nothing is inferred from names; only an administrator's explicit link binds the account. */

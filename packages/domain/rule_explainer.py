@@ -780,13 +780,17 @@ def _summary_short(sentence):
     return ' '.join(core.split())
 
 
-def _question_group(data, original, scope, effective_kind=None, effective_severity='mandatory'):
+def _question_group(data, original, scope, effective_kind=None, effective_severity='mandatory', effective_rule=None):
     """Resolve the catalogue's clinician question for an effective copy.
 
     V2 owns the labels. Historical catalogue ids use their mapped V2 entry, with
     protected/no-duty aliases and person/group scope routing retained in metadata.
     """
-    rule = original.get('definition', {}).get('rule', {})
+    # A converted source keeps its original policy id for audit and Undo, while
+    # ``active_rules`` gives the explainer a catalogue-shaped effective rule.
+    # Use that effective catalogue id for the question metadata. Looking only at
+    # the source policy loses the page's catalogue grouping after conversion.
+    rule = effective_rule or original.get('definition', {}).get('rule', {})
     catalogue_id = rule.get('id')
     version = rule.get('catalogue_version', 1)
     entry = question_group_entry(catalogue_id, version)
@@ -1366,7 +1370,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             display_line = source_line if source_line is not None else template_line
             period = _period_words(display_rule, display_line)
             condition = _condition_text(labels, display_scope.get('conditions'), restriction_allowed=restriction_allowed)
-            question_group = _question_group(data, original, scope, kind, sentence_level)
+            question_group = _question_group(data, original, scope, kind, sentence_level, rule)
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
                                       audience=audience, condition=condition, level=level, weight=weight,
@@ -1379,7 +1383,8 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             rid = original['id']
             if rid not in grouped:
                 grouped[rid] = {'rule_id': rid, 'title': original.get('name') or 'Rule',
-                                'catalogue_id': original_rule.get('id'),
+                                'catalogue_id': (rule.get('id') if rule.get('kind') == 'catalogue'
+                                                 else original_rule.get('id')),
                                 'question_group': question_group,
                                 'level': sentence['level'], 'safety': sentence['safety'], 'sentences': [],
                                 'line_ids': [], 'summary_sentence': None, 'summary_short': None,
@@ -1403,7 +1408,8 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             row = grouped.get(rid)
             if row is None:
                 row = {'rule_id': rid, 'title': original.get('name') or 'Rule',
-                       'catalogue_id': original_rule.get('id'),
+                       'catalogue_id': (rule.get('id') if rule.get('kind') == 'catalogue'
+                                        else original_rule.get('id')),
                        'question_group': question_group, 'level': level, 'safety': bool(safety),
                        'sentences': [], 'line_ids': [], 'summary_sentence': None,
                        'summary_short': None, 'unexplained': True}

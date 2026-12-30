@@ -24,7 +24,7 @@ import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
 import {simplifyButton} from './rule_simplify.js';
-import {AMBIGUOUS_COUNT,ambiguousCountText,RULE_ENDING_DAYS,TERMS} from './terms.js';
+import {AMBIGUOUS_COUNT,ambiguousCountText,RULE_ENDING_DAYS,TERMS,unplacedActiveRulesLabel} from './terms.js';
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
 import type {Context} from './forms.js';
 import {conditionsText,operands} from './conditions.js';
@@ -805,9 +805,16 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // By question: the server's groups A–F in its order, with its letters and labels as sent; a rule it does not explain
     // (not in force) after them. By family: the catalogue's families.
     const asked=by==='question'?[...byQuestion?.groups??[]].sort((a,b)=>a.order-b.order):[];
+    // "Not in force" is a state group, never a catch-all for missing
+    // explanation metadata. Active rules without a question answer get a
+    // distinct fallback so they remain visible and are not misreported as off.
+    const inForce=(x:Shown)=>isOn(x.e)&&x.lines.some(({line})=>effective(line)==='active');
+    const unplaced=rows.filter(x=>inForce(x)&&!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group));
+    const notInForce=rows.filter(x=>!inForce(x));
     return by==='question'
       ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>summaries.get(x.e.id)?.question_group===g.key)})),
-        {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group))}].filter(g=>g.rows.length)
+        {id:'other-active',name:unplacedActiveRulesLabel(),rows:unplaced},
+        {id:'not-in-force',name:'Not in force',rows:notInForce}].filter(g=>g.rows.length)
       :by==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)
       :by==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length||noticeCount(x.e)?'To settle':'In order')===name)})).filter(g=>g.rows.length)
       :by==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];

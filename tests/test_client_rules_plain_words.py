@@ -43,6 +43,20 @@ console.log(JSON.stringify(text.split('\\n')));process.exit(0);"""
     ]
 
 
+def test_active_unplaced_rules_use_the_translated_fallback_label(client_modules):
+    terms_url = json.dumps((client_modules / 'terms.js').as_uri())
+    script = f"""globalThis.document={{documentElement:{{lang:'en',dir:''}}}};
+const terms=await import({terms_url});
+const english=terms.unplacedActiveRulesLabel();
+document.documentElement.lang='ar';document.documentElement.dir='rtl';
+const arabic=terms.unplacedActiveRulesLabel();
+console.log(JSON.stringify({{english,arabic}}));process.exit(0);"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
+                         encoding='utf-8', timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {'english': 'Other active rules', 'arabic': 'قواعد نشطة أخرى'}
+
+
 def _rank_line():
     return {'id': 'l1', 'who': {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': ['k1']}]},
             'where': None, 'numbers': {'max': {'value': 5, 'level': 'mandatory'}}, 'measure': 'duties',

@@ -2126,6 +2126,8 @@ CALENDAR_TOKEN_SETTING = "rota.calendar_token_hash"
 AGENT_TOKEN_SETTING = "rota.agent_token_hash"
 ACCOUNT_LINK_TOKEN_SETTING = "rota.account_link_token_hash"
 MONITOR_TOKEN_SETTING = "rota.monitor_token_hash"
+PLATFORM_SCOPE_SETTING = "rota.platform_scope"
+WORKER_QUEUE_SCOPE_SETTING = "rota.worker_queue_scope"
 
 
 class OrganisationContextError(RuntimeError):
@@ -2218,6 +2220,61 @@ def _clear_preauth(connection, setting):
     connection.execute(text("SELECT set_config(:name, '', true)"), {"name": setting})
 
 
+def _set_scope(connection, name, value):
+    if connection.dialect.name != "postgresql":
+        return
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) "
+        "WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": name, "value": value}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another elevated read scope")
+
+
+def _clear_scope(connection, name):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": name})
+
+
+def clear_organisation(db):
+    """Drop a tenant binding after an already-authorised identity is retained in memory.
+
+    Platform routes authenticate in the operator's own tenant, then explicitly bind the target tenant (or a
+    platform read scope). Keeping this transition here prevents callers from mutating the PostgreSQL setting directly.
+    """
+    if db.in_nested_transaction():
+        raise OrganisationContextError("Clear the organisation before opening a savepoint")
+    if db.info.pop("rota_organisation_id", None) is not None:
+        _clear_scope(db.connection(), ORGANISATION_SETTING)
+    for key, setting in (("rota_platform_scope", PLATFORM_SCOPE_SETTING),
+                         ("rota_worker_queue_scope", WORKER_QUEUE_SCOPE_SETTING)):
+        if db.info.pop(key, None) is not None:
+            _clear_scope(db.connection(), setting)
+
+
+def bind_platform_scope(db, actor):
+    """Authorize a platform-wide metadata read through the installation permission only."""
+    if actor is None or not actor.permits(*s.PERMISSIONS["platform.organisations"]):
+        raise OrganisationContextError("Platform scope requires the platform organisation permission")
+    if db.info.get("rota_organisation_id") is not None:
+        raise OrganisationContextError("Clear the tenant before opening a platform scope")
+    if db.info.get("rota_worker_queue_scope") is not None:
+        raise OrganisationContextError("Clear the worker queue scope before opening a platform scope")
+    _set_scope(db.connection(), PLATFORM_SCOPE_SETTING, "platform.organisations")
+    db.info["rota_platform_scope"] = "platform.organisations"
+
+
+def bind_worker_queue_scope(db):
+    """Expose queue metadata for discovery, before the selected job is bound to its tenant."""
+    if db.info.get("rota_organisation_id") is not None:
+        raise OrganisationContextError("Worker queue discovery cannot widen a bound tenant transaction")
+    if db.info.get("rota_platform_scope") is not None:
+        raise OrganisationContextError("Worker queue discovery cannot widen a platform transaction")
+    _set_scope(db.connection(), WORKER_QUEUE_SCOPE_SETTING, "worker.queue")
+    db.info["rota_worker_queue_scope"] = "worker.queue"
+
+
 def bind_organisation(db, organisation_id, *, allow_nested=False):
     """Fix the session's organisation for row security. The current transaction and each one the session begins
     after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
@@ -2242,6 +2299,10 @@ def bind_organisation(db, organisation_id, *, allow_nested=False):
         _clear_identity(db.connection())
     if db.info.pop("rota_sign_in_department_ids", None) is not None:
         _clear_sign_in_departments(db.connection())
+    if db.info.pop("rota_platform_scope", None) is not None:
+        _clear_scope(db.connection(), PLATFORM_SCOPE_SETTING)
+    if db.info.pop("rota_worker_queue_scope", None) is not None:
+        _clear_scope(db.connection(), WORKER_QUEUE_SCOPE_SETTING)
     for key, setting in (
         ("rota_session_token_hash", SESSION_TOKEN_SETTING),
         ("rota_calendar_token_hash", CALENDAR_TOKEN_SETTING),
@@ -2328,6 +2389,14 @@ def set_transaction_preauth(session, _transaction, connection):
     ):
         if value := session.info.get(key):
             _set_preauth(connection, setting, value)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_elevated_scopes(session, _transaction, connection):
+    if scope := session.info.get("rota_platform_scope"):
+        _set_scope(connection, PLATFORM_SCOPE_SETTING, scope)
+    if scope := session.info.get("rota_worker_queue_scope"):
+        _set_scope(connection, WORKER_QUEUE_SCOPE_SETTING, scope)
 
 
 def allow_long_idle(db, minutes: int):

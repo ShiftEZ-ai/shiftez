@@ -17,7 +17,8 @@ from sqlalchemy import select, text, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, roles_of
-from apps.api.db import DatabaseWriteTimeout, bind_organisation, organisation_engine, transaction
+from apps.api.db import (DatabaseWriteTimeout, bind_organisation, bind_worker_queue_scope, organisation_engine,
+                         transaction)
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.email_settings import sender_allowed
@@ -491,11 +492,24 @@ def _after_fault(engine, outbox_id, exc, *, organisation_id=None):
     try:
         recovery_engine = organisation_engine(engine, organisation_id) if organisation_id else engine
         with transaction(recovery_engine) as db:
+            if organisation_id is None:
+                bind_worker_queue_scope(db)
             states = ('queued', 'retry', 'failed') if accepted else ('queued', 'retry')
-            child = db.scalar(select(m.Outbox).where(m.Outbox.id == outbox_id, m.Outbox.state.in_(states))
-                              .with_for_update(skip_locked=not accepted))  # an accepted one must not be forgotten
+            if organisation_id is None:
+                route = db.execute(select(m.Outbox.id, m.Outbox.department_id, m.Department.organisation_id)
+                                   .join(m.Department, m.Department.id == m.Outbox.department_id)
+                                   .where(m.Outbox.id == outbox_id, m.Outbox.state.in_(states))).first()
+                if route is None:
+                    child = None
+                else:
+                    bind_organisation(db, route.organisation_id)
+                    child = db.scalar(select(m.Outbox).where(m.Outbox.id == route.id,
+                                                             m.Outbox.state.in_(states)).with_for_update(
+                                                                 skip_locked=not accepted))
+            else:
+                child = db.scalar(select(m.Outbox).where(m.Outbox.id == outbox_id, m.Outbox.state.in_(states))
+                                  .with_for_update(skip_locked=not accepted))
             if child is not None:
-                bind_organisation(db, db.get(m.Department, child.department_id).organisation_id)
                 delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == outbox_id))
                 try:
                     max_attempts = s.EmailSettings.model_validate(
@@ -521,7 +535,18 @@ def _after_fault(engine, outbox_id, exc, *, organisation_id=None):
 
 def _dispatch_one(engine, settings, department_id, fence, asked, taken):
     with transaction(engine) as db:
-        child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
+        bind_worker_queue_scope(db)
+        route = db.execute(select(m.Outbox.id, m.Outbox.department_id, m.Department.organisation_id)
+                           .join(m.Department, m.Department.id == m.Outbox.department_id)
+                           .where(not_paused(m.Outbox.department_id), m.Outbox.kind == "email",
+                                  m.Outbox.state.in_(["queued", "retry"]), m.Outbox.next_attempt_at <= m.now(),
+                                  *( [m.Outbox.department_id == department_id] if department_id is not None else []))
+                           .order_by(m.Outbox.created_at, m.Outbox.id).limit(1)
+                           .with_for_update(skip_locked=True)).first()
+        if route is None:
+            return set()
+        bind_organisation(db, route.organisation_id)
+        child = db.scalar(select(m.Outbox).where(m.Outbox.id == route.id).with_for_update())
         if child is None:
             return set()
         department = db.get(m.Department, child.department_id)
@@ -542,6 +567,7 @@ def _dispatch_one(engine, settings, department_id, fence, asked, taken):
     # Record the fence only after Tx 1 commits. A lost commit reply must not let a later retry lift a new fence.
     fence += organisation_id, *fenced
     with transaction(engine) as db:
+        bind_organisation(db, organisation_id)
         child = db.scalar(select(m.Outbox).where(m.Outbox.id == fenced.id).with_for_update())
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == fenced.id))
         # These updates commit only with the result. A crash or ambiguous database write preserves the fence.
@@ -574,11 +600,30 @@ def _retry_delay(config, attempts):
 def dispatch(db, settings, limit=200, department_id=None, *, children=None, asked=None):
     """Lock due children so concurrent workers cannot send the same pending recipient. `asked` receives the id of each one
     just before its provider is asked to send it."""
+    unbound = db.info.get("rota_organisation_id") is None
+    if unbound:
+        bind_worker_queue_scope(db)
     asked = [] if asked is None else asked
     if children is None:
-        query = _pending_children(department_id).where(
-            *(m.Outbox.payload['event_id'].as_string().is_distinct_from(kind) for kind in TIMED_DUTY_UNCONFIRMED))
-        children = list(db.scalars(query.limit(limit).with_for_update(skip_locked=True)))
+        if unbound:
+            route = db.execute(select(m.Outbox.id, m.Outbox.department_id, m.Department.organisation_id)
+                               .join(m.Department, m.Department.id == m.Outbox.department_id)
+                               .where(not_paused(m.Outbox.department_id), m.Outbox.kind == "email",
+                                      m.Outbox.state.in_(["queued", "retry"]), m.Outbox.next_attempt_at <= m.now(),
+                                      *( [m.Outbox.department_id == department_id] if department_id is not None else []))
+                               .order_by(m.Outbox.created_at, m.Outbox.id).limit(1)
+                               .with_for_update(skip_locked=True)).first()
+            if route is None:
+                children = []
+            else:
+                bind_organisation(db, route.organisation_id)
+                query = _pending_children(department_id).where(
+                    *(m.Outbox.payload['event_id'].as_string().is_distinct_from(kind) for kind in TIMED_DUTY_UNCONFIRMED))
+                children = list(db.scalars(query.limit(limit).with_for_update(skip_locked=True)))
+        else:
+            query = _pending_children(department_id).where(
+                *(m.Outbox.payload['event_id'].as_string().is_distinct_from(kind) for kind in TIMED_DUTY_UNCONFIRMED))
+            children = list(db.scalars(query.limit(limit).with_for_update(skip_locked=True)))
     deliveries = {delivery.outbox_id: delivery for delivery in db.scalars(select(m.EmailDelivery).where(
         m.EmailDelivery.outbox_id.in_([child.id for child in children])))} if children else {}
     identity_ids = {}

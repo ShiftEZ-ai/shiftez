@@ -24,7 +24,7 @@ from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES,
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
 from .db import (DatabaseWriteTimeout, SESSION_TOKEN_SETTING, between_read_snapshots,
-                 bind_identity, bind_organisation, bind_session_token,
+                 bind_identity, bind_organisation, bind_session_token, clear_organisation,
                  bind_sign_in_departments,
                  current_request_parent, liveness_write, lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
@@ -473,7 +473,11 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
 
 def session_actor(db, token, csrf, settings) -> Actor:
     """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
-    return refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+    actor = refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+    # Platform writers authenticate the operator in its home organisation, then bind the explicitly requested target
+    # organisation inside their own writer transaction. Do not carry the home tenant into that transition.
+    clear_organisation(db)
+    return actor
 
 
 def refuse_support_change(actor):

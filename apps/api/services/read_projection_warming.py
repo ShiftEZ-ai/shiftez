@@ -6,7 +6,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy, organisation_engine, transaction
+from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy, bind_worker_queue_scope,
+                         organisation_engine, transaction)
 from apps.api.settings import Settings
 from apps.api.snapshots import _baseline_hint, current_toolchain_digest
 from apps.api.workspace_baselines import latest_baseline_id
@@ -47,6 +48,7 @@ _last_warmed = WeakKeyDictionary()  # engine -> the organisation the last pass e
 
 def _organisations(engine):
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         return list(db.execute(
             select(m.Organisation.id, m.Organisation.timezone)
             .where(m.Organisation.paused_at.is_(None))

@@ -12,7 +12,7 @@ from sqlalchemy import func, or_, select
 
 from apps.api import live, models as m
 from apps.api.auth import require_permission
-from apps.api.db import bind_organisation, organisation_engine, retry_write, transaction
+from apps.api.db import bind_organisation, bind_platform_scope, clear_organisation, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.schema import require_current_schema
 from apps.api.serialization import json_value
@@ -72,6 +72,10 @@ def _rows(db, actor, organisations):
 
 def listing(db, actor):
     require_permission(actor, PERMISSION)
+    # The operator was authenticated in its home tenant. Explicitly replace that tenant with the platform metadata
+    # scope before listing every organisation, so forced RLS never relies on an unbound connection.
+    clear_organisation(db)
+    bind_platform_scope(db, actor)
     O = m.Organisation
     rows = list(db.scalars(select(O).order_by(func.lower(O.name), O.id).limit(s.PLATFORM_ORGANISATION_LIMITS['rows'])))
     return {'organisations': _rows(db, actor, rows), 'total': db.scalar(select(func.count()).select_from(O))}
@@ -86,6 +90,8 @@ def _found(db, organisation_id, *, lock=False):
 
 def detail(db, actor, organisation_id, settings):
     require_permission(actor, PERMISSION)
+    clear_organisation(db)
+    bind_platform_scope(db, actor)
     organisation = _found(db, organisation_id)
     E = m.AuditEvent
     first = _first_admins(db, [organisation.id]).get(organisation.id, {}).get('identity_id')

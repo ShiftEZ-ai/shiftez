@@ -2,7 +2,9 @@
 
 Some tables hold rows that can only be read once a transaction has named its organisation. A reader that has not named it
 gets no rows and no error, so nothing would look wrong. Each case therefore runs its readers as in production and fails
-when one of them reads such a table too early (`watched`). A new function that opens the database belongs in this list:
+when one of them reads such a table too early (`watched`). Queue discovery is the one explicit exception. Its
+transaction-local scope is accepted only for the reviewed queue tables, and the selected row must then bind its
+organisation before payload reads. A new function that opens the database belongs in this list:
 tests/test_worker_background_readers.py says so, and its case then has to run it."""
 import ast
 from contextlib import contextmanager
@@ -15,6 +17,7 @@ from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
+scoped_reads = importlib.import_module('migrations.versions.0194_scoped_platform_and_worker_reads')
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / 'apps/worker'
@@ -152,10 +155,14 @@ class Watched:
 
     @property
     def organisations(self):
-        return {named for _, named, _ in self.reads}
+        return {named for _, named, _, _ in self.reads}
 
     def check(self, case):
-        early = sorted({(table, where) for table, named, where in self.reads if not named})
+        early = sorted({(table, where) for table, named, where, scope in self.reads
+                        if not named and not (
+                            scope == 'worker.queue' and table in scoped_reads.WORKER_TABLES
+                            or scope == 'platform.organisations' and table in scoped_reads.PLATFORM_TABLES
+                        )})
         assert not early, f'Read before the organisation was named: {early}'
         listed = {name for name, runs in (READERS | WITHIN).items() if runs == case}
         missing = (listed & defined(PATHS).keys()) - self.functions
@@ -181,7 +188,10 @@ def watched(engine):
             frame = frame.f_back
         for table in guarded.intersection(re.findall(r'\w+', statement)):
             named = cursor.connection.execute("SELECT current_setting('rota.organisation_id', true)").fetchone()[0]
-            seen.reads.append((table, named or None, inner))
+            scope = cursor.connection.execute(
+                "SELECT current_setting('rota.worker_queue_scope', true), current_setting('rota.platform_scope', true)"
+            ).fetchone()
+            seen.reads.append((table, named or None, inner, scope[0] or scope[1] or None))
 
     def after_load(session, instance):
         if isinstance(instance, m.PublicationRules):

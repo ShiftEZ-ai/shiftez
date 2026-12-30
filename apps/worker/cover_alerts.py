@@ -11,6 +11,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
+from apps.api.db import bind_worker_queue_scope
 from apps.api.services import published_cover_alerts as cover, schedule
 from packages.contracts.schemas import COVER_ALERT_LEAD_TIMES
 from packages.domain.time import aware, local_midnight
@@ -125,6 +126,7 @@ def _dropped(now):
 
 
 def organisations_with_dropped(db, now):
+    bind_worker_queue_scope(db)
     return list(db.scalars(select(m.Department.organisation_id).join(m.Outbox, m.Outbox.department_id == m.Department.id)
                            .where(*_dropped(now)).distinct().order_by(m.Department.organisation_id)))
 

@@ -110,10 +110,12 @@ def _public_key(value):
     try:
         kind, algorithm = cose[1], cose[3]
         if kind == 2:  # EC2
+            require(algorithm == -7, "MFA_INVALID", "The passkey assertion is invalid", 401)
             curve = {1: ec.SECP256R1(), 2: ec.SECP384R1(), 3: ec.SECP521R1()}[cose[-1]]
             point = b"\x04" + cose[-2] + cose[-3]
             return ec.EllipticCurvePublicKey.from_encoded_point(curve, point)
         if kind == 3:  # RSA
+            require(algorithm == -257, "MFA_INVALID", "The passkey assertion is invalid", 401)
             return rsa.RSAPublicNumbers(int.from_bytes(cose[-1], "big"), int.from_bytes(cose[-2], "big")).public_key()
         if kind == 1 and algorithm == -8:  # OKP/Ed25519
             return ed25519.Ed25519PublicKey.from_public_bytes(cose[-2])

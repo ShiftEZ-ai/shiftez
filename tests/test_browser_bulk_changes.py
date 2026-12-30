@@ -1526,7 +1526,7 @@ def test_department_settings_bulk_limits_save_reload_and_undo(browser, live_serv
         direct = pane.get_by_label('Most applied directly', exact=True)
         most = pane.get_by_label('Most items per change', exact=True)
         expect(direct).to_have_value(str(before['bulk_direct_max']))
-        expect(most).to_have_attribute('max', '5000')
+        expect(most).to_have_attribute('max', '50000')
         expect(pane.get_by_label('Days staged changes are kept', exact=True)).to_have_value(str(before['bulk_staged_days']))
         expect(pane.get_by_label('Previews per minute', exact=True)).to_have_value(str(before['rate_bulk_preview_per_minute']))
         # Direct above the item limit is refused on the form, before anything is sent.

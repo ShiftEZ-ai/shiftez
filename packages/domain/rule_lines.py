@@ -1195,7 +1195,7 @@ def _assembled_sources(policies):
 
 def _check_personal_copies(expected, supplied, facts, context):
     """Compare the operative multiset, including split bounds, dates, selectors and revisions."""
-    from .conditions import with_tags
+    from .conditions import read_alone, read_for, with_tags
     from .rule_map import adjusted_rules
     from .validation import named_people as scope_people
 
@@ -1210,8 +1210,10 @@ def _check_personal_copies(expected, supplied, facts, context):
             expected = with_tags({'policies': expected, 'tags': context.get('tags'),
                                   '_current_safety_scope_inputs': context.get('_current_safety_scope_inputs'),
                                   '_catalogue_v2_materialized': True})['policies']
-        required = active_rules(expected)
-        actual = active_rules(supplied)
+        # An approved number is compared by itself: the other lines of the rule decide only how the work beside it counts.
+        required = [read_alone(copy) for copy in active_rules(expected)]
+        # Those for people whose rank changes say it a second time.
+        actual = [read_alone(read_for(copy)[0]) for copy in active_rules(supplied) if copy.get('_by_rank') != 'any']
     except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
         raise RuleBindingError(facts[0][1], 'data.line.source_bindings',
                                'Cannot verify the resolved personal obligations.') from error

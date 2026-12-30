@@ -2809,7 +2809,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         pair_scope, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
-        workload_selected, workload_gaps, workload_weekend_violations, exception_for,
+        workload_selected, workload_gaps, workload_weekend_violations, deciding, exception_for,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
@@ -3284,7 +3284,9 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 continue
             _, cand_entries = candidate_entries()
             selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
-            proposed = list(workload_weekend_violations(index['fast'], policy, pid, selected, {shift['id']}))
+            proposed = list(workload_weekend_violations(
+                index['fast'], policy, pid, selected, {shift['id']},
+                deciding(index['fast'], policy, pid, cand_entries)))
             if not proposed:
                 continue
             key = (pid, policy['id'], repr(policy.get('template_line')), counting_key(policy),
@@ -3293,7 +3295,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             if key not in known:
                 selected, _ = workload_selected(index['fast'], policy, pid, mine)
                 known[key] = {window for window in workload_weekend_violations(
-                    index['fast'], policy, pid, selected, {row['id'] for row, _, _, _ in mine})
+                    index['fast'], policy, pid, selected, {row['id'] for row, _, _, _ in mine},
+                    deciding(index['fast'], policy, pid, mine))
                     if not exception_for(index['fast'], policy, pid, window[0], window[1])}
             if any(window not in known[key] and not exception_for(index['fast'], policy, pid, window[0], window[1])
                    for window in proposed):

@@ -822,9 +822,10 @@ jobs:
           [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid attested digest." >&2; exit 1; }
           [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Attested image has no valid commit revision" >&2; exit 1; }
           [[ "${RELEASE_TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
-          docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
 
-          # Read-before-create annotated tag at the verified commit; fail closed on mismatch.
+          # Read-before-create annotated Git tag at the verified commit; fail closed on mismatch.
+          # Must complete strictly before inspecting or mutating any GHCR registry tag.
+          git_tag_exists="false"
           ref_code=0
           ref_body="$(gh api "repos/${GH_REPO}/git/ref/tags/${RELEASE_TAG}" 2>&1)" || ref_code=$?
           if (( ref_code == 0 )); then
@@ -841,8 +842,49 @@ jobs:
               echo "::error::Existing tag ${RELEASE_TAG} points to ${target_type:-unknown}:${target_sha:-missing}, expected commit:${COMMIT_SHA}." >&2
               exit 1
             fi
+            git_tag_exists="true"
             echo "Annotated tag ${RELEASE_TAG} already points to ${COMMIT_SHA}."
           elif [[ "${ref_body}" == *"404"* && "${ref_body}" == *"Not Found"* ]]; then
+            git_tag_exists="false"
+          else
+            echo "::error::Could not inspect tag ${RELEASE_TAG} (gh exit ${ref_code})." >&2
+            printf '%s\n' "${ref_body}" >&2
+            exit 1
+          fi
+
+          # Read-before-create GHCR registry tag: idempotent no-op on exact digest match, fail closed on mismatch or unexpected error.
+          ghcr_tag_exists="false"
+          img_err_file="$(mktemp)"
+          img_code=0
+          img_out="$(docker buildx imagetools inspect "${IMAGE_NAME}:${RELEASE_TAG}" --format '{{json .Manifest.Digest}}' 2>"${img_err_file}")" || img_code=$?
+          img_err="$(cat "${img_err_file}")"
+          rm -f "${img_err_file}"
+          if (( img_code == 0 )); then
+            existing_digest="$(printf '%s' "${img_out}" | tr -d '"[:space:]')"
+            if [[ ! "${existing_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Unexpected registry digest for ${IMAGE_NAME}:${RELEASE_TAG}: ${img_out}" >&2
+              exit 1
+            fi
+            if [[ "${existing_digest}" != "${DIGEST}" ]]; then
+              echo "::error::Existing registry tag ${IMAGE_NAME}:${RELEASE_TAG} points to ${existing_digest}, expected ${DIGEST}." >&2
+              exit 1
+            fi
+            ghcr_tag_exists="true"
+            echo "Registry tag ${IMAGE_NAME}:${RELEASE_TAG} already points to ${DIGEST}."
+          else
+            img_diag="${img_err}${img_out}"
+            img_diag_lc="$(printf '%s' "${img_diag}" | tr '[:upper:]' '[:lower:]')"
+            if [[ "${img_diag_lc}" != *"unauthorized"* && "${img_diag_lc}" != *"denied"* && ( "${img_diag_lc}" == *"not found"* || "${img_diag_lc}" == *"manifest unknown"* || "${img_diag_lc}" == *"manifest_unknown"* ) ]]; then
+              ghcr_tag_exists="false"
+            else
+              echo "::error::Could not inspect registry tag ${IMAGE_NAME}:${RELEASE_TAG} (docker exit ${img_code})." >&2
+              printf '%s\n' "${img_diag}" >&2
+              exit 1
+            fi
+          fi
+
+          # Both pre-flight checks passed; create missing Git tag first, then GHCR registry tag.
+          if [[ "${git_tag_exists}" != "true" ]]; then
             tag_created="$(gh api --method POST "repos/${GH_REPO}/git/tags" \
               -f tag="${RELEASE_TAG}" \
               -f message="Release ${RELEASE_TAG} (${IMAGE_NAME}@${DIGEST})" \
@@ -854,10 +896,11 @@ jobs:
               -f ref="refs/tags/${RELEASE_TAG}" \
               -f sha="${tag_sha}" >/dev/null
             echo "Created annotated tag ${RELEASE_TAG} -> ${COMMIT_SHA}."
-          else
-            echo "::error::Could not inspect tag ${RELEASE_TAG} (gh exit ${ref_code})." >&2
-            printf '%s\n' "${ref_body}" >&2
-            exit 1
+          fi
+
+          if [[ "${ghcr_tag_exists}" != "true" ]]; then
+            docker buildx imagetools create --tag "${IMAGE_NAME}:${RELEASE_TAG}" "${IMAGE_NAME}@${DIGEST}"
+            echo "Tagged ${IMAGE_NAME}:${RELEASE_TAG} -> ${DIGEST}."
           fi
 
           # Create the GitHub Release idempotently (fail closed on unexpected API errors).

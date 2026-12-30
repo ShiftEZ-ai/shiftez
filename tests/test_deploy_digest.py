@@ -2277,7 +2277,8 @@ exit 0
 @pytest.mark.skipif(not BASH, reason="bash required to execute workflow step scripts")
 def test_publish_attested_release_calver_tag_and_notes_execution(tmp_path):
     """Execute publish-attested-release step with stub docker/gh to verify
-    read-before-create annotated CalVer tags, mismatch fail-closed guards,
+    read-before-create annotated CalVer tags strictly precede GHCR tagging,
+    GHCR tag idempotency and digest-mismatch fail-closed guards,
     idempotent release reuse, and strict/fallback markdown notes."""
     jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     assert jobs["github-release"]["permissions"] == {"contents": "write"}
@@ -2293,14 +2294,56 @@ def test_publish_attested_release_calver_tag_and_notes_execution(tmp_path):
     def run_case(
         *,
         ref_mode: str = "missing",
+        docker_mode: str = "missing",
         rel_exists: bool = False,
         release_notes: str = "",
         release_tag: str = "v2026.12.30.1",
     ):
         case = Path(tempfile.mkdtemp(dir=tmp_path))
         calls_file = case / "gh_calls"
+        events_file = case / "events"
         notes_copy = case / "notes.md"
-        _write_executable(case / "docker", "#!/usr/bin/env bash\nexit 0\n")
+        _write_executable(
+            case / "docker",
+            f"""#!/usr/bin/env bash
+printf 'docker\\0' >> "{events_file}"
+printf '%s\\0' "$@" >> "{events_file}"
+printf '\\n\\0' >> "{events_file}"
+if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "inspect" ]]; then
+  case "{docker_mode}" in
+    missing)
+      echo "ERROR: {REPO}:{release_tag}: not found" >&2
+      exit 1
+      ;;
+    manifest_unknown)
+      echo "ERROR: manifest unknown" >&2
+      exit 1
+      ;;
+    same_digest)
+      printf '"%s"\\n' "{TARGET_DIGEST}"
+      exit 0
+      ;;
+    different_digest)
+      printf '"%s"\\n' "{PRIOR_DIGEST}"
+      exit 0
+      ;;
+    inspect_error)
+      echo "ERROR: 503 Service Unavailable" >&2
+      exit 1
+      ;;
+    unauthorized)
+      echo "ERROR: unauthorized: denied" >&2
+      exit 1
+      ;;
+  esac
+fi
+if [[ "$1" == "buildx" && "$2" == "imagetools" && "$3" == "create" ]]; then
+  exit 0
+fi
+echo "Unexpected docker args: $*" >&2
+exit 1
+""",
+        )
         _write_executable(
             case / "git",
             """#!/usr/bin/env bash
@@ -2315,6 +2358,9 @@ exit 0
         _write_executable(
             case / "gh",
             f"""#!/usr/bin/env bash
+printf 'gh\\0' >> "{events_file}"
+printf '%s\\0' "$@" >> "{events_file}"
+printf '\\n\\0' >> "{events_file}"
 printf '%s\\0' "$@" >> "{calls_file}"
 printf '\\n\\0' >> "{calls_file}"
 if [[ "$1" == "api" ]]; then
@@ -2344,6 +2390,10 @@ if [[ "$1" == "api" ]]; then
       lightweight)
         echo '{{"object":{{"type":"commit","sha":"{COMMIT_SHA}"}}}}'
         exit 0
+        ;;
+      api_error)
+        echo "gh: Internal Server Error (HTTP 500)" >&2
+        exit 1
         ;;
     esac
   elif [[ "$2" == *"/git/tags/"* ]]; then
@@ -2396,41 +2446,79 @@ exit 1
         )
         raw = calls_file.read_text(encoding="utf-8").split("\n\0")[:-1] if calls_file.exists() else []
         calls = [line.split("\0")[:-1] for line in raw]
+        raw_events = events_file.read_text(encoding="utf-8").split("\n\0")[:-1] if events_file.exists() else []
+        events = [line.split("\0")[:-1] for line in raw_events]
         notes = notes_copy.read_text(encoding="utf-8") if notes_copy.exists() else ""
-        return res, calls, notes
+        return res, calls, events, notes
 
-    # 1. Missing tag + empty release_notes -> creates annotated tag + fallback notes.
-    res1, calls1, notes1 = run_case(ref_mode="missing", release_notes="")
+    # 1. Missing tag + missing GHCR tag + empty release_notes ->
+    # verifies Git tag & GHCR tag first, creates Git tag BEFORE GHCR tag, then creates release.
+    res1, calls1, events1, notes1 = run_case(ref_mode="missing", docker_mode="missing", release_notes="")
     assert res1.returncode == 0, res1.stderr
-    assert any(c[:4] == ["api", "--method", "POST", "repos/synthetic/repo/git/tags"] for c in calls1)
-    assert any(c[:4] == ["api", "--method", "POST", "repos/synthetic/repo/git/refs"] for c in calls1)
+    idx_git_read = next(i for i, e in enumerate(events1) if e[:3] == ["gh", "api", "repos/synthetic/repo/git/ref/tags/v2026.12.30.1"])
+    idx_ghcr_read = next(i for i, e in enumerate(events1) if e[:4] == ["docker", "buildx", "imagetools", "inspect"])
+    idx_git_tag = next(i for i, e in enumerate(events1) if e[:5] == ["gh", "api", "--method", "POST", "repos/synthetic/repo/git/tags"])
+    idx_git_ref = next(i for i, e in enumerate(events1) if e[:5] == ["gh", "api", "--method", "POST", "repos/synthetic/repo/git/refs"])
+    idx_ghcr_create = next(i for i, e in enumerate(events1) if e[:4] == ["docker", "buildx", "imagetools", "create"])
+    idx_rel_create = next(i for i, e in enumerate(events1) if e[:3] == ["gh", "release", "create"])
+    assert idx_git_read < idx_ghcr_read < idx_git_tag < idx_git_ref < idx_ghcr_create < idx_rel_create
     create1 = next(c for c in calls1 if c[:2] == ["release", "create"])
     assert "--verify-tag" in create1 and "--prerelease" not in create1
     assert f"**Image:** `{REPO}@{TARGET_DIGEST}`" in notes1
     assert f"**Commit:** `{COMMIT_SHA}`" in notes1
     assert "Maintenance and reliability updates." in notes1
 
-    # 2. Missing tag + custom strict release_notes -> preserves notes with provenance.
-    res2, _, notes2 = run_case(
-        ref_mode="missing", release_notes="### New\n\n- Faster schedules."
+    # 2. Missing tag + manifest_unknown GHCR response + custom strict release_notes -> preserves notes with provenance.
+    res2, _, events2, notes2 = run_case(
+        ref_mode="missing",
+        docker_mode="manifest_unknown",
+        release_notes="### New\n\n- Faster schedules.",
     )
     assert res2.returncode == 0, res2.stderr
+    assert any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events2)
     assert f"**Image:** `{REPO}@{TARGET_DIGEST}`" in notes2
     assert "### New\n\n- Faster schedules." in notes2
 
-    # 3. Existing annotated tag at matching commit -> reuses tag, creates release.
-    res3, calls3, _ = run_case(ref_mode="same_annotated", rel_exists=False)
+    # 3. Existing annotated tag at matching commit + missing GHCR tag -> reuses Git tag, creates GHCR tag and release.
+    res3, calls3, events3, _ = run_case(ref_mode="same_annotated", docker_mode="missing", rel_exists=False)
     assert res3.returncode == 0, res3.stderr
     assert not any(c[:2] == ["api", "--method"] for c in calls3)
+    assert any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events3)
     assert any(c[:2] == ["release", "create"] for c in calls3)
 
-    # 4. Existing annotated tag at matching commit + existing release -> idempotent.
-    res4, calls4, _ = run_case(ref_mode="same_annotated", rel_exists=True)
+    # 4. Existing annotated tag + GHCR tag already at exact digest -> idempotent no-op for GHCR tag.
+    res4, calls4, events4, _ = run_case(ref_mode="same_annotated", docker_mode="same_digest", rel_exists=True)
     assert res4.returncode == 0, res4.stderr
+    assert not any(c[:2] == ["api", "--method"] for c in calls4)
+    assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events4)
     assert not any(c[:2] == ["release", "create"] for c in calls4)
 
-    # 5. Existing tag pointing to different commit or lightweight tag -> fail closed.
-    for bad_mode in ("wrong_commit", "lightweight"):
-        res_bad, calls_bad, _ = run_case(ref_mode=bad_mode)
+    res4b, calls4b, events4b, _ = run_case(ref_mode="same_annotated", docker_mode="same_digest", rel_exists=False)
+    assert res4b.returncode == 0, res4b.stderr
+    assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events4b)
+    assert any(c[:2] == ["release", "create"] for c in calls4b)
+
+    # 5. Existing Git tag pointing to different commit, lightweight tag, or API error ->
+    # fail closed BEFORE inspecting or mutating GHCR.
+    for bad_mode in ("wrong_commit", "lightweight", "api_error"):
+        res_bad, calls_bad, events_bad, _ = run_case(ref_mode=bad_mode, docker_mode="missing")
         assert res_bad.returncode != 0, bad_mode
+        assert not any(e[0] == "docker" for e in events_bad), f"{bad_mode} must not touch GHCR"
         assert not any(c[:2] == ["release", "create"] for c in calls_bad)
+
+    # 6. Existing GHCR registry tag pointing to a different digest -> fail closed, refuse overwrite or Git tag creation.
+    for ref_mode in ("missing", "same_annotated"):
+        res_diff, calls_diff, events_diff, _ = run_case(ref_mode=ref_mode, docker_mode="different_digest")
+        assert res_diff.returncode != 0, ref_mode
+        assert PRIOR_DIGEST in res_diff.stderr and TARGET_DIGEST in res_diff.stderr
+        assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events_diff)
+        assert not any(c[:2] == ["api", "--method"] for c in calls_diff)
+        assert not any(c[:2] == ["release", "create"] for c in calls_diff)
+
+    # 7. Unexpected GHCR inspect failure (503/unauthorized) -> fail closed without mutating Git or GHCR.
+    for bad_docker in ("inspect_error", "unauthorized"):
+        res_err, calls_err, events_err, _ = run_case(ref_mode="missing", docker_mode=bad_docker)
+        assert res_err.returncode != 0, bad_docker
+        assert not any(e[:4] == ["docker", "buildx", "imagetools", "create"] for e in events_err)
+        assert not any(c[:2] == ["api", "--method"] for c in calls_err)
+        assert not any(c[:2] == ["release", "create"] for c in calls_err)

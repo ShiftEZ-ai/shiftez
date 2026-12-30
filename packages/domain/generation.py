@@ -74,7 +74,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 95: both duties of an overlap count against limit excuses (#5283).
 # 97: weekly duty strength is anchored at the duty start (#5097).
 # 98: reserved engine tuple for PR #5372 after syncing origin/main.
-ALGORITHM_VERSION = "bounded-greedy-98"
+# 104: post-midnight hours stay counted on a dated quota line's last night (#4669).
+ALGORITHM_VERSION = "bounded-greedy-104"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

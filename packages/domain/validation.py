@@ -105,7 +105,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 127: both duties of an overlap count against limit excuses (#5283).
 # 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
-ENGINE_VERSION = "manual-core-130"
+# 135: post-midnight hours stay counted on a dated quota line's last night (#4669).
+ENGINE_VERSION = "manual-core-135"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

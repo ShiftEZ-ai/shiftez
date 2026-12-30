@@ -11,6 +11,7 @@ from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
 from ..identity_store import IdentityStoreUnavailable, store_for
 from .access import require_shared_settings
+from .auth_assurance import require_recent_phishing_resistant_step_up
 
 SINGLETON = "environment"
 SECRET_CONTEXT = "auth-configuration:oidc-client-secret:v1"
@@ -176,6 +177,9 @@ def _revision(row, revision):
 def change(db, actor, value, settings, *, action="update"):
     require_shared_settings(db, actor)
     row = db.scalar(select(m.AuthConfiguration).where(m.AuthConfiguration.id == SINGLETON).with_for_update())
+    existing = s.AuthSettings.model_validate(row.data) if row else s.AuthSettings()
+    if existing.institutional_enabled and existing.mode != "password_only":
+        require_recent_phishing_resistant_step_up(actor, settings)
     _revision(row, value.expected_revision)
     previous = {"data": row.data if row else s.AuthSettings().model_dump(mode="json"),
                 "secret_ciphertext": row.secret_ciphertext if row else None}

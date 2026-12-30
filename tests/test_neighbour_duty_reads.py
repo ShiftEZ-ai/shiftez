@@ -132,7 +132,9 @@ def test_more_ids_than_a_statement_takes_are_still_read(h):
 
 @pytest.mark.parametrize('rotas,reads', [('one', 0), ('two', 1)])
 def test_every_reader_asks_for_the_other_rotas_duties_once_or_not_at_all(h, rotas, reads):
+    from apps.api.serialization import clear_workspace_json_cache
     w = broken_rest(h, rotas)
+    clear_workspace_json_cache()
     with naming_reads(h) as asked:
         for reader in (whole_rota, page, finished_check, approval_reply, edit):
             asked.clear()

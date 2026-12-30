@@ -10376,6 +10376,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -30583,6 +30584,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -30744,6 +30746,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -31251,6 +31260,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -33416,6 +33426,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -33577,6 +33588,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -83623,6 +83641,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -91638,6 +91657,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -91799,6 +91819,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -93239,6 +93266,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -93400,6 +93428,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -95263,6 +95298,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -95424,6 +95460,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -96529,6 +96572,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -96690,6 +96734,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -98644,6 +98695,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -99740,6 +99792,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -100748,6 +100801,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -105207,6 +105261,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -105368,6 +105423,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,

@@ -54,12 +54,15 @@ def hash_within_password_budget(password):
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
 ORGANISATION_PAUSED = "ORGANISATION_PAUSED"
 ORGANISATION_PAUSED_MESSAGE = "Access for your organisation is paused. Its data is kept. Contact your organisation's administrator"
+ORGANISATION_CLOSED = "ORGANISATION_CLOSED"
+ORGANISATION_CLOSED_MESSAGE = "This organisation has been closed"
 NO_DEPARTMENT_ACCESS = "You don’t have access to a department yet. Ask your admin to give you a role."
 _PASSWORD_SESSION_REFUSALS = {
     "DEPARTMENT_REQUIRED": (409, "Select a department for this session"),
     "UNPROVISIONED_IDENTITY": (403, NO_DEPARTMENT_ACCESS),
     "FORBIDDEN": (403, "No access to this department"),
     ORGANISATION_PAUSED: (403, ORGANISATION_PAUSED_MESSAGE),
+    ORGANISATION_CLOSED: (403, ORGANISATION_CLOSED_MESSAGE),
 }
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
 log = logging.getLogger("rota.auth")
@@ -266,7 +269,7 @@ def roles_of(db, department_id: str, identity_ids, *, day=None) -> dict[str, fro
 def _session_lookup(db, token_hash):
     marks = session_activity.table(db.connection())
     return (select(Session, Department, Identity, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at,
-                   Organisation.paused_at)
+                   Organisation.paused_at, Organisation.closed_at)
             .join(Department, Department.id == Session.department_id)
             .join(Organisation, Organisation.id == Department.organisation_id)
             .outerjoin(Identity, Identity.id == Session.identity_id)
@@ -343,6 +346,7 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
              else _session_roles(db, identity.id, session.department_id, moment))
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     # 401 ends the page like any other lost access. The session itself stays, so it works again after the pause.
+    require(result.closed_at is None, ORGANISATION_CLOSED, ORGANISATION_CLOSED_MESSAGE, 401)
     require(paused_too or result.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 401)
     from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
@@ -558,15 +562,18 @@ def allowed_departments(db, identity: Identity):
     # organisation and bindings on every successful sign-in.
     moment = now()
     grants = db.execute(select(RoleBinding.department_id, RoleBinding.role, RoleBinding.starts_on,
-                               RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone, Organisation.paused_at)
+                               RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone,
+                               Organisation.paused_at, Organisation.closed_at)
                         .join(Department, Department.id == RoleBinding.department_id)
                         .join(Organisation, Organisation.id == Department.organisation_id)
                         .where(RoleBinding.identity_id == identity.id)).all()
     held: dict[str, set[str]] = {}
     paused = False
-    for department_id, role, starts_on, ends_on, revoked, timezone, paused_at in grants:
+    for department_id, role, starts_on, ends_on, revoked, timezone, paused_at, closed_at in grants:
         day = moment.astimezone(ZoneInfo(timezone)).date()
         if not revoked and starts_on <= day and (ends_on is None or day < ends_on):
+            if closed_at is not None:
+                continue
             if paused_at is not None:
                 paused = True
                 continue

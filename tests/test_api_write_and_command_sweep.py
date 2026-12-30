@@ -214,6 +214,11 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("PUT", "/api/releases/{version}"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     **dict.fromkeys((
+        ("POST", "/api/organisation/closure"),
+        ("POST", "/api/organisation/closure/cancel"),
+        ("POST", "/api/organisation/closure/export"),
+    ), WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True)),
+    **dict.fromkeys((
         ("POST", "/api/organisation/compliance-floors"),
         ("POST", "/api/organisation/compliance-floors/{floor_id}/activate"),
         ("POST", "/api/organisation/compliance-floors/{floor_id}/retire"),

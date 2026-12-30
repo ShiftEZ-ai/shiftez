@@ -25,7 +25,7 @@
     "review": "Static source review: line 32: unknown SQL execution; line 34: unknown SQL execution. Requires the owner to confirm this exact revision after a verified backup; recover with that backup and its compatible image, never an automatic downgrade."
   },
   "0006_planner_views": {
-    "class": "additive",
+    "class": "destructive",
     "sha256": "0f34f48665bef68490f6d57d5c4400b1591067ae198f82797bb0c5cd3dae47b2"
   },
   "0007_operational_resources": {
@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_organisation_closure": {
+    "class": "destructive",
+    "sha256": "fc453181983e9c464905e19ee5a3e9571e56832f502a620159c774df4d791d91",
+    "review": "Adds forward-only organisation closure state and append-only retained closure evidence. No existing rows are rewritten and no migration-time purge runs. The deferred worker purge is separately gated by a customer export and a grace period."
   }
 }

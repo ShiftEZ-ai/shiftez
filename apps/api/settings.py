@@ -415,6 +415,8 @@ class Settings:
     worker_batch_size: int = 200
     worker_email_max_per_pass: int = 10
     worker_email_budget_seconds: int = 5
+    organisation_closure_grace_days: int = 14
+    organisation_closure_retention_days: int = 30
     monitor_events_per_minute: int = 60
     status_directory: str = "/data/status"
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
@@ -476,6 +478,7 @@ class Settings:
                             "worker_interactive_slots", "worker_long_solve_slots", "worker_cpu_cap",
                             "worker_supersession_interval_seconds", "worker_supersession_workspaces", "worker_supersession_batch_size",
                             "worker_supersession_retry_max_seconds",
+                            "organisation_closure_grace_days", "organisation_closure_retention_days",
                             "password_login_account_limit", "password_login_pair_limit", "password_login_address_limit", "password_login_window_seconds", "password_login_audit_retention_days",
                             "rate_agent_person_per_minute", "rate_agent_department_per_minute", "agent_call_retention_days",
                             "command_lock_timeout_ms", "command_statement_timeout_ms", "read_statement_timeout_ms", "command_write_budget_ms", "command_lock_diagnostic_timeout_ms", "command_lock_diagnostic_interval_seconds",
@@ -573,6 +576,10 @@ class Settings:
             raise RuntimeError("FMUC_WORKER_EMAIL_MAX_PER_PASS must be from 1 to 10000")
         if not 1 <= self.worker_email_budget_seconds <= 60:
             raise RuntimeError("FMUC_WORKER_EMAIL_BUDGET_SECONDS must be from 1 to 60")
+        if not 1 <= self.organisation_closure_grace_days <= 365:
+            raise RuntimeError("ROTA_ORGANISATION_CLOSURE_GRACE_DAYS must be from 1 to 365")
+        if not 1 <= self.organisation_closure_retention_days <= 3650:
+            raise RuntimeError("ROTA_ORGANISATION_CLOSURE_RETENTION_DAYS must be from 1 to 3650")
         if not 1 <= self.monitor_events_per_minute <= 10000:
             raise RuntimeError("FMUC_MONITOR_EVENTS_PER_MINUTE must be from 1 to 10000")
         if not (Path(self.status_directory).is_absolute() or self.status_directory.startswith("/")):

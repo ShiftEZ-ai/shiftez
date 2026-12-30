@@ -63,7 +63,31 @@ def test_question_group_partition_keeps_inactive_rows_only_in_not_in_force():
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/rules_tree.ts').read_text(encoding='utf-8')
     assert "rows:rows.filter(x=>inForce(x)&&summaries.get(x.e.id)?.question_group===g.key)" in source
     assert "const notInForce=rows.filter(x=>!inForce(x))" in source
-    assert "!x.lines.length||x.lines.some(({line})=>effective(line)==='active')" in source
+    assert "ruleIsInForce(x.e,linesOf(x.e).map(({line})=>line as RuleLine),effective)" in source
+    assert "const unplaced=rows.filter(x=>inForce(x)&&!asked.some" in source
+    assert "const notInForce=rows.filter(x=>!inForce(x))" in source
+
+
+def test_rule_in_force_uses_unfiltered_lines_and_never_treats_empty_on_as_active(client_modules):
+    script = f"""const {{ruleIsInForce}}=await import({json.dumps((client_modules / 'rules_tree.js').as_uri())});
+const line=(id,effective)=>({{id,effective}}),active=l=>l.effective;
+const on={{rule:{{definition:{{rule:{{on:true}}}}}}}},off={{rule:{{definition:{{rule:{{on:false}}}}}}}};
+console.log(JSON.stringify({{
+  filteredFuture:ruleIsInForce(on,[line('active','active'),line('future','future')],active),
+  filteredEnded:ruleIsInForce(on,[line('active','active'),line('ended','ended')],active),
+  emptyOn:ruleIsInForce(on,[],active),
+  endedOn:ruleIsInForce(on,[line('ended','ended')],active),
+  switchedOffCachedQuestion:ruleIsInForce(off,[line('active','active')],active),
+  unplacedActive:ruleIsInForce(on,[line('active','active')],active)
+}}));process.exit(0);"""
+    import subprocess
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True,
+                         encoding='utf-8', timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {
+        'filteredFuture': True, 'filteredEnded': True, 'emptyOn': False, 'endedOn': False,
+        'switchedOffCachedQuestion': False, 'unplacedActive': True,
+    }
 
 
 def _rank_line():

@@ -1313,7 +1313,7 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     from packages.domain.validation import index_person_rows
     from packages.domain.time import local_midnight
     from apps.api.snapshots import shift_records
-    from apps.api.snapshots import scheduling_sources
+    from apps.api.snapshots import _snapshot_policy_where, scheduling_sources
     from .policies import people_period
     from .scoring_defaults import seeded_rows
     from apps.api.serialization import record
@@ -1322,26 +1322,25 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     source_bindings = []
     data, _, _ = people_period(db, actor, day, day + timedelta(days=1))
     if capture is None:
-        # Include only the retired destinations of an active conversion so
-        # ``bound_policies`` can reconstruct the reviewed effective rule.
-        # Unrelated historical policies stay out of this hot read.
+        # Include the full retired lineage reached by active conversions so
+        # ``bound_policies`` can reconstruct the reviewed effective rule after
+        # repeated edits. Unrelated historical and switched-off policies stay
+        # out of this hot read.
         binding_where = scheduling_sources([actor.department_id])['source_bindings'][1]
         source_bindings = [record(row)['data'] for row in db.scalars(select(m.RuleSourceBinding).where(binding_where))]
-        destination_ids = {destination['id'] for binding in source_bindings
-                           for destination in binding.get('destinations', ())
-                           if destination.get('kind') == 'policy' and destination.get('id')}
-        policy_status = (m.Policy.status == 'active' if not destination_ids else
-                         or_(m.Policy.status == 'active', and_(m.Policy.status == 'retired', m.Policy.id.in_(destination_ids))))
-        policies = seeded_rows(db, [record(row) for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id, policy_status))])
+        policy_where = _snapshot_policy_where(db, [actor.department_id], binding_where)
+        policies = seeded_rows(db, [record(row) for row in db.scalars(select(m.Policy).where(policy_where))])
+        lineage_ids = {row['id'] for row in policies if row.get('status') == 'retired'}
         policies = [row for row in policies
-                    if (row.get('active', True) or row['id'] in destination_ids)
+                    if row.get('status') in ('active', 'retired')
+                    and (row.get('active', True) or row['id'] in lineage_ids)
                     and not row.get('definition', {}).get('workspace_id')]
         exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
             m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved'))]
     else:
         policies = capture.policies
         data.update(capture.inputs)
+        source_bindings = data.get('source_bindings') or []
         exceptions = capture.inputs['exceptions']
     department = db.get(m.Department, actor.department_id)
     org = db.get(m.Organisation, department.organisation_id)

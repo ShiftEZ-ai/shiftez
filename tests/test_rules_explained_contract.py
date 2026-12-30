@@ -11,11 +11,32 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import (CAPABILITIES, DEPARTMENT_EXPLAINED_RULE_ID_LIMIT, NEVER_OVERRIDDEN,
                                         PERMISSIONS, ROLE_NAMES, DepartmentExplainedRule)
-from packages.domain.rule_explainer import explain_rules, rule_set_fingerprint
+from packages.domain.rule_explainer import _question_group, explain_rules, rule_set_fingerprint
 from packages.domain.validation import exception_for
 from .governance_support import identity
 from .test_rule_catalogue_api import approve, line, propose
 from .test_rule_catalogue_conflicts import lines_for
+
+
+def test_question_group_keeps_catalogue_identity_when_effective_copy_is_primitive():
+    """Expanded primitive copies must not erase the V1/V2 catalogue metadata."""
+    from packages.contracts.rule_catalogue import CATALOGUE_MAPPING, RULE_CATALOGUE, RULE_CATALOGUE_V2
+
+    v2 = {entry['id']: entry for entry in RULE_CATALOGUE_V2}
+    for entry in [*RULE_CATALOGUE, *RULE_CATALOGUE_V2]:
+        original = {'definition': {'rule': {'kind': 'catalogue', 'id': entry['id'],
+                                             'catalogue_version': entry.get('catalogue_version', 1)}}}
+        expected = _question_group({}, original, {}, effective_kind='block_quota', effective_rule=None)
+        primitive = {'kind': 'block_quota', 'comparison': 'maximum'}
+        assert _question_group({}, original, {}, effective_kind='block_quota', effective_rule=primitive) == expected
+        mapped = CATALOGUE_MAPPING.get(entry['id'], entry['id'])
+        if mapped in v2:
+            assert expected in {
+                v2[mapped].get('question_group'),
+                *(v2[mapped].get('question_group_aliases') or {}).values(),
+                *(v2[mapped].get('question_group_by_slot') or {}).values(),
+                *(v2[mapped].get('question_group_by_scope') or {}).values(),
+            }
 
 
 def test_rules_page_capability_is_within_rules_read():
@@ -78,6 +99,50 @@ def test_department_explained_uses_catalogue_identity_for_converted_rules_and_un
             for ident, row in undone_rows.items() if ident in converted_ids} == {
                 ident: (before_rows[ident]['catalogue_id'], before_rows[ident]['question_group'], before_rows[ident]['summary_sentence'])
                 for ident in converted_ids}
+
+
+def test_department_explained_keeps_source_identity_through_two_catalogue_edits(h):
+    """Every retired destination in a conversion chain remains available to Why reads."""
+    from copy import deepcopy
+    from .test_rule_catalogue_v2_api import proposed
+
+    rest = h.policy({'kind': 'min_rest', 'hours': 11})
+    workload = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    conversion = proposed(h)
+    h.command('approver', 'rule.catalogue.activate', {'reason': 'Approve conversion for lineage regression'},
+              conversion['id'], conversion['revision'])
+
+    def edit(catalogue_id, number, value):
+        current = h.get('coordinator', f'/api/rules/catalogue/{catalogue_id}/detail?version=2')['entry']['rule']
+        lines = deepcopy(current['definition']['rule']['lines'])
+        slot = 'min' if catalogue_id == 'duty_spacing' else 'max'
+        lines[0]['numbers'][slot]['value'] = value
+        proposal = h.command('coordinator', 'rule.propose', {
+            'catalogue_id': catalogue_id, 'catalogue_version': 2,
+            'expected_policy_id': current['id'], 'expected_revision': current['revision'],
+            'lines': lines, 'reason': f'Lineage edit {catalogue_id} {value}'})['record']
+        return h.command('approver', 'policy.activate', {'reason': 'Independent lineage review'},
+                         proposal['id'], proposal['revision'])['record']
+
+    edit('workload_limit', 'max', 6)
+    edit('workload_limit', 'max', 7)
+    edit('duty_spacing', 'min', 12)
+    edit('duty_spacing', 'min', 13)
+
+    result = h.get('coordinator', '/api/rules-explained?group_by=question')
+    rows = {row['rule_id']: row for row in result['rules']}
+    assert rows[workload['id']]['catalogue_id'] == 'workload_limit'
+    assert rows[rest['id']]['catalogue_id'] == 'duty_spacing'
+    assert rows[workload['id']]['question_group']
+    assert rows[rest['id']]['question_group']
+
+    draft = h.workspace('Captured converted lineage')
+    captured = h.get('coordinator', f'/api/rules-explained?group_by=question&workspace_id={draft["id"]}')
+    captured_rows = {row['rule_id']: row for row in captured['rules']}
+    assert captured_rows[workload['id']]['catalogue_id'] == 'workload_limit'
+    assert captured_rows[rest['id']]['catalogue_id'] == 'duty_spacing'
+    assert captured_rows[workload['id']]['question_group'] == rows[workload['id']]['question_group']
+    assert captured_rows[rest['id']]['question_group'] == rows[rest['id']]['question_group']
 
 
 @pytest.mark.parametrize('safety', [False, True], ids=['equal-tier', 'safety'])

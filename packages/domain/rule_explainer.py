@@ -790,7 +790,10 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     # ``active_rules`` gives the explainer a catalogue-shaped effective rule.
     # Use that effective catalogue id for the question metadata. Looking only at
     # the source policy loses the page's catalogue grouping after conversion.
-    rule = effective_rule or original.get('definition', {}).get('rule', {})
+    original_rule = original.get('definition', {}).get('rule', {})
+    # Expanded copies use primitive rules for wording. Only a catalogue-shaped
+    # effective rule may replace the original catalogue identity used here.
+    rule = _catalogue_rule(data, original, effective_rule, original_rule)
     catalogue_id = rule.get('id')
     version = rule.get('catalogue_version', 1)
     entry = question_group_entry(catalogue_id, version)
@@ -813,6 +816,26 @@ def _question_group(data, original, scope, effective_kind=None, effective_severi
     if by_scope:
         return by_scope.get('person' if names_people() else 'group', group)
     return group or QUESTION_GROUPS['who_where']
+
+
+def _catalogue_rule(data, original, effective_rule=None, original_rule=None):
+    """Return the catalogue-shaped identity for a source or expanded copy."""
+    from packages.contracts.rule_catalogue import CATALOGUE_MAPPING
+
+    original_rule = original_rule if original_rule is not None else original.get('definition', {}).get('rule', {})
+    if (isinstance(effective_rule, dict) and effective_rule.get('kind') == 'catalogue'
+            and effective_rule.get('id')):
+        return effective_rule
+    if isinstance(original_rule, dict) and original_rule.get('kind') == 'catalogue' and original_rule.get('id'):
+        return original_rule
+    for raw in data.get('source_bindings') or ():
+        binding = raw.get('data', raw) if isinstance(raw, dict) else raw
+        if binding.get('source_policy_id') != original.get('id') or not binding.get('source_catalogue_id'):
+            continue
+        return {'kind': 'catalogue', 'id': CATALOGUE_MAPPING.get(binding['source_catalogue_id'],
+                                                                binding['source_catalogue_id']),
+                'catalogue_version': 2}
+    return original_rule
 
 
 def _merge_effective_sentence(row, sentence):
@@ -1346,6 +1369,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
         kind = rule.get('kind')
         sentence_level = definition.get('severity', 'mandatory')
         level = 'mandatory' if sentence_level == 'mandatory' else 'advisory'
+        catalogue_rule = _catalogue_rule(data, original, rule, original_rule)
         question_group = QUESTION_GROUPS['who_where']
         safety = True
         safety_error = None
@@ -1370,7 +1394,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             display_line = source_line if source_line is not None else template_line
             period = _period_words(display_rule, display_line)
             condition = _condition_text(labels, display_scope.get('conditions'), restriction_allowed=restriction_allowed)
-            question_group = _question_group(data, original, scope, kind, sentence_level, rule)
+            question_group = _question_group(data, original, scope, kind, sentence_level, catalogue_rule)
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
                                       audience=audience, condition=condition, level=level, weight=weight,
@@ -1383,8 +1407,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             rid = original['id']
             if rid not in grouped:
                 grouped[rid] = {'rule_id': rid, 'title': original.get('name') or 'Rule',
-                                'catalogue_id': (rule.get('id') if rule.get('kind') == 'catalogue'
-                                                 else original_rule.get('id')),
+                                'catalogue_id': catalogue_rule.get('id') if isinstance(catalogue_rule, dict) else None,
                                 'question_group': question_group,
                                 'level': sentence['level'], 'safety': sentence['safety'], 'sentences': [],
                                 'line_ids': [], 'summary_sentence': None, 'summary_short': None,
@@ -1408,8 +1431,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             row = grouped.get(rid)
             if row is None:
                 row = {'rule_id': rid, 'title': original.get('name') or 'Rule',
-                       'catalogue_id': (rule.get('id') if rule.get('kind') == 'catalogue'
-                                        else original_rule.get('id')),
+                       'catalogue_id': catalogue_rule.get('id') if isinstance(catalogue_rule, dict) else None,
                        'question_group': question_group, 'level': level, 'safety': bool(safety),
                        'sentences': [], 'line_ids': [], 'summary_sentence': None,
                        'summary_short': None, 'unexplained': True}

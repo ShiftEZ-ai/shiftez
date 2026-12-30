@@ -217,6 +217,9 @@ type Shown={e:Entry;lines:{line:RuleLine;n:number}[];hit:boolean};
 /** A rule with the lines the view lists; `hit`: only lines a search or filter matched. */
 export type ShownRule=Shown;
 export type RuleGroup={id:string;name:string;letter?:string;rows:Shown[]};
+/** A rule is in force only when it is on and has an active unfiltered line. */
+export const ruleIsInForce=(e:Entry,allLines:readonly RuleLine[],effective:(line:RuleLine)=>string):boolean=>
+  isOn(e)&&allLines.some(line=>effective(line)==='active');
 /** One choice an issue offers, in words; `recommended`: the server's own advice. */
 export type IssueChoice={label:string;recommended:boolean;/** It stages a change (else it opens or acknowledges). */stages:boolean;run:()=>void};
 /** The Rules collection as the new Rules page (wb_rules.ts) reads it: what the view lists and every action on it. */
@@ -808,7 +811,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // "Not in force" is a state group, never a catch-all for missing
     // explanation metadata. Active rules without a question answer get a
     // distinct fallback so they remain visible and are not misreported as off.
-    const inForce=(x:Shown)=>isOn(x.e)&&(!x.lines.length||x.lines.some(({line})=>effective(line)==='active'));
+    const inForce=(x:Shown)=>ruleIsInForce(x.e,linesOf(x.e).map(({line})=>line as RuleLine),effective);
     const unplaced=rows.filter(x=>inForce(x)&&!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group));
     const notInForce=rows.filter(x=>!inForce(x));
     return by==='question'

@@ -630,6 +630,67 @@ def outside_selected_group(data, shift, *, boundary_inputs):
             for pid in pool - first_eligible_group(groups)}
 
 
+def mark_qualified(data, shift, participant, *, outside=None):
+    """Whether a team-lead mark still holds under the same rule the rota check reads.
+
+    A duty with no team-lead requirement only warns in the check, so its mark is governed
+    by duty qualification alone. Where a team-lead requirement applies, the person must
+    qualify for both the duty and the leadership rule (including whole-duty continuity and
+    selection order). Leave or absence does not end a qualification and keeps the mark.
+    """
+    if not participant.get('team_lead'):
+        return False
+    from .validation import coverage_boundary_inputs, effective_type_definition, qualified as duty_qualified
+    pid = participant['person_id']
+    a, b = aware(participant['start']), aware(participant['end'])
+    definition = effective_type_definition(data, shift)
+    if not duty_qualified(data, pid, shift, definition, a, b):
+        return False
+    rules = requirements(data, shift, a, b)
+    if not rules:
+        return True
+    if not coverage_qualified(data, pid, shift, a, b) or not covers_required(data, participant, shift):
+        return False
+    if outside is None and any(r.get('selection_order') for r in rules):
+        outside = outside_selected_group(data, shift, boundary_inputs=coverage_boundary_inputs(data))
+    return not outside or pid not in outside
+
+
+def with_qualified_lead_marks(data, shifts):
+    """Return shifts with `team_lead` cleared wherever the rota check rule no longer qualifies the person.
+
+    Never mutates `data` or `shifts`.
+    """
+    if not any(not inactive(shift) and any(p.get('team_lead') for p in shift.get('participants', ()))
+               for shift in shifts):
+        return shifts
+    from .validation import coverage_boundary_inputs, prepare_assignment_trials
+    work = prepare_assignment_trials({**data})
+    prepare(work)
+    boundary_inputs = None
+    result = []
+    for shift in shifts:
+        participants = shift.get('participants', ())
+        if inactive(shift) or not any(p.get('team_lead') for p in participants):
+            result.append(shift)
+            continue
+        outside = None
+        if any(r.get('selection_order') for r in requirements(work, shift, shift['start'], shift['end'])):
+            if boundary_inputs is None:
+                boundary_inputs = coverage_boundary_inputs(work)
+            outside = outside_selected_group(work, shift, boundary_inputs=boundary_inputs)
+        changed = False
+        updated = []
+        for p in participants:
+            if p.get('team_lead') and not mark_qualified(work, shift, p, outside=outside):
+                updated.append({**p, 'team_lead': False})
+                changed = True
+            else:
+                updated.append(p)
+        result.append({**shift, 'participants': updated} if changed else shift)
+    return result
+
+
 def lead_candidate_blockers(data, shift, candidates, *, boundary_inputs=None):
     """Map each possible lead to the higher-group attendees who must be absent.
 

@@ -272,6 +272,68 @@ def test_nested_count_buckets_keep_separate_penalties_and_source_identities(h):
     assert proof['identical']
 
 
+def test_converted_quota_with_target_and_blank_dated_person_row_gives_identical_findings(h):
+    """Issue #4941: a calendar-week quota with a target and a dated person row without a number of its own converts
+    cleanly and yields the exact same findings, quota report, score and CP-SAT model for maximum, minimum and range."""
+    base = fixture(h, people=22, sessions=3)
+    base['organisation']['week_start'] = 0  # Monday
+    base['workspace'].update(starts_on='2026-10-05', ends_on='2026-10-19')
+    keep = list(base['people'])[:4]
+    base['people'] = {pid: base['people'][pid] for pid in keep}
+    base['memberships'] = [row for row in base['memberships'] if row['person_id'] in base['people']]
+    base['eligibilities'] = [row for row in base['eligibilities'] if row['person_id'] in base['people']]
+    named_person = keep[0]
+    shift_template = copy.deepcopy(base['shifts'][0])
+    participant_template = copy.deepcopy(shift_template['participants'][0])
+    # Assign named_person to 3 duties in week 1 (above max 2 and target 1) while other staff have 0 duties.
+    base['shifts'] = []
+    for i, day in enumerate(('2026-10-05', '2026-10-06', '2026-10-07')):
+        start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
+        base['shifts'].append({
+            **copy.deepcopy(shift_template),
+            'id': uid(9000 + i),
+            'start': start,
+            'end': end,
+            'participants': [{
+                **copy.deepcopy(participant_template),
+                'id': uid(9100 + i),
+                'shift_id': uid(9000 + i),
+                'person_id': named_person,
+                'start': start,
+                'end': end,
+            }],
+        })
+    base['focus_ids'] = [s['id'] for s in base['shifts']]
+    cases = [
+        ('maximum', {'amount': 2, 'target_amount': 1}, {'QUOTA_ABOVE_MAXIMUM', 'QUOTA_ABOVE_TARGET', 'QUOTA_BELOW_TARGET'}),
+        ('minimum', {'amount': 2, 'target_amount': 3}, {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}),
+        ('range', {'amount': 1, 'maximum_amount': 2, 'target_amount': 1},
+         {'QUOTA_ABOVE_MAXIMUM', 'QUOTA_ABOVE_TARGET', 'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}),
+    ]
+    for offset, (comparison_kind, bounds, expected_codes) in enumerate(cases):
+        data = copy.deepcopy(base)
+        quota_policy = source(
+            1800 + offset,
+            {'kind': 'block_quota', 'metric': 'duties', 'comparison': comparison_kind,
+             'starts_on': '2026-10-05', 'ends_on': '2026-10-19', 'window_alignment': 'calendar_week', **bounds},
+            per_person=[{'person_id': named_person, 'starts_on': '2026-10-05', 'ends_on': '2026-10-12'}],
+        )
+        quota_policy['department_id'] = data['workspace']['department_id']
+        data['policies'] = [quota_policy]
+        before_findings = evaluate(copy.deepcopy(data), _skip_rounds=True)['findings']
+        assert expected_codes <= {f['code'] for f in before_findings}, comparison_kind
+        assert any(f.get('person_id') == named_person and f['code'].startswith('QUOTA_') for f in before_findings)
+        after, plan = converted(data)
+        assert not plan['blocked']
+        proof = strict_proof(data, after)
+        assert proof['expanded']['equal'], comparison_kind
+        assert proof['findings']['equal'], comparison_kind
+        assert proof['quota']['equal'], comparison_kind
+        assert proof['score']['equal'], comparison_kind
+        assert proof['model']['equal'], comparison_kind
+        assert proof['identical'], comparison_kind
+
+
 def test_a_lost_duplicate_or_changed_fact_blocks_strict_proof(h):
     data = fixture(h, people=22, sessions=3)
     duplicated = copy.deepcopy(data)

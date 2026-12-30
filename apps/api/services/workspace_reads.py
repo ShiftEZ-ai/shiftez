@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from weakref import ref
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Integer, String, bindparam, case, cast, exists, func, inspect, literal, select, true, union_all
+from sqlalchemy import Integer, String, and_, bindparam, case, cast, exists, func, inspect, literal, or_, select, true, union_all
 from sqlalchemy.orm import object_session
 from apps.api import models as m
 from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, UNPUBLISHED_ROTA_STATES,
@@ -50,12 +50,16 @@ _FAST_ETAG_KIND_NAMES = (
     'review_routes',
     'review_delegations',
     'publications',
+    'planning_settings',
+    'planning_groups',
+    'dept_change_lists',
+    'definition_history',
 )
 
 
 @cache
 def _fast_etag_metadata_query():
-    """Static 11-table metadata revision union; built once so hot reads only bind parameters."""
+    """Static 15-table metadata revision union; built once so hot reads only bind parameters."""
     workspace_id, department_id = bindparam('workspace_id'), bindparam('department_id')
     workspace_tables = (
         (m.Approval, m.Approval.workspace_id),
@@ -71,13 +75,47 @@ def _fast_etag_metadata_query():
                func.max(cls.created_at).label('created_at')).where(column == workspace_id)
         for index, (cls, column) in enumerate(workspace_tables)
     ]
-    for offset, cls in enumerate((m.AuditEvent, m.ReviewRoute, m.ReviewDelegation, m.Publication)):
-        query = select(literal(len(workspace_tables) + offset).label('kind'), func.max(cls.revision).label('revision'),
+    dept_tables = (
+        (m.AuditEvent, func.max),
+        (m.ReviewRoute, func.max),
+        (m.ReviewDelegation, func.max),
+        (m.Publication, func.max),
+        (m.PlanningSettingsVersion, func.max),
+        (m.PlanningGroupVersion, func.sum),
+        (m.PublicationChangeList, func.sum),
+        (m.DefinitionHistory, func.sum),
+    )
+    for offset, (cls, rev_agg) in enumerate(dept_tables):
+        query = select(literal(len(workspace_tables) + offset).label('kind'), rev_agg(cls.revision).label('revision'),
                        func.max(cls.created_at).label('created_at')).where(cls.department_id == department_id)
         if cls is m.AuditEvent:
             query = query.where(cls.target_id == workspace_id)
         metadata_queries.append(query)
     return union_all(*metadata_queries)
+
+
+def _row_stamp_value(db, *columns):
+    """Encode composite row columns into a collision-free value for row_revision_stamp()."""
+    if db.get_bind().dialect.name == 'sqlite':
+        return func.json_array(*columns).label('revision')
+    return cast(func.json_build_array(*columns), String).label('revision')
+
+
+def _workspace_identity_ids(workspace):
+    """Collect identity IDs directly referenced on the already-loaded workspace row."""
+    ids = {
+        ident
+        for ident in (workspace.archived_by, workspace.created_by, workspace.last_edited_by)
+        if isinstance(ident, str) and ident
+    }
+    for rows in (workspace.rule_adjustments, workspace.target_overrides, workspace.accepted_issues):
+        if isinstance(rows, list):
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get('by'), str) and row['by']:
+                    ids.add(row['by'])
+    if isinstance(workspace.return_note, dict) and isinstance(workspace.return_note.get('by'), str) and workspace.return_note['by']:
+        ids.add(workspace.return_note['by'])
+    return ids
 
 
 def _remember_no_recurring_blockers(db, organisation_id, has_blockers):
@@ -113,11 +151,54 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         .subquery()
     )
     has_blockers_col = exists(recurring_blockers(actor.organisation_id).with_only_columns(literal(1))).label('has_blockers')
+    RB, I, W, A = m.RoleBinding, m.Identity, m.Workspace, m.WorkspaceAccessVersion
+    role_bindings_stamp = row_revision_stamp(
+        db,
+        select(
+            RB.id,
+            _row_stamp_value(db, RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on),
+        ).where(RB.department_id == actor.department_id),
+    )
+    dept_identity_ids = select(RB.identity_id).where(RB.department_id == actor.department_id)
+    explicit_identity_ids = _workspace_identity_ids(workspace)
+    identity_scope = (
+        or_(I.id.in_(dept_identity_ids), I.id.in_(sorted(explicit_identity_ids)))
+        if explicit_identity_ids
+        else I.id.in_(dept_identity_ids)
+    )
+    identities_stamp = row_revision_stamp(
+        db,
+        select(
+            I.id,
+            _row_stamp_value(db, I.revision, I.display_name, I.disabled, I.person_id),
+        ).where(identity_scope),
+    )
+    siblings_stamp = row_revision_stamp(
+        db,
+        select(
+            W.id,
+            _row_stamp_value(
+                db,
+                W.revision, W.status, W.archived_at, W.starts_on, W.ends_on,
+                W.access_version_id, W.context_draft_id, A.purpose, A.revision,
+            ),
+        )
+        .select_from(W)
+        .outerjoin(A, A.id == W.access_version_id)
+        .where(
+            W.department_id == workspace.department_id,
+            or_(
+                and_(W.starts_on < workspace.ends_on, W.ends_on > workspace.starts_on),
+                W.context_draft_id == workspace.id,
+            ),
+        ),
+    )
     columns = [
         stored_check_stamp(workspace.id),
         department.revision, department.catalogue_revision, department.leave_reason_display,
         organisation.revision, organisation.input_revision, organisation.availability_revision, organisation.timezone,
         latest_baseline.c.baseline_id, latest_baseline.c.baseline_hash, has_blockers_col,
+        role_bindings_stamp, identities_stamp, siblings_stamp,
     ]
     if workspace.base_publication_id:
         columns.append(
@@ -141,7 +222,8 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
     dept_rev, dept_cat_rev, leave_display = row[1], row[2], row[3]
     org_rev, org_in_rev, org_avail_rev, timezone = row[4], row[5], row[6], row[7]
     baseline_id, baseline_hash, has_blockers = row[8], row[9], bool(row[10])
-    cursor = 11
+    role_bindings_val, identities_val, siblings_val = row[11], row[12], row[13]
+    cursor = 14
     base_until = None
     if workspace.base_publication_id:
         base_until = row[cursor]
@@ -155,11 +237,14 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         org_rev, org_in_rev, org_avail_rev,
         actor.support_grant_id is not None,  # it reads leave in other words
         str(m.now().astimezone(ZoneInfo(timezone)).date()),
+        role_bindings_val, identities_val, siblings_val,
     ]
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.
         validation_stamp = check_stamp(db, workspace)
     stamp = [REVIEW_CURRENCY_PROJECTION, workspace.revision, workspace.content_revision, workspace.status,
+             workspace.name, workspace.archived_at, workspace.archived_by, workspace.rule_adjustments,
+             workspace.target_overrides, workspace.accepted_issues, workspace.return_note,
              validation_stamp, fingerprint_environment(db, actor, workspace), *parent_revisions,
              *draft_policy_hint(workspace).values(),
              *context_draft_hint(db, workspace).values()]

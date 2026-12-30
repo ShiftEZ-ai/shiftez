@@ -462,6 +462,16 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             (row.definition.get('supervision') or {}).get('programme_required', False))}
     raw_value = dict(payload.value)
     if kind == 'rotations' and row is not None:
+        if {'service_id', 'include_service_ids'} <= raw_value.keys():
+            stored_include = list(row.include_service_ids or ([row.service_id] if row.service_id else []))
+            # A persisted single-service row carries the legacy service_id and its derived
+            # one-item include list. Full-row editors submit both fields, so keep those
+            # mirrors aligned when only service_id was changed. A changed include list,
+            # including any multi-service scope, still goes through strict validation.
+            if (len(stored_include) == 1 and raw_value['include_service_ids'] == stored_include
+                    and raw_value['service_id'] != row.service_id):
+                raw_value['include_service_ids'] = ([raw_value['service_id']]
+                                                    if raw_value['service_id'] else [])
         if 'include_service_ids' not in raw_value and 'service_id' not in raw_value:
             raw_value['include_service_ids'] = list(row.include_service_ids or ([row.service_id] if row.service_id else []))  # noqa: E501
         if 'exclude_service_ids' not in raw_value:

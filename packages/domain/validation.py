@@ -1303,8 +1303,15 @@ def _completeness_peers(data, shifts):
     zone = data['organisation']['timezone']
     people = data.get('people') or {}
     dated = [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes') for row in (data.get(name) or {}).values()]
-    dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships', 'rotations')
+    dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships')
               for pid in people for row in person_rows(data, name, pid)]
+    # Scoped rotations need their boundaries as peer split points. A legacy
+    # single-service row still carries service_id, while department-only rotations
+    # have no service scope and must not add completeness work.
+    dated += [row for pid in people for row in person_rows(data, 'rotations', pid)
+              if (row.get('service_id')
+                  or bool(row.get('exclude_service_ids'))
+                  or len(row.get('include_service_ids') or ()) > 1)]
     days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}
     days |= {str(person['inactive_from'])[:10] for person in people.values() if person.get('inactive_from')}
     points = sorted({_midnight(day, zone) for day in days})

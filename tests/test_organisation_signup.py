@@ -52,7 +52,9 @@ def test_duplicate_request_and_replayed_or_expired_token(signup_platform):
 
 
 def test_public_signup_never_returns_verification_token(signup_platform):
-    response = TestClient(signup_platform.app).post(
+    client = TestClient(signup_platform.app, base_url=signup_platform.settings.public_origin)
+    client.headers["origin"] = signup_platform.settings.public_origin
+    response = client.post(
         "/api/signup", json=value(email="public-founder@example.test").model_dump(mode="json"))
     assert response.status_code == 200, response.text
     assert response.json().get("verification_token") in (None, "")

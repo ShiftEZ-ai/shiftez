@@ -2136,11 +2136,12 @@ def discard_finished_snapshot_input_state(session, transaction):
 ORGANISATION_SETTING = "rota.organisation_id"
 IDENTITY_SETTING = "rota.identity_id"
 SIGN_IN_DEPARTMENTS_SETTING = "rota.sign_in_department_ids"
-SESSION_TOKEN_SETTING = "rota.session_token_hash"
-CALENDAR_TOKEN_SETTING = "rota.calendar_token_hash"
-AGENT_TOKEN_SETTING = "rota.agent_token_hash"
-ACCOUNT_LINK_TOKEN_SETTING = "rota.account_link_token_hash"
-MONITOR_TOKEN_SETTING = "rota.monitor_token_hash"
+# These are PostgreSQL GUC key names used to bind hashed tokens, not secret values.
+SESSION_TOKEN_SETTING = "rota.session_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+CALENDAR_TOKEN_SETTING = "rota.calendar_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+AGENT_TOKEN_SETTING = "rota.agent_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+ACCOUNT_LINK_TOKEN_SETTING = "rota.account_link_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+MONITOR_TOKEN_SETTING = "rota.monitor_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
 PLATFORM_SCOPE_SETTING = "rota.platform_scope"
 WORKER_QUEUE_SCOPE_SETTING = "rota.worker_queue_scope"
 

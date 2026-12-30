@@ -23,8 +23,9 @@ from packages.domain.rule_migration_proof import _retained_rules, strict_expande
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 
-from .rota_strategies import CLINIC, policy, uid
+from .rota_strategies import CLINIC, DEPARTMENT, policy, snapshot, uid
 from .test_blank_dated import ADVICE, DAYS, MUST, RANK, rule, world
+from .test_lines_inside_a_week import catalogue
 from .test_numbers_by_day import HOW, KINDS, TIMES, WEEKS_AS_QUOTA, named, written
 from .test_numbers_by_day import world as shared
 from .test_replaced_limits import all_of, one_of
@@ -405,3 +406,178 @@ def test_older_each_rule_with_changing_rank_keeps_authored_reach_path_depth():
     assert [(r['bucket'], r['people'][0]['matched_paths'], r['clinics'][0]['matched_paths']) for r in with_change] == [
         (r['bucket'], r['people'][0]['matched_paths'], r['clinics'][0]['matched_paths']) for r in no_change
     ] == [([['0.1:service_ids', CLINIC]], ['0.0', '0.1'], ['0.1'])]
+
+
+GROUP_A, GROUP_B = uid('group-a'), uid('group-b')
+
+
+def _group_overnight_world(first_day, end_day, shift_day_offset, group_start, group_end, *, placed=True):
+    """Two people (`p0`, `p1`) and one 12h overnight shift; only `p0` is eligible so schedulers test `p0`."""
+    data = snapshot({
+        'zone': 'Etc/UTC', 'first': first_day, 'people': 2,
+        'duties': [[shift_day_offset, NIGHT]], 'rules': [], 'leave': [],
+        'cover': {NIGHT: [0, None]}, 'placed': [[0, 0]] if placed else [],
+    })
+    data['workspace']['ends_on'] = end_day
+    data['quota_context'] = {'start': '2026-01-01T00:00:00+00:00', 'end': '2028-01-01T00:00:00+00:00', 'complete': True}
+    for definition in (
+        *(row['definition'] for row in data['types'].values()),
+        *(shift['type_snapshot']['definition'] for shift in data['shifts']),
+    ):
+        definition['requirements'][0]['target'] = 1
+    p0, p1 = uid('p0'), uid('p1')
+    data['eligibilities'] = [e for e in data['eligibilities'] if e['person_id'] == p0]
+    always = {'starts_on': '2020-01-01', 'ends_on': None, 'active': True}
+    data['programmes'] = {
+        GROUP_A: {'id': GROUP_A, 'name': 'Synthetic group A', **always},
+        GROUP_B: {'id': GROUP_B, 'name': 'Synthetic group B', **always},
+    }
+    data['programme_memberships'] = [
+        {'id': uid('p0-ga'), 'person_id': p0, 'programme_id': GROUP_A, 'department_id': DEPARTMENT,
+         'active': True, 'starts_on': group_start, 'ends_on': group_end or '2029-01-01'},
+        {'id': uid('p1-gb'), 'person_id': p1, 'programme_id': GROUP_B, 'department_id': DEPARTMENT,
+         'active': True, 'starts_on': '2020-01-01', 'ends_on': '2029-01-01'},
+    ]
+    return data
+
+
+def _group_quota_policy(path, first_day, end_day, unrelated_start, unrelated_end):
+    """Mandatory Group A max 6h weekly quota paired with an unrelated dated line across all 3 split paths."""
+    base_rule = {
+        'kind': 'block_quota', 'starts_on': first_day, 'ends_on': end_day,
+        'comparison': 'maximum', 'metric': 'scheduled_hours', 'window_alignment': 'calendar_week',
+    }
+    p1 = uid('p1')
+    ga_scope = all_of(one_of('programme_ids', GROUP_A))
+    if path == 'baseline':
+        return catalogue(base_rule, 'amount', ('ga', 6, ga_scope, {}))[0]
+    if path == 'outranked_no_limit':
+        return catalogue(
+            base_rule, 'amount',
+            ('ga', 6, ga_scope, {}),
+            ('p1-nl', None, all_of(one_of('person_ids', p1)),
+             {'starts_on': unrelated_start, 'ends_on': unrelated_end}),
+        )[0]
+    if path == 'others_group_b':
+        return catalogue(
+            base_rule, 'amount',
+            ('ga', 6, ga_scope, {}),
+            ('gb', 40, all_of(one_of('programme_ids', GROUP_B)),
+             {'starts_on': unrelated_start, 'ends_on': unrelated_end}),
+        )[0]
+    assert path == 'older_per_person'
+    older_rule = policy('older-ga', {**base_rule, 'amount': 6}, ga_scope)
+    older_rule['definition']['per_person'] = [
+        {'person_id': p1, 'amount': 40, 'starts_on': unrelated_start, 'ends_on': unrelated_end},
+    ]
+    return older_rule
+
+
+@pytest.mark.parametrize('path', ['baseline', 'outranked_no_limit', 'others_group_b', 'older_per_person'])
+def test_unrelated_dated_line_never_drops_group_end_at_midnight_overnight_hours(path):
+    """P0 holds Group A 2026-10-05..2026-10-10 on Fri 20:00-Sat 08:00 (12h) under mandatory Group A max 6h.
+
+    Adding an unrelated dated line (`OUTRANKED` No limit, `_others` Group B 40h, or older `OWN_LINE` per_person 40h)
+    must keep P0 at 12.0 / 6.0 (`above_maximum`) in validation and keep both CP-SAT and basic from scheduling it.
+    """
+    p0 = uid('p0')
+    quota = _group_quota_policy(path, '2026-10-05', '2026-10-19', '2026-10-05', '2026-10-06')
+    data = {**_group_overnight_world('2026-10-05', '2026-10-19', 4, '2026-10-05', '2026-10-10'),
+            'policies': [quota]}
+    before = copy.deepcopy(data)
+    result = evaluate(data)
+    assert data == before
+    p0_rows = [
+        (r['amount'], r['actual'], r['status'])
+        for r in result['quota_report']['rows']
+        if r['person_id'] == p0 and r['starts_on'] <= '2026-10-09' < r['ends_on']
+    ]
+    assert p0_rows == [(6.0, 12.0, 'above_maximum')]
+    errors = [
+        f for f in finding_observations(result)
+        if f['person_id'] == p0 and f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['severity'] == 'error'
+    ]
+    assert len(errors) == 1 and errors[0]['detail']['actual'] == 12.0 and errors[0]['detail']['amount'] == 6.0
+
+    empty = {
+        **_group_overnight_world('2026-10-05', '2026-10-19', 4, '2026-10-05', '2026-10-10', placed=False),
+        'policies': [copy.deepcopy(quota)],
+    }
+    for engine in (cp_sat, basic):
+        planned = engine(copy.deepcopy(empty), 5, deterministic=True)
+        p0_added = [a for a in (planned.get('additions') or ()) if a['participant']['person_id'] == p0]
+        assert p0_added == [], (path, engine.__module__, p0_added)
+
+
+@pytest.mark.parametrize('path', ['baseline', 'outranked_no_limit', 'others_group_b', 'older_per_person'])
+def test_unrelated_dated_line_never_adds_group_gain_at_midnight_overnight_hours(path):
+    """Symmetric: P0 gains Group A at 2027-07-01 midnight during Wed 20:00-Thu 08:00 (12h) under Group A max 6h.
+
+    Adding an unrelated dated line must keep P0 at 0.0 / 6.0 (`met`) in validation and allow both schedulers to place
+    P0 on the shift, matching the baseline without the unrelated line.
+    """
+    p0 = uid('p0')
+    quota = _group_quota_policy(path, '2027-06-14', '2027-07-12', '2027-06-28', '2027-06-29')
+    data = {**_group_overnight_world('2027-06-14', '2027-07-12', WED, '2027-07-01', None),
+            'policies': [quota]}
+    result = evaluate(data)
+    p0_rows = [
+        (r['amount'], r['actual'], r['status'])
+        for r in result['quota_report']['rows']
+        if r['person_id'] == p0 and r['starts_on'] <= '2027-07-01' < r['ends_on']
+    ]
+    assert p0_rows == [(6.0, 0.0, 'met')]
+    assert not [
+        f for f in finding_observations(result)
+        if f['person_id'] == p0 and f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['severity'] == 'error'
+    ]
+
+    empty = {
+        **_group_overnight_world('2027-06-14', '2027-07-12', WED, '2027-07-01', None, placed=False),
+        'policies': [copy.deepcopy(quota)],
+    }
+    for engine in (cp_sat, basic):
+        planned = engine(copy.deepcopy(empty), 5, deterministic=True)
+        p0_added = [a for a in (planned.get('additions') or ()) if a['participant']['person_id'] == p0]
+        assert len(p0_added) == 1, (path, engine.__module__, p0_added)
+
+
+@pytest.mark.parametrize(
+    'group_start,group_end,expected_rows,can_place',
+    [
+        ('2026-10-05', '2026-10-10', [(8.0, 4.0, 'met'), (40.0, 12.0, 'met')], True),
+        ('2026-10-10', None, [(8.0, 12.0, 'above_maximum'), (40.0, 4.0, 'met')], False),
+    ],
+    ids=['leaves group into everyone at midnight', 'enters group from everyone at midnight'],
+)
+def test_everyone_plus_group_handoff_at_midnight_still_splits_overnight_hours(
+    group_start, group_end, expected_rows, can_place,
+):
+    """When Everyone 40h actually takes over from (or hands off to) Group A 8h at midnight, hours split at midnight."""
+    p0 = uid('p0')
+    base_rule = {
+        'kind': 'block_quota', 'starts_on': '2026-10-05', 'ends_on': '2026-10-19',
+        'comparison': 'maximum', 'metric': 'scheduled_hours', 'window_alignment': 'calendar_week',
+    }
+    quota = catalogue(
+        base_rule, 'amount',
+        ('everyone', 40, None, {}),
+        ('ga', 8, all_of(one_of('programme_ids', GROUP_A)), {}),
+    )[0]
+    data = {**_group_overnight_world('2026-10-05', '2026-10-19', 4, group_start, group_end),
+            'policies': [quota]}
+    result = evaluate(data)
+    p0_rows = sorted(
+        (r['amount'], r['actual'], r['status'])
+        for r in result['quota_report']['rows']
+        if r['person_id'] == p0 and r['starts_on'] <= '2026-10-09' < r['ends_on']
+    )
+    assert p0_rows == expected_rows
+    empty = {
+        **_group_overnight_world('2026-10-05', '2026-10-19', 4, group_start, group_end, placed=False),
+        'policies': [copy.deepcopy(quota)],
+    }
+    for engine in (cp_sat, basic):
+        planned = engine(copy.deepcopy(empty), 5, deterministic=True)
+        p0_added = [a for a in (planned.get('additions') or ()) if a['participant']['person_id'] == p0]
+        assert len(p0_added) == int(can_place), (engine.__module__, p0_added)

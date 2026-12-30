@@ -24,9 +24,9 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
+from .conditions import (HELD, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
                          beside_facts, bind_level_window, evaluate as matches_conditions,
-                         freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
+                         freeze_key, has_session_lines, reported_rule_id, rule_holds, scope_tree, counting_key, counting_views, flat_scope_values,
                          duty_date_possible, personal_count_bucket, personal_scope_visible, numbers_beside, read_for, read_once,
                          quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness,
                          unchanged_stretch, witness_scope_key,
@@ -1737,14 +1737,64 @@ def _clipped_parts(intervals, a, b):
     return merged
 
 
+def _replacement_guards(tree):
+    """Leaf replacement-guard conditions (`OUTRANKED`, `OVERRIDDEN`, `OWN_LINE`) anywhere in a scope tree."""
+    guards = []
+    if not tree:
+        return guards
+    stack = [tree]
+    while stack:
+        node = stack.pop()
+        if 'conditions' in node:
+            stack.extend(node['conditions'])
+        elif node.get('field') in _SPLIT_SCOPE_FIELDS:
+            guards.append((node['field'], node.get('op'), tuple(absolute_values(node) or ())))
+    return guards
+
+
+def _replaced_on_parts(data, scope, pid, shift, rotation_at, start, end, parts):
+    """Whether any replacement line (`OUTRANKED`/`OVERRIDDEN`/`OWN_LINE`) in `scope` matches `pid` on any segment."""
+    if pid is None:
+        return False
+    guards = _replacement_guards(scope_tree(scope))
+    if not guards:
+        return False
+    scope_data = safety_scope_inputs(data, scope)
+    bounds = (start, end)
+    for lo, hi in parts:
+        holds = rule_holds(scope_data, pid, shift, lo, hi, rotation_at=rotation_at, at_start=NOTHING,
+                           duty_bounds=bounds)
+        for field, op, values in guards:
+            matched = holds.overridden(values, op == 'none') if field == OVERRIDDEN else holds(field, values)
+            if matched:
+                return True
+    return False
+
+
+def _held_rotation_at(policy, start, a, zone):
+    """Reference moment for start-of-duty person facts inside period `[a, b)`, matching `_scope_counts`."""
+    ref = max(start, a)
+    if policy.get('starts_on'):
+        starts = local_midnight(str(policy['starts_on']), zone)
+        if starts > ref:
+            ref = starts
+    return ref
+
+
 def _day_parts_credit(data, policy, pid, shift, participant, a, b, start, end):
     """Attribute a timed overnight duty's hours to the local days on which this line holds."""
-    parts = _parts(data, start, end)
+    count_start, count_end = max(start, a), min(end, b)
+    parts = _parts(data, count_start, count_end)
     if len(parts) == 1:
         if not _scope_counts(data, policy, pid, shift, start, end, a, b):
             return None
         return _quota_credit(data, policy, shift, participant, a, b, start, end)
-    own = _own_parts(data, policy, pid, shift, start, end, parts, None)
+    scope = policy['definition']['scope']
+    ref_start = _held_rotation_at(policy, start, a, data['organisation']['timezone'])
+    segment_facts = _replaced_on_parts(data, scope, pid, shift, ref_start, start, end, parts)
+    own = _own_parts(data, policy, pid, shift, start, end, parts, None,
+                     readings=(NOTHING,) if segment_facts else (HELD,),
+                     rotation_at=start if segment_facts else ref_start)
     clipped = _clipped_parts(own, a, b)
     if not clipped:
         return None
@@ -1799,15 +1849,48 @@ def _number_credit(data, policy, pid, shift, participant, period, a, b, start, e
     mine = its_own = theirs = whole = None
     if turns and not policy.get('_throughout'):
         parts = _parts(data, start, end) if timed else [(start, end)]
+        split = len(parts) > 1
+        beside = numbers_beside(data, policy, pid)
 
-        def of(number, candidate_scope=None):
-            return _span_of(data, number, pid, shift, start, end, parts, a, b, candidate_scope)
+        def of(number, candidate_scope=None, *, readings=None, rotation_at=start):
+            return _span_of(data, number, pid, shift, start, end, parts, a, b, candidate_scope,
+                            readings=readings, rotation_at=rotation_at)
 
-        mine = its_own = of(policy)
+        def held_span(number, candidate_scope=None):
+            zone = data['organisation']['timezone']
+            in_period = [part for part in parts if part[0] < b and a < part[1]
+                         and _val().within_dates(number, part[0], part[0] + timedelta(microseconds=1), zone)]
+            if not in_period:
+                return None
+            cand = candidate_scope or number['definition']['scope']
+            ref_start = _held_rotation_at(number, start, a, zone)
+            if _replaced_on_parts(data, cand, pid, shift, ref_start, start, end, in_period):
+                return of(number, candidate_scope, readings=(NOTHING,))
+            return of(number, candidate_scope, readings=(HELD,), rotation_at=ref_start)
+
+        if split:
+            family = [policy, *beside]
+            seg_spans = [of(number, readings=(NOTHING,)) for number in family]
+            in_period_sets = [
+                frozenset(part for part in span[0] if part[0] < b and a < part[1]) if span is not None else frozenset()
+                for span in seg_spans
+            ]
+            resolved = []
+            for idx, (number, span, own_set) in enumerate(zip(family, seg_spans, in_period_sets, strict=True)):
+                other_diff = any(other_set - own_set for j, other_set in enumerate(in_period_sets) if j != idx)
+                resolved.append(span if other_diff else held_span(number))
+            mine = its_own = resolved[0]
+            spans = [span for span in resolved[1:] if span is not None]
+        else:
+            mine = its_own = of(policy)
+            spans = [span for other in beside if (span := of(other))]
         if not mine and '_own_scope' in policy and holds(policy['_own_scope']):
-            its_own = (of(policy, policy['_own_scope']) if isinstance(policy['_lines_together'], dict)
-                       else ([(start, end)], None))
-        spans = [span for other in numbers_beside(data, policy, pid) if (span := of(other))]
+            if isinstance(policy['_lines_together'], dict):
+                its_own = (of(policy, policy['_own_scope'], readings=(NOTHING,)) if split and spans
+                           else held_span(policy, policy['_own_scope']) if split
+                           else of(policy, policy['_own_scope']))
+            else:
+                its_own = ([(start, end)], None)
         theirs = max((last for _, last in spans if last), default=None)
         if not holds(scope) or (not its_own and not spans):
             return None
@@ -1842,8 +1925,9 @@ def _parts(data, start, end):
     return list(zip(parts, [*parts[1:], end], strict=True))
 
 
-def _span_of(data, policy, pid, shift, start, end, parts, a, b, scope=None):
-    own = _own_parts(data, policy, pid, shift, start, end, parts, scope)
+def _span_of(data, policy, pid, shift, start, end, parts, a, b, scope=None, *, readings=None, rotation_at=None):
+    own = _own_parts(data, policy, pid, shift, start, end, parts, scope,
+                     readings=readings, rotation_at=start if rotation_at is None else rotation_at)
     here = [hi if len(parts) > 1 else lo for lo, hi in own
             if lo < b and a < hi and (len(parts) > 1 or a <= lo)]
     if not here:
@@ -1851,7 +1935,9 @@ def _span_of(data, policy, pid, shift, start, end, parts, a, b, scope=None):
     return own, max(here)
 
 
-def _own_parts(data, policy, pid, shift, start, end, parts, scope):
+def _own_parts(data, policy, pid, shift, start, end, parts, scope, *, readings=None, rotation_at=None):
+    ref_start = start if rotation_at is None else rotation_at
+    mode = (PERSON, NOTHING) if readings is None else readings
     cache, answer = data.get('_person_dates_cache'), None
     if cache is not None:
         entry = cache.get(('own_parts', id(policy), id(scope)))
@@ -1871,28 +1957,29 @@ def _own_parts(data, policy, pid, shift, start, end, parts, scope):
                 held = tuple(PERSON_FACTS[line['field']](data, pid, line, start, end) for line in asked)
                 facts[pid, stretch] = kinds.setdefault(held, (len(kinds),))
             who = None if not of_person else pid if stretch is None else facts[pid, stretch]
-        key = who, duty, start, end, len(parts)
+        key = who, duty, start, end, len(parts), parts[0][0], parts[-1][1], mode, ref_start
         answer = answers.get(key)
     if answer is None:
-        split = len(parts) > 1
         answer = shift, [(lo, hi) for lo, hi in parts
-                        if _of_number(data, policy, pid, shift, start, end, lo, hi, scope, split=split)]
+                        if _of_number(data, policy, pid, shift, start, end, lo, hi, scope,
+                                      readings=mode, rotation_at=ref_start)]
         if cache is not None:
             answers[key] = answer
     return answer[1]
 
 
-def _of_number(data, policy, pid, shift, start, end, lo, hi, scope=None, *, split=False):
+def _of_number(data, policy, pid, shift, start, end, lo, hi, scope=None, *, readings=(PERSON, NOTHING), rotation_at=None):
     v = _val()
-    readings = (NOTHING,) if split else (PERSON, NOTHING)
+    ref_start = start if rotation_at is None else rotation_at
     return (v.within_dates(policy, lo, lo + timedelta(microseconds=1), data['organisation']['timezone'])
             and _applies_flat(data, policy, shift)
             and (any(scope_matches_throughout(data, scope or policy['definition']['scope'], pid, shift,
-                                              lo, hi, rotation_at=start, at_start=reading,
+                                              lo, hi, rotation_at=ref_start, at_start=reading,
                                               duty_bounds=(start, end))
                      for reading in readings)
-                 or not scope and '_counted_scope' in policy and any(x <= lo < y for x, y in v._hours_of(
-                     data, policy, pid, shift, start, end, True, rotation_at=start))))
+                 or not scope and '_counted_scope' in policy and NOTHING in readings and any(
+                     x <= lo < y for x, y in v._hours_of(
+                         data, policy, pid, shift, start, end, True, rotation_at=ref_start))))
 
 
 def _applies_flat(data, policy, shift):

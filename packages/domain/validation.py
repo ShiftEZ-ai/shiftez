@@ -894,8 +894,15 @@ def participation_for(data, person_id, shift, a, b):
     cache = data.get('_participation_cache')
     key = (person_id, shift['id'], shift.get('assignment_type_id'), shift.get('location_id'),
            tuple(shift.get('service_ids') or ()), shift.get('start'), shift.get('end'), a, b)
-    if cache is not None and key in cache:
-        return cache[key]
+    # Keep the expanded key as the canonical cache identity. Older request-local
+    # callers used the compact key, so read and populate that alias as a
+    # compatibility bridge without changing the collision-safe lookup above.
+    legacy_key = (person_id, shift['id'], a, b)
+    if cache is not None:
+        if key in cache:
+            return cache[key]
+        if legacy_key in cache:
+            return cache[legacy_key]
     supervision = _effective_type_definition_view(data, shift).get('supervision')
     if supervision:
         person = {'person_id': person_id, 'participation': 'staff'}
@@ -911,6 +918,7 @@ def participation_for(data, person_id, shift, a, b):
         result = 'staff'
     if cache is not None:
         cache[key] = result
+        cache.setdefault(legacy_key, result)
     return result
 
 

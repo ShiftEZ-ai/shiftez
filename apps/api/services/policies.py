@@ -517,6 +517,34 @@ def reads_retired_policies(data):
         if fact.get('status', 'active') == 'active' and fact.get('on', True)))
 
 
+def _retired_policy_is_referenced(data, policy):
+    """Keep only retired policy rows that live facts or bindings actually name."""
+    target = policy.get('id')
+
+    def binding_references(value):
+        if not isinstance(value, dict):
+            return False
+        if value.get('policy_id') == target or value.get('source_policy_id') == target:
+            return True
+        destinations = value.get('destinations') or ()
+        return any(isinstance(destination, dict) and destination.get('id') == target
+                   for destination in destinations)
+
+    for raw in data.get('source_bindings') or ():
+        if binding_references(raw) or binding_references(raw.get('data') if isinstance(raw, dict) else None):
+            return True
+    for fact in data.get('scheduling_facts') or ():
+        if fact.get('status', 'active') != 'active' or not fact.get('on', True):
+            continue
+        fact_data = fact.get('data') or {}
+        if binding_references(fact_data.get('goal_ref')):
+            return True
+        line = fact_data.get('line') or {}
+        if any(binding_references(pin) for pin in (line.get('source_bindings') or {}).values()):
+            return True
+    return False
+
+
 def people_data(db, actor, day, *, last=None, whole=None):
     """What the people side of a rule reads (dated ranks, skills, programmes, rotations, cohorts, clinics they can
     work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds.
@@ -943,7 +971,7 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
         data['policies'] = [p for p in policies if not p['definition'].get('workspace_id')]
         retained = reads_retired_policies(data)
         policies = [p for p in with_tags(data)['policies']
-                    if p['status'] in ('active', 'proposed') or retained]
+                    if p['status'] in ('active', 'proposed') or retained and _retired_policy_is_referenced(data, p)]
     require(a < b, 'REACH_PERIOD', 'The end date must be after the start date', 422)
     selected = [p for p in policies if policy_id is None or p['id'] == policy_id]
     validation_selected = selected

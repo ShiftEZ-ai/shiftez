@@ -2816,7 +2816,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
                 found.append({'kind': kind, 'line': position[line_id],
                               'line_id': line_id, 'message': message,
                               'affected_sessions': affected_sessions})
-        if not any(item['line_id'] == line_id for item in found):
+        if affected_sessions and not any(item['line_id'] == line_id for item in found):
             found.append({'kind': 'companion_affected_sessions', 'line': position[line_id],
                           'line_id': line_id,
                           'message': 'Affected sessions shown before approval',

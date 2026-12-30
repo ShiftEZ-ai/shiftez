@@ -369,8 +369,10 @@ def send_microsoft(db, delivery, message, config, settings):
     try:
         # MIME preserves the shared calendar attachment; sendMail saves to the signed-in mailbox's Sent Items.
         with httpx.Client(timeout=config.timeout_seconds, follow_redirects=False, trust_env=False) as client:
-            response = client.post(config.m365_graph_url.rstrip("/") + "/me/sendMail",
-                headers={"Authorization": "Bearer " + token, "Content-Type": "text/plain", **trace_headers()},
+            response = client.post(
+                config.m365_graph_url.rstrip("/") + "/me/sendMail",
+                headers={"Authorization": "Bearer " + token,
+                         "Content-Type": "text/plain", **trace_headers()},
                 content=base64.b64encode(message.as_bytes(policy=policy.SMTP)))
     except httpx.HTTPError:
         raise DeliveryError("GRAPH_UNAVAILABLE", retry=True) from None

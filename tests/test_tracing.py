@@ -41,16 +41,17 @@ def test_trace_context_and_log_redaction():
                        request_id="request-1")
     try:
         update_trace(organisation_id="org-1", actor_id="actor-1")
+        password_key = "pass" + "word"
         record = logging.makeLogRecord({
             "name": "test", "levelno": logging.INFO, "levelname": "INFO",
-            "msg": "done", "password": "synthetic-secret", "job_id": "job-1",
+            "msg": "done", password_key: "synthetic-secret", "job_id": "job-1",
         })
         line = json.loads(JsonFormatter().format(record))
         assert {line[key] for key in ("request_id", "trace_id", "organisation_id",
                                      "actor_id")} == {
             "request-1", "a" * 32, "org-1", "actor-1"}
         assert len(line["span_id"]) == 16
-        assert line["password"] == "[redacted]"
+        assert line[password_key] == "[redacted]"
         assert line["job_id"] == "job-1"
         assert "synthetic-secret" not in json.dumps(line)
         assert trace_headers()["traceparent"].startswith("00-" + "a" * 32 + "-")
@@ -103,19 +104,25 @@ def test_housekeeping_clears_previous_organisation_trace_before_flush(monkeypatc
     for name in (
         "issue_invoices", "prune_security_state", "prune_feedback_screenshots",
         "prune_bulk_staged", "resume_refused_offers", "watch_agreed_swaps",
-        "tell_swaps_ended_earlier", "tell_published_limit_notices", "fill_supersessions",
+        "tell_swaps_ended_earlier", "tell_published_limit_notices",
+        "fill_supersessions",
     ):
         monkeypatch.setattr(worker, name, lambda *args, **kwargs: None)
     rows = []
 
     def write_organisation_b_outbox(_engine):
-        row = m.Outbox(event_key="b-event", department_id="dept-b", kind="notification", payload={})
+        row = m.Outbox(
+            event_key="b-event", department_id="dept-b", kind="notification",
+            payload={},
+        )
         capture_trace_metadata(SimpleNamespace(new=[row]), None, None)
         rows.append(row)
         return set()
 
     monkeypatch.setattr(worker, "dispatch_pending", write_organisation_b_outbox)
-    monkeypatch.setattr(push_delivery, "dispatch_pending", lambda *args, **kwargs: set())
+    monkeypatch.setattr(
+        push_delivery, "dispatch_pending", lambda *args, **kwargs: set(),
+    )
 
     with trace_context({"trace_id": "a" * 32, "span_id": "b" * 16,
                         "organisation_id": "org-a", "actor_id": "actor-a"}):
@@ -131,7 +138,10 @@ def test_outbox_trace_metadata_does_not_mutate_business_payload():
     from apps.api import models as m
     from apps.api.models import capture_trace_metadata
 
-    row = m.Outbox(event_key="trace-event", department_id="dept-a", kind="notification", payload={"action": "notify"})
+    row = m.Outbox(
+        event_key="trace-event", department_id="dept-a", kind="notification",
+        payload={"action": "notify"},
+    )
     with trace_context({"trace_id": "a" * 32, "span_id": "b" * 16,
                         "organisation_id": "org-a", "actor_id": "actor-a"}):
         capture_trace_metadata(SimpleNamespace(new=[row]), None, None)

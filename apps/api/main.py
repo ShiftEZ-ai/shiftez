@@ -558,18 +558,37 @@ def create_app(settings: Settings | None = None, engine=None):
             return JSONResponse(body, status_code=status_code)
 
         if app.state.process_warmed is None:
-            return answer({"status": "unavailable"}, 503)
+            return answer({"status": "unavailable", "dependencies": {"process": {"status": "warming"}}}, 503)
+        dependencies = {}
         try:
             with transaction(engine) as db:
-                if not schema_ready(db):
-                    return answer({"status": "unavailable"}, 503)
-                if service:
-                    from .services.operations import worker_state
-                    if worker_state(db, m.now())["worker_liveness"] != "running":
-                        return answer({"status": "unavailable"}, 503)
+                schema_ok = schema_ready(db)
+                dependencies["database"] = {"status": "ready"}
+                dependencies["migrations"] = {"status": "ready" if schema_ok else "unavailable",
+                                               "reason": None if schema_ok else "SCHEMA_NOT_CURRENT"}
+                from .services.operations import worker_state
+                worker = worker_state(db, m.now())
+                dependencies["worker"] = {"status": "ready" if worker["worker_liveness"] == "running" else "unavailable",
+                                           "reason": worker.get("worker_health_reason"),
+                                           "fresh": worker["worker_liveness"] == "running"}
+                departments = list(db.scalars(select(m.Department.email_settings).limit(1000)))
+                mail_configured = any(isinstance(value, dict) and (value.get("smtp_enabled") or value.get("m365_enabled"))
+                                      for value in departments)
+                dependencies["mail"] = {"status": "ready" if mail_configured else "degraded",
+                                         "reason": None if mail_configured else "NOT_CONFIGURED", "optional": True}
+                payment = db.scalar(select(m.PaymentProviderSettings).where(m.PaymentProviderSettings.enabled.is_(True)))
+                dependencies["payment"] = {"status": "ready" if payment else "degraded",
+                                            "reason": None if payment else "NOT_CONFIGURED", "optional": True}
+                dependencies["queue"] = dependencies["worker"].copy()
         except SQLAlchemyError:
-            return answer({"status": "unavailable"}, 503)
-        return answer({"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"})
+            return answer({"status": "unavailable", "dependencies": {"database": {"status": "unavailable",
+                                                                                         "reason": "DATABASE_UNAVAILABLE"}}}, 503)
+        blocked = any(item["status"] == "unavailable" for name, item in dependencies.items()
+                      if name in {"database", "migrations", "worker"})
+        body = {"status": "unavailable" if blocked else "ready", "dependencies": dependencies}
+        if app.state.process_warmed == "failed":
+            body["warm"] = "failed"
+        return answer(body, 503 if blocked else 200)
 
     @app.get("/health/ready")
     async def ready():
@@ -4780,6 +4799,23 @@ def create_app(settings: Settings | None = None, engine=None):
                             for can_recheck in [application_recheckable(projection['input_snapshot'], projection['result'], source)]],
                 "limit": limit, "offset": offset, "has_more": len(rows) > limit,
                 "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
+
+    @app.get('/api/operator/dead-letters')
+    def operator_dead_letters(request: Request, limit: int = Query(100, ge=1, le=500)):
+        from .services import dead_letters
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'operator')
+            return dead_letters.list_rows(db, actor, limit)
+
+    @app.post('/api/operator/dead-letters/{kind}/{item_id}/{action}')
+    def operator_dead_letter_action(kind: str, item_id: s.ID, action: str, request: Request,
+                                    expected_revision: int | None = Query(None, ge=1)):
+        request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        from .services import dead_letters
+        return retry_write(engine, lambda db: dead_letters.change(
+            db, actor_for(request, db, write=True), kind, item_id, action, expected_revision))
 
     @app.get('/api/jobs/{job_id}/input-changes')
     def job_input_changes(job_id: str, request: Request, limit: int = Query(100, ge=1, le=100),

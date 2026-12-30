@@ -283,6 +283,10 @@ def finish(db, claim, status, retry_after, duration_ms, *, unsent_because=None):
         if status in (401, 403):
             provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
             provider.paused = True
+    if event.state == 'failed':
+        event.first_failed_at = event.first_failed_at or m.now()
+        event.dead_lettered_at = m.now()
+        event.dead_letter_reason = event.last_error or outcome
     delivery.service_status, delivery.failure_code = status, None if outcome == 'accepted' else outcome
     delivery.revision += 1; event.revision += 1
     from apps.api import live

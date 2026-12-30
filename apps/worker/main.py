@@ -58,9 +58,10 @@ from apps.api.services.generation_resume import (clear_candidate_evidence, clear
                                                  attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, SHORT_KINDS, check_slot_limit, expire_validation, expired_lease,
-                                         fair_share_pick, heavy_job_counts, is_heavy_kind, organisation_worker_policy,
-                                         queued_job_admission, worker_policy_from_values)
+from apps.api.services.job_slots import (CHECK_KINDS, DEFAULT_WORKER_FAIR_SHARE, INTERACTIVE_KINDS, SHORT_KINDS,
+                                         check_slot_limit, expire_validation, expired_lease, fair_share_pick,
+                                         heavy_job_counts, is_heavy_kind, organisation_worker_policy, queued_job_admission,
+                                         worker_policy_from_values)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
 from packages.domain.input_manifest import digest
@@ -1857,6 +1858,35 @@ def _worker_policies_for(db, organisation_ids):
     return policies
 
 
+def _pick_claim_candidate(rows, policies, running, state, now):
+    """Choose from visible organisation/lane heads after applying per-tenant admission.
+
+    A capped heavy head never hides a short job from the same organisation or a lower-priority job from another one.
+    The caller passes a trial fairness state and commits it only after the selected row is locked.
+    """
+    eligible = []
+    for row in rows:
+        organisation_id = row['organisation_id']
+        policy = policies.get(organisation_id, DEFAULT_WORKER_FAIR_SHARE)
+        if is_heavy_kind(row['kind']) and running.get(organisation_id, 0) >= policy.heavy_running_cap:
+            continue
+        eligible.append(row)
+    if not eligible:
+        return None
+    priority = min((row['recovery_priority'], row['queue_priority']) for row in eligible)
+    same_priority = [row for row in eligible
+                     if (row['recovery_priority'], row['queue_priority']) == priority]
+    short = [row for row in same_priority if row['kind'] in SHORT_KINDS]
+    if short:
+        return min(short, key=lambda row: (row['created_at'], row['job_id']))
+    heavy = [row for row in same_priority if is_heavy_kind(row['kind'])]
+    return fair_share_pick(
+        ({'job_id': row['job_id'], 'organisation_id': row['organisation_id'],
+          'created_at': aware(row['created_at'])} for row in heavy),
+        policies, running, state, aware(now),
+    )
+
+
 def recover_job(db, old):
     """Requeue or end one lost job, so that no running job outlives its worker for ever."""
     from apps.api.workspace_baselines import bind_generation_baseline_reference, retain_terminal_generation_manifest
@@ -2064,74 +2094,66 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             (validation_edit, 1),
             else_=2,
         )
-    # Build one eligible head per organisation. A global LIMIT lets a noisy tenant hide every quiet tenant behind its
-    # first page of rows. The recovery marker is part of the SQL ordering, so recovered IDs are ahead of every bounded
-    # or per-organisation head and preserve the worker hand-over contract.
+    # Build one eligible head per organisation and lane. A global LIMIT lets a noisy tenant hide every quiet tenant,
+    # while one head across all kinds lets a capped heavy row hide that tenant's responsive work. Re-read heads after a
+    # skipped lock so a locked row cannot hide the next queued row indefinitely.
     recovery_priority = case((m.Job.id.in_(first), 0), else_=1) if first else literal(1)
     organisation_id_expr = m.Department.organisation_id
+    lane_expr = case((m.Job.kind.in_(SHORT_KINDS), literal('short')), else_=literal('heavy'))
     queue_predicate = and_(wanted_jobs(kinds, switched_off), queued_job_admission(now, settings),
                            generation_sequence.ready_to_lease())
-    ranked = select(
-        m.Job.id.label('job_id'), m.Job.kind.label('kind'), m.Job.created_at.label('created_at'),
-        organisation_id_expr.label('organisation_id'), recovery_priority.label('recovery_priority'),
-        priority.label('queue_priority'),
-        func.row_number().over(
-            partition_by=organisation_id_expr,
-            order_by=(recovery_priority, priority, m.Job.created_at, m.Job.id),
-        ).label('organisation_head'),
-    ).join(m.Department, m.Department.id == m.Job.department_id).where(queue_predicate).subquery()
-    head_rows = [dict(row) for row in db.execute(select(ranked).where(ranked.c.organisation_head == 1)).mappings()]
-    head_rows.sort(key=lambda row: (row['recovery_priority'], row['queue_priority'], row['created_at'], row['job_id']))
     job = None
-    if head_rows:
-        sql_head = head_rows[0]
+    def load_heads(excluded):
+        predicates = [queue_predicate]
+        if excluded:
+            predicates.append(m.Job.id.not_in(excluded))
+        ranked = select(
+            m.Job.id.label('job_id'), m.Job.kind.label('kind'), m.Job.created_at.label('created_at'),
+            organisation_id_expr.label('organisation_id'), recovery_priority.label('recovery_priority'),
+            priority.label('queue_priority'),
+            func.row_number().over(
+                partition_by=(organisation_id_expr, lane_expr),
+                order_by=(recovery_priority, priority, m.Job.created_at, m.Job.id),
+            ).label('organisation_lane_head'),
+        ).join(m.Department, m.Department.id == m.Job.department_id).where(*predicates).subquery()
+        rows = [dict(row) for row in db.execute(
+            select(ranked).where(ranked.c.organisation_lane_head == 1)).mappings()]
+        rows.sort(key=lambda row: (row['recovery_priority'], row['queue_priority'], row['created_at'], row['job_id']))
+        return rows
 
-        def lock_candidate(job_id):
-            return db.scalar(select(m.Job).where(m.Job.id == job_id, m.Job.status == 'queued')
-                             .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    def lock_candidate(job_id):
+        return db.scalar(select(m.Job).where(m.Job.id == job_id, m.Job.status == 'queued')
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
 
-        if sql_head['kind'] in SHORT_KINDS:
-            # A short job may win only when it is the SQL head. If another worker took it between the read and lock,
-            # walk the remaining SQL heads instead of returning idle and losing a poll.
-            for row in head_rows:
-                job = lock_candidate(row['job_id'])
-                if job is not None:
-                    break
-        else:
-            # Heavy fair-share applies within the SQL head's priority class. A lower-priority heavy row cannot leapfrog
-            # a fresh or aged head, while every organisation contributes its own head to the selection.
-            heavy_rows = [row for row in head_rows
-                          if is_heavy_kind(row['kind'])
-                          and (row['recovery_priority'], row['queue_priority']) ==
-                          (sql_head['recovery_priority'], sql_head['queue_priority'])]
-            organisation_ids = {row['organisation_id'] for row in heavy_rows}
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        state = _HEAVY_FAIRNESS.setdefault(engine, {}).setdefault(lane, {'deficits': {}})
+        excluded = set()
+        for _ in range(max(1, settings.worker_batch_size)):
+            head_rows = load_heads(excluded)
+            if not head_rows:
+                break
+            organisation_ids = {row['organisation_id'] for row in head_rows if is_heavy_kind(row['kind'])}
             policies = _worker_policies_for(db, organisation_ids)
             count_rows = db.execute(select(m.Department.organisation_id, func.count()).select_from(m.Job).join(
                 m.Department, m.Department.id == m.Job.department_id).where(
                     m.Department.organisation_id.in_(organisation_ids),
-                    ~m.Job.kind.in_(SHORT_KINDS | {generation_sequence.KIND}),
+                    ~m.Job.kind.in_(SHORT_KINDS),
                     m.Job.status == 'running', expired_lease(now).is_not(True)).group_by(
                         m.Department.organisation_id)).all() if organisation_ids else []
             running = dict(count_rows)
-            remaining = list(heavy_rows)
-            engine, lane = _claim_fairness_key(db, kinds)
-            with _CLAIM_FAIRNESS_LOCK:
-                state = _HEAVY_FAIRNESS.setdefault(engine, {}).setdefault(lane, {'deficits': {}})
-                while remaining:
-                    trial = copy.deepcopy(state)
-                    selected = fair_share_pick(
-                        ({'job_id': row['job_id'], 'organisation_id': row['organisation_id'],
-                          'created_at': aware(row['created_at'])} for row in remaining),
-                        policies, running, trial, aware(now))
-                    if selected is None:
-                        break
-                    job = lock_candidate(selected['job_id'])
-                    if job is not None:
-                        state.clear()
-                        state.update(trial)
-                        break
-                    # SKIP LOCKED means another worker won this candidate. Try the next eligible head in this poll.
-                    remaining = [row for row in remaining if row['job_id'] != selected['job_id']]
+            trial = copy.deepcopy(state)
+            selected = _pick_claim_candidate(head_rows, policies, running, trial, now)
+            if selected is None:
+                break
+            job = lock_candidate(selected['job_id'])
+            if job is not None:
+                state.clear()
+                state.update(trial)
+                break
+            # SKIP LOCKED means another worker won this candidate. Re-rank the same organisation/lane so its next row
+            # and every other tenant's head remain visible in this poll.
+            excluded.add(selected['job_id'])
     if job is None:
         return None
     department = db.get(m.Department, job.department_id)

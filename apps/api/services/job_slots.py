@@ -60,8 +60,8 @@ def heavy_job_counts(db, organisation_id, now=None):
     rows = db.execute(select(Job.status, func.count()).join(
         m.Department, m.Department.id == Job.department_id).where(
             m.Department.organisation_id == organisation_id,
-            ~Job.kind.in_(COUNTED_HEAVY_EXCLUDED_KINDS),
-            or_(Job.status == 'queued', and_(Job.status == 'running', expired_lease(now).is_not(True)))).group_by(Job.status)).all()
+            or_(and_(Job.status == 'queued', ~Job.kind.in_(COUNTED_HEAVY_EXCLUDED_KINDS)),
+                and_(Job.status == 'running', ~Job.kind.in_(SHORT_KINDS), expired_lease(now).is_not(True)))).group_by(Job.status)).all()
     counts = dict(rows)
     return {'queued': counts.get('queued', 0), 'running': counts.get('running', 0)}
 
@@ -93,8 +93,9 @@ def organisation_heavy_usage(db, organisation_id, now=None):
     now = now or m.now()
     rows = db.execute(select(Job.status, func.count(), func.min(Job.created_at)).join(
         m.Department, m.Department.id == Job.department_id).where(
-            m.Department.organisation_id == organisation_id, ~Job.kind.in_(COUNTED_HEAVY_EXCLUDED_KINDS),
-            or_(Job.status == 'queued', and_(Job.status == 'running', expired_lease(now).is_not(True)))).group_by(Job.status)).all()
+            m.Department.organisation_id == organisation_id,
+            or_(and_(Job.status == 'queued', ~Job.kind.in_(COUNTED_HEAVY_EXCLUDED_KINDS)),
+                and_(Job.status == 'running', ~Job.kind.in_(SHORT_KINDS), expired_lease(now).is_not(True)))).group_by(Job.status)).all()
     grouped = {status: (count, oldest) for status, count, oldest in rows}
     policy = organisation_worker_policy(db, organisation_id)
     oldest = grouped.get('queued', (0, None))[1]

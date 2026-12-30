@@ -495,13 +495,20 @@ def _page_token(manifest, settings):
         return None
     from .auth import purpose_key
     key = purpose_key(settings, b"baseline-evidence-page:v1")
-    body = f"{manifest.department_id}:{manifest.id}:{manifest.manifest_hash}:{manifest.schema_version}".encode()
+    body = (
+        f"{manifest.department_id}:{manifest.id}:{manifest.manifest_hash}:"
+        f"{manifest.schema_version}:{manifest.dependency_count}"
+    ).encode()
     return hmac.new(key, body, "sha256").hexdigest()
 
 
 def _valid_page_token(manifest, token, settings):
     expected = _page_token(manifest, settings)
-    return isinstance(token, str) and expected is not None and hmac.compare_digest(token, expected)
+    return (
+        isinstance(token, str)
+        and expected is not None
+        and hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+    )
 
 
 def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None,

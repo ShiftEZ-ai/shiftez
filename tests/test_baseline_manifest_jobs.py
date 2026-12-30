@@ -525,7 +525,8 @@ def test_every_manifest_reader_and_writer_refuses_a_corrupted_manifest(h, corrup
         _corrupt_dependency(db, baseline.id, corruption)
 
     # Opening the list or starting directly at a later page gets no rows and no numbers, and is told why.
-    for query in ("", "?mode=live", "?source_family=derived", "?offset=1", "?limit=1&offset=1&page_token=forged"):
+    for query in ("", "?mode=live", "?source_family=derived", "?offset=1", "?limit=1&offset=1&page_token=forged",
+                  "?limit=1&offset=1&page_token=%C3%A9"):
         page = h.get("coordinator", dependencies + query)
         assert (page["items"], page["total"], page["has_more"], page["manifest"]) == ([], 0, False, None), query
         assert page["manifest_state"] == "damaged", query
@@ -746,3 +747,8 @@ def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkey
     assert len(checked) == 2
     third = h.get("coordinator", f"{dependencies}&offset=2&page_token={direct['page_token']}")
     assert third.get("manifest_state") is None and len(checked) == 2
+
+    # A non-ASCII continuation token is rejected without error and triggers a full manifest verification.
+    non_ascii = h.get("coordinator", dependencies + "&offset=1&page_token=%C3%A9")
+    assert non_ascii["manifest_state"] == "intact" and non_ascii["page_token"] == first["page_token"]
+    assert non_ascii["items"] == direct["items"] and len(checked) == 3

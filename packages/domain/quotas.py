@@ -777,7 +777,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         return (frozenset(), full_dates) if return_dates else (0, full_count)
 
     if eligible:
-        # Availability must never remove a day from the denominator. Qualification is dated at the duty.
+        # Availability and qualification determine the numerator, while the anonymous session set is the
+        # full reference period for the denominator. Using eligible_days here shrinks the denominator for
+        # partial rotations and turns a proportional minimum into a false capacity shortfall.
         personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
         scope = personal['definition']['scope']
         person_key = ('eligible_duty_days', key, pid, json.dumps(scope, sort_keys=True), rule['starts_on'],
@@ -787,9 +789,20 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
+        if policy.get('_quota_full_window'):
+            # Fixed/calendar windows retain the complete reference period even when the current draft is only
+            # a planned fragment. Rolling windows use the effective slice so an outside nominal duty cannot
+            # establish a denominator for a clipped rule.
+            full_dates = frozenset(days)
+        else:
+            reference_start = max(rule['starts_on'], data['workspace']['starts_on'],
+                                  policy.get('starts_on') or rule['starts_on'])
+            reference_end = min(rule['ends_on'], data['workspace']['ends_on'],
+                                policy.get('ends_on') or rule['ends_on'])
+            full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
         if not present_dates:
-            return resolve_zero(eligible_days)
-        return (present_dates, eligible_days) if return_dates else (len(present_dates), len(eligible_days))
+            return resolve_zero(full_dates)
+        return (present_dates, full_dates) if return_dates else (len(present_dates), len(full_dates))
     full_dates = frozenset(days)
     if not days or not present:
         return resolve_zero(full_dates)

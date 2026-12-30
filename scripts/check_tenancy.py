@@ -16,7 +16,7 @@ from packages.contracts import tenancy as t
 from packages.contracts.schemas import JobInput
 
 PLATFORM_PERSON_LINK = ("identities", "person_id")
-TENANT_KEYS = {"organisation_id", "department_id", "workspace_id"}
+TENANT_KEYS = {"workspace_id"}
 # Mutable containers: an empty builtin, or any of these library types, kept beyond one call is a store.
 COLLECTIONS = {f"collections.{n}" for n in ("OrderedDict", "defaultdict", "Counter", "deque", "ChainMap")} | {
     f"weakref.{n}" for n in ("WeakKeyDictionary", "WeakValueDictionary", "WeakSet")}
@@ -210,7 +210,8 @@ def pairs(target, value):
           and not any(isinstance(e, ast.Starred) for e in [*target.elts, *value.elts])):
         for item, part in zip(target.elts, value.elts, strict=True):
             yield from pairs(item, part)
-    elif not (isinstance(value, ast.Call) and symbol(value) in {"partition", "rpartition", "split", "rsplit"}):
+    elif not (isinstance(value, ast.Call) and symbol(value) in {
+            "partition", "rpartition", "split", "rsplit", "range"}):
         for item in target.elts:
             yield from pairs(item, None)
 

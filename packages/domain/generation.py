@@ -1490,6 +1490,7 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
         # Greedy placements cannot certify a global round optimum.
         from .cp_sat import generate as solve
         return solve(snapshot, time_budget_seconds, cancelled=cancelled, deterministic=deterministic)
+    explicit_budget = time_budget_seconds is not None
     placement_budget = time_budget_seconds
     if placement_budget is None:
         from packages.contracts.schemas import GenerationOptions
@@ -1501,14 +1502,28 @@ def generate(snapshot: dict, time_budget_seconds: float | None = None, *, cancel
     result = _generate_with_redistribution(snapshot, placement_budget, cancelled=cancelled)
     finished_placement = time.monotonic()
     remaining = deadline - finished_placement
-    open_required = deficit_score(result['validation'])[0] if result['status'] == 'candidate_with_gaps' else 0
+    open_required = (deficit_score(result['validation'])[0]
+                     if result['status'] in {'candidate_with_gaps', 'unknown_time_limit'}
+                     and isinstance(result.get('validation'), dict) else 0)
+    cancelled_before_repair = bool(cancelled and cancelled())
+    placement_exhausted = (result['status'] == 'unknown_time_limit'
+                           or finished_placement >= started + placement_budget)
     unresolved = [i for i in result.get('issues', []) if i['code'] == 'HANDOVER_OVERLAP']
     repaired = {}
     # shortcut: repair up to 4 open places (1 repaired in 0.01-3.6 s; 36-38 took 36-40 s); revisit with larger successful repairs.
-    if open_required > 4:
+    if open_required and placement_exhausted and not cancelled_before_repair:
+        next_step = (
+            'Run it again with more time or narrow the scope.'
+            if explicit_budget else
+            'Run it again or narrow the scope; adding search time does not extend placement.'
+        )
+        result.setdefault('warnings', []).append(
+            'Required-cover repair skipped because placement used up its time limit. '
+            f'The open required places were not checked again and may still be fillable. {next_step}')
+    elif open_required > 4 and not cancelled_before_repair:
         result.setdefault('warnings', []).append(
             f'Required-cover repair skipped because {open_required:g} required places were open.')
-    elif open_required and finished_placement < started + placement_budget and not (cancelled and cancelled()):
+    elif open_required and not cancelled_before_repair:
         try:
             from .cp_sat import generate as required_cover
             from .solver_control import SolverControl

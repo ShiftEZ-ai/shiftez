@@ -1931,6 +1931,8 @@ DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the w
 # A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
 NO_NUMBER = 'This rule has no number, so it limits nothing.'
 NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+DATES_NEVER_MEET = 'A line’s dates and counting block never meet, so this rule applies on no day.'
+DATES_NEVER_MEET_FIX = 'Choose dates that overlap, or retire the rule.'
 LIMIT_ALREADY_ENDED = 'This limit would already have ended on {day}. Enter a later start.'
 # A mandatory limit counted over one block, which the app itself ends after a year (rule_lines.limits_running_out).
 LIMIT_RUNS_OUT = 'This mandatory limit runs out. After its last day it is no longer checked.'

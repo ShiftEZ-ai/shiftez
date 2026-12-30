@@ -193,13 +193,18 @@ class Harness:
             response = client.post("/auth/login", json={"username": role, "password": TEST_PASSWORD})
             assert response.status_code == 200, response.text
             client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
-            if role == INSTALLATION_ADMIN_ROLE:
-                # Platform-write fixtures model an operator who completed the required phishing-resistant step-up.
-                from apps.api.auth import digest
-                from apps.api.services.auth_assurance import PHISHING_RESISTANT
-                with transaction(self.app.state.engine, write=True) as db:
-                    session = db.scalar(select(m.Session).where(
-                        m.Session.token_hash == digest(client.cookies["rota_session"])))
+            # Privileged fixture identities model a verified phishing-resistant sign-in. Keep explicit tests that
+            # clear these fields as the missing/stale assurance regression cases.
+            from apps.api.auth import digest
+            from apps.api.services.auth_assurance import PHISHING_RESISTANT
+            with transaction(self.app.state.engine, write=True) as db:
+                session = db.scalar(select(m.Session).where(
+                    m.Session.token_hash == digest(client.cookies["rota_session"])))
+                privileged = db.scalar(select(m.RoleBinding.id).where(
+                    m.RoleBinding.identity_id == session.identity_id,
+                    m.RoleBinding.role.in_(("operator", INSTALLATION_ADMIN_ROLE)),
+                    m.RoleBinding.revoked.is_(False)))
+                if privileged:
                     session.auth_assurance = PHISHING_RESISTANT
                     session.auth_assurance_at = m.now()
             self.clients[role] = client

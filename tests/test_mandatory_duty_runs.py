@@ -205,3 +205,26 @@ def test_cp_sat_enforces_duty_run_cap_when_effective_date_starts_mid_run():
     assert solved['solver_status'] == 'INFEASIBLE', solved
     focal['participants'] = [participant(focal['id'], person, focal['start'], focal['end'])]
     assert [f['code'] for f in evaluate(data)['findings'] if f['code'] == 'CONSECUTIVE_DUTY_DAYS'] == ['CONSECUTIVE_DUTY_DAYS']
+
+
+def test_dated_duty_run_reuses_single_counted_policy_entry_across_people():
+    cache = {}
+    data = {'organisation': {'timezone': 'UTC', 'week_start': 0},
+            'types': {'night': {'department_id': 'department'}},
+            'availability': [],
+            '_policy_applies_cache': cache}
+    policy = {'id': 'cap', 'status': 'active', 'name': 'Max nights', 'department_id': 'department',
+              'starts_on': '2026-12-01', 'ends_on': None,
+              'definition': {'scope': {}, 'rule': {'kind': 'max_consecutive_duty_days',
+                                                   'assignment_type_ids': ['night'], 'maximum': 2}}}
+    entries = [
+        ({'id': f's{i}', 'assignment_type_id': 'night', 'service_ids': []}, {},
+         aware(f'{day}T08:00:00+00:00'), aware(f'{day}T16:00:00+00:00'))
+        for i, day in enumerate(('2026-11-29', '2026-11-30', '2026-12-01'))
+    ]
+    for pid in ('p1', 'p2', 'p3', 'p4'):
+        evaluate_duty_run(data, policy, pid, entries, {'s0', 's1', 's2'}, lambda *row: None)
+    int_keys = [key for key in cache if isinstance(key, int)]
+    # One identity entry for the original policy and one shared entry for its date-unbounded view.
+    assert len(int_keys) == 2
+    assert ('duty_run_counted', id(policy)) in cache

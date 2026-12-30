@@ -68,7 +68,19 @@ def _effective_checks(required, effective, *, symbolic=False):
             yield (*required[:position], active, *required[position + 1:])
 
 
-def checks(data, policy, pid, duties, *, symbolic=False):
+def _counted_policy(data, policy):
+    if not (policy.get('starts_on') or policy.get('ends_on')):
+        return policy
+    cache = data.get('_policy_applies_cache')
+    entry = cache.get(('duty_run_counted', id(policy))) if cache is not None else None
+    if entry is None or entry[0] is not policy:
+        entry = policy, {**policy, 'starts_on': None, 'ends_on': None}
+        if cache is not None:
+            cache['duty_run_counted', id(policy)] = entry
+    return entry[1]
+
+
+def checks(data, policy, pid, duties, *, symbolic=False, counted=None):
     """Each violation needs one chosen duty per required group and none in blockers.
 
     A run counts each local participation start date once. Qualifying history
@@ -84,7 +96,8 @@ def checks(data, policy, pid, duties, *, symbolic=False):
     zone = ZoneInfo(data['organisation']['timezone'])
     types = set(rule['assignment_type_ids'])
     dated = bool(policy.get('starts_on') or policy.get('ends_on'))
-    counted = {**policy, 'starts_on': None, 'ends_on': None} if dated else policy
+    if counted is None:
+        counted = _counted_policy(data, policy)
     by_day = defaultdict(list)
     effective = set()
     for index, duty in enumerate(duties):
@@ -217,6 +230,7 @@ def add_duty_run_constraints(model, data, choices, participants, decisions, *, s
     check_budget = data.get('_check_budget', lambda: None)
     for policy in policies:
         named = named_people(policy['definition']['scope'])
+        counted = _counted_policy(data, policy)
         for pid, assigned in people.items():
             check_budget()
             if named is not None and pid not in named:
@@ -238,7 +252,7 @@ def add_duty_run_constraints(model, data, choices, participants, decisions, *, s
                         groups[group] = selected
                 return groups[group]
 
-            for required, blockers, rest_start in checks(data, policy, pid, duties, symbolic=True):
+            for required, blockers, rest_start in checks(data, policy, pid, duties, symbolic=True, counted=counted):
                 # A fixed continuation always postpones rest. Keep unchanged
                 # fixed breaches visible through protected-work validation.
                 if any(index not in editable for index in blockers):

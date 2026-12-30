@@ -72,15 +72,15 @@ def test_duty_turnarounds_normal_tight_streak_overnight_and_non_mutating():
         'consecutive_duty_days': 3,
         'tight_turnaround': True,
     }
-    # d4 is overnight across Oct 9 and Oct 10 (2 touched local days).
+    # d4 is overnight across Oct 9 and Oct 10; counted on its local start day (Oct 9) only.
     assert result['d4'] == {
         'rest_before_hours': 52.5,
         'rest_after_hours': None,
-        'consecutive_duty_days': 2,
+        'consecutive_duty_days': 1,
         'tight_turnaround': False,
     }
 
-    # Bridging candidate duty on Oct 8 connects Oct 5-7 (3 days) and Oct 9-10 (2 days) into a 6-day streak.
+    # Bridging candidate duty on Oct 8 connects Oct 5-7 (3 days), Oct 8, and Oct 9 overnight into a 5-day streak.
     bridged = person_workload.turnaround_for_candidate(
         duties,
         'Europe/Berlin',
@@ -90,7 +90,7 @@ def test_duty_turnarounds_normal_tight_streak_overnight_and_non_mutating():
     assert bridged == {
         'rest_before_hours': 16.5,
         'rest_after_hours': 28.0,
-        'consecutive_duty_days': 6,
+        'consecutive_duty_days': 5,
         'tight_turnaround': False,
     }
     assert duties == snapshot

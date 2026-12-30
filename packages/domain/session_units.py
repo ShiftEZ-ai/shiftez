@@ -1,20 +1,31 @@
 """Canonical per-participant session-unit accounting."""
 
 from fractions import Fraction
+import math
 
 from .participation import presence_intervals
 from .time import aware
 
 
-def shift_session_units(shift) -> int | float:
-    """The configured units for a complete duty, used when no participant is present."""
+def session_units(shift) -> int | float:
+    """The configured units for a complete duty, including unassigned duties."""
     definition = (shift.get("type_snapshot") or {}).get("definition") or {}
     raw = definition.get("session_units")
     if raw is None:
         raw = shift.get("session_units", 1)
-    value = float(1 if raw is None else raw)
+    try:
+        value = float(1 if raw is None else raw)
+    except (TypeError, ValueError):
+        return 1
+    if not math.isfinite(value):
+        return 1
     rounded = round(value, 4)
     return int(rounded) if rounded == int(rounded) else rounded
+
+
+def shift_session_units(shift) -> int | float:
+    """Return the canonical full-duty session-unit value."""
+    return session_units(shift)
 
 
 def participant_session_units(shift, participant, *, segmented=True, start=None, end=None) -> float:
@@ -30,7 +41,10 @@ def participant_session_units_exact(
     raw = definition.get("session_units")
     if raw is None:
         raw = shift.get("session_units", 1)
-    base = Fraction(str(1 if raw is None else raw))
+    try:
+        base = Fraction(str(1 if raw is None else raw))
+    except (TypeError, ValueError, ZeroDivisionError):
+        base = Fraction(1)
     reserved = (aware(participant["start"]), aware(participant["end"]))
     if start is not None:
         start, end = aware(start), aware(end)

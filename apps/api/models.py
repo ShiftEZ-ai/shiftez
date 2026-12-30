@@ -118,6 +118,8 @@ class Organisation(Record, Base):
     paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     paused_reason: Mapped[str | None] = mapped_column(String(500))
     pause_billed: Mapped[bool | None] = mapped_column(Boolean)  # None: as the invoice settings say (services/invoices.py)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_reason: Mapped[str | None] = mapped_column(String(500))
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
@@ -127,6 +129,31 @@ class OrganisationSettings(Record, Base):
     __tablename__ = "organisation_settings"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
     values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
+
+
+class OrganisationClosure(Record, Base):
+    """The durable, tenant-scoped closure request. It survives purge as the minimal retention record."""
+    __tablename__ = "organisation_closures"
+    organisation_id: Mapped[str] = mapped_column(String(36), unique=True, index=True)
+    requested_by: Mapped[str] = mapped_column(String(36))
+    reason: Mapped[str] = mapped_column(String(500))
+    state: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    purge_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    retention_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    exported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    export_sha256: Mapped[str | None] = mapped_column(String(64))
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_counts: Mapped[dict | None] = mapped_column(JSON)
+    __table_args__ = (CheckConstraint("state IN ('pending','cancelled','purging','purged','blocked')"),)
+
+
+class OrganisationClosureEvent(Record, Base):
+    """Append-only closure audit evidence retained after tenant data is purged."""
+    __tablename__ = "organisation_closure_events"
+    organisation_id: Mapped[str] = mapped_column(String(36), index=True)
+    action: Mapped[str] = mapped_column(String(24))
+    actor_id: Mapped[str | None] = mapped_column(String(36))
+    detail: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
 
 
 class OrganisationComplianceFloor(Record, Base):

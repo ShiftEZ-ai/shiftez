@@ -13,7 +13,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,capturedRuleLevels,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,endsIn,tickGates,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine,splitMaximum} from './rule_catalogue.js';
+import {countsWhole,datesTip,ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,capturedRuleLevels,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,endsIn,tickGates,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine,splitMaximum} from './rule_catalogue.js';
 import {ruleLevels,whoWins,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText} from './rule_words.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
@@ -23,6 +23,7 @@ import {levelWords} from './rule_numbers.js';
 import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
+import {catalogueEntryOf} from './form_facts.js';
 import {simplifyButton} from './rule_simplify.js';
 import {AMBIGUOUS_COUNT,ambiguousCountText,RULE_ENDING_DAYS,TERMS} from './terms.js';
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
@@ -271,7 +272,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const unexplainedCount=()=>[...summaries.values()].filter(r=>r.unexplained).length;
   // An empty row would read Off below the sentence that names the rule of that name.
   const unlisted=unlistedRules(ctx,data),unlistedNames=new Set(unlisted.map(unlistedName));
-  const names=namer(ctx),all=unlisted.length?data.entries.filter(e=>e.rule||e.proposed||!unlistedNames.has(e.name)):data.entries,byId=new Map(all.map(e=>[e.id,e])),families=new Map(data.families.map(f=>[f.id,f.name]));
+  const inline=new Map(unlisted.filter(p=>p.status==='active').flatMap(p=>{
+    const entry=catalogueEntryOf(p.definition.rule);return entry?[{...entry,rule:p,proposed:null,reach:{},people:0,overlaps:0} as Entry]:[];
+  }).map(e=>[e.id,e]));
+  const names=namer(ctx),all=[...data.entries.filter(e=>!inline.has(e.id)&&(!unlisted.length||e.rule||e.proposed||!unlistedNames.has(e.name))),...inline.values()],byId=new Map(all.map(e=>[e.id,e])),families=new Map(data.families.map(f=>[f.id,f.name]));
   // Catalogue v2 defaults to current lines; retained empty/off/ended data is available in the collection filter.
   const validity=new Map(captured?all.flatMap(e=>Object.entries(e.line_validity||{})):[]);
   if(!captured)learnRunOut(data.rule_notices,data.entries);
@@ -769,7 +773,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const tail=after.length?marks.numbers(el('span',{class:'rt-ln-after'},...after.flatMap(x=>[' ',x])),false):'';
     // When: its days (only when not every day) and valid dates (only when set); blank otherwise.
     // every condition the resolver applies (a restriction's days, hours, window around leave) reads here.
-    const dayWords=whenWords(e,l,settingsOf(e)),when:Child[]=[dayWords!==everyDay?dayWords:'',validText(l)!=='Always'?validNode(l):''].filter(Boolean);
+    const dayWords=whenWords(e,l,settingsOf(e)),when:Child[]=[dayWords!==everyDay?dayWords:'',validText(l)!=='Always'?datesTip(validNode(l),countsWhole(e,l,draftView(e).lines,settingsOf(e))):''].filter(Boolean);
     // Reach only when it is not a plain count: No one, Starts later, Ended.
     const slotKinds=Object.keys(l.numbers||{}).filter(k=>k!=='apply').map(k=>k==='min'?'Minimum':k==='max'?'Maximum':k==='target'?'Target':k).join(' / ');
     return el('li',{class:'rt-ln'+(state?' rc-changed':''),'data-line':l.id},
@@ -805,9 +809,21 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // By question: the server's groups A–F in its order, with its letters and labels as sent; a rule it does not explain
     // (not in force) after them. By family: the catalogue's families.
     const asked=by==='question'?[...byQuestion?.groups??[]].sort((a,b)=>a.order-b.order):[];
+    const groupKeyByLabel=new Map(asked.flatMap(g=>[[g.key,g.key],[`${g.letter} ${g.label}`,g.key],[g.label,g.key]]));
+    const activeToday=(x:Shown)=>{
+      if(summaries.has(x.e.id))return true;
+      const r=x.e.rule;
+      if(!r||r.status!=='active'||!turnedOn(x.e))return false;
+      if(r.starts_on&&r.starts_on>data.day)return false;
+      if(r.ends_on&&r.ends_on<=data.day)return false;
+      const ls=ruleView(x.e).lines;
+      return ls.length>0&&ls.some(l=>effective(l)==='active');
+    };
+    const question=(x:Shown)=>summaries.get(x.e.id)?.question_group||groupKeyByLabel.get(x.e.question_group||'')||'other-active-rules';
     return by==='question'
-      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>summaries.get(x.e.id)?.question_group===g.key)})),
-        {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group))}].filter(g=>g.rows.length)
+      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>activeToday(x)&&question(x)===g.key)})),
+        {id:'other-active-rules',name:'Other active rules',rows:rows.filter(x=>activeToday(x)&&!asked.some(g=>g.key===question(x)))},
+        {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!activeToday(x))}].filter(g=>g.rows.length)
       :by==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)
       :by==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length||noticeCount(x.e)?'To settle':'In order')===name)})).filter(g=>g.rows.length)
       :by==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];

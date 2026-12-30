@@ -134,11 +134,12 @@ const SECTIONS:Record<string,(host:SettingsHost,v:Values)=>Rows|Promise<Rows>>={
       notices:limits?[]:[note(`${couldntLoad('the bulk limits')} ${failed} They keep their saved values; reload to change them.`,'warning')],
       entries:[
         ['policy_retire_approvals_required',numberControl(defOf('changes','policy_retire_approvals_required'),v.policy_retire_approvals_required,{min:1,max:MAX_APPROVALS_REQUIRED})],
-        ['older_problems_stop',switchControl(defOf('changes','older_problems_stop'),v.older_problems_stop)],
+        ['older_problems_stop',switchControl(defOf('changes','older_problems_stop'),v.older_problems_stop,{labels:['Yes','No']})],
+        ['absence_can_publish_uncovered',switchControl(defOf('changes','absence_can_publish_uncovered'),v.absence_can_publish_uncovered,{labels:['Yes','No']})],
         ...keys.map((k):SettingEntry=>{const f=BULK_SETTING_FIELDS[k];
           return [k,k==='bulk_direct_max'?direct:numberControl(defOf('changes',k),limits?.[k]??'',{min:f.minimum,max:f.maximum,disabled:!limits,required:!!limits}),limits?{}:{fallback:undefined}];})],
       // Most applied directly can never be more than most items per change (the schema's rule, said on the field).
-      check:now=>(direct.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_direct_max)>Number(now.bulk_max_items)?`At most ${BULK_SETTING_FIELDS.bulk_max_items.label.toLowerCase()} (${now.bulk_max_items}).`:'')};
+      check:now=>(direct.named as HTMLInputElement).setCustomValidity(limits&&Number(now.bulk_direct_max)>Number(now.bulk_max_items)?`At most ${BULK_SETTING_FIELDS.bulk_max_items.label.toLowerCase()} (${now.bulk_max_items}).`:limits&&Number(now.bulk_max_items)>Number(now.bulk_resolve_max)?`At most ${BULK_SETTING_FIELDS.bulk_resolve_max.label.toLowerCase()} (${now.bulk_resolve_max}).`:'')};
   },
   reminders(_,v){
     const d=(k:string)=>defOf('reminders',k);

@@ -12,10 +12,11 @@ from apps.api.serialization import bulk_result_rows, record
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from .bulk_settings import limits
-from .common import expected, outbox
+from .common import chunked_ids, expected, outbox
 
 
 EXPIRE_BATCH_SIZE = 500
+EXPIRE_BATCH = 2000
 
 
 def _readable(actor, row):
@@ -55,10 +56,12 @@ def _target_people_many(db, rows):
                 elif cls is not None and hasattr(cls, "person_id") and target:
                     targets.setdefault((cls, row.department_id), {}).setdefault(target, []).append(row)
     for (cls, department), ids in targets.items():
-        query = select(cls.id, cls.person_id).where(cls.id.in_(ids))
-        if hasattr(cls, "department_id"):
-            query = query.where(cls.department_id == department)
-        found = dict(db.execute(query).all())
+        found = {}
+        for batch in chunked_ids(ids, db=db):
+            query = select(cls.id, cls.person_id).where(cls.id.in_(batch))
+            if hasattr(cls, "department_id"):
+                query = query.where(cls.department_id == department)
+            found.update(dict(db.execute(query).all()))
         for pending in [*db.identity_map.values(), *db.new]:
             if isinstance(pending, cls) and pending.id in ids and (
                     not hasattr(cls, "department_id") or pending.department_id == department):
@@ -232,8 +235,10 @@ def _project_withdrawals(db, actor, receipt, result):
     if not ids:
         return
     request = m.RequestRecord
-    subjects = {row.id: row for row in db.execute(select(request.id, request.person_id, request.kind).where(
-        request.department_id == receipt.department_id, request.id.in_(ids)))}
+    subjects = {}
+    for batch in chunked_ids(ids, db=db):
+        subjects.update({row.id: row for row in db.execute(select(request.id, request.person_id, request.kind).where(
+            request.department_id == receipt.department_id, request.id.in_(batch)))})
     erased = set(db.scalars(erased_people(actor.organisation_id, {row.person_id for row in subjects.values()})))
     shared = shared_decision_narratives(db, subjects)
     erased_targets = set()
@@ -258,8 +263,10 @@ def reviewers(db, row):
     owner = db.get(m.Identity, row.owner_id)
     people = _target_people(db, row)
     candidates = [identity for identity, held in roles.items() if row.review_role in held and identity != row.owner_id]
-    return {identity.id for identity in db.scalars(select(m.Identity).where(m.Identity.id.in_(candidates),
-        m.Identity.disabled.is_(False))) if not identity.person_id or
+    found = []
+    for batch in chunked_ids(candidates, db=db):
+        found.extend(db.scalars(select(m.Identity).where(m.Identity.id.in_(batch), m.Identity.disabled.is_(False))))
+    return {identity.id for identity in found if not identity.person_id or
         (identity.person_id != owner.person_id and identity.person_id not in people)}
 
 
@@ -274,8 +281,11 @@ def _open(actor):
 
 
 def _reviewable(db, actor, rows):
-    owners = dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(
-        m.Identity.id.in_({row.owner_id for row in rows}))).all()) if rows and actor.person_id else {}
+    owners = {}
+    if rows and actor.person_id:
+        for batch in chunked_ids({row.owner_id for row in rows}, db=db):
+            owners.update(dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(
+                m.Identity.id.in_(batch))).all()))
     people = _target_people_many(db, rows) if actor.person_id else {}
     return [row for row in rows if _readable(actor, row) and _reviewer(db, actor, row, owners, people)]
 
@@ -312,7 +322,7 @@ def expire(db, department_id=None, actor_id=None, *, staged_id=None):
         query = query.where(m.BulkStaged.department_id == department_id)
     if staged_id is not None:
         query = query.where(m.BulkStaged.id == staged_id)
-    rows = [row for row in db.scalars(query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(EXPIRE_BATCH_SIZE))
+    rows = [row for row in db.scalars(query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(min(EXPIRE_BATCH_SIZE, EXPIRE_BATCH)))
             if row.payload or row.status in {"active", "waiting"}]
     expired_rows, closed_rows = [], []
     for row in rows:
@@ -398,7 +408,7 @@ def save(db, actor, command, settings):
     return {"staged": keep(db, actor, payload, settings)}
 
 
-def list_mine(db, actor, settings):
+def list_mine(db, actor, settings, *, limit=None, offset=0):
     _expire(db, actor)
     rows = list(db.scalars(select(m.BulkStaged).where(_open(actor),
         or_(m.BulkStaged.owner_id == actor.identity_id, _waiting_review(actor)))
@@ -409,7 +419,14 @@ def list_mine(db, actor, settings):
     details = _recorded_details(db, actor) if waiting else False
     items = [_project(db, actor, row, record(row), details=row.owner_id == actor.identity_id or details)
              for row in rows if _readable(actor, row) and (row.owner_id == actor.identity_id or row.id in reviewable)]
-    return {"items": items, "count": len(items)}
+    count = len(items)
+    if limit is not None:
+        require(0 <= offset <= 100_000 and 1 <= limit <= 5_000, "BULK_PAGE", "Choose a valid staged page")
+        items = items[offset:offset + limit]
+    if limit is None:
+        return {"items": items, "count": count}
+    return {"items": items, "count": count, "offset": offset,
+            "limit": limit, "has_more": offset + len(items) < count}
 
 
 def reopen(db, actor, staged_id, settings):
@@ -494,7 +511,9 @@ def _scrub_personal_rows(db, rows, person_ids):
         return isinstance(part, str) and part in person_ids
 
     people = _target_people_many(db, rows)
-    owners = set(db.scalars(select(m.Identity.id).where(m.Identity.person_id.in_(person_ids))))
+    owners = set()
+    for batch in chunked_ids(person_ids, db=db):
+        owners.update(db.scalars(select(m.Identity.id).where(m.Identity.person_id.in_(batch))))
     changed = []
     for row in rows:
         if row.payload and (row.owner_id in owners or person_ids.intersection(people[id(row)]) or contains(row.payload)):

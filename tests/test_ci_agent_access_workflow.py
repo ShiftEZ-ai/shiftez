@@ -1,0 +1,50 @@
+"""Static guards for credentialed agent-access workflow jobs."""
+
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CI_WORKFLOW = ROOT / ".github/workflows/ci.yml"
+RELEASE_WORKFLOW = ROOT / ".github/workflows/release.yml"
+
+
+def workflow(path):
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def checkout_step(job):
+    return next(step for step in job["steps"] if "actions/checkout@" in step.get("uses", ""))
+
+
+def test_ci_agent_access_is_never_scheduled_for_untrusted_events():
+    job = workflow(CI_WORKFLOW)["jobs"]["agent-access"]
+    condition = job["if"]
+    assert "pull_request" not in condition
+    assert "merge_group" not in condition
+    assert all(event in condition for event in ("push", "schedule", "workflow_dispatch"))
+
+    checkout = checkout_step(job)
+    ref = checkout["with"]["ref"]
+    assert "github.sha" in ref and "github.event.repository.default_branch" in ref
+    assert "github.event.pull_request" not in ref
+
+
+def test_every_credentialed_agent_access_checkout_is_trusted():
+    for path in (CI_WORKFLOW, RELEASE_WORKFLOW):
+        job = workflow(path)["jobs"]["agent-access"]
+        env = job["env"]
+        assert "AGENT_ACCESS_USERNAME" in env and "AGENT_ACCESS_PASSWORD" in env
+        ref = checkout_step(job)["with"]["ref"]
+        assert "github.sha" in ref and "github.event.repository.default_branch" in ref
+        assert "github.event.pull_request" not in ref
+
+
+def test_ci_gate_accepts_agent_access_skip_only_for_untrusted_events():
+    gate = workflow(CI_WORKFLOW)["jobs"]["ci-gate"]
+    assert "agent-access" in gate["needs"]
+    script = next(step["run"] for step in gate["steps"] if step.get("name") == "Verify required checks succeeded")
+    assert '"$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group' in script
+    assert '[[ "$AGENT_ACCESS_RESULT" == skipped ]]' in script
+    assert '[[ "$AGENT_ACCESS_RESULT" == success ]]' in script

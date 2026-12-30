@@ -304,8 +304,16 @@ def _content_digest(bundle: Mapping[str, Any], *, replace_from: str | None = Non
                 if row.get("organisation_id") == replace_from:
                     row["organisation_id"] = replace_to
             part["sha256"] = _digest(part["rows"])
+        files = []
+        prefix = f"{replace_from}/"
+        replacement = f"{replace_to}/"
+        for item in bundle["files"]:
+            files.append({**item, "path": replacement + item["path"][len(prefix):]
+                          if item["path"].startswith(prefix) else item["path"]})
+    else:
+        files = bundle["files"]
     return _digest({"organisation_id": replace_to or bundle["organisation_id"], "tables": tables,
-                    "files": bundle["files"]})
+                    "files": files})
 
 
 def _organisation_foreign_keys(metadata: MetaData, inventory: Mapping[str, tenancy.Table], name: str):
@@ -502,8 +510,11 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
     _validate_foreign_keys(db, bundle, metadata, inventory)
     if bundle["files"] and file_writer is None:
         raise OrganisationExportError("Restore requires an organisation-scoped file writer")
-    written_files = [{"path": item["path"], "content": _from_json_value(item["content"])}
-                     for item in bundle["files"]]
+    source_prefix = f"{source_id}/"
+    target_prefix = f"{target_id}/"
+    written_files = [{"path": target_prefix + item["path"][len(source_prefix):]
+                               if item["path"].startswith(source_prefix) else item["path"],
+                      "content": _from_json_value(item["content"])} for item in bundle["files"]]
 
     try:
         _hold_restore_revisions(db, target_id)

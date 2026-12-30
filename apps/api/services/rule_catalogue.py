@@ -3377,7 +3377,8 @@ def propose(db, actor, command):
         # refuse it next, except for a line entry beside a native rule.
         alone = state.native and value.catalogue_id in NATIVE_LINE_ENTRIES
         raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED',
-                      older_form_refusal(db, actor, [record(current)] if alone else state.older))
+                      older_form_refusal(db, actor, [record(current)] if alone else state.older,
+                                         allow_move=not (state.native and command.payload.get('consolidates'))))
     if value.catalogue_id in NATIVE_LINE_ENTRIES:
         require(not current or current_rule.get('catalogue_version', 1) == version,
                 'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)
@@ -3388,7 +3389,8 @@ def propose(db, actor, command):
         elif version == 2 and state.version == 1 and not (state.native and value.catalogue_id in NATIVE_LINE_ENTRIES):
             # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
             if 'catalogue_version' not in inherited or catalogue_entry(value.catalogue_id, value.catalogue_version) is None:
-                raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED', older_form_refusal(db, actor, state.older))
+                raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED', older_form_refusal(
+                    db, actor, state.older, allow_move=not (state.native and command.payload.get('consolidates'))))
             inherited.pop('catalogue_version')
     if inherited:
         value = s.RuleProposalInput.model_validate({**inherited, **command.payload})

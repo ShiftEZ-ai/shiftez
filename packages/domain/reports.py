@@ -509,7 +509,8 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
         for p in shift["participants"]:
             if person_id and p["person_id"] != person_id:
                 continue
-            intervals = presence_intervals(p) if segmented else [(aware(p["start"]), aware(p["end"]))]
+            intervals = (presence_intervals(p, cache_result=False) if segmented
+                         else [(aware(p["start"]), aware(p["end"]))])
             for index, (start, end) in enumerate(intervals, 1):
                 row = [publication_id, sequence, version, snapshot["workspace"]["status"], snapshot["timezone"], shift["id"],
                        shift["type_snapshot"]["name"], snapshot["locations"][shift["location_id"]]["name"],

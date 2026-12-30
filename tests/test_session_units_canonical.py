@@ -1,9 +1,14 @@
 from packages.domain.fairness import contribution
+from packages.contracts.schemas import PolicyDefinition
 from packages.domain.conditions import active_rules, conditions_match, scope_tree
 from packages.domain.reports import workload
 from packages.domain.recurrence import fixed_schedule_people
-from packages.domain.session_units import participant_session_units
+from packages.domain.rule_map import rule_map
+from packages.domain.rule_lines import source_lines
+from packages.domain.session_units import (participant_session_units,
+                                           participant_session_units_exact)
 from datetime import datetime
+from tests.rota_strategies import snapshot, uid
 import uuid
 
 
@@ -41,6 +46,65 @@ def test_proportional_session_units_are_one_canonical_value_for_full_and_partial
     }
     rows = {r['person_id']: r['session_units'] for r in workload(snapshot)['rows']}
     assert rows == {'00000000-0000-4000-8000-000000000002': 3}
+
+
+def test_proportional_session_units_keep_exact_microsecond_precision():
+    shift = _shift()
+    shift['end'] = '2026-10-05T11:00:00+00:00'
+    participant = _participant([])
+    participant['end'] = '2026-10-05T09:00:00+00:00'
+    exact = participant_session_units_exact(shift, participant)
+    assert exact.numerator == 2 and exact.denominator == 3
+    assert participant_session_units(shift, participant) == 2 / 3
+
+
+def test_exclude_fixed_schedule_only_survives_on_active_block_quota_source_lines():
+    policy = {'id': 'synthetic-source', 'starts_on': '2026-10-01',
+              'ends_on': '2026-11-01',
+              'definition': {'rule': {
+        'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2,
+        'settings': {'block_quota': {'exclude_fixed_schedule': True}},
+        'lines': [{'id': 'hours-line', 'numbers': {'max': {'value': 8}},
+                   'settings': {'max_hours': {'window': 'week'}}},
+                  {'id': 'quota-line', 'numbers': {'max': {'value': 16}},
+                   'settings': {'block_quota': {
+                       'metric': 'scheduled_hours',
+                       'window_alignment': 'calendar_week'}}}]}}}
+    sources = source_lines(policy)
+    assert sources['synthetic-source:hours-line']['exclude_fixed_schedule'] is False
+    assert sources['synthetic-source:quota-line']['exclude_fixed_schedule'] is True
+
+
+def test_rule_map_places_fixed_people_on_broader_line_only():
+    data = snapshot({'zone': 'Etc/UTC', 'first': '2027-06-15', 'people': 2,
+                     'duties': [(0, 'day')], 'cover': {'day': [0, None]},
+                     'rules': [], 'leave': [], 'placed': [[0, 0], [0, 1]]})
+    fixed, other = data['people']
+    data['shifts'][0]['series_snapshot'] = {
+        'definition': {'usual_assignees_fixed': True, 'default_person_ids': [fixed]}}
+    who = {'conditions': [{'field': 'person_ids', 'values': [other]}]}
+    block = {'exclude_fixed_schedule': True, 'metric': 'scheduled_hours',
+             'window_alignment': 'calendar_week', 'starts_on': '2027-06-15',
+             'ends_on': '2027-06-22'}
+    line = lambda name, scope=None, settings=None: {
+        'id': uid(name), 'numbers': {'max': {'value': 16, 'level': 'mandatory'}},
+        **({'who': scope} if scope else {}),
+        **({'settings': settings} if settings else {})}
+    data['policies'] = [{
+        'id': uid('weekly-workload'), 'name': 'Synthetic weekly workload',
+        'kind': 'catalogue', 'department_id': data['workspace']['department_id'],
+        'status': 'active', 'active': True, 'revision': 1,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': PolicyDefinition.model_validate({'rule': {
+            'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 2,
+            'settings': {'block_quota': block},
+            'lines': [line('broad'), line('narrow', who, {'block_quota': {
+                'metric': 'scheduled_hours', 'window_alignment': 'calendar_week'}})]
+        }}).model_dump(mode='json')
+    }]
+    mapped = rule_map(data)
+    marker = next(item for item in mapped['markers'] if item['kind'] == 'narrower_line')
+    assert marker['people'] == [other]
 
 
 def test_fixed_session_units_ignore_presence_segments():

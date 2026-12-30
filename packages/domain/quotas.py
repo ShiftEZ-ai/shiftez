@@ -1551,7 +1551,8 @@ def _quota_credit(data, policy, shift, participant, a, b, start, end):
         windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
     definition = shift['type_snapshot']['definition']
     duty = a <= start < b
-    units = participant_session_units(shift, participant, start=a, end=b)
+    units = (participant_session_units(shift, participant, start=a, end=b)
+             if metric == 'session_units' else 0)
     intervals = [(max(a, start), min(b, end))] if rule['metric'] == 'reserved_hours' else windows
     credits = (union_hours(windows) * definition.get(
         metric + '_per_hour', TypeDefinition.model_fields[metric + '_per_hour'].default)

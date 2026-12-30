@@ -102,7 +102,37 @@ def export(db, actor):
     return payload, encoded
 
 
-def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity_ids):
+def _owned_ids(db, organisation_id, department_ids, person_ids, identity_ids):
+    """Expand direct tenant ownership through foreign keys, matching the same row graph used by purge."""
+    owned = {
+        'organisations': {organisation_id},
+        'departments': set(department_ids),
+        'people': set(person_ids),
+        'identities': set(identity_ids),
+    }
+    tables = m.Base.metadata.tables.values()
+    for _ in range(len(owned) + len(list(tables)) + 1):
+        changed = False
+        for table in tables:
+            primary_key = list(table.primary_key.columns)
+            if len(primary_key) != 1:
+                continue
+            for foreign_key in table.foreign_keys:
+                parent_values = owned.get(foreign_key.column.table.name)
+                if not parent_values:
+                    continue
+                found = set(db.scalars(select(primary_key[0]).where(
+                    foreign_key.parent.in_(parent_values))))
+                target = owned.setdefault(table.name, set())
+                before = len(target)
+                target.update(found)
+                changed |= len(target) != before
+        if not changed:
+            break
+    return owned
+
+
+def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity_ids, owned):
     excluded = {'organisations', 'organisation_closures', 'organisation_closure_events', 'record_insertions'}
     tables = [table for table in m.Base.metadata.tables.values() if table.name not in excluded]
     counts = {}
@@ -121,6 +151,9 @@ def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity
                 predicates.append(table.c.person_id.in_(person_ids))
             if 'identity_id' in columns and identity_ids:
                 predicates.append(table.c.identity_id.in_(identity_ids))
+            primary_key = list(table.primary_key.columns)
+            if len(primary_key) == 1 and owned.get(table.name):
+                predicates.append(primary_key[0].in_(owned[table.name]))
             if not predicates:
                 continue
             try:
@@ -155,7 +188,8 @@ def purge_one(engine, *, now=None):
         if people:
             identity_ids.update(db.scalars(select(m.Identity.id).where(m.Identity.person_id.in_(people))))
         identities = list(identity_ids)
-        counts = _delete_owned_rows(db, row.organisation_id, departments, people, identities)
+        owned = _owned_ids(db, row.organisation_id, departments, people, identities)
+        counts = _delete_owned_rows(db, row.organisation_id, departments, people, identities, owned)
         organisation = db.get(m.Organisation, row.organisation_id)
         if organisation is not None:
             organisation.closed_at, organisation.closed_reason = moment, 'organisation_closed'

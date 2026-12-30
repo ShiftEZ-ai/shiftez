@@ -85,6 +85,58 @@ def test_developer_scope_route_map_is_explicit(path, method, scope):
     assert developer_scope_for(request) == scope
 
 
+@pytest.mark.parametrize("path", [
+    "/api/workspaces/{workspace_id}",
+    "/api/workspaces/{workspace_id}/summary",
+    "/api/workspaces/{workspace_id}/fix-list",
+    "/api/workspaces/{workspace_id}/quotas",
+    "/api/workspaces/{workspace_id}/review",
+    "/api/workspaces/{workspace_id}/shifts/{shift_id}/history",
+    "/api/workspaces/{workspace_id}/shifts/{shift_id}/rules",
+    "/api/people/{person_id}/trainee-notes",
+    "/api/people/{person_id}/agent-grants",
+    "/api/people/{person_id}/contacts/history",
+    "/api/people/{person_id}/accounts",
+    "/api/people/{person_id}/auth-activity",
+])
+def test_developer_scope_route_map_denies_administrative_and_sensitive_reads(path):
+    request = SimpleNamespace(method="GET", url=SimpleNamespace(path=path), scope={})
+    assert developer_scope_for(request) is None
+
+
+def test_bearer_reader_cannot_reach_workspace_or_sensitive_people_routes(h):
+    admin = h.client("admin")
+    application = admin.post("/api/developer/applications", json={
+        "name": "Synthetic people reader",
+        "kind": "service_token",
+        "scopes": ["people.read"],
+    })
+    assert application.status_code == 200, application.text
+    issued = admin.post(f"/api/developer/applications/{application.json()['id']}/credentials", json={})
+    assert issued.status_code == 200, issued.text
+    bearer = {"authorization": f"Bearer {issued.json()['secret']}"}
+    reader = h.client("admin")
+
+    # This remains an intended people read and proves the bearer transport is
+    # authenticated before checking the narrower route allowlist.
+    summary = reader.get("/api/people/summary", headers=bearer)
+    assert summary.status_code == 200, summary.text
+
+    sensitive = (
+        "/api/workspaces/00000000-0000-0000-0000-000000000001",
+        "/api/workspaces/00000000-0000-0000-0000-000000000001/summary",
+        "/api/workspaces/00000000-0000-0000-0000-000000000001/fix-list",
+        "/api/workspaces/00000000-0000-0000-0000-000000000001/quotas",
+        "/api/workspaces/00000000-0000-0000-0000-000000000001/review",
+        "/api/people/00000000-0000-0000-0000-000000000002/trainee-notes",
+        "/api/people/00000000-0000-0000-0000-000000000002/agent-grants",
+    )
+    for path in sensitive:
+        denied = reader.get(path, headers=bearer)
+        assert denied.status_code == 403, (path, denied.text)
+        assert denied.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
+
+
 @pytest.mark.parametrize("kind", ["workspace.create", "shift.update", "availability.update", "request.create"])
 def test_schedule_write_maps_only_supported_schedule_commands(kind):
     actor = SimpleNamespace(developer_credential_id="credential", developer_scopes=frozenset({"schedule.write"}))
@@ -177,12 +229,12 @@ def test_bearer_commands_allow_server_transport_reject_browser_origin_and_rate_l
 
     # Server-to-server bearer transport has no ambient browser Origin header.
     with TestClient(h.app, base_url=h.settings.public_origin) as server:
-        first = server.post("/api/commands", headers={**bearer, "idempotency-key": "bearer-rate-one"}, json=body)
+        first = server.post("/api/commands", headers={**bearer, "idempotency-key": "bearer-rate-one-1"}, json=body)
     assert first.status_code == 200, first.text
 
     object.__setattr__(h.settings, "rate_commands_per_minute", 1)
     with TestClient(h.app, base_url=h.settings.public_origin) as server:
-        limited = server.post("/api/commands", headers={**bearer, "idempotency-key": "bearer-rate-two"}, json=body)
+        limited = server.post("/api/commands", headers={**bearer, "idempotency-key": "bearer-rate-two-2"}, json=body)
     assert limited.status_code == 429, limited.text
     assert limited.json()["error"]["code"] == "RATE_LIMITED"
 

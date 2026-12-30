@@ -19,7 +19,8 @@ from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Dep
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
-from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, SUPPORT_ROLES
+from packages.contracts.schemas import (CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES, EXPLICIT_ROLES,
+                                         INSTALLATION_ADMIN_ROLE, PERMISSIONS, SCHEDULE_EXPORT_PATH, SUPPORT_ROLES)
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
@@ -152,24 +153,37 @@ def developer_actor(db, raw: str) -> Actor:
     return actor
 
 
+_DEVELOPER_ROUTE_SCOPES = {
+    # Keep this list limited to the stable, reader-facing APIs. In particular,
+    # workspace projections and person subresources contain planner drafts,
+    # rules, notes, grants, and account data and must never inherit a reader
+    # scope merely because their URL has a familiar prefix.
+    **{(method, path): "schedule.read" for path in (
+        "/api/calendar", "/api/schedule/overlaps", "/api/schedule/days", "/api/schedule/sessions",
+    ) for method in ("GET", "HEAD")},
+    ("POST", SCHEDULE_EXPORT_PATH): "schedule.write",
+    **{(method, path): "people.read" for path in (
+        "/api/people-picker", "/api/contact-types", "/api/people/summary",
+        "/api/people/{person_id}/card", "/api/people/properties",
+    ) for method in (("GET", "HEAD") if path != "/api/people/properties" else ("POST",))},
+    **{(method, path): "requests.read" for path in (
+        "/api/requests/overtime-eligibility", "/api/requests", "/api/requests/all",
+        "/api/requests/{request_id}/absence-replacement", "/api/requests/{request_id}/leave-balances",
+        "/api/swaps/options", "/api/swaps", "/api/swaps/{swap_id}",
+    ) for method in ("GET", "HEAD")},
+    ("POST", "/api/commands"): "schedule.write",
+}
+
+
 def developer_scope_for(request) -> str | None:
     """Return the capability required by a developer credential for one route.
 
-    Credentials are admitted only to an explicit, small API surface. A new
-    route therefore fails closed until its scope is assigned.
+    The route template is matched as an exact ``(method, path)`` pair. New
+    routes fail closed until their scope is deliberately added here.
     """
     route = request.scope.get("route")
     path = getattr(route, "path", request.url.path)
-    method = request.method.upper()
-    if path == "/api/calendar" or path.startswith("/api/schedule/"):
-        return "schedule.read" if method in {"GET", "HEAD"} else "schedule.write"
-    if path.startswith("/api/people") or path in {"/api/people-picker", "/api/contact-types"}:
-        return "people.read" if method in {"GET", "HEAD", "POST"} else None
-    if path.startswith(("/api/requests", "/api/swaps")):
-        return "requests.read" if method in {"GET", "HEAD"} else "schedule.write"
-    if path == "/api/commands" or path.startswith("/api/workspaces/"):
-        return "schedule.write" if method not in {"GET", "HEAD"} else "schedule.read"
-    return None
+    return _DEVELOPER_ROUTE_SCOPES.get((request.method.upper(), path))
 
 
 def require_developer_scope(actor: Actor, request) -> None:

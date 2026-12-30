@@ -46,6 +46,26 @@ def _value(value):
     return value.model_dump(mode="json", exclude_none=True, exclude_unset=True) if hasattr(value, "model_dump") else value
 
 
+def _org_and_today(db, actor):
+    org = db.get(m.Organisation, actor.organisation_id)
+    return org, m.now().astimezone(ZoneInfo(org.timezone)).date()
+
+
+def _tag_index(data):
+    index = data.get("_tags_by_kind_member")
+    if index is None:
+        index = {}
+        for tag in data.get("tags", {}).values():
+            name = tag["name"]
+            lower = name.lower()
+            for kind, members in tag.get("members", {}).items():
+                by_member = index.setdefault(kind, {})
+                for member_id in members:
+                    by_member.setdefault(member_id, []).append((name, lower))
+        data["_tags_by_kind_member"] = index
+    return index
+
+
 def _read_column(db, cls, name, actor):
     if cls is m.AuditEvent and name == "reason":
         from .audit_log import displayed_reason
@@ -249,20 +269,29 @@ def _linked_name_matches(db, actor, lines, records, collection):
     result = match_people(db, actor, lines, people=list(db.scalars(_people_query(actor).where(m.Person.id.in_(people)))))
     by_person = {row["line"]: [row["id"]] for row in result["matches"]}
     by_person.update({row["line"]: [p["id"] for p in row["candidates"]] for row in result["ambiguous"]})
-    by_id, index = {}, {}
+    by_id, index, by_linked_person = {}, {}, {}
     if collection in {"identities", "roles", "inbox"}:
         ids = {row["id"] if collection == "identities" else row["identity_id"] for row in records}
         by_id = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all())
     for row in records:
+        rec_key = _record_key(row, collection)
+        for pid in _linked_people(row, collection):
+            by_linked_person.setdefault(pid, []).append(rec_key)
         for name in (row.get("name"), row.get("short_code"),
                      by_id.get(row["id"] if collection == "identities" else row.get("identity_id"))):
             if name:
-                index.setdefault(match_key(name), {})[_record_key(row, collection)] = row
+                index.setdefault(match_key(name), {})[rec_key] = row
     ambiguous = {row["line"] for row in result["ambiguous"]}
     matches, selected, count = [], set(), 0
     for line in lines:
         people = set(by_person.get(line, []))
-        hits = [_record_key(row, collection) for row in records if _linked_people(row, collection) & people]
+        seen_hits = set()
+        hits = []
+        for pid in people:
+            for rec_key in by_linked_person.get(pid, ()):
+                if rec_key not in seen_hits:
+                    seen_hits.add(rec_key)
+                    hits.append(rec_key)
         if hits and line not in ambiguous:
             selected.update(hits)
         elif not people and (own := list(index.get(match_key(line), {}).values())):
@@ -314,20 +343,35 @@ def _line_people(db, actor, records, day, *, context=None, fields=(), target_peo
     roles = _person_roles(db, actor, day) if any("roles" in s.Conditions.model_validate(row["who"]).fields()
         for row in records if row.get("who")) else {}
 
+    sorted_people = sorted(data["_bulk_line_candidates"])
+    sorted_services = sorted(data["_bulk_line_services"])
+    person_held_map = {}
+    service_held_map = {}
+
+    def person_held(pid):
+        held = person_held_map.get(pid)
+        if held is None:
+            held = _held(data, start, end, {"id": pid}, "people", roles)
+            person_held_map[pid] = held
+        return held
+
     def clinic_matches(where, sid):
-        held = _held(data, start, end, {"id": sid}, "services", roles)
+        held = service_held_map.get(sid)
+        if held is None:
+            held = _held(data, start, end, {"id": sid}, "services", roles)
+            service_held_map[sid] = held
         # Duty/person attributes are unknown when projecting a clinic, as in canonical rule scopes.
         return conditions.evaluate(where, lambda field: held(field) if field in {"service_ids", "location_ids", "tags"} else None)
 
     for row in records:
         who = conditions.tag_scope(data, {"conditions": row["who"]})["conditions"] if row.get("who") else None
-        row["person_ids"] = [pid for pid in sorted(data["_bulk_line_candidates"]) if not who or not who.get("conditions") or
-            conditions.evaluate(who, _held(data, start, end, {"id": pid}, "people", roles))]
+        row["person_ids"] = [pid for pid in sorted_people if not who or not who.get("conditions") or
+            conditions.evaluate(who, person_held(pid))]
         if target_people is not None:
             row["service_ids"] = []
             continue
         where = conditions.tag_scope(data, {"conditions": row["where"]})["conditions"] if row.get("where") else None
-        row["service_ids"] = [sid for sid in sorted(data["_bulk_line_services"]) if not where or not where.get("conditions") or
+        row["service_ids"] = [sid for sid in sorted_services if not where or not where.get("conditions") or
             clinic_matches(where, sid)]
     return context
 
@@ -395,8 +439,7 @@ def _held(data, start, end, row, collection, roles, *, fields=None):
         own["location_ids"] = {ancestor for location in data["_bulk_service_locations"].get(
             row["id"] if collection == "services" else row["service_id"], ()) for ancestor in ancestor_ids(data, location)}
     if "tags" in fields and collection != "people" and collection in s.TAG_KINDS:
-        own["tags"] = {tag["name"].lower() for tag in data.get("tags", {}).values()
-                       if row["id"] in tag.get("members", {}).get(collection, [])}
+        own["tags"] = {lower for _, lower in _tag_index(data).get(collection, {}).get(row["id"], ())}
 
     def holds(field):
         metadata = s.condition_field_definition(field, collection) or {}
@@ -518,7 +561,7 @@ def _status_tree(collection, tree):
                 child["value"] = {"kind": "absolute", "value": values if isinstance(absolute, list) else values[0]}
 
 
-def _project_records(db, actor, collection, source):
+def _project_records(db, actor, collection, source, *, include_services=True, include_assignments=True):
     records = [json_value(dict(row)) for row in source]
     if collection == "requests":
         from .audit_log import SHARED_DECISION_STATES, project_shared_decision, shared_decision_narratives
@@ -555,11 +598,13 @@ def _project_records(db, actor, collection, source):
         by_id = {row["id"]: row for row in records}
         for row in records:
             row.update(service_ids=[], person_ids=[], participants=[])
-        for shift_id, service_id in db.execute(select(m.ShiftService.shift_id, m.ShiftService.service_id).where(m.ShiftService.shift_id.in_(by_id))):
-            by_id[shift_id]["service_ids"].append(service_id)
-        for assignment in db.execute(select(m.Assignment.__table__).where(m.Assignment.shift_id.in_(by_id))).mappings():
-            by_id[assignment["shift_id"]]["person_ids"].append(assignment["person_id"])
-            by_id[assignment["shift_id"]]["participants"].append(json_value(dict(assignment)))
+        if by_id and include_services:
+            for shift_id, service_id in db.execute(select(m.ShiftService.shift_id, m.ShiftService.service_id).where(m.ShiftService.shift_id.in_(by_id))):
+                by_id[shift_id]["service_ids"].append(service_id)
+        if by_id and include_assignments:
+            for assignment in db.execute(select(m.Assignment.__table__).where(m.Assignment.shift_id.in_(by_id))).mappings():
+                by_id[assignment["shift_id"]]["person_ids"].append(assignment["person_id"])
+                by_id[assignment["shift_id"]]["participants"].append(json_value(dict(assignment)))
     if collection == "policy_lines":
         return [{**line, "id": line["id"], "line_id": line["id"], "policy_id": row["id"],
                  "revision": row["revision"], "name": row["name"], "status": row["status"],
@@ -599,7 +644,12 @@ def _row_dated_status(row, day, zone=None):
 
 
 
-def _records(db, actor, selection, depth=0, *, sample_only=False):
+_SESSION_LIGHT_COLUMNS = frozenset(
+    c.key for c in m.Shift.__table__.columns if c.key not in {"type_snapshot", "series_snapshot", "attributes"}
+) | {"status"}
+
+
+def _records(db, actor, selection, depth=0, *, sample_only=False, light_columns=None):
     selection = _value(selection)
     collection = selection.get("collection")
     require(collection in s.BULK_COLLECTIONS and collection in MODELS, "BULK_COLLECTION", "Choose a supported collection")
@@ -675,13 +725,14 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
             require(all(isinstance(v, str) for v in values), "INVALID_FILTER", "Choose valid filter values")
             deferred[field] = values
         elif field == "status":
-            day = day or today(db, actor.department_id)
-            query = query.where(_status_column(cls, day, db.get(m.Organisation, actor.organisation_id).timezone).in_(values))
+            org, today_day = _org_and_today(db, actor)
+            day = day or today_day
+            query = query.where(_status_column(cls, day, org.timezone).in_(values))
         elif field in cls.__table__.columns and field not in private:
             column = _read_column(db, cls, field, actor)
             if cls is m.Person and field == 'active':
                 from .people import active_people_on
-                column = active_people_on(day or today(db, actor.department_id))
+                column = active_people_on(day or _org_and_today(db, actor)[1])
             convert = aware if isinstance(column.type, DateTime) else date.fromisoformat if isinstance(column.type, Date) else lambda v: v
             if isinstance(value, dict):
                 require(bool(value) and set(value) <= {"gte", "gt", "lte", "lt"} and isinstance(column.type, (Date, DateTime)),
@@ -769,9 +820,33 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
                 cls.id.in_(query.with_only_columns(cls.id)), cls.id.in_(included_ids)))
     if selection.get("exclude_ids") and collection not in {"policy_lines", "issues"}:
         query = query.where(cls.id.not_in(selection["exclude_ids"]))
-    day = day or today(db, actor.department_id)
+    org, today_day = _org_and_today(db, actor)
+    day = day or today_day
+    simple_sessions = (
+        collection == "sessions" and not tree and not deferred and not parent_field
+        and not (where.get("q") and deferred_search) and not selection.get("names")
+    )
+    if simple_sessions and (sample_only or (light_columns is not None and light_columns <= _SESSION_LIGHT_COLUMNS)):
+        needed = {"id", "revision"} if sample_only else (set(light_columns) | {"id", "revision", "status"})
+        light_cols = [_read_column(db, cls, key, actor) for key in sorted(needed - {"status"})]
+        if "status" in needed:
+            light_cols.append(_status_column(cls, day, org.timezone).label("status"))
+        source = list(db.execute(query.with_only_columns(*light_cols).order_by(cls.id).limit(MAX_CANDIDATES + 1)).mappings())
+        require(len(source) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
+        records = [json_value(dict(row)) for row in source]
+        if sample_only and records:
+            sample_n = s.BULK_LIMITS["sample_rows"]
+            sample_ids = [row["id"] for row in records[:sample_n]]
+            full_cols = _read_columns(db, cls, private | {"status"}, actor)
+            full_cols.append(_status_column(cls, day, org.timezone).label("status"))
+            full_source = list(db.execute(query.where(cls.id.in_(sample_ids))
+                .with_only_columns(*full_cols).order_by(cls.id)).mappings())
+            projected = {row["id"]: row for row in _project_records(db, actor, collection, full_source)}
+            records[:sample_n] = [projected[row["id"]] for row in records[:sample_n] if row["id"] in projected]
+        return {"collection": collection, "records": records, "matches": [], "unmatched": [],
+                "ambiguous": [], "by_parent": {}}
     columns = _read_columns(db, cls, private | {"status"}, actor)
-    columns.append(_status_column(cls, day, db.get(m.Organisation, actor.organisation_id).timezone).label("status"))
+    columns.append(_status_column(cls, day, org.timezone).label("status"))
     source = list(db.execute(query.with_only_columns(*columns).order_by(cls.id).limit(MAX_CANDIDATES + 1)).mappings())
     require(len(source) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
     if collection in {"people", "wishes", "policies", "requests"}:
@@ -819,7 +894,9 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
         elif "id" in deferred:
             record_ids = set(map(str, deferred["id"])) | included_ids
             records = [r for r in records if r["id"] in record_ids]
-        records = [r for r in records if r["id"] not in selection.get("exclude_ids", [])]
+        excluded = set(selection.get("exclude_ids", ()))
+        if excluded:
+            records = [r for r in records if r["id"] not in excluded]
         require(len(records) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
     if selection.get("names") and linked_names:
         if collection == "policy_lines":
@@ -845,7 +922,7 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
         records = [r for r in records if r["id"] in candidate_ids]
     needs_context = tree or deferred or parent_field and not hasattr(cls, parent_field) or collection == "policy_lines" and where.get("q") and search_options is None
     if needs_context:
-        day = day or today(db, actor.department_id)
+        day = day or today_day
     people = {pid for row in records for pid in _linked_people(row, collection)}
     fields = (tree_fields | set(deferred)) & set(s.CONDITION_FIELDS)
     fields |= {(s.condition_field_definition(field, collection) or {}).get("operand_field", field)
@@ -921,6 +998,7 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
             source = tag_holds
         return conditions.evaluate(line, source, evaluation, row=condition_row)
 
+    condition_filter_fields = {line["field"] for line in condition_filters}
     for row in records:
         if collection == "policy_lines":
             target = row.get("numbers", {}).get("target")
@@ -967,7 +1045,7 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
         if (not included or bound_line) and any(not _matches_filter(
                 related.get(_record_key(row, collection), {}).get(field, list(holds(field)) if field in s.CONDITION_FIELDS else row.get(field)),
                 values, row=row, field=field, day=day, zone=context[0]["organisation"]["timezone"]) for field, values in deferred.items()
-                if field not in {line["field"] for line in condition_filters} and not (
+                if field not in condition_filter_fields and not (
                     included and (field == 'id' or field == 'policy_id' and row['policy_id'] not in version_bindings))):
             continue
         if name_matches:
@@ -981,8 +1059,8 @@ def _records(db, actor, selection, depth=0, *, sample_only=False):
             "ambiguous": names_result["ambiguous"], "by_parent": dict(by_parent)}
 
 
-def resolve_targets(db, actor, selection, *, sample_only=False):
-    result = _records(db, actor, selection, sample_only=sample_only)
+def resolve_targets(db, actor, selection, *, sample_only=False, light_columns=None):
+    result = _records(db, actor, selection, sample_only=sample_only, light_columns=light_columns)
     org = db.get(m.Organisation, actor.organisation_id)
     binding = {"department": actor.department_id, "actor": actor.identity_id,
                "selection": _value(selection), "inputs": [org.input_revision, org.availability_revision],
@@ -1019,9 +1097,9 @@ def _resolve_simple_parent_count(db, actor, selection):
     collection = selection["collection"]
     parent_field = s.BULK_COLLECTIONS[collection].get("parent_of", {}).get(parent_spec["collection"])
     cls = MODELS.get(collection)
-    org = db.get(m.Organisation, actor.organisation_id)
+    org, today_day = _org_and_today(db, actor)
     day_value = (selection.get("where") or {}).get("as_of")
-    day = date.fromisoformat(day_value) if day_value else today(db, actor.department_id)
+    day = date.fromisoformat(day_value) if day_value else today_day
     if collection == "policy_lines" and parent_field == "person_id":
         query = _base_query(db, actor, collection)
         columns = _read_columns(db, cls, _private_columns(actor, collection) | {"status"}, actor)
@@ -1033,17 +1111,20 @@ def _resolve_simple_parent_count(db, actor, selection):
         records = [row for row in records if set(row.get("person_ids", ())) & parent_ids]
         require(len(records) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
         refs = [(row["id"], row["revision"]) for row in records]
-        by_parent = {person: sum(person in row.get("person_ids", ()) for row in records) for person in parent_ids}
+        counts = Counter(person for row in records for person in set(row.get("person_ids", ())) & parent_ids)
+        by_parent = {person: counts.get(person, 0) for person in parent_ids}
         sample = records[:s.BULK_LIMITS["sample_rows"]]
     elif collection == "recurring_series" and parent_field == "person_id":
         query = _base_query(db, actor, collection)
         source = list(db.execute(query.with_only_columns(cls.id, cls.revision, cls.definition)
             .order_by(cls.id).limit(MAX_CANDIDATES + 1)).mappings())
-        matched = [row for row in source if _parent_ids(row, parent_field) & parent_ids]
+        matched = [(row, _parent_ids(row, parent_field) & parent_ids) for row in source]
+        matched = [(row, hit) for row, hit in matched if hit]
         require(len(source) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
-        refs = [(row["id"], row["revision"]) for row in matched]
-        by_parent = {person: sum(person in _parent_ids(row, parent_field) for row in matched) for person in parent_ids}
-        sample_ids = [row["id"] for row in matched[:s.BULK_LIMITS["sample_rows"]]]
+        refs = [(row["id"], row["revision"]) for row, _ in matched]
+        counts = Counter(person for _, hit in matched for person in hit)
+        by_parent = {person: counts.get(person, 0) for person in parent_ids}
+        sample_ids = [row["id"] for row, _ in matched[:s.BULK_LIMITS["sample_rows"]]]
         sample = []
         if sample_ids:
             columns = _read_columns(db, cls, _private_columns(actor, collection) | {"status"}, actor)
@@ -1054,11 +1135,13 @@ def _resolve_simple_parent_count(db, actor, selection):
     else:
         if not parent_ids or not parent_field or cls is None or not hasattr(cls, parent_field):
             return None
-        query = _base_query(db, actor, collection).where(getattr(cls, parent_field).in_(parent_ids))
-        refs = list(db.execute(query.with_only_columns(cls.id, cls.revision).order_by(cls.id).limit(MAX_CANDIDATES + 1)))
-        require(len(refs) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
-        by_parent = dict(db.execute(query.with_only_columns(getattr(cls, parent_field), func.count()).group_by(
-            getattr(cls, parent_field))).all())
+        parent_col = getattr(cls, parent_field)
+        query = _base_query(db, actor, collection).where(parent_col.in_(parent_ids))
+        rows_with_parent = list(db.execute(query.with_only_columns(cls.id, cls.revision, parent_col)
+            .order_by(cls.id).limit(MAX_CANDIDATES + 1)))
+        require(len(rows_with_parent) <= MAX_CANDIDATES, "BULK_SELECTION_LIMIT", "More than 5,000 candidates; narrow the filter", 422)
+        refs = [(row[0], row[1]) for row in rows_with_parent]
+        by_parent = Counter(row[2] for row in rows_with_parent)
         sample_ids = [row[0] for row in refs[:s.BULK_LIMITS["sample_rows"]]]
         sample = []
         if sample_ids:
@@ -1160,7 +1243,7 @@ def _related(db, actor, collection, records, day, context=None, columns=None):
                     service = data["services"].get(sid, {})
                     value = service.get(field)
                     if field == "tags":
-                        value = [t["name"] for t in data.get("tags", {}).values() if sid in t.get("members", {}).get("services", [])]
+                        value = [name for name, _ in _tag_index(data).get("services", {}).get(sid, ())]
                     elif field == "location_ids":
                         value = sorted(_held(data, start, end, {"id": sid}, "services", {},
                                              fields={"location_ids"})("location_ids"))
@@ -1203,7 +1286,7 @@ def _sort_value(value):
 
 
 def _rows_key(db, actor, selection, sort, group, day):
-    org = db.get(m.Organisation, actor.organisation_id)
+    org, today_day = _org_and_today(db, actor)
     sources = []
     cacheable = True
     workspace_dependent = False
@@ -1250,7 +1333,7 @@ def _rows_key(db, actor, selection, sort, group, day):
     if not cacheable:
         return None
     binding = {"selection": selection, "sort": sort, "group": group, "roles": sorted(actor.roles),
-               "person": actor.person_id, "day": str(day), "today": str(today(db, actor.department_id)), "timezone": org.timezone,
+               "person": actor.person_id, "day": str(day), "today": str(today_day), "timezone": org.timezone,
                "inputs": [org.input_revision, org.availability_revision, org.revision], "sources": sources}
     return (actor.identity_id, actor.department_id, hashlib.sha256(
         json.dumps(binding, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest())
@@ -1282,17 +1365,33 @@ def _row_ref(row, collection):
             row.get("workspace_id") if collection == "issues" else row["id"], row["id"], row["revision"])
 
 
-def _load_page(db, actor, collection, refs, day):
+def _load_page_rows(db, actor, collection, refs, day, *, requested_columns=None):
     cls = MODELS[collection]
     ids = {ref[0] for ref in refs}
     if not ids:
         return []
     private = _private_columns(actor, collection)
-    columns = _read_columns(db, cls, private | {"status"}, actor)
+    exclude = private | {"status"}
+    include_services = include_assignments = True
+    if collection == "sessions" and requested_columns is not None:
+        related_specs = s.BULK_COLLECTIONS["sessions"].get("related_columns", {})
+        needed_related = {related_specs[col]["collection"] for col in requested_columns if col in related_specs}
+        include_services = "service_ids" in requested_columns or "services" in needed_related
+        include_assignments = bool({"person_ids", "participants"} & requested_columns) or "people" in needed_related
+        for blob in ("type_snapshot", "series_snapshot", "attributes"):
+            if blob not in requested_columns:
+                exclude.add(blob)
+    columns = _read_columns(db, cls, exclude, actor)
     query = _base_query(db, actor, collection).where(cls.id.in_(ids)).with_only_columns(*columns,
         _status_column(cls, day, db.get(m.Organisation, actor.organisation_id).timezone).label("status"))
-    found = {_row_ref(row, collection): row for row in _project_records(db, actor, collection, db.execute(query).mappings())}
+    found = {_row_ref(row, collection): row for row in _project_records(
+        db, actor, collection, db.execute(query).mappings(),
+        include_services=include_services, include_assignments=include_assignments)}
     return [found[ref] for ref in refs if ref in found]
+
+
+def _load_page(db, actor, collection, refs, day):
+    return _load_page_rows(db, actor, collection, refs, day)
 
 
 def _current_refs(db, actor, collection, refs):
@@ -1340,7 +1439,8 @@ def rows(db, actor, payload):
     allowed = _column_names(collection, actor)
     require(set(columns) <= allowed, "BULK_COLUMNS", "Choose columns from this collection")
     where = selection.get("where") or {}
-    day = date.fromisoformat(where["as_of"]) if where.get("as_of") else today(db, actor.department_id)
+    _, today_day = _org_and_today(db, actor)
+    day = date.fromisoformat(where["as_of"]) if where.get("as_of") else today_day
     sort = payload.get("sort") or []
     if isinstance(sort, str):
         sort = [{"field": sort}]
@@ -1361,11 +1461,13 @@ def rows(db, actor, payload):
     cached = _cached_rows(db, key)
     if cached and not _current_refs(db, actor, collection, cached["refs"]):
         cached = None
+    requested_cols = (set(columns) | ({group} if group else set())) if columns else None
     if cached is None:
-        result = resolve_targets(db, actor, selection)
-        records = [_own_columns(row, collection) for row in result["records"]]
         sort_columns = {entry.get("field", entry.get("key")) for entry in ordering}
-        if "status" in sort_columns:
+        light_cols = (sort_columns | ({group} if group else set())) if collection == "sessions" else None
+        result = resolve_targets(db, actor, selection, light_columns=light_cols)
+        records = [_own_columns(row, collection) for row in result["records"]]
+        if "status" in sort_columns and any("status" not in row for row in records):
             records = [_own_columns(row, collection) for row in _load_page(db, actor, collection, [_row_ref(r, collection) for r in records], day)]
         related = _related(db, actor, collection, records, day, columns=sort_columns)
         records = [{**row, **related.get(_record_key(row, collection), {})} for row in records]
@@ -1385,7 +1487,10 @@ def rows(db, actor, payload):
     page_refs = refs[offset:offset + limit]
     group_refs = [refs[index] for index, _ in cached["groups"]]
     requested = list(dict.fromkeys([*page_refs, *group_refs]))
-    loaded = _load_page(db, actor, collection, requested, day)
+    if collection == "sessions" and requested_cols is not None:
+        loaded = _load_page_rows(db, actor, collection, requested, day, requested_columns=requested_cols)
+    else:
+        loaded = _load_page(db, actor, collection, requested, day)
     require(len(loaded) == len(requested), "BULK_ROWS_STALE", "Records changed while this page loaded; refresh it", 409)
     related = _related(db, actor, collection, loaded, day, columns=set(columns) | ({group} if group else set()) if columns else None)
     found = {}

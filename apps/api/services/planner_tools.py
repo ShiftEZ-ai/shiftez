@@ -45,21 +45,28 @@ def clock_projected_inputs(db, workspace):
 
 
 def assignment_stamp(db, workspace, shift_id):
-    from apps.api.snapshots import _baseline_hint, remember_verified_baseline
+    from apps.api.snapshots import _baseline_hint, _in_write_transaction, remember_verified_baseline
     from .read_projections import input_stamp
 
-    prepared = db.info.get('_prepared_edit')
-    has_blockers = None
-    if prepared is not None and prepared.rota == (workspace.id, workspace.revision):
-        remember_verified_baseline(db, workspace, *prepared.sources['draft_inputs'])
-        department = db.get(m.Department, workspace.department_id)
-        org = db.get(m.Organisation, department.organisation_id) if department is not None else None
-        if org is not None and org.availability_revision == prepared.stamp.get('availability_revision'):
-            has_blockers = prepared.has_recurring_blockers
+    has_blockers = baseline_hint = stamp_token = None
+    if hasattr(db, 'info') and not _in_write_transaction(db):
+        stamp_meta = (db.info.get('_staffing_stamp_meta') or {}).get(
+            (workspace.id, workspace.revision, workspace.content_revision))
+        if stamp_meta is not None:
+            has_blockers, baseline_hint, stamp_token = stamp_meta
+    if has_blockers is None:
+        prepared = db.info.get('_prepared_edit') if hasattr(db, 'info') else None
+        if prepared is not None and prepared.rota == (workspace.id, workspace.revision):
+            remember_verified_baseline(db, workspace, *prepared.sources['draft_inputs'])
+            department = db.get(m.Department, workspace.department_id)
+            org = db.get(m.Organisation, department.organisation_id) if department is not None else None
+            if org is not None and org.availability_revision == prepared.stamp.get('availability_revision'):
+                has_blockers = prepared.has_recurring_blockers
     if workspace.base_publication_id or (clock_projected_inputs(db, workspace) if has_blockers is None else has_blockers):
         return None
-    return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, _baseline_hint(db, workspace),
-                                                     input_stamp(db, workspace)])
+    hint = _baseline_hint(db, workspace) if baseline_hint is None else baseline_hint
+    token = input_stamp(db, workspace) if stamp_token is None else stamp_token
+    return s.ASSIGNMENT_STAMP_PREFIX + snapshot_hash([workspace.id, shift_id, hint, token])
 
 
 def command_key(command):

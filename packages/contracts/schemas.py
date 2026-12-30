@@ -694,6 +694,7 @@ class Me(Schema):
     production_qualified: bool
     version: str
     release: str
+    latest_release_version: str | None = None
     bulk_staged_count: int = Field(ge=0, strict=True,
         description="Active staged changes owned by this identity in the current department that have not expired.")
     bulk_review_count: int = Field(ge=0, strict=True,
@@ -4998,6 +4999,34 @@ class ReleaseList(Schema):
     releases: list[ReleaseNoteEntry]
 
 
+class BundledReleaseNote(Schema):
+    """One version entry stored in packages/contracts/release_notes.json."""
+    version: ReleaseVersion
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['title'])]
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, max_length=RELEASE_LIMITS['summary'])] = ''
+    published_at: AwareDatetime
+    items: list[ReleaseItem] = Field(default_factory=list, max_length=RELEASE_LIMITS['items'])
+
+    @model_validator(mode='after')
+    def bundled_notes_say_something(self):
+        if not (self.items or self.summary):
+            raise ValueError('Add a summary or one change for each bundled release')
+        return self
+
+
+class ReleaseNotesBundle(Schema):
+    releases: list[BundledReleaseNote]
+
+    @model_validator(mode='after')
+    def unique_versions(self):
+        seen: set[str] = set()
+        for entry in self.releases:
+            if entry.version in seen:
+                raise ValueError(f'Duplicate release version in bundle: {entry.version}')
+            seen.add(entry.version)
+        return self
+
+
 class FeatureRolloutInput(Schema):
     expected_revision: int | None = Field(default=None, ge=1)
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['feature_name'])]
@@ -5982,10 +6011,21 @@ class RuleAdjustmentInput(Schema):
         return self
 
 
+class AdjustmentRowEffect(Schema):
+    """Server verdict on whether a rota adjustment clears the row it was opened from."""
+    status: Literal['clears_row', 'does_not_clear_row', 'no_number_clears_row', 'unresolved']
+    clears_row: bool
+    can_clear_with_number: bool
+    message: str | None = None
+    next_step: str | None = None
+
+
 class AdjustmentEffectInput(Schema):
     expected_revision: int = Field(ge=1)
     adjustment: RuleAdjustmentInput
     fit_person_ids: list[ID] = Field(default_factory=list, max_length=500)
+    cause_id: str | None = Field(default=None, max_length=128)
+    finding_keys: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode='after')
     def unique_people(self):
@@ -6221,6 +6261,7 @@ class FindingFixPrefill(Schema):
     rule_id: str | None = None
     line: int | None = Field(default=None, exclude_if=lambda value: value is None)
     line_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    programme_ids: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     scope: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -6235,7 +6276,7 @@ class FindingSeriesMatch(Schema):
 
 
 class FindingFixHint(Schema):
-    action: Literal['add_sessions', 'open_eligibility', 'open_leave', 'open_rotation',
+    action: Literal['add_sessions', 'open_eligibility', 'open_programmes', 'open_leave', 'open_rotation',
                     'open_rota', 'open_rule', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
     prefill: FindingFixPrefill
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
@@ -6377,7 +6418,8 @@ FIX_ACTION_LABELS = {
     'autoschedule_scoped': 'Auto-schedule these', 'clash': 'See the clash',
     'open_line': 'Change the rule…', 'review_targets': 'Review targets', 'rebalance': 'Rebalance',
     'choose_cover': 'Choose cover', 'adjust_rota': 'Allow for this rota…',
-    'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it', 'open_leave': 'See the leave',
+    'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it', 'open_programmes': 'Open programmes',
+    'open_leave': 'See the leave',
     'open_rotation': 'See the rotation', 'refresh_sessions': 'Refresh sessions',
     'review_changes': 'Review department changes',
 }
@@ -6386,7 +6428,7 @@ FIX_GROUP_LABELS = {'plan_duties': 'Plan more duties', 'share_work': 'Share work
 FIX_ACTION_GROUPS = {
     'assign': 'plan_duties', 'assign_supervisor': 'plan_duties', 'autoschedule_scoped': 'plan_duties',
     'add_sessions': 'plan_duties', 'rebalance': 'share_work', 'choose_cover': 'who_can_work',
-    'open_eligibility': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
+    'open_eligibility': 'who_can_work', 'open_programmes': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
     'adjust_rota': 'review_rule', 'review_targets': 'review_rule', 'refresh_sessions': 'review_rule',
     'review_changes': 'review_rule',
 }
@@ -14636,6 +14678,7 @@ class BulkPreviewItem(Schema):
     before: dict[str, Any] = Field(default_factory=dict)
     after: dict[str, Any] = Field(default_factory=dict)
     issues: list[BulkIssue] = Field(default_factory=list)
+    leavers: RuleLeavers | None = None
     record: dict[str, Any] = Field(default_factory=dict)
     results: list[dict[str, Any]] = Field(default_factory=list, description=
         'Session-creation children include their saved session and final draft/check summary. '

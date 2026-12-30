@@ -2,6 +2,7 @@ from packages.domain.time import now as clock_now
 from sqlalchemy import and_, case, false, func, literal, or_, select, true, union_all
 from sqlalchemy.orm import aliased, defer
 from datetime import date, datetime, time, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from typing import get_args
 from packages.contracts import schemas as s
@@ -1156,10 +1157,21 @@ def requests_etag(db, actor, representation):
     decisions, linked rota changes, audit history and an offer crossing its expiry.
     """
     from . import swaps
-    stamp = list(db.execute(select(m.Department.revision, m.Department.catalogue_revision,
-        m.Organisation.revision, m.Organisation.input_revision, m.Organisation.availability_revision).join(
-        m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
-            m.Department.id == actor.department_id)).one())
+    now = clock_now()
+    swap_expiry = select(
+        func.count(m.SwapRequest.id).filter(swaps.live_until_clause() <= now).label("ec"),
+        func.min(swaps.live_until_clause()).filter(swaps.live_until_clause() > now).label("ne"),
+    ).where(m.SwapRequest.department_id == actor.department_id, m.SwapRequest.status.in_(tuple(swaps.OPEN_STATES))).subquery()
+    swap_outbox = select(func.count().label("oc"), func.sum(m.Outbox.revision).label("orv"),
+                         func.max(m.Outbox.created_at).label("oat")).where(
+        m.Outbox.department_id == actor.department_id, m.Outbox.event_key.like('swap:%')).subquery()
+    head = db.execute(select(
+        m.Department.revision, m.Department.catalogue_revision, m.Organisation.revision, m.Organisation.input_revision,
+        m.Organisation.availability_revision, m.Organisation.timezone,
+        swap_expiry.c.ec, swap_expiry.c.ne, swap_outbox.c.oc, swap_outbox.c.orv, swap_outbox.c.oat,
+    ).select_from(m.Department).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+     .join(swap_expiry, true()).join(swap_outbox, true()).where(m.Department.id == actor.department_id)).one()
+    stamp = list(head[:5])
     sources = (m.RequestRecord, m.Availability, m.AvailabilityPattern, m.StaffWish,
                m.SchedulingFact, m.SwapRequest, m.Publication, m.Workspace, m.AuditEvent)
     scopes = [(cls, cls.department_id == actor.department_id) for cls in sources]
@@ -1171,20 +1183,14 @@ def requests_etag(db, actor, representation):
         union_all(*aggregates).order_by("stamp_order")))
     if actor.permits("programme_lead"):
         # Programme visibility can change at local midnight without a database write.
-        stamp.append(independence.today(db, actor.department_id).isoformat())
-    now = clock_now()
-    expiry_count, next_expiry = db.execute(select(
-        func.count(m.SwapRequest.id).filter(swaps.live_until_clause() <= now),
-        func.min(swaps.live_until_clause()).filter(swaps.live_until_clause() > now)
-    ).where(m.SwapRequest.department_id == actor.department_id,
-            m.SwapRequest.status.in_(tuple(swaps.OPEN_STATES)))).one()
+        stamp.append(m.now().astimezone(ZoneInfo(head[5])).date().isoformat())
+    expiry_count, next_expiry = head[6], head[7]
     # The count advances whenever any open offer crosses its expiry; the next timestamp
     # catches the following transition without scanning or hashing every offer.
     stamp.append((expiry_count, json_value(next_expiry) if next_expiry is not None else None))
     # The Requests projection reads swap audience state from the durable offer
     # outbox payload; its revision changes when the worker freezes that payload.
-    stamp.append(tuple(db.execute(select(func.count(), func.sum(m.Outbox.revision), func.max(m.Outbox.created_at))
-        .where(m.Outbox.department_id == actor.department_id, m.Outbox.event_key.like('swap:%'))).one()))
+    stamp.append((head[8], head[9], head[10]))
     # Expire durable projections built before viewer turnaround facts were attached to swaps.
     return revision_etag("requests-v7", actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), representation, stamp)
@@ -1516,13 +1522,16 @@ def _links(db, team, items):
             i.update(record_id=absence.id, record_revision=absence.revision, record_retracted=absence.retracted)
 
 
-def _settled(db, actor, items):
+def _settled(db, actor, items, *, closed=None):
     """Open wishes on the days of a submitted (or later) rota can no longer change (wishes.locked, read once)."""
     from . import wishes
     open_wishes = [i for i in items if i["source"] == "wish" and i["stage"] == "open"]
-    closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status).where(
-        m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
-        m.Workspace.status.in_(wishes.SETTLED))).all() if open_wishes else []
+    if not open_wishes:
+        return
+    if closed is None:
+        closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
+            m.Workspace.status.in_(wishes.SETTLED))).all()
     for i in open_wishes:
         repeat = i.get('repeat')
         last = (repeat.get('ends_on') or date.max.isoformat()) if repeat else i['last_day']
@@ -1538,7 +1547,7 @@ def impact_duties(department_id, start, end):
         A.start < end, A.end > start)
 
 
-def _impact(db, actor, items):
+def _impact(db, actor, items, *, horizon=...):
     """Future overlapping duties: published places retain `impact`; team reviewers also see current draft/review rotas."""
     from .availability_patterns import occurrences
     from .schedule import local_midnight
@@ -1550,8 +1559,9 @@ def _impact(db, actor, items):
         return
     team = actor.permits("coordinator", "approver")
     current = or_(m.Publication.current.is_(True), m.Workspace.status.in_(('draft', 'submitted', 'approved'))) if team else m.Publication.current.is_(True)
-    horizon = db.scalar(select(func.max(m.Workspace.ends_on)).outerjoin(m.Publication, m.Publication.workspace_id == m.Workspace.id).where(
-        m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None), current))
+    if horizon is ...:
+        horizon = db.scalar(select(func.max(m.Workspace.ends_on)).outerjoin(m.Publication, m.Publication.workspace_id == m.Workspace.id).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None), current))
     if not horizon:
         return
     zone = db.get(m.Organisation, actor.organisation_id).timezone
@@ -1570,18 +1580,20 @@ def _impact(db, actor, items):
     if not every:
         return
     lo, hi = min(a for a, _ in every), max(b for _, b in every)
+    close_flag = m.Shift.series_snapshot['definition']['close_when_all_usual_unavailable'].as_boolean()
     duties_query = (impact_duties(actor.department_id, lo, hi).with_only_columns(
                              m.Assignment.person_id, m.Assignment.start, m.Assignment.end, m.Shift.type_snapshot["name"].as_string(),
-                             m.Publication.id, m.Publication.effective_until, m.Assignment.id, m.Workspace.id, m.Workspace.name, m.Workspace.status)
+                             m.Publication.id, m.Publication.effective_until, m.Assignment.id, m.Workspace.id, m.Workspace.name, m.Workspace.status,
+                             m.Shift.id, close_flag)
                       .outerjoin(m.Publication, m.Publication.workspace_id == m.Workspace.id)
                        .where(current, m.Assignment.person_id.in_({i["person_id"] for i in want}))
                        .order_by(m.Assignment.start, m.Assignment.id))
-    inactive_ids = inactive_series_shift_ids(db, duties_query.with_only_columns(m.Shift.id, maintain_column_froms=True))
-    if inactive_ids:
-        duties_query = duties_query.where(m.Shift.id.not_in(inactive_ids))
     rows = db.execute(duties_query).all()
-    duties = [(p, aware(a), aware(b), name, pub, aid, wid, neutral_rota_name(rota), status) for p, a, b, name, pub, until, aid, wid, rota, status in rows
-              if not until or aware(a) < local_midnight(until, zone)]
+    closing_shift_ids = {sid for *_, sid, closes in rows if closes is True}
+    inactive_ids = inactive_series_shift_ids(db, closing_shift_ids) if closing_shift_ids else set()
+    duties = [(p, aware(a), aware(b), name, pub, aid, wid, neutral_rota_name(rota), status)
+              for p, a, b, name, pub, until, aid, wid, rota, status, sid, _ in rows
+              if sid not in inactive_ids and (not until or aware(a) < local_midnight(until, zone))]
     duties_by_person = {}
     for duty in duties:
         duties_by_person.setdefault(duty[0], []).append(duty)
@@ -1615,24 +1627,25 @@ def not_own(db, cls, actor):
                                            sql=isinstance(cls, type)),)
 
 
-def pending_request_decisions(db, actor):
+def pending_request_decisions(db, actor, *, approval_context=None):
     """Requests this actor may decide, shared by Home and the Requests queue."""
     R = m.RequestRecord
     return select(R).where(R.department_id == actor.department_id, R.status == "submitted",
-        decision_scope(db, actor, R))
+        decision_scope(db, actor, R, approval_context=approval_context))
 
 
-def _pending_queries(db, actor, open_swap_ids=None):
+def _pending_queries(db, actor, open_swap_ids=None, *, approval_context=None):
     """The source queries behind Requests' waiting-for-you count and filtered list."""
     from . import swaps
     F, R, P, S = m.SchedulingFact, m.RequestRecord, m.AvailabilityPattern, m.SwapRequest
     pending = [
         ("scheduling_fact", scheduling_facts.pending_query(db, actor, decidable=True), F.id),
-        ("request", pending_request_decisions(db, actor), R.id),
+        ("request", pending_request_decisions(db, actor, approval_context=approval_context), R.id),
     ]
     if actor.permits("coordinator"):
         pending.extend((
-            ("pattern", select(P).where(P.department_id == actor.department_id, P.status == "proposed", decision_scope(db, actor, P)), P.id),
+            ("pattern", select(P).where(P.department_id == actor.department_id, P.status == "proposed",
+                                        decision_scope(db, actor, P, approval_context=approval_context)), P.id),
             ("swap", select(S).where(S.department_id == actor.department_id, S.status == "accepted", swaps.live_until_clause() > m.now()), S.id),
         ))
     if actor.person_id and "staff" in actor.roles:
@@ -1770,6 +1783,52 @@ def _counts(db, actor, *, pending=None):
     pending_union = ids[0].union_all(*ids[1:]).subquery("pending_requests")
     n = db.scalar(select(func.count()).select_from(pending_union)) or 0
     return {"to_decide": n}
+
+
+def _stage_expr(source, now):
+    from . import swaps
+    if source == "request":
+        return case(REQUEST_STAGE, value=m.RequestRecord.status, else_="expired")
+    if source == "availability":
+        return case((m.Availability.retracted.is_(True), "withdrawn"), else_="approved")
+    if source == "pattern":
+        return case(PATTERN_STAGE, value=m.AvailabilityPattern.status, else_="withdrawn")
+    if source == "wish":
+        return case((m.StaffWish.status == "withdrawn", "withdrawn"),
+                    else_=case(WISH_STAGE, value=m.StaffWish.outcome, else_="open"))
+    if source == "scheduling_fact":
+        return case(scheduling_facts.FACT_STAGES, value=m.SchedulingFact.status, else_="withdrawn")
+    return case((and_(m.SwapRequest.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() <= now), "expired"),
+                else_=case(SWAP_STAGE, value=m.SwapRequest.status, else_="expired"))
+
+
+def _combined_counts(db, actor, team, person_id, types, stages, sources, q=None, person_ids=(), open_swap_ids=(),
+                     collection_filter=None, decided=False, personal=False, pending=(), for_me=False):
+    """Compute total, per-source presence, pending to_decide, and per-stage counts in ONE SQL roundtrip."""
+    now, stage_out, source_counts = m.now(), dict.fromkeys(STAGES, 0), dict.fromkeys(sources, 0)
+    if stages:
+        st_sources = _sources(db, actor, team, person_id, set(types), set(), q, person_ids, open_swap_ids, collection_filter, decided, personal)
+        st_sources = _decided_sources(st_sources) if decided else st_sources
+        st_sources = _for_me_sources(st_sources, pending) if (for_me and pending) else st_sources
+        branches = [*(q_.with_only_columns(literal("stage").label("b"), _stage_expr(s_, now).label("l"), maintain_column_froms=True) for s_, (q_, *_) in st_sources.items()),
+                    *(q_.with_only_columns(literal("source").label("b"), literal(s_).label("l"), maintain_column_froms=True) for s_, (q_, *_) in sources.items())]
+    else:
+        branches = [q_.with_only_columns(literal(s_).label("b"), _stage_expr(s_, now).label("l"), maintain_column_froms=True) for s_, (q_, *_) in sources.items()]
+    branches.extend(q_.with_only_columns(literal("pending").label("b"), literal("to_decide").label("l"), maintain_column_froms=True) for _, q_, _ in pending)
+    to_decide = 0
+    if branches:
+        grouped = branches[0].union_all(*branches[1:]).subquery("request_combined_counts")
+        for b, l, n in db.execute(select(grouped.c.b, grouped.c.l, func.count()).group_by(grouped.c.b, grouped.c.l)):
+            if b == "pending":
+                to_decide += n
+            elif b == "stage":
+                if l in stage_out: stage_out[l] += n
+            elif b == "source":
+                if l in source_counts: source_counts[l] += n
+            else:
+                if b in source_counts: source_counts[b] += n
+                if l in stage_out: stage_out[l] += n
+    return sum(source_counts.values()), to_decide, stage_out, source_counts
 
 
 def _stage_counts(db, actor, team, person_id, types, q=None, person_ids=(), open_swap_ids=(), collection_filter=None,
@@ -1949,7 +2008,12 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     from . import swaps
     require_role(actor, "staff", "coordinator", "approver", "programme_lead", "auditor")
     team = actor.permits("coordinator", "approver")
-    recorded_details = _recorded_details(db, actor)
+    # Keep department and organisation alive on the call stack so downstream db.get() calls reuse the identity map.
+    department, organisation = db.execute(select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == actor.department_id)).one()
+    recorded_details = team and department.leave_reason_display == "details"
+    today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
     people = {}
 
     def names(pid):
@@ -1966,17 +2030,19 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
         F = m.SchedulingFact
         sources["scheduling_fact"] = (scheduling_facts.scoped_query(db, actor).add_columns(F.created_at.label("at")),
                                       F.created_at, F.status == "proposed", F.id)
-    pending = _pending_queries(db, actor, open_swap_ids) if for_me or (include_details and not item_id) else ()
+    need_approval = for_me or include_details or bool(item_id)
+    approval_context = ({'permissions': independence.active_permissions(db, actor.department_id, day=today)}
+                        if need_approval else None)
+    pending = _pending_queries(db, actor, open_swap_ids, approval_context=approval_context) if for_me or (include_details and not item_id) else ()
     if for_me:
         sources = _for_me_sources(sources, pending)
     aliases = {"start": "when", "decided_at": "decided"}
     sorting = [(aliases.get(key, key), direction) for key, direction in collection_filters.sort_keys(
         collection_filter, {"type", "person", "when", "proposed_at", "start", "decided", "decided_at"})]
     sorting = sorting or ([(sort_by, sort_direction)] if sort_by else [])
-    # Swaps read their publications' flags (current, effective until), never the snapshot: load those flags first.
-    held = list(db.scalars(select(m.Publication).options(defer(m.Publication.snapshot), defer(m.Publication.validation)).where(
-        m.Publication.department_id == actor.department_id, m.Publication.current.is_(True)))) if "swap" in sources else []
     if item_id:
+        held = list(db.scalars(select(m.Publication).options(defer(m.Publication.snapshot), defer(m.Publication.validation)).where(
+            m.Publication.department_id == actor.department_id, m.Publication.current.is_(True)))) if "swap" in sources else []
         for source, (query, _, _, key) in sources.items():
             lookup_id = swaps.latest_thread_id(db, actor, item_id) if source == "swap" else item_id
             row = db.execute(query.where(key == lookup_id)).first()
@@ -2002,35 +2068,61 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
                 _settled(db, actor, [item])
                 _links(db, team, [item])
                 if source == "swap" and "viewer_turnaround" not in item:
-                    swaps.attach_viewer_turnarounds(db, actor, [item])
+                    swaps.attach_viewer_turnarounds(db, actor, [item], zone=organisation.timezone)
                 history = [] if source == "swap" and swaps.public_offer(actor, row[0]) else _history(db, actor, source, row[0], item)
                 result = {"item": item, "history": history}
                 if source == "scheduling_fact":
                     fact = record(row[0])
                     overtime_availability.project_offer_reasons(db, actor, [fact])
                     result["fact"] = fact
+                del held
                 return result
         require(False, "NOT_FOUND", "Request not found", 404)
-    total, default, ordered = 0, [], []
-    total_queries = []
-    for source, (query, at, _, key) in sources.items():
-        if include_details:
-            total_queries.append(query.with_only_columns(key.label("request_id"), maintain_column_froms=True))
+    total, to_decide, stage_counts, source_counts = (
+        _combined_counts(db, actor, team, person_id, types, stages, sources, q, person_ids, open_swap_ids,
+                         collection_filter, decided, personal, pending, for_me)
+        if include_details else (0, 0, None, None)
+    )
+    default, ordered = [], []
+    inline_decidable = set()
+    inline_decisions = {}
+    pending_scopes = {source: query.whereclause for source, query, _ in pending if source in ("request", "pattern")}
+    active_sources = {source: spec for source, spec in sources.items()
+                      if source_counts is None or source_counts.get(source, 0) > 0}
+    for source, (query, at, _, key) in active_sources.items():
+        # Fold decidable flag and decision_time into the page fetch so enrichment needs zero per-source re-reads.
+        dec_expr = (literal(True) if for_me else pending_scopes.get(source)
+                    if source in ("request", "pattern") else literal(False))
+        if source in ("request", "pattern") and dec_expr is None:
+            cls = m.RequestRecord if source == "request" else m.AvailabilityPattern
+            waiting_state = "submitted" if source == "request" else "proposed"
+            dec_expr = and_(cls.department_id == actor.department_id, cls.status == waiting_state,
+                            decision_scope(db, actor, cls, approval_context=approval_context))
+        dtime_expr = literal(None) if source in ("request", "pattern") else _decision_time(source)
         if sorting:
             values = [_sort_value(db, source, at, field) for field, _ in sorting]
-            for row, _, *keys in db.execute(query.add_columns(*(value.label(f"sort_{index}") for index, value in enumerate(values)))
+            for row, _, is_dec, dtime, *keys in db.execute(query.add_columns(
+                    dec_expr.label("_dec"), dtime_expr.label("_dtime"),
+                    *(value.label(f"sort_{index}") for index, value in enumerate(values)))
                     .order_by(*((value.desc() if direction == "desc" else value.asc()).nulls_last()
                                 for value, (_, direction) in zip(values, sorting)), key).limit(offset + limit)):
+                if is_dec:
+                    inline_decidable.add(row.id)
+                inline_decisions[(source, row.id)] = json_value(
+                    getattr(row, "decided_at", None) if source in ("request", "pattern") else dtime)
                 ordered.append((source, row, tuple(_at(value) if value is not None and field in {"when", "decided"} else value
                                                   for value, (field, _) in zip(keys, sorting))))
             continue
         stage = _stage_order(source)
-        default.extend((source, row, _at(at), rank) for row, at, rank in db.execute(
-            query.add_columns(stage.label("stage_order")).order_by(stage, case((stage < STAGES.index("approved"), at)),
-                case((stage >= STAGES.index("approved"), at)).desc(), key).limit(offset + limit)))
-    if total_queries:
-        all_requests = total_queries[0].union_all(*total_queries[1:]).subquery("all_requests")
-        total = db.scalar(select(func.count()).select_from(all_requests)) or 0
+        for row, row_at, rank, is_dec, dtime in db.execute(
+            query.add_columns(stage.label("stage_order"), dec_expr.label("_dec"), dtime_expr.label("_dtime"))
+            .order_by(stage, case((stage < STAGES.index("approved"), at)),
+                      case((stage >= STAGES.index("approved"), at)).desc(), key).limit(offset + limit)):
+            if is_dec:
+                inline_decidable.add(row.id)
+            inline_decisions[(source, row.id)] = json_value(
+                getattr(row, "decided_at", None) if source in ("request", "pattern") else dtime)
+            default.append((source, row, _at(row_at), rank))
     if sorting:
         # Ties always use source then ID ascending, also for descending sorts. Each source's SQL limit uses
         # the same ID direction, so a boundary cannot drop a row that belongs on the merged page.
@@ -2043,25 +2135,36 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
         default.sort(key=lambda x: (x[3], x[2].timestamp() if x[3] < STAGES.index("approved") else -x[2].timestamp(), x[0], x[1].id))
         ordered = [(source, row, at) for source, row, at, _ in default]
     shown = ordered[offset:offset + limit]
-    # Everyone named on the page, in one read.
+    # Everyone named on the page (plus active flags for swaps), in one read.
     named = {pid for _, row, _ in shown for pid in (getattr(row, "person_id", None), getattr(row, "proposer_person_id", None),
                                                      getattr(row, "recipient_person_id", None)) if pid}
-    people.update(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(named))).all() if named else [])
+    person_objs = {}
+    if named:
+        for pid, dname, org_id, active_flag, inactive_from in db.execute(select(
+                m.Person.id, m.Person.display_name, m.Person.organisation_id, m.Person.active, m.Person.inactive_from
+        ).where(m.Person.id.in_(named))).all():
+            people[pid] = dname
+            person_objs[pid] = SimpleNamespace(
+                id=pid, display_name=dname, organisation_id=org_id, active=active_flag, inactive_from=inactive_from)
     swap_rows = [row for source, row, _ in shown if source == "swap"]
     public_swaps = [row for row in swap_rows if swaps.public_offer(actor, row)]
     directed_swaps = [row for row in swap_rows if not swaps.public_offer(actor, row)]
     open_directed_swaps = [row for row in directed_swaps if row.status in swaps.OPEN_STATES]
-    swap_cache = swaps.list_cache(db, actor, public_swaps) if public_swaps else {"audience_states": {}}
-    directed_swap_cache = (swaps.list_cache(db, actor, open_directed_swaps, summaries=False)
+    duty_cache = _duty_cache(db, swap_rows) if swap_rows else {}
+    asgn_objs = {aid: SimpleNamespace(id=aid, start=info["start"], end=info["end"])
+                 for aid, info in duty_cache.items()} if duty_cache else None
+    swap_cache = (swaps.list_cache(db, actor, public_swaps, people=person_objs, department=department, organisation=organisation)
+                  if public_swaps else {"audience_states": {}})
+    directed_swap_cache = (swaps.list_cache(db, actor, open_directed_swaps, summaries=False, people=person_objs,
+                                            assignments=asgn_objs, department=department, organisation=organisation)
                            if open_directed_swaps else None)
-    swap_cache["supervision"] = swaps.supervision(db, directed_swaps)
-    swap_cache["audience_states"].update(swaps.audience_states(db, directed_swaps))
-    duty_cache = _duty_cache(db, swap_rows)
+    swap_cache["supervision"] = swaps.supervision(db, directed_swaps) if directed_swaps else {}
+    if directed_swaps:
+        swap_cache["audience_states"].update(swaps.audience_states(db, directed_swaps))
     type_ids = {row.assignment_type_id for source, row, _ in shown if source == "wish" and row.assignment_type_id}
     assignment_types = dict(db.execute(select(m.AssignmentType.id, m.AssignmentType.name).where(
         m.AssignmentType.id.in_(type_ids))).all()) if type_ids else {}
     rotation_names = _rotation_names(db, [row for source, row, _ in shown if source == "request"])
-    decidable = _decidable(db, actor, [(source, row) for source, row, _ in shown], pending)
     erased = erased_request_subjects(db, actor, (row for source, row, _ in shown if source == 'request'))
     shared = shared_decision_narratives(db, {row.id for source, row, _ in shown
                                             if source == 'request' and row.status in SHARED_DECISION_STATES})
@@ -2077,14 +2180,13 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
             m.ProgrammeCalendarEntry.department_id == actor.department_id,
             m.ProgrammeCalendarEntry.id.in_(calendar_ids))).all()) if calendar_ids else {}
     items = [_project(db, actor, team, source, row, names, recorded_details, swap_cache,
-                      rotation_names, decidable, duty_cache, assignment_types, erased=erased, shared=shared,
+                      rotation_names, inline_decidable, duty_cache, assignment_types, erased=erased, shared=shared,
                       proposer_refs=proposer_refs, calendar_entries=calendar_entries,
                       directed_swap_cache=directed_swap_cache)
              for source, row, _ in shown]
-    decisions = _decision_times(db, [(source, row) for source, row, _ in shown])
     own = _self_approved(db, actor.department_id, [(source, row) for source, row, _ in shown])
     for item in items:
-        item["decided_at"] = decisions[(item["source"], item["id"])]
+        item["decided_at"] = inline_decisions[(item["source"], item["id"])]
         if item["id"] in own:  # only when true: every other projection of a request item stays as it was
             item["self_approved"] = True
     leave_types.names(db, actor.department_id, [i for i in items if i['source'] in ('request', 'availability')])
@@ -2093,17 +2195,23 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
         items = [i for i in items if i["stage"] in stages]
     if not include_details:
         return {"items": items}
-    _impact(db, actor, items)
-    _settled(db, actor, items)
+    need_impact = any(i["source"] in ("request", "availability", "pattern") and i["stage"] in ("waiting", "approved") and i.get("counts_as_unavailable", True) for i in items)
+    need_settled = any(i["source"] == "wish" and i["stage"] == "open" for i in items)
+    if need_impact and need_settled:
+        from . import wishes
+        ws_rows = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status, m.Publication.current)
+                             .outerjoin(m.Publication, m.Publication.workspace_id == m.Workspace.id)
+                             .where(m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None))).all()
+        _impact(db, actor, items, horizon=max((e for _, e, st, cur in ws_rows if cur is True or (team and st in {'draft', 'submitted', 'approved'})), default=None))
+        _settled(db, actor, items, closed=[(a, b, st) for a, b, st, _ in ws_rows if st in wishes.SETTLED])
+    else:
+        _impact(db, actor, items)
+        _settled(db, actor, items)
     _links(db, team, items)
     swaps.attach_viewer_turnarounds(db, actor, [i for i in items if i["source"] == "swap"],
-                                    zone=(swap_cache.get("zone") if swap_cache else None)
-                                         or (directed_swap_cache.get("zone") if directed_swap_cache else None))
-    del held
+                                    zone=organisation.timezone)
     return {"items": items, "total": total, "limit": limit, "offset": offset, "has_more": offset + limit < total,
-            "counts": {**_counts(db, actor, pending=pending),
-                       "stages": _stage_counts(db, actor, team, person_id, types, q, person_ids, open_swap_ids,
-                                               collection_filter, decided, personal, pending if for_me else ())},
+            "counts": {"to_decide": to_decide, "stages": stage_counts},
             "wishes": _wish_points(db, actor)}
 
 

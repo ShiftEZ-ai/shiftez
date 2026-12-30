@@ -8,32 +8,8 @@ import math
 
 from .participation import presence_intervals
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
+from .session_units import session_units, shift_session_units
 from .supervision_teams import session_supervision_summary
-
-
-def session_units(shift) -> int | float:
-    """The configured full-shift units, including shifts with no participants."""
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    raw = definition.get("session_units")
-    if raw is None:
-        raw = shift.get("session_units")
-    if raw is None:
-        return 1
-    try:
-        value = float(raw)
-    except (TypeError, ValueError):
-        return 1
-    if not math.isfinite(value):
-        return 1
-    rounded = round(value, 4)
-    whole = int(rounded)
-    return whole if rounded == whole else rounded
-
-
-def shift_session_units(shift) -> int | float:
-    """Lightweight helper returning the cleaned full-shift session units."""
-    return session_units(shift)
-
 
 def shift_state(shift, *, participants=None) -> str:
     """Canonical session state shared by viewer, print and tabular exports."""

@@ -1329,7 +1329,7 @@ showPersonHover(ctx);
 /** Sidebar and command-menu label: the page title up to ' & ' (Workload & reports → Workload), so both always start with the same word. */
 /** Sidebar and command-menu label: the page title up to ' & ' (Programmes & rotations → Programmes), so both always start with the same word. */
 const navLabel=(id:string)=>id==='access'?paths[id].title:paths[id].title.split(' & ')[0];
-const navIcons:Record<string,IconName>={home:'home',schedule:'calendar',requests:'hand',people:'people',programmes:'book',insights:'chart',configuration:'gear',rules:'rules',inbox:'inbox',access:'shield',security:'shield',system:'monitor',console:'layers'};  // System is not Configuration: its own icon (G-04)
+const navIcons:Record<string,IconName>={home:'home',schedule:'calendar',requests:'hand',people:'people',programmes:'book',insights:'chart',configuration:'gear',rules:'rules',inbox:'inbox',access:'shield',security:'lock',system:'monitor',console:'layers'};  // System is not Configuration: its own icon (G-04)
 // Ten pages. Merged pages keep working through ROUTE_ALIASES (routes.ts).
 const navGroups:[string,string[]][]=[['Work',['home','schedule','requests']],['Team',['people','programmes','insights']],['Setup',['rules','configuration','access','security','system']],['Platform',['console']]];
 // The inbox is personal, not admin: the bell in the top bar opens it (with its unread count), so it has no sidebar entry.

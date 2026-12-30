@@ -30,6 +30,44 @@ def test_security_center_shows_account_and_org_controls(browser, live_server, vi
         expect(page.get_by_role('heading', name='Passkeys', exact=True)).to_be_visible()
         expect(page.get_by_role('heading', name='Active sessions', exact=True)).to_be_visible()
         expect(page.get_by_role('heading', name='Organisation security', exact=True)).to_be_visible()
-        expect(page.get_by_text('Synthetic laptop', exact=True)).to_be_visible()
+        expect(page.get_by_text('Synthetic laptop', exact=True).first).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_security_center_missing_endpoints_is_actionable(browser, live_server):  # noqa: F811
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        def missing_route(route):
+            route.fulfill(status=404, content_type='application/json', body='{"detail":"Not Found"}')
+
+        page.route('**/api/security', missing_route)
+        page.route('**/api/security-center', missing_route)
+        navigate(page, 'security', alert=True)
+        expect(page.get_by_text('Security Center is unavailable on this deployment.', exact=False)).to_be_visible()
+        expect(page.get_by_text('Ask an administrator to enable the security endpoints for this deployment, then retry.', exact=False)).to_be_visible()
+        expect(page.get_by_role('button', name='Retry loading Security Center', exact=True)).to_be_visible()
+        expect(page.get_by_role('heading', name='Authenticator app', exact=True)).not_to_be_visible()
+    finally:
+        context.close()
+
+
+def test_security_center_mutation_endpoint_gap_is_actionable(browser, live_server):  # noqa: F811
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        def state_route(route):
+            route.fulfill(status=200, content_type='application/json', body=__import__('json').dumps(STATE))
+
+        def method_gap(route):
+            route.fulfill(status=405, content_type='application/json', body='{"detail":"Method Not Allowed"}')
+
+        page.route('**/api/security', state_route)
+        page.route('**/api/security-center', state_route)
+        page.route('**/api/security/mfa/totp/recovery-codes', method_gap)
+        page.route('**/api/security/mfa/recovery-codes', method_gap)
+        navigate(page, 'security', alert=True)
+        page.get_by_role('button', name='Regenerate recovery codes', exact=True).click()
+        expect(page.get_by_text('This Security Center action is unavailable on this deployment.', exact=False)).to_be_visible()
+        expect(page.get_by_text('Ask an administrator to enable the security endpoints for this deployment, then retry.', exact=False)).to_be_visible()
     finally:
         context.close()

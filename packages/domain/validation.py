@@ -1377,10 +1377,13 @@ def qualification_failures(data, person_id, shift, definition, a, b):
             if row.get("id"):
                 excluded_rotations.setdefault(excluded_id, []).append(row["id"])
     included_union = set().union(*included_scopes) if included_scopes else None
-    eligibilities, active_composites, active_legacy = active_eligibilities_for_shift(
+    _, active_composites, active_legacy = active_eligibilities_for_shift(
         data, person_id, shift, definition, a, b)
+    # Keep references to recorded grants even when their dates or duty mode do not
+    # cover this duty.  The active lists above decide eligibility, while these IDs
+    # explain which existing record needs correction or extension.
+    recorded_eligibilities = person_rows(data, "eligibilities", person_id)
     service_ids = tuple(dict.fromkeys(shift["service_ids"]))
-    wanted_scope = frozenset(service_ids)
     composite_grant = bool(active_composites)
     for service_id in service_ids:
         scope_reason = "excluded" if service_id in excluded_scope else None
@@ -1396,7 +1399,7 @@ def qualification_failures(data, person_id, shift, definition, a, b):
         if not composite_grant and service_id not in active_legacy:
             findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                              "service_id": service_id,
-                             "existing_record_ids": [e["id"] for e in eligibilities
+                             "existing_record_ids": [e["id"] for e in recorded_eligibilities
                                  if e["service_id"] == service_id]})
     programme_required, required_programmes = _required_programme_spec(data, definition, shift, memberships)
     if programme_required and not active_programme_memberships(
@@ -1808,9 +1811,19 @@ class QualifiedPeople:
             # Candidate pools must retain grants for either authorized mode.
             # The solver and validation then apply the actual participant mode.
             overtime_shift = {**shift, 'overtime': True}
-            return {pid for pid in people
-                    if qualified(self.data, pid, shift, definition, a, b)
-                    or qualified(self.data, pid, overtime_shift, definition, a, b)}
+            found = set()
+            for pid in people:
+                if qualified(self.data, pid, shift, definition, a, b):
+                    found.add(pid)
+                    continue
+                # A person with no active interval cannot qualify under either
+                # duty mode. Avoid a redundant second canonical lookup while
+                # retaining the overtime fallback for dated inactive records.
+                if not person_active_for_interval(self.data, pid, a, b):
+                    continue
+                if qualified(self.data, pid, overtime_shift, definition, a, b):
+                    found.add(pid)
+            return found
         sids = shift['service_ids']
         position = bisect_right(self.points, a)
         if a >= b or position != bisect_left(self.points, b):

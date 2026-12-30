@@ -19,6 +19,17 @@ def upgrade():
             sa.CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),)) as batch:
         batch.create_check_constraint("ck_eligibilities_duty_mode",
                                       "duty_mode IN ('any', 'regular', 'overtime')")
+    # SQLite's batch table recreation drops triggers on the replaced table. Restore
+    # the insertion-order observer so Eligibility remains consistent with the
+    # InsertionOrdered model contract after this additive schema change.
+    if op.get_bind().dialect.name == "sqlite":
+        op.execute("""CREATE TRIGGER eligibilities_insertion_order
+                     AFTER INSERT ON eligibilities
+                     BEGIN
+                         INSERT INTO record_insertions (table_name, record_id)
+                         VALUES ('eligibilities', NEW.id)
+                         ON CONFLICT (table_name, record_id) DO NOTHING;
+                     END""")
 
 
 def downgrade():

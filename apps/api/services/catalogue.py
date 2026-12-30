@@ -1091,7 +1091,7 @@ def _relationship_state(db, actor, cls, person_ids, ref_key, ref_ids, starts_on,
         if cls is m.CapabilityGrant and (row.revoked or row.service_id != service_id):
             continue
         if cls is m.Eligibility and (tuple(row.scope_service_ids or ()) != tuple(scope_service_ids or ())
-                                     or row.duty_mode != duty_mode):
+                                     or (row.duty_mode or 'any') != duty_mode):
             continue
         if range_overlaps(row.starts_on, row.ends_on, starts_on, ends_on):
             key = (row.person_id, ref_id)

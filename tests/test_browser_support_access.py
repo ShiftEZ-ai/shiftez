@@ -1,5 +1,6 @@
 """Support access in the browser: ask, approve, read under the bar, leave, and lose it at once."""
 import re
+from uuid import uuid4
 
 import pytest
 from playwright.sync_api import expect
@@ -111,5 +112,29 @@ def test_a_paused_organisations_sign_in_screen_can_sign_out(harbour, browser, li
         page.reload()
         expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
         expect(page.get_by_text(re.compile("is paused"))).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_platform_support_follows_cursor_pages(harbour, browser, live_server):  # noqa: F811
+    context, page = sign_in(browser, live_server, "operator")
+    requests = []
+    try:
+        def support(route):
+            query = route.request.url.split("?", 1)[1] if "?" in route.request.url else ""
+            requests.append(query)
+            start = 50 if "cursor=next" in query else 0
+            grants = [{"id": str(uuid4()), "department": f"Synthetic department {n}", "requested_by": None, "mine": True,
+                       "reason": None, "hours": 4, "state": "ended", "created_at": "2026-01-01T00:00:00Z",
+                       "decided_by": None, "decided_at": None, "expires_at": None, "ended_at": "2026-01-01T01:00:00Z"}
+                      for n in range(start + 1, min(start + 50, 51) + 1)]
+            route.fulfill(json={"departments": [{"id": str(uuid4()), "name": "Synthetic department"}], "grants": grants,
+                                "next_cursor": "next" if start == 0 else None})
+
+        page.route(re.compile(r"/api/platform/organisations/.*/support"), support)
+        navigate(page, "console/organisations")
+        page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
+        expect(page.get_by_text("Synthetic department 51", exact=False)).to_be_visible()
+        assert len(requests) == 2 and "cursor=next" in requests[1], requests
     finally:
         context.close()

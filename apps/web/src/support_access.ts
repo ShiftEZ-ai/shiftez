@@ -16,13 +16,22 @@ const reason=(g:SupportGrantView)=>g.reason||'Details hidden';
 const time=(g:SupportGrantView,zone:string)=>g.state==='active'?`Until ${when(g.expires_at!,zone)}`
   :g.ended_at?`Ended ${when(g.ended_at,zone)}`:g.state==='expired'?`Expired ${when(g.expires_at!,zone)}`:length(g.hours);
 const ours='/api/support-access';
+const PAGE_SIZE=50;
 const send=<T,>(path:string,body?:unknown)=>request<T>(path,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
+async function allPlatformSupport(path:string):Promise<PlatformSupport>{
+  const grants:SupportGrantView[]=[];let cursor:string|undefined;let departments:PlatformSupport['departments']=[];
+  do{
+    const query=new URLSearchParams({limit:String(PAGE_SIZE)});if(cursor)query.set('cursor',cursor);
+    const page=await request<PlatformSupport>(`${path}?${query}`,{method:'GET',cache:'no-store'});grants.push(...page.grants);departments=page.departments;cursor=page.next_cursor||undefined;
+  }while(cursor);
+  return {grants,departments,next_cursor:null};
+}
 
 /** The operator's side, in an organisation's panel. `moved`: the browser now holds another session. */
 export async function platformSupport(organisation:{id:string;name:string},zone:string,moved:()=>void):Promise<HTMLElement>{
   const path=`/api/platform/organisations/${encodeURIComponent(organisation.id)}/support`;
   const root=el('section',{class:'support-access'});
-  const load=async()=>draw(await get<PlatformSupport>(path));
+  const load=async()=>draw(await allPlatformSupport(path));
   const ask=(data:PlatformSupport)=>formDialog('Request support access',`An administrator of ${organisation.name} must approve it. You can then read one department, and change nothing.`,form=>{
     const department=select('Department',data.departments.map(d=>({value:d.id,label:d.name})));
     const hours=select('For',SUPPORT_HOURS.map(n=>({value:String(n),label:length(n)})),'4'),reason=area('Reason');

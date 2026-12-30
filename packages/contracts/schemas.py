@@ -2651,7 +2651,7 @@ class BulkSettings(Schema):
         description='Previews allowed per person per minute in each session; 0 means no limit.')
     bulk_resolve_max: int = Field(default=50_000, ge=100, le=BULK_RESOLVE_MAX, strict=True,
         title='Most records resolved', description='Maximum records selected or browsed in one operation.')
-    bulk_page_size: int = Field(default=200, ge=25, le=1_000, strict=True, title='Bulk page size',
+    bulk_page_size: int = Field(default=200, ge=25, le=1_000, strict=True, title='Rows per bulk page',
         description='Default number of rows returned by bulk pages.')
     bulk_chunk_size: int = Field(default=250, ge=50, le=2_000, strict=True, title='Bulk query chunk size',
         description='Maximum identifiers per bulk database query.')

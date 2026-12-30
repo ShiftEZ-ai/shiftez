@@ -2,7 +2,7 @@
 from collections import Counter
 import uuid
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import Column, MetaData, String, Table, create_engine, event, func, select
 from sqlalchemy.orm import Session
 from apps.api import models as m
 from apps.api.db import transaction
@@ -13,6 +13,31 @@ from .test_bulk_single_commands import relationship
 
 
 REASON = "Department bulk change test"
+
+
+@pytest.mark.parametrize(('count', 'queries'), [(500, 1), (2_000, 1), (5_001, 2)])
+def test_read_preload_chunks_use_the_sql_read_limit(count, queries):
+    """Ordinary reads stay single-query through 5,000 IDs and split above that limit."""
+    from apps.api.services.common import query_in_chunks
+
+    engine = create_engine('sqlite://')
+    table = Table('synthetic_targets', MetaData(), Column('id', String, primary_key=True))
+    table.create(engine)
+    statements = []
+
+    def counted(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith('SELECT'):
+            statements.append(statement)
+
+    event.listen(engine, 'before_cursor_execute', counted)
+    try:
+        with Session(engine) as db:
+            query_in_chunks(db, select(table), table.c.id, [str(index) for index in range(count)])
+    finally:
+        event.remove(engine, 'before_cursor_execute', counted)
+        engine.dispose()
+
+    assert len(statements) == queries
 
 
 def preview(h, role, payload):

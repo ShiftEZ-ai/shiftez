@@ -217,7 +217,7 @@ def test_bulk_setting_fields_export_matches_schema_metadata():
         'bulk_staged_days': 'Days staged changes are kept',
         'rate_bulk_preview_per_minute': 'Previews per minute',
         'bulk_resolve_max': 'Most records resolved',
-        'bulk_page_size': 'Bulk page size',
+        'bulk_page_size': 'Rows per bulk page',
         'bulk_chunk_size': 'Bulk query chunk size',
         'bulk_async_threshold': 'Async bulk threshold',
     }

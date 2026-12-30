@@ -15448,7 +15448,7 @@
             "description": "Default number of rows returned by bulk pages.",
             "maximum": 1000,
             "minimum": 25,
-            "title": "Bulk page size",
+            "title": "Rows per bulk page",
             "type": "integer"
           },
           "bulk_chunk_size": {
@@ -56961,7 +56961,7 @@
         "description": "Default number of rows returned by bulk pages.",
         "maximum": 1000,
         "minimum": 25,
-        "title": "Bulk page size",
+        "title": "Rows per bulk page",
         "type": "integer"
       },
       "bulk_chunk_size": {
@@ -57032,7 +57032,7 @@
         "description": "Default number of rows returned by bulk pages.",
         "maximum": 1000,
         "minimum": 25,
-        "title": "Bulk page size",
+        "title": "Rows per bulk page",
         "type": "integer"
       },
       "bulk_chunk_size": {

@@ -720,7 +720,7 @@ def _preload(db, actor, items, value):
         if model is m.Person:
             reference_ids[m.Person].update(targets)
             continue
-        for batch in chunked_ids(targets, db=db):
+        for batch in chunked_ids(targets, size=common.sql_in_read_chunk_size(db), db=db):
             query = select(model).where(model.id.in_(batch))
             if model is m.Shift:
                 query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)

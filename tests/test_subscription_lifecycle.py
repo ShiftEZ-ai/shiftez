@@ -70,13 +70,16 @@ def test_repeated_past_due_transitions_keep_one_occurrence_but_reentry_starts_on
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 0
         first = db.scalar(select(m.SubscriptionDunningOutbox))
-        assert first.dedupe_key.startswith(f"{subscription_id}:{entered.isoformat()}")
+        first_key = first.dedupe_key
+        assert first_key == f"{subscription_id}:{entered.isoformat()}:{first.schedule_id}"
 
         lifecycle.transition(db, h.seed["organisation_id"], "restricted", "synthetic-restrict")
-        lifecycle.transition(db, h.seed["organisation_id"], "past_due", "synthetic-reentry")
-        row.lifecycle_changed_at = m.now() - timedelta(hours=1)
+        lifecycle.transition(db, h.seed["organisation_id"], "active", "synthetic-recover")
+        lifecycle.transition(db, h.seed["organisation_id"], "past_due", "synthetic-reentry",
+                             occurred_at=m.now() - timedelta(hours=1))
         assert lifecycle.enqueue_due(db, h.seed["organisation_id"], now=m.now()) == 1
-        assert db.scalar(select(func.count()).select_from(m.SubscriptionDunningOutbox)) == 2
+        items = list(db.scalars(select(m.SubscriptionDunningOutbox).order_by(m.SubscriptionDunningOutbox.created_at)))
+        assert len(items) == 2 and items[0].dedupe_key != items[1].dedupe_key
 
 
 def test_dunning_hands_off_to_notification_outbox(h):

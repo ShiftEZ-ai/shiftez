@@ -179,14 +179,18 @@ def enqueue_due(db, organisation_id: str, *, now=None):
         # lifecycle sequence changes when a schedule itself advances the state, so
         # including it here would create the same reminder again after every step.
         key = f"{row.id}:{entered.isoformat()}:{schedule.id}"
+        if db.scalar(select(m.SubscriptionDunningOutbox.id).where(
+                m.SubscriptionDunningOutbox.organisation_id == organisation_id,
+                m.SubscriptionDunningOutbox.dedupe_key == key)) is not None:
+            continue
         item = m.SubscriptionDunningOutbox(id=m.uid(), organisation_id=organisation_id, subscription_id=row.id,
                                            schedule_id=schedule.id, dedupe_key=key,
                                            payload={"state": current, "target_state": schedule.target_state,
                                                     "channel": schedule.channel, "sequence": row.lifecycle_sequence},
                                            next_attempt_at=current_time)
-        db.add(item)
         try:
             with db.begin_nested():
+                db.add(item)
                 db.flush()
         except IntegrityError:
             continue

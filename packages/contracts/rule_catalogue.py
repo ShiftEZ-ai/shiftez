@@ -21,6 +21,8 @@ ADVISORY = LEVELS[1:]
 # The numbers a line can set, in the order checks read them (a quota's minimums, then maximums, then targets).
 NUMBER_ORDER = ('min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply')
 LINE_COMPARISONS = ('minimum', 'exact', 'maximum', 'range', 'target')
+SLOT_COMBINING_OVERLAP = 'overlap'
+SLOT_COMBINING_ADDITIVE_ADVISORY = 'additive_advisory'
 
 
 def line_comparison(numbers):
@@ -61,8 +63,11 @@ def staffing_pool_message(name, required, eligible):
             f'; only {eligible} ' + ('matches' if eligible == 1 else 'match') + ' the eligible pool')
 
 
-def _slot(kind, field=None, advisory=False, **fixed):
-    return {'kind': kind, 'field': field, 'fixed': fixed, 'advisory': advisory}
+def _slot(kind, field=None, advisory=False, combining=SLOT_COMBINING_OVERLAP, **fixed):
+    slot = {'kind': kind, 'field': field, 'fixed': fixed, 'advisory': advisory}
+    if combining != SLOT_COMBINING_OVERLAP:
+        slot['combining'] = combining
+    return slot
 
 
 def _quota(metric=None):
@@ -88,7 +93,8 @@ def _entry(id, family, name, description, unit, numbers, levels=LEVELS, settings
 
 
 _COVER = {'min': [_slot('minimum_cover', 'minimum')], 'max': [_slot('maximum_participants', 'maximum')],
-          'target': [_slot('minimum_cover', 'minimum', True)],
+          'target': [_slot('minimum_cover', 'minimum', True,
+                           combining=SLOT_COMBINING_ADDITIVE_ADVISORY)],
           'apply': [_slot('staffing_combinations', advisory=True)]}
 
 
@@ -283,6 +289,25 @@ def slot_for_number(entry, key, rule, line, keys):
     forced = {entry['numbers'][k][0]['kind'] for k in keys if len(entry['numbers'][k]) == 1}
     return max(slots, key=lambda s: (s['kind'] in (line.get('settings') or {}), s['kind'] in forced,
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
+
+
+def slot_combining_semantics(entry, key, rule, line, keys):
+    """Return canonical overlap semantics for one authored catalogue number."""
+    slot = slot_for_number(entry, key, rule, line, keys)
+    return slot.get('combining', SLOT_COMBINING_OVERLAP)
+
+
+def additive_advisory_slot(entry, key, rule, line, keys):
+    """Whether a populated number is an independent, soft additive target."""
+    number = (line.get('numbers') or {}).get(key) or {}
+    slot = slot_for_number(entry, key, rule, line, keys)
+    additive = (slot_combining_semantics(entry, key, rule, line, keys)
+                == SLOT_COMBINING_ADDITIVE_ADVISORY)
+    return (additive
+            and slot['advisory'] and number.get('value') is not None
+            and number.get('level') in ADVISORY and all(
+                k == key or (value or {}).get('value') is None
+                for k, value in (line.get('numbers') or {}).items()))
 
 
 # A limit counts all of a person's work, here and elsewhere; a quota counts this department's rota only.

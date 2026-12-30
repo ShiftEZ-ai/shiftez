@@ -109,18 +109,23 @@ def _composite_scope_rows(db, h):
                                 starts_on=date(2026, 1, 1), visibility={})
     db.add(contact_type)
     db.flush()
-    db.add(m.PersonContact(department_id=h.seed['department_id'], person_id=h.seed['people'][0],
-                           contact_type_id=contact_type.id, value='synthetic-contact'))
+    person_contact = m.PersonContact(department_id=h.seed['department_id'], person_id=h.seed['people'][0],
+                                     contact_type_id=contact_type.id, value='synthetic-contact')
+    db.add(person_contact)
     db.flush()
-    return workspace, job, shift
+    return workspace, job, shift, contact_type, person_contact
 
 
 def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch):
-    """Composite-key children follow their tenant parent through all three closure phases."""
+    """Composite-key children follow their tenant parent through all three closure phases.
+
+    Including ``contact_types`` makes ``_owned_ids`` traverse its composite FK to
+    ``person_contacts`` instead of relying on the child's direct department predicate.
+    """
     organisation_id = h.seed['organisation_id']
     identity_id = h.seed['identities']['admin']
     with transaction(h.app.state.engine, write=True) as db:
-        workspace, job, shift = _composite_scope_rows(db, h)
+        workspace, job, shift, contact_type, person_contact = _composite_scope_rows(db, h)
         db.add(m.OrganisationClosure(organisation_id=organisation_id, requested_by=identity_id,
                                      reason='Synthetic composite closure test', state='pending',
                                      purge_at=m.now(), retention_until=m.now() + timedelta(days=30)))
@@ -129,22 +134,24 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch):
         tables = dict(m.Base.metadata.tables)
         scoped_names = ('workspaces', 'jobs', 'shifts', 'job_candidate_evidence',
                         'job_feasibility_results', 'shift_services', 'workspace_read_projections',
-                        'integration_credentials', 'person_contacts')
+                        'integration_credentials', 'contact_types', 'person_contacts')
         monkeypatch.setattr(m.Base.metadata, 'tables', {name: tables[name] for name in scoped_names})
         monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
 
         payload, _ = organisation_closure.export(db, actor)
         assert {name for name in ('job_candidate_evidence', 'job_feasibility_results', 'shift_services',
-                                  'workspace_read_projections', 'person_contacts') if name in payload['tables']} == {
+                                  'workspace_read_projections', 'contact_types', 'person_contacts') if name in payload['tables']} == {
                                       'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
-                                      'workspace_read_projections', 'person_contacts'}
+                                      'workspace_read_projections', 'contact_types', 'person_contacts'}
         assert 'token_ciphertext' not in payload['tables']['integration_credentials'][0]
 
         departments, people, identities, _shared, owned = organisation_closure._scope(db, organisation_id)
+        assert (h.seed['department_id'], contact_type.id) in owned['contact_types']
+        assert person_contact.id in owned['person_contacts']
         before = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)
         assert all(before.get(name) == 1 for name in (
             'job_candidate_evidence', 'job_feasibility_results', 'shift_services', 'workspace_read_projections',
-            'person_contacts'))
+            'contact_types', 'person_contacts'))
 
         organisation_closure._delete_owned_rows(db, organisation_id, departments, people, identities, owned)
         after = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)

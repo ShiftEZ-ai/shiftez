@@ -63,7 +63,17 @@ def list_floors(db, actor):
                 m.OrganisationComplianceFloor.created_at, m.OrganisationComplianceFloor.id))]
     else:
         require_catalogue_read(actor, 'policies')
-        floors = active_rows(db, actor.organisation_id, as_of=_local_today(db, actor.department_id))
+        as_of = _local_today(db, actor.department_id)
+        if as_of is None:
+            organisation = db.get(m.Organisation, actor.organisation_id)
+            as_of = m.now().date()
+            if organisation is not None and organisation.timezone:
+                try:
+                    from zoneinfo import ZoneInfo
+                    as_of = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
+                except (KeyError, ValueError):
+                    pass
+        floors = active_rows(db, actor.organisation_id, as_of=as_of)
     return {'floors': floors, 'can_manage': can_manage}
 
 

@@ -74,7 +74,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     const status=badge(candidate.status.replaceAll('_',' '),tone);
     const scope=typeof candidate.scope==='string'?candidate.scope:candidate.scope?JSON.stringify(candidate.scope):'';
     const reason=candidate.rejected_reason|| (candidate.matched_predicates?.length?`Matched ${candidate.matched_predicates.join(', ')}`:'');
-    const open=candidate.policy_id?button('Open rule',()=>desk.open(candidate.policy_id,candidate.line_id||undefined),'link-button'):'';
+    const open=candidate.policy_id&&candidate.source_surface!=='org_floor'?button('Open rule',()=>desk.open(candidate.policy_id,candidate.line_id||undefined),'link-button'):'';
     const policy=desk.list().all.find(entry=>String(entry.rule?.id)===String(candidate.policy_id));
     return el('li',{},el('div',{class:'wr-trace-head'},el('strong',{},candidate.rule_name),el('span',{class:'wr-layer-badges'},...layerBadges(candidate.source_surface,policy?.rule||undefined)),status),el('small',{class:'wr-trace-meta'},[candidate.tier!=null?`Tier ${candidate.tier}`:'',scope].filter(Boolean).join(' · ')),reason?el('small',{class:'wr-trace-reason'},reason):'',open);
   })));

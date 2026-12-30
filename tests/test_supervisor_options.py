@@ -1313,3 +1313,38 @@ def test_a_lapsed_kept_link_is_listed_by_the_proposed_type_not_the_saved_one(h, 
     # The trainee's visibility revoked between the passes: not found, even where the proposed type lists them.
     assert outcome(case.typ, revoke_between=True) == unlisted
     assert state(h, w) == before, 'No change set, audit event, receipt or outbox from any check'
+
+
+def test_supervisor_options_with_cold_verified_baseline_never_raises_raiseload(h):
+    """Regression: `_issued` must not populate `baseline_rows(db)` with a `raiseload=True` ORM row."""
+    from sqlalchemy import inspect
+    from apps.api import snapshots, workspace_baselines as wb
+    from apps.api.services import staffing
+
+    def clear_caches():
+        with wb._VERIFIED_BASELINES_LOCK:
+            wb._VERIFIED_BASELINES.clear()
+        with staffing._STAFFING_INDEX_LOCK:
+            staffing._STAFFING_INDEX_CACHE.clear()
+
+    case = supervised(h, grant={})
+    w, shift = saved_session(h, case)
+    actor = Actor(h.seed['identities']['coordinator'], h.seed['department_id'], h.seed['organisation_id'],
+                  'Synthetic options reader', frozenset({'coordinator'}), None, '')
+
+    clear_caches()
+    with transaction(h.app.state.engine) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        supervisor_options._issued(db, actor, workspace, [shift])
+        assert not any(
+            isinstance(obj, m.WorkspaceBaseline) and 'canonical_payload' in inspect(obj).unloaded
+            for obj in db.identity_map.values()
+        )
+        assert not wb.baseline_rows(db)
+        baseline, payload = snapshots._verified_baseline(db, workspace)
+        assert baseline is not None and isinstance(payload, dict)
+
+    clear_caches()
+    result = ask(h, body(h, w, case.typ, inputs(shift), case.trainee, shift_id=shift['id']))
+    assert result['is_trainee'] is True and result['eligible_ids'] == [case.supervisor]
+

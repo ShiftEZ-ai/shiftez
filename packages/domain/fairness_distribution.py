@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from .conditions import safety_scope_inputs, scope_matches_throughout
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets
-from .time import aware
+from .time import aware, week_start_of
 
 
 class PairLimitBudgetExceeded(ValueError):
@@ -64,7 +64,7 @@ def _people(data, policy):
 def bucket_of(data, rule, day):
     if rule.get('distribution_period', 'week') == 'rota':
         return ''
-    return (day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)).isoformat()
+    return (day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)).isoformat()
 
 
 def applies(data, policy, pid, shift, start, end):

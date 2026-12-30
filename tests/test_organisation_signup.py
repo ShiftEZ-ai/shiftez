@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -50,6 +51,13 @@ def test_duplicate_request_and_replayed_or_expired_token(signup_platform):
         assert error.value.code == "SIGNUP_TOKEN_EXPIRED"
 
 
+def test_public_signup_never_returns_verification_token(signup_platform):
+    response = TestClient(signup_platform.app).post(
+        "/api/signup", json=value(email="public-founder@example.test").model_dump(mode="json"))
+    assert response.status_code == 200, response.text
+    assert response.json().get("verification_token") in (None, "")
+
+
 def test_promotion_is_idempotent_and_records_consents(signup_platform, monkeypatch):
     h = signup_platform
     with transaction(h.app.state.engine, write=True) as db:
@@ -78,7 +86,7 @@ def test_promotion_returns_admin_invite_delivery_value(signup_platform, monkeypa
         assert result["admin_invite_link"] == "https://app.example.test/invite/synthetic-token"
 
 
-def test_prune_removes_only_rows_locked_and_expired_in_this_batch(signup_platform):
+def test_prune_removes_pending_and_already_expired_rows_but_keeps_promoted(signup_platform):
     h = signup_platform
     with transaction(h.app.state.engine, write=True) as db:
         selected = request_signup(db, value(email="prune-selected@example.test"), h.settings, "prune-test")
@@ -87,7 +95,13 @@ def test_prune_removes_only_rows_locked_and_expired_in_this_batch(signup_platfor
         selected_row.token_expires_at = m.now() - timedelta(seconds=1)
         already_expired_row = db.get(m.OrganisationSignup, already_expired["signup_id"])
         already_expired_row.status = "expired"
+        already_expired_row.token_expires_at = m.now() - timedelta(seconds=1)
+        promoted = request_signup(db, value(email="prune-promoted@example.test"), h.settings, "prune-test")
+        promoted_row = db.get(m.OrganisationSignup, promoted["signup_id"])
+        promoted_row.status = "promoted"
+        promoted_row.token_expires_at = m.now() - timedelta(seconds=1)
         db.flush()
-        assert organisation_signup.prune_expired(db) == 1
+        assert organisation_signup.prune_expired(db) == 2
         assert db.get(m.OrganisationSignup, selected["signup_id"]) is None
-        assert db.get(m.OrganisationSignup, already_expired["signup_id"]) is not None
+        assert db.get(m.OrganisationSignup, already_expired["signup_id"]) is None
+        assert db.get(m.OrganisationSignup, promoted["signup_id"]) is not None

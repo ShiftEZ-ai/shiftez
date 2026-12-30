@@ -31,6 +31,7 @@ from packages.domain.proposal_reconciliation import fill_gaps_supervisor_relinks
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from packages.domain.generation_scope import population_allows, selected_session_ids
 from apps.api.workspace_baselines import baseline_reference, generation_manifest, retain_terminal_generation_manifest
+from apps.api.services.dead_letters import mark_job_dead_letter
 from .generation_scope import require_generation_sessions_in_scope
 
 
@@ -428,7 +429,9 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
     for job, queued_key in pending:
         if queued_key == request_key or (not data.get('validation_basis') and job.input_fingerprint == data['fingerprint']):
             return job
-        job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        completed_at = m.now()
+        job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', completed_at
+        mark_job_dead_letter(job, 'STALE_INPUTS', failed_at=completed_at)
         job.progress = job_progress_record(job.progress)
         job.revision += 1
     if pending:

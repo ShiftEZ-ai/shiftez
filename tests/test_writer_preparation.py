@@ -422,6 +422,9 @@ def test_queued_validation_coalesces_without_loading_job_inputs(harness):
     with transaction(engine) as db:
         old = db.get(m.Job, queued)
         assert (old.status, old.error_code) == ('failed', 'STALE_INPUTS')
+        assert old.first_failed_at is not None
+        assert old.dead_lettered_at == old.first_failed_at
+        assert old.terminal_failure_code == 'STALE_INPUTS'
         assert db.get(m.Job, replaced).status == 'queued'
 
 

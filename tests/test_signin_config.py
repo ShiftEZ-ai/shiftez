@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 
 from apps.api import models as m, oidc
-from apps.api.auth import Actor, current_roles
+from apps.api.auth import Actor, current_roles, digest
 from apps.api.data_crypto import decrypt_secret
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
@@ -38,6 +38,17 @@ def provider(h, **extra):
               "allowed_hosts": ["idp.test"], "institutional_bindings": [
                   {"identity_id": h.seed["identities"]["staff"], "subject": "hospital-staff-subject"}]}
     return payload(**(values | extra))
+
+
+def test_existing_institutional_trust_requires_phishing_resistant_step_up(h):
+    admin = h.client(s.INSTALLATION_ADMIN_ROLE)
+    first = admin.put(PATH, json=provider(h))
+    assert first.status_code == 200, first.text
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(admin.cookies["rota_session"])))
+        session.auth_assurance = session.auth_assurance_at = None
+    refused = admin.put(PATH, json=payload(expected_revision=1, remember_me_days=45))
+    assert refused.status_code == 403 and refused.json()["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
 
 
 @pytest.mark.parametrize('database', DATABASES)

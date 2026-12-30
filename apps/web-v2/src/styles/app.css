@@ -17,3 +17,7 @@
 .v2-shell-rail{min-height:calc(100vh - 25px)}
 .v2-rail-wide{width:248px}
 .v2-details-panel{width:100%;min-width:360px;max-width:60vw}
+.v2-dialog { position: fixed; z-index: calc(var(--z-popover) + 1); inset: 50% auto auto 50%; transform: translate(-50%, -50%); }
+.v2-floating-positioner { z-index: var(--z-popover); }
+.v2-select-wrap { position: relative; display: inline-flex; }
+.v2-tooltip { pointer-events: none; }

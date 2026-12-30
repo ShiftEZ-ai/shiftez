@@ -1,1 +1,2 @@
-export { Tooltip } from './index'
+import { useState, type ReactElement, type ReactNode } from 'react'
+export function Tooltip({ label, children }: { label: ReactNode; children: ReactElement }) { const [open, setOpen] = useState(false); return <span className="v2-tooltip-wrap" onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}>{children}{open ? <span role="tooltip" className="v2-tooltip">{label}</span> : null}</span> }

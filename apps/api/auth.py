@@ -844,11 +844,13 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
                     Session.expiry_unlimited == row.expiry_unlimited, Session.expires_at == row.expires_at,
                     Session.last_active_at.is_(None) if row.last_active_at is None else Session.last_active_at == row.last_active_at
                 ).values(**values)
-                if authorize is not None and conn.dialect.name == 'sqlite':
-                    with sqlite_no_busy_wait(conn):
+                from .db import read_side_write
+                with read_side_write(conn):
+                    if authorize is not None and conn.dialect.name == 'sqlite':
+                        with sqlite_no_busy_wait(conn):
+                            conn.execute(statement)
+                    else:
                         conn.execute(statement)
-                else:
-                    conn.execute(statement)
     except Problem:
         # The endpoint reports any sign-in refusal from its own authentication check.
         return

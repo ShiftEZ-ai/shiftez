@@ -219,3 +219,21 @@ def test_clinic_audience_bound_keeps_canonical_dated_qualification(change, monke
     monkeypatch.setattr(candidates, 'candidate_eligible', counted)
     assert workload_normalization(snapshot, 'duties')[0] == ()
     assert probes == ['a'], 'Coarse clinic matches still require the canonical eligibility check'
+
+
+def test_candidate_eligible_reuses_evidence_cache_entries():
+    session = shift('cached', 5, [])
+    snapshot = data([session])
+    snapshot['policies'] = []
+    policies = snapshot['policies']
+    cached = {**snapshot, '_candidate_evidence_cache': {}, '_candidate_evidence_policy_source': policies}
+    evidence = candidates.candidate_evidence(cached, 'a', session)
+    assert evidence['eligible_and_available'] is True
+    assert candidates.candidate_eligible(cached, 'a', session) is True
+    snapshot_blocked = {**snapshot, 'availability': [{'id': 'leave', 'person_id': 'a',
+                                                      'start': session['start'], 'end': session['end']}]}
+    other_policies = []
+    blocked_cached = {**snapshot_blocked, '_candidate_evidence_cache': {},
+                      '_candidate_evidence_policy_source': other_policies, 'policies': other_policies}
+    assert candidates.candidate_evidence(blocked_cached, 'a', session)['eligible_and_available'] is False
+    assert candidates.candidate_eligible(blocked_cached, 'a', session) is False

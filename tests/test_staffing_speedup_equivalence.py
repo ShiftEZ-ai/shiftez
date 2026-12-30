@@ -1997,3 +1997,431 @@ def test_prepare_why_cold_select_count_avoids_redundant_shift_and_event_queries(
 
     assert len(warm_selects) < len(cold_selects), (len(warm_selects), len(cold_selects))
     assert warm == cold
+
+
+def test_fill_options_warm_sql_budget_and_balance_quota_parity(h, monkeypatch):
+    """Warm fill-options runs <= 4 service SQL, reuses RO caches, and preserves 100% parity with balance_goal + quotas."""
+    from sqlalchemy import event as sa_event
+
+    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=8, n_days=16)
+    h.policy({'kind': 'balance_goal', 'metric': 'hours', 'aim': 'equal_share', 'period': 'rota'}, severity='advisory')
+    # Tight maximum quota (1 duty) so some candidates breach the cap while others stay safely below it.
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+              'starts_on': w['starts_on'], 'ends_on': w['ends_on']}, severity='mandatory')
+    w = h.refresh_draft_baseline(h.detail(w)['workspace'])
+    w = h.lifecycle(w, 'validate')['workspace']
+    shifts = h.detail(w)['shifts']
+    plain_shifts = [sh for sh in shifts if sh['id'] != sup_shift_id]
+    actor = _actor(h)
+
+    def run_fill(sid):
+        sqls = []
+        def rec(conn, cursor, stmt, params, ctx, executemany):
+            sqls.append(' '.join(stmt.split()))
+        sa_event.listen(h.app.state.engine, 'before_cursor_execute', rec)
+        try:
+            with transaction(h.app.state.engine) as db:
+                out = staffing.fill_options(db, actor, s.FillOptionsInput(
+                    workspace_id=w['id'], expected_revision=w['revision'], shift_id=sid))
+        finally:
+            sa_event.remove(h.app.state.engine, 'before_cursor_execute', rec)
+        out.pop('evaluated_at', None)
+        return out, sqls
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_plain, cold_sqls = run_fill(plain_shifts[0]['id'])
+    warm_plain, warm_sqls = run_fill(plain_shifts[1]['id'])
+    warm_sup, warm_sup_sqls = run_fill(sup_shift_id)
+    assert len(warm_sqls) <= 4, (len(warm_sqls), warm_sqls)
+    assert len(warm_sup_sqls) <= 4, (len(warm_sup_sqls), warm_sup_sqls)
+    assert len(warm_sqls) < len(cold_sqls)
+
+    # 1. Warm cached results must match fresh uncached cold results byte-for-byte (plain & supervised).
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_plain1, _ = run_fill(plain_shifts[1]['id'])
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_sup, _ = run_fill(sup_shift_id)
+    assert warm_plain == cold_plain1
+    assert warm_sup == cold_sup
+
+    # 2. Compare against unoptimized fallback (no incremental balance goals).
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_prepare_incremental_balance_goals', lambda *a, **k: None)
+        staffing._STAFFING_INDEX_CACHE.clear()
+        ref_plain0, _ = run_fill(plain_shifts[0]['id'])
+        staffing._STAFFING_INDEX_CACHE.clear()
+        ref_plain1, _ = run_fill(plain_shifts[1]['id'])
+        staffing._STAFFING_INDEX_CACHE.clear()
+        ref_sup, _ = run_fill(sup_shift_id)
+
+    assert cold_plain == ref_plain0
+    assert warm_plain == ref_plain1
+    # Single-pass strict_session_safety emits session checks before quota checks (matching non-balance drafts),
+    # while the 2-pass fallback appends session checks after quotas; verify identical candidate verdicts & finding sets.
+    assert [c['person_id'] for c in warm_sup['candidates']] == [c['person_id'] for c in ref_sup['candidates']]
+    for wc, rc in zip(warm_sup['candidates'], ref_sup['candidates'], strict=True):
+        for k in ('status', 'fills', 'override_allowed', 'supervision', 'week_hours', 'rota_hours'):
+            assert wc.get(k) == rc.get(k), (wc['person_id'], k, wc.get(k), rc.get(k))
+        assert sorted(wc['findings'], key=lambda f: json.dumps(f, sort_keys=True)) == sorted(
+            rc['findings'], key=lambda f: json.dumps(f, sort_keys=True))
+    # Mandatory block_quota breach must still block candidates who would exceed 1 duty.
+    assert any(c['status'] == 'blocked' and any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' for f in c['findings'])
+               for c in warm_plain['candidates'])
+
+
+def test_supervisor_options_warm_sql_budget_and_parity(h):
+    """Warm supervisor-options avoids redundant currency/baseline queries and matches uncached output."""
+    from sqlalchemy import event as sa_event
+
+    w, sup_shift_id, _, _, _, trainees = _seed_rich_draft(h, n_extra=4, n_days=16)
+    sup_shift = next(sh for sh in h.detail(w)['shifts'] if sh['id'] == sup_shift_id)
+    actor = _actor(h)
+    val = s.SupervisorOptionsInput.model_validate({
+        'workspace_id': w['id'], 'expected_revision': w['revision'],
+        'shift_id': sup_shift_id, 'trainee_person_id': trainees[0],
+        'shift': {
+            'assignment_type_id': sup_shift['assignment_type_id'],
+            'location_id': sup_shift['location_id'], 'service_ids': sup_shift['service_ids'],
+            'start': sup_shift['start'], 'end': sup_shift['end'], 'attributes': sup_shift.get('attributes', {}),
+            'participants': [
+                {'person_id': p['person_id'], 'start': p['start'], 'end': p['end'],
+                 'participation': p['participation'], 'supervisor_person_id': p.get('supervisor_person_id'),
+                 'fixed': p.get('fixed', False), 'team_lead': p.get('team_lead', False),
+                 'overtime': p.get('overtime', False), 'segments': p.get('segments', [])}
+                for p in sup_shift['participants']
+            ],
+        },
+    })
+
+    def run_sup():
+        sqls = []
+        def rec(conn, cursor, stmt, params, ctx, executemany):
+            sqls.append(' '.join(stmt.split()))
+        sa_event.listen(h.app.state.engine, 'before_cursor_execute', rec)
+        try:
+            with transaction(h.app.state.engine) as db:
+                return supervisor_options.evaluate_options(db, actor, val), sqls
+        finally:
+            sa_event.remove(h.app.state.engine, 'before_cursor_execute', rec)
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    cold_res, cold_sqls = run_sup()
+    warm_res, warm_sqls = run_sup()
+    assert warm_res == cold_res
+    assert len(warm_sqls) <= 14, (len(warm_sqls), warm_sqls)
+    assert len(warm_sqls) < len(cold_sqls)
+
+
+def test_candidate_eligible_parity_and_cold_people_index_no_duplicate_active_rules(h, monkeypatch):
+    """`candidate_eligible` matches `candidate_evidence['eligible_and_available']` and `people_index` stays single-pass."""
+    import copy
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain import candidate_evidence as ce, conditions as cond
+
+    w, sup_shift_id, plain_shift_id, _, _, _ = _seed_rich_draft(h, n_extra=4, n_days=10)
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        snap = domain_snapshot(db, ws)
+    snap_before = copy.deepcopy(snap)
+
+    calls = [0]
+    orig_active = cond.active_rules
+    def counted_active(*a, **k):
+        calls[0] += 1
+        return orig_active(*a, **k)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(cond, 'active_rules', counted_active)
+        idx = staffing.people_index(snap)
+    assert calls[0] <= 1, f'people_index called active_rules {calls[0]} times'
+    assert snap == snap_before, 'people_index mutated caller snapshot'
+
+    fast = idx['fast']
+    for sh in fast['shifts'][:6]:
+        for pid in fast['people']:
+            assert ce.candidate_eligible(fast, pid, sh) == ce.candidate_evidence(fast, pid, sh)['eligible_and_available']
+
+
+def test_staffing_stamp_meta_session_invalidation_and_write_guards(h):
+    """Real-Session regression: `_staffing_stamp_meta` must never serve stale currency across dirty edits,
+    flushes, DML, savepoints, rollbacks, transaction ends, or active write transactions."""
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from apps.api.services.planner_tools import assignment_stamp
+
+    w, _, plain_shift_id, _, _, _ = _seed_rich_draft(h, n_extra=4, n_days=16)
+    actor = _actor(h)
+    inp = s.FillOptionsInput(workspace_id=w['id'], expected_revision=w['revision'], shift_id=plain_shift_id)
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        baseline_stamp = assignment_stamp(db, ws, plain_shift_id)
+        assert baseline_stamp is not None
+
+        # Warm fill_options in a clean read transaction populates `_staffing_stamp_meta`.
+        res = staffing.fill_options(db, actor, inp)
+        assert res['assignment_stamp'] == baseline_stamp
+        meta = db.info.get('_staffing_stamp_meta')
+        assert meta and (ws.id, ws.revision, ws.content_revision) in meta
+
+        # 1. Unflushed ORM edit (`db.dirty`) must bypass `_staffing_stamp_meta`.
+        org = db.get(m.Organisation, actor.organisation_id)
+        orig_rev = org.input_revision
+        org.input_revision = orig_rev + 1
+        assert org in db.dirty
+        dirty_stamp = assignment_stamp(db, ws, plain_shift_id)
+        assert dirty_stamp != baseline_stamp
+
+        # 2. `before_flush` must evict `_staffing_stamp_meta`.
+        db.flush()
+        assert '_staffing_stamp_meta' not in db.info
+        assert assignment_stamp(db, ws, plain_shift_id) == dirty_stamp
+        db.rollback()
+        assert '_staffing_stamp_meta' not in db.info
+
+    # 3. Savepoint (`in_nested_transaction`) must ignore `_staffing_stamp_meta`, and savepoint rollback
+    # (`after_soft_rollback`) must evict it.
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        staffing.fill_options(db, actor, inp)
+        assert '_staffing_stamp_meta' in db.info
+        key = (ws.id, ws.revision, ws.content_revision)
+        db.info['_staffing_stamp_meta'][key] = (False, 'stale-baseline', 'stale-token')
+        with db.begin_nested() as sp:
+            assert assignment_stamp(db, ws, plain_shift_id) == baseline_stamp
+            sp.rollback()
+        assert '_staffing_stamp_meta' not in db.info
+
+    # 4. Session DML (`do_orm_execute`) must evict `_staffing_stamp_meta` immediately.
+    with transaction(h.app.state.engine) as db:
+        ws = db.get(m.Workspace, w['id'])
+        staffing.fill_options(db, actor, inp)
+        assert '_staffing_stamp_meta' in db.info
+        db.execute(
+            update(m.Organisation)
+            .where(m.Organisation.id == actor.organisation_id)
+            .values(input_revision=m.Organisation.input_revision + 1)
+        )
+        assert '_staffing_stamp_meta' not in db.info
+        assert assignment_stamp(db, ws, plain_shift_id) != baseline_stamp
+        db.rollback()
+        assert '_staffing_stamp_meta' not in db.info
+
+    # 5. Outer transaction commit (`after_transaction_end`) must evict `_staffing_stamp_meta`.
+    with Session(h.app.state.engine, expire_on_commit=False) as session:
+        staffing.fill_options(session, actor, inp)
+        assert '_staffing_stamp_meta' in session.info
+        session.commit()
+        assert '_staffing_stamp_meta' not in session.info
+
+    # 6. Active `rota_write` transaction must neither populate nor read `_staffing_stamp_meta`.
+    with transaction(h.app.state.engine, write=True) as wdb:
+        ws = wdb.get(m.Workspace, w['id'])
+        res_write = staffing.fill_options(wdb, actor, inp)
+        assert res_write['assignment_stamp'] == baseline_stamp
+        assert '_staffing_stamp_meta' not in wdb.info
+        wdb.info.setdefault('_staffing_stamp_meta', {})[
+            ws.id, ws.revision, ws.content_revision
+        ] = (False, 'stale-baseline', 'stale-token')
+        assert assignment_stamp(wdb, ws, plain_shift_id) == baseline_stamp
+
+
+def test_single_shift_quota_report_multi_quota_parity(h, monkeypatch):
+    """Skipped quota evaluation must preserve ALL applicable quota rows and exact `reason_short` parity."""
+    w = h.workspace('Multi-quota report parity', '2027-04-01', '2027-04-30')
+    # Two distinct overlapping maximum quotas matching the same shift (duties + reserved_hours).
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 10,
+              'starts_on': '2027-04-01', 'ends_on': '2027-04-30'}, severity='mandatory')
+    h.policy({'kind': 'block_quota', 'metric': 'reserved_hours', 'comparison': 'maximum', 'amount': 80,
+              'starts_on': '2027-04-01', 'ends_on': '2027-04-30'}, severity='mandatory')
+    created = h.shift(w, '2027-04-15T08:00:00+00:00', '2027-04-15T12:00:00+00:00', people=[])
+    w = h.refresh_draft_baseline(created['workspace'])
+    w = h.lifecycle(w, 'validate')['workspace']
+    shift_id = created['shifts'][0]['id']
+    actor = _actor(h)
+    inp = s.FillOptionsInput(workspace_id=w['id'], expected_revision=w['revision'], shift_id=shift_id)
+
+    seen_fast_reports = {}
+    orig_reason_short = staffing.candidate_reason_short
+
+    def spy_reason_short(candidate, quota_rows=(), **kw):
+        if quota_rows:
+            seen_fast_reports[candidate['person_id']] = [
+                (r['policy_id'], r['metric'], r['actual'], r['amount']) for r in quota_rows
+            ]
+        return orig_reason_short(candidate, quota_rows, **kw)
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, 'candidate_reason_short', spy_reason_short)
+        with transaction(h.app.state.engine) as db:
+            fast_res = staffing.fill_options(db, actor, inp)
+
+    # Full-evaluation reference: disable quota skipping by marking every candidate quota-dirty.
+    seen_ref_reports = {}
+
+    def spy_ref_reason_short(candidate, quota_rows=(), **kw):
+        if quota_rows:
+            seen_ref_reports[candidate['person_id']] = [
+                (r['policy_id'], r['metric'], r['actual'], r['amount']) for r in quota_rows
+            ]
+        return orig_reason_short(candidate, quota_rows, **kw)
+
+    orig_checkout = staffing._checkout_staffing_index
+
+    def force_no_quota_skip(base_index, **kw):
+        idx = orig_checkout(base_index, **kw)
+        idx['quota_dirty_people'] = set(idx['fast']['people'])
+        return idx
+
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, 'candidate_reason_short', spy_ref_reason_short)
+        mp.setattr(staffing, '_checkout_staffing_index', force_no_quota_skip)
+        with transaction(h.app.state.engine) as db:
+            ref_res = staffing.fill_options(db, actor, inp)
+
+    fast_res.pop('evaluated_at', None)
+    ref_res.pop('evaluated_at', None)
+    assert fast_res == ref_res
+    # Every clean candidate evaluated via `_single_shift_quota_report` must retain BOTH quota rows
+    # with exact post-assignment actuals (1.0 duty and 4.0 reserved_hours).
+    ok_pids = [c['person_id'] for c in fast_res['candidates'] if c['status'] == 'ok' and not c['findings']]
+    assert ok_pids
+    for pid in ok_pids:
+        assert len(seen_fast_reports[pid]) == 2, (pid, seen_fast_reports[pid])
+        by_metric = {row[1]: row[2] for row in seen_fast_reports[pid]}
+        assert by_metric == {'duties': 1.0, 'reserved_hours': 4.0}
+        assert seen_fast_reports[pid] == seen_ref_reports[pid]
+
+
+def test_quota_skip_with_non_incremental_balance_goals_preserves_baseline_parity(h, monkeypatch):
+    """Fallback path with both max block_quota (skip_pid_quota=True) and non-incremental balance_goals
+    (weekends + pair_exposure) must preserve pre-existing BALANCE_GOAL / BALANCE_PAIR baselines and
+    match full-validator findings, status, fills, and reason_short for fill_options and replace."""
+    import copy
+    from packages.domain.validation import evaluate, finding_observations
+
+    a, b, c = h.seed['people']
+    pair_type = h.configure('assignment_types', {
+        'name': 'Fallback parity clinic',
+        'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 2}]},
+    })['record']['id']
+
+    # Active max block_quota (no quota targets) so candidates with < 5 duties hit skip_pid_quota=True.
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+              'starts_on': '2027-04-01', 'ends_on': '2027-04-30'}, severity='mandatory')
+    # Non-incremental balance goals: weekends (emits BALANCE_GOAL) and pair_exposure (emits BALANCE_PAIR).
+    weekend_goal = h.policy({'kind': 'balance_goal', 'metric': 'weekends', 'aim': 'equal_share',
+                             'period': 'rota'}, severity='advisory')
+    pair_goal = h.policy({'kind': 'balance_goal', 'metric': 'pair_exposure', 'aim': 'min_per_pair',
+                          'amount': 3, 'period': 'rota',
+                          'partners': {'match': 'all', 'conditions': [
+                              {'field': 'person_ids', 'op': 'any', 'values': [b, c]}]}},
+                         {'person_id': a}, severity='advisory')
+
+    w = h.workspace('Quota skip non-incremental balance parity', '2027-04-01', '2027-04-30')
+    # Give `a` 3 distinct weekend duties (Sat Apr 3, Sat Apr 10, Sat Apr 17) while `b`/`c` have 0 weekends,
+    # creating a pre-existing BALANCE_GOAL finding on `weekends`, plus partial pair exposure (a with b, a with c)
+    # creating a pre-existing BALANCE_PAIR finding on `pair_exposure`.
+    w = h.shift(w, '2027-04-03T08:00:00+00:00', '2027-04-03T12:00:00+00:00', typ=pair_type, people=[a])['workspace']
+    w = h.shift(w, '2027-04-10T08:00:00+00:00', '2027-04-10T12:00:00+00:00', typ=pair_type, people=[a])['workspace']
+    w = h.shift(w, '2027-04-17T08:00:00+00:00', '2027-04-17T12:00:00+00:00', typ=pair_type, people=[a])['workspace']
+    pair_ab = h.shift(w, '2027-04-06T08:00:00+00:00', '2027-04-06T12:00:00+00:00', typ=pair_type, people=[a, b])
+    w = h.shift(pair_ab['workspace'], '2027-04-07T08:00:00+00:00', '2027-04-07T12:00:00+00:00',
+                typ=pair_type, people=[a, c])['workspace']
+    # Open weekday shift for fill_options (adding b or c leaves weekends and pair_exposure unchanged).
+    open_shift = h.shift(w, '2027-04-13T08:00:00+00:00', '2027-04-13T12:00:00+00:00', typ=pair_type, people=[])
+    # Single-person weekday shift held by `b` for replace preview (replacing b with c leaves both goals unchanged).
+    replace_shift = h.shift(open_shift['workspace'], '2027-04-14T08:00:00+00:00', '2027-04-14T12:00:00+00:00',
+                            typ=pair_type, people=[b])
+    w = h.refresh_draft_baseline(replace_shift['workspace'])
+    w = h.lifecycle(w, 'validate')['workspace']
+
+    source = h.snapshot(w)
+    baseline_eval = evaluate(source)
+    baseline_obs = finding_observations(baseline_eval)
+    assert any(f['code'] == 'BALANCE_GOAL' and f['rule_id'] == weekend_goal['id'] for f in baseline_obs), baseline_obs
+    assert any(f['code'] == 'BALANCE_PAIR' and f['rule_id'] == pair_goal['id'] for f in baseline_obs), baseline_obs
+
+    detail_shifts = {sh['id']: sh for sh in h.detail(w)['shifts']}
+    open_sid = open_shift['shifts'][-1]['id']
+    replace_sid = replace_shift['shifts'][-1]['id']
+    replace_seat_id = detail_shifts[replace_sid]['participants'][0]['id']
+    pair_ab_sid = pair_ab['shifts'][-1]['id']
+    pair_ab_b_seat_id = next(p['id'] for p in detail_shifts[pair_ab_sid]['participants'] if p['person_id'] == b)
+
+    actor = _actor(h)
+    orig_checkout = staffing._checkout_staffing_index
+
+    def force_no_quota_skip(base_index, **kw):
+        idx = orig_checkout(base_index, **kw)
+        idx['quota_dirty_people'] = set(idx['fast']['people'])
+        return idx
+
+    def verify_scenario(shift_id, replace_assignment_id=None):
+        inp = s.FillOptionsInput(
+            workspace_id=w['id'], expected_revision=w['revision'],
+            shift_id=shift_id, replace_assignment_id=replace_assignment_id,
+        )
+        staffing._STAFFING_INDEX_CACHE.clear()
+        with transaction(h.app.state.engine) as db:
+            fast_res = staffing.fill_options(db, actor, inp)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(staffing, '_checkout_staffing_index', force_no_quota_skip)
+            staffing._STAFFING_INDEX_CACHE.clear()
+            with transaction(h.app.state.engine) as db:
+                ref_res = staffing.fill_options(db, actor, inp)
+
+        fast_res.pop('evaluated_at', None)
+        ref_res.pop('evaluated_at', None)
+        assert fast_res == ref_res
+
+        # Independently compare every candidate's findings, status, and fills against the full validator.
+        for cand in fast_res['candidates']:
+            trial = copy.deepcopy(source)
+            t_shift = next(sh for sh in trial['shifts'] if sh['id'] == shift_id)
+            if replace_assignment_id is not None:
+                t_shift['participants'] = [p for p in t_shift['participants'] if p['id'] != replace_assignment_id]
+            t_shift['participants'].append({
+                **fast_res['slot'], 'person_id': cand['person_id'],
+                'id': f"trial-{cand['person_id']}", 'shift_id': shift_id,
+            })
+            trial_eval = evaluate(trial)
+            expected_new = staffing._new_candidate_findings(baseline_eval, trial_eval)
+            expected_keys = sorted((f['code'], f['severity'], f.get('rule_id'), f.get('person_id'))
+                                   for f in expected_new)
+            actual_keys = sorted((f['code'], f['severity'], f.get('rule_id'),
+                                  f.get('person_id', cand['person_id']))
+                                 for f in cand['findings'])
+            assert actual_keys == expected_keys, (cand['person_id'], actual_keys, expected_keys)
+            expected_status = staffing.candidate_status(expected_new)
+            expected_fills = expected_status != 'blocked' and not any(
+                r.get('places_open', 0) > 0 for r in trial_eval['coverage'] if r['shift_id'] == shift_id)
+            assert cand['status'] == expected_status
+            assert cand['fills'] == expected_fills
+        return fast_res
+
+    # 1. Open weekday fill: quota-safe candidates b & c must be 'ok', fills=True, with zero spurious balance findings.
+    open_res = verify_scenario(open_sid)
+    by_pid = {row['person_id']: row for row in open_res['candidates']}
+    for safe_pid in (b, c):
+        assert by_pid[safe_pid]['status'] == 'ok', by_pid[safe_pid]
+        assert by_pid[safe_pid]['fills'] is True
+        assert not any(f['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} for f in by_pid[safe_pid]['findings'])
+
+    # 2. Neutral weekday replacement (replace b with c): quota-safe candidate c must stay 'ok' with no balance findings.
+    rep_res = verify_scenario(replace_sid, replace_assignment_id=replace_seat_id)
+    rep_by_pid = {row['person_id']: row for row in rep_res['candidates']}
+    assert rep_by_pid[c]['status'] == 'ok', rep_by_pid[c]
+    assert rep_by_pid[c]['fills'] is True
+    assert not any(f['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} for f in rep_by_pid[c]['findings'])
+
+    # 3. Worsening replacement (replace b on [a, b] shift with c): drops (a, b) pair count from 1 -> 0, so
+    # BALANCE_PAIR MUST still be reported as a genuine warning while pre-existing BALANCE_GOAL is NOT falsely emitted.
+    worsen_res = verify_scenario(pair_ab_sid, replace_assignment_id=pair_ab_b_seat_id)
+    worsen_c = next(row for row in worsen_res['candidates'] if row['person_id'] == c)
+    assert worsen_c['status'] == 'warn', worsen_c
+    assert [f['code'] for f in worsen_c['findings']] == ['BALANCE_PAIR']

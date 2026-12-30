@@ -2268,11 +2268,6 @@ export type DutyTurnaround = {
   "tight_turnaround"?: boolean;
 };
 
-export type EffectiveRecordInterval = {
-  "starts_at"?: string | null;
-  "ends_at"?: string | null;
-};
-
 export type EffectiveHierarchicalSetting = {
   "setting_key": string;
   "value"?: unknown | null;
@@ -2282,6 +2277,11 @@ export type EffectiveHierarchicalSetting = {
   "inherited_from"?: string | null;
   "locked_by"?: string | null;
   "overridden_at"?: string | null;
+};
+
+export type EffectiveRecordInterval = {
+  "starts_at"?: string | null;
+  "ends_at"?: string | null;
 };
 
 export type EligibilityInput = {

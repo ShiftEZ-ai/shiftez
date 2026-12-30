@@ -51,6 +51,7 @@ NEW_TENANT_RLS_TABLES = (
     "billing_invoices",
     "billing_payments",
     "support_grants",
+    "support_audit_events",
     "billing_checkouts",
 )
 SEED_MOMENT = datetime(2026, 10, 3, 7, 0, tzinfo=timezone.utc)
@@ -466,6 +467,15 @@ def test_postgres_production_live_head_migration_rehearsal():
                     )
                 )
                 assert set(NEW_TENANT_RLS_TABLES) <= policy_tables
+                immutable_trigger = db.scalar(
+                    text(
+                        "SELECT 1 FROM pg_trigger t "
+                        "JOIN pg_class c ON c.oid = t.tgrelid "
+                        "WHERE c.relname = 'support_audit_events' "
+                        "AND t.tgname = 'support_audit_events_guard' AND NOT t.tgisinternal"
+                    )
+                )
+                assert immutable_trigger == 1
         finally:
             engine.dispose()
 

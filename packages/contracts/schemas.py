@@ -9640,8 +9640,7 @@ class PlatformOrganisationChanged(Schema):
 
 
 # hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
-SUPPORT_LIMITS = {'minutes': 30, 'minimum_minutes': 1, 'hours': 30, 'pending_days': 7, 'rows': 50}
-# Kept as a compatibility export for clients that still render the old selector. New clients must use minutes.
+SUPPORT_LIMITS = {'minutes': 30, 'minimum_minutes': 15, 'hours': 30, 'pending_days': 7, 'rows': 50}
 SUPPORT_MINUTES = [15, 20, 25, 30]
 # What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
 SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
@@ -9649,7 +9648,7 @@ SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
 
 class SupportRequest(Schema):
     department_id: ID
-    duration_minutes: int = Field(ge=15, le=30, strict=True)
+    duration_minutes: int = Field(ge=SUPPORT_LIMITS['minimum_minutes'], le=SUPPORT_LIMITS['minutes'], strict=True)
     ticket: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=160)]
     justification: Reason
     scope: Literal['read_only', 'scoped_action'] = 'read_only'

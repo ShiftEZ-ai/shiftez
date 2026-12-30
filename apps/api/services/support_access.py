@@ -47,7 +47,7 @@ def _views(db, actor, *where):
     return [json_value({'id': grant.id, 'department': department, 'requested_by': requested_by,
                         'mine': grant.requested_by in own_identity_ids, 'reason': grant.reason,
                         'justification': grant.reason, 'ticket': grant.ticket or '',
-                        'duration_minutes': grant.duration_minutes or min(grant.hours * 60, 30),
+                        'duration_minutes': grant.duration_minutes or min(grant.hours * 60, s.SUPPORT_LIMITS['minutes']),
                         'scope': grant.scope or 'read_only', 'scoped_actions': grant.scoped_actions or [],
                         'write_enabled': bool(grant.write_enabled),
                         'state': state(grant, moment), 'decided_by': decided_by,
@@ -218,7 +218,7 @@ def decide(db, actor, grant_id, decision, reason, correlation_id):
         grant.decided_by, grant.decided_at, grant.revision = actor.identity_id, moment, grant.revision + 1
         if decision == 'approve':
             minutes = grant.duration_minutes
-            require(minutes is not None and 1 <= minutes <= 30,
+            require(minutes is not None and s.SUPPORT_LIMITS['minimum_minutes'] <= minutes <= s.SUPPORT_LIMITS['minutes'],
                     'SUPPORT_DURATION', 'Support grant duration is invalid', 409)
             grant.expires_at = moment + timedelta(minutes=minutes)
         _record(db, actor, grant, decision, reason, correlation_id)

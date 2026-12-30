@@ -871,9 +871,5 @@
     "class": "additive",
     "sha256": "8364d377e8d53553a99fce5cf45c7079438c9b9fd9b4819fb8bf4d99e98c3da1",
     "review": "Adds nullable session assurance claim and authentication instant columns. Existing sessions remain unassured and cannot perform privileged platform writes until a verified phishing-resistant sign-in establishes the claim."
-  },
-  "0192_oidc_flow_auth_assurance": {
-    "class": "additive",
-    "sha256": "0f95327e2a89760ed46e8832b3a220a880c10dacfb0104229923c65477887bf7"
   }
 }

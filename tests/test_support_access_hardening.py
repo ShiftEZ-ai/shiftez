@@ -36,9 +36,9 @@ def test_support_request_scope_is_read_only_by_default():
     with pytest.raises(ValidationError):
         request(scope='read_only', scoped_actions=['rota.publish'])
     with pytest.raises(ValidationError):
-        request(scope='scoped_action')
-    with pytest.raises(ValidationError):
         request(write_enabled=True)
+    with pytest.raises(ValidationError):
+        request(scope='scoped_action', scoped_actions=['support.read'])
 
 
 def test_support_request_rejects_malformed_scope_and_missing_evidence():

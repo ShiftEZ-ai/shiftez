@@ -149,6 +149,8 @@ def request(engine, authorise, organisation_id, value, correlation_id, settings=
                 'You already have a request open for this department', 409)
         require(value.duration_minutes <= settings.support_max_minutes,
                 'SUPPORT_DURATION', f'Support access can last at most {settings.support_max_minutes} minutes', 422)
+        require(value.scope == 'read_only' and not value.scoped_actions and not value.write_enabled,
+                'SUPPORT_SCOPE', 'Only read-only support access is enabled', 422)
         grant = G(department_id=department.id, requested_by=actor.identity_id, reason=value.justification,
                   hours=1, duration_minutes=value.duration_minutes, ticket=value.ticket, scope=value.scope,
                   scoped_actions=value.scoped_actions, write_enabled=False)
@@ -174,7 +176,7 @@ def open_session(engine, authorise, organisation_id, grant_id, settings, correla
     def operation(db, actor):
         grant = _locked(db, G.id == grant_id, _in_organisation(organisation_id), G.requested_by == actor.identity_id)
         _require_state(grant, 'active')
-        require(grant.scope in ('read_only', 'scoped_action') and not grant.write_enabled,
+        require(grant.scope == 'read_only' and not grant.write_enabled and not grant.scoped_actions,
                 'SUPPORT_SCOPE', 'Support grant scope is invalid', 409)
         require(_found(db, organisation_id).paused_at is None, 'ORGANISATION_STATE',
                 'This organisation is paused. Reactivate it first', 409)

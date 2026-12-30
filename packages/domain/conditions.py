@@ -662,12 +662,6 @@ def person_tag_values(data, person_id):
     person = people.get(person_id, {}) or {}
     values = {str(tag).lower() for tag in person.get('tags') or ()}
     values.update(str(tag).lower() for tag in person.get('tag_ids') or ())
-    tags = data.get('tags') or {}
-    for tag_id, tag in tags.items():
-        if person_id in (tag.get('members') or {}).get('people', ()):
-            values.add(str(tag_id).lower())
-            if tag.get('name'):
-                values.add(str(tag['name']).lower())
     return values
 
 

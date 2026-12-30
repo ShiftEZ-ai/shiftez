@@ -1310,15 +1310,17 @@ def schedule_projection(data):
     return {**data, 'workspace': workspace, 'shifts': shifts}
 
 
-_COMPACT_SHIFT_STRING_FIELDS = ('assignment_type_id', 'location_id', 'series_id', 'workspace_id')
-_COMPACT_SHIFT_STRING_LIST_FIELDS = ('service_ids',)
-_COMPACT_PARTICIPANT_STRING_FIELDS = ('person_id', 'rank', 'role_on_duty', 'participation_kind', 'supervisor_person_id')
+_COMPACT_SHIFT_CORE_FIELDS = (
+    'id', 'assignment_type_id', 'location_id', 'service_ids',
+    'start', 'end', 'participants', 'cancelled',
+)
+_COMPACT_PARTICIPANT_CORE_FIELDS = ('id', 'person_id', 'start', 'end')
 _EMPTY_LIST_MARKER = ('__empty_list__',)
 _EMPTY_DICT_MARKER = ('__empty_dict__',)
 
 
 def _compact_default_token(value):
-    if value is None or type(value) in (bool, int, str):
+    if value is None or (type(value) is bool and not value) or (type(value) is str and not value):
         return (type(value), value)
     if type(value) is list and not value:
         return _EMPTY_LIST_MARKER
@@ -1330,7 +1332,7 @@ def _compact_default_value(token):
 
 
 def _pick_row_defaults(rows, *, exclude=()):
-    """Select dominant defaults for keys present on 100% of rows (exact lossless omission)."""
+    """Select dominant null/false/empty defaults for non-core keys present on 100% of rows."""
     if len(rows) < 2:
         return {}
     common = set(rows[0]).difference(exclude)
@@ -1354,17 +1356,17 @@ def _pick_row_defaults(rows, *, exclude=()):
 def compact_shifts_payload(data, *, field='shifts'):
     """Opt-in lossless compact wire encoding for shift lists (`?wire=compact` / `X-Shift-Wire: compact`).
 
-    Deduplicates repeated `type_snapshot` and `series_snapshot` objects, interns repeated ID strings,
-    and omits dominant defaults for keys present on every row. Caller data is never mutated.
+    Keeps core shift and participant fields in their canonical JSON shape/types (never integer-indexing IDs
+    or omitting core fields), deduplicates repeated `type_snapshot` and `series_snapshot` objects,
+    and omits non-core null/false/empty defaults present on every row. Caller data is never mutated.
     """
     rows = data.get(field) if isinstance(data, dict) else None
     if not isinstance(rows, list) or not rows:
         return data
-    types, type_idx, series, series_idx, strings, str_idx = [], {}, [], {}, [], {}
-    used_str, used_str_list, used_p_str = set(), set(), set()
+    types, type_idx, series, series_idx = [], {}, [], {}
 
-    def intern(value, table, index, *, by_json=False):
-        key = fast_json_bytes(value) if by_json else value
+    def intern(value, table, index):
+        key = fast_json_bytes(value)
         if (idx := index.get(key)) is None:
             idx = len(table)
             table.append(value)
@@ -1376,24 +1378,14 @@ def compact_shifts_payload(data, *, field='shifts'):
         out = {}
         for key, value in shift.items():
             if key == 'type_snapshot' and type(value) is dict:
-                out['_t'] = intern(value, types, type_idx, by_json=True)
+                out['_t'] = intern(value, types, type_idx)
             elif key == 'series_snapshot' and type(value) is dict:
-                out['_s'] = intern(value, series, series_idx, by_json=True)
-            elif key in _COMPACT_SHIFT_STRING_FIELDS and type(value) is str:
-                out[key] = intern(value, strings, str_idx)
-                used_str.add(key)
-            elif key in _COMPACT_SHIFT_STRING_LIST_FIELDS and type(value) is list and value and all(type(x) is str for x in value):
-                out[key] = [intern(x, strings, str_idx) for x in value]
-                used_str_list.add(key)
+                out['_s'] = intern(value, series, series_idx)
             elif key == 'participants' and type(value) is list and value:
                 p_list = []
                 for p in value:
                     if type(p) is dict:
-                        p_out = {pk: (intern(pv, strings, str_idx) if pk in _COMPACT_PARTICIPANT_STRING_FIELDS and type(pv) is str else pv)
-                                 for pk, pv in p.items()}
-                        for pk, pv in p.items():
-                            if pk in _COMPACT_PARTICIPANT_STRING_FIELDS and type(pv) is str:
-                                used_p_str.add(pk)
+                        p_out = dict(p)
                         p_list.append(p_out)
                         all_participants.append(p_out)
                     else:
@@ -1403,8 +1395,8 @@ def compact_shifts_payload(data, *, field='shifts'):
                 out[key] = value
         staged.append(out)
 
-    defaults_tok = _pick_row_defaults(staged, exclude=('id',))
-    p_defaults_tok = _pick_row_defaults(all_participants, exclude=('id',))
+    defaults_tok = _pick_row_defaults(staged, exclude=_COMPACT_SHIFT_CORE_FIELDS)
+    p_defaults_tok = _pick_row_defaults(all_participants, exclude=_COMPACT_PARTICIPANT_CORE_FIELDS)
     if p_defaults_tok:
         for shift in staged:
             if type(parts := shift.get('participants')) is list and parts:
@@ -1414,11 +1406,10 @@ def compact_shifts_payload(data, *, field='shifts'):
     compact_rows = ([{k: v for k, v in s.items() if k not in defaults_tok or _compact_default_token(v) != defaults_tok[k]}
                      for s in staged] if defaults_tok else staged)
     wire = {'v': 1, 'field': field}
-    for name, val in (('types', types), ('series', series), ('strings', strings),
-                      ('str_keys', sorted(used_str)), ('str_list_keys', sorted(used_str_list)),
-                      ('p_str_keys', sorted(used_p_str))):
-        if val:
-            wire[name] = val
+    if types:
+        wire['types'] = types
+    if series:
+        wire['series'] = series
     if defaults_tok:
         wire['defaults'] = {k: _compact_default_value(tok) for k, tok in defaults_tok.items()}
     if p_defaults_tok:

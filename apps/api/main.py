@@ -3399,10 +3399,12 @@ def create_app(settings: Settings | None = None, engine=None):
             return wire
         return "compact" if request.headers.get("x-shift-wire", "").strip().lower() == "compact" else "full"
 
+    _edit_shift_id_query = Query(default=[], max_length=s.LIVE_EDIT_SESSIONS * 2)
+
     @app.get('/api/workspaces/{workspace_id}/parts', response_model=s.WorkspacePartPage)
     def get_workspace_part(workspace_id: str, request: Request, response: Response,
                           query: s.WorkspacePartQuery = Depends(),
-                          shift_id: list[s.ID] = Query(default=[], max_length=s.LIVE_EDIT_SESSIONS * 2),
+                          shift_id: list[s.ID] = _edit_shift_id_query,
                           wire: Literal["full", "compact"] | None = None):
         """`part=edit`: of the same days, only what `shift_id` names, with the rota's outline (workspace_detail.edited)."""
         from .serialization import _merge_vary, compact_shifts_payload

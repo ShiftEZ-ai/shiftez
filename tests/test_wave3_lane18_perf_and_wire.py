@@ -12,8 +12,10 @@ from tests.unit_seed import fast_shift, fast_workspace
 
 def _count_sql(engine, fn):
     sqls = []
-    before = lambda _c, _cur, stmt, _p, _ctx, _m: sqls.append(
-        (stmt.lstrip().split(None, 1)[0].upper() if stmt.strip() else "", stmt))
+
+    def before(_c, _cur, stmt, _p, _ctx, _m):
+        sqls.append((stmt.lstrip().split(None, 1)[0].upper() if stmt.strip() else "", stmt))
+
     event.listen(engine, "before_cursor_execute", before)
     try:
         return fn(), sqls
@@ -101,11 +103,11 @@ def test_workspace_list_sql_budgets_cache_parity_and_invalidation(h):
         assert cold.status_code == 200 and cold.json()["total"] >= 1
         cold_etag, cold_body = cold.headers["etag"], cold.json()
 
-        warm, warm_sql = _count_sql(engine, lambda: client.get(path))
+        warm, warm_sql = _count_sql(engine, lambda p=path: client.get(p))
         assert warm.status_code == 200 and len(warm_sql) <= 4
         assert warm.headers["etag"] == cold_etag and warm.json() == cold_body
 
-        not_mod, sql_304 = _count_sql(engine, lambda: client.get(path, headers={"If-None-Match": cold_etag}))
+        not_mod, sql_304 = _count_sql(engine, lambda p=path, etag=cold_etag: client.get(p, headers={"If-None-Match": etag}))
         assert not_mod.status_code == 304 and not_mod.headers["etag"] == cold_etag and len(sql_304) <= 4
 
     serialization.invalidate_workspace_json_cache(engine, workspace_id=ws["id"])
@@ -153,6 +155,17 @@ def test_compact_shift_wire_backward_compat_etag_separation_and_client_hydration
         std_json = r_std.json()
         assert "_shift_wire" not in std_json and r_full.content == r_std.content and r_full.headers["etag"] == r_std.headers["etag"]
         assert r_q.content == r_h.content and "_shift_wire" in r_q.json() and len(r_q.content) < len(r_std.content)
+        compact_json = r_q.json()
+        wire_field = compact_json["_shift_wire"]["field"]
+        for raw_shift, std_shift in zip(compact_json[wire_field], std_json[wire_field], strict=True):
+            for key in ("id", "assignment_type_id", "location_id", "service_ids", "start", "end", "cancelled"):
+                if key in std_shift:
+                    assert raw_shift[key] == std_shift[key]
+            assert isinstance(raw_shift["participants"], list)
+            for raw_p, std_p in zip(raw_shift["participants"], std_shift["participants"], strict=True):
+                for key in ("id", "person_id", "start", "end"):
+                    if key in std_p:
+                        assert raw_p[key] == std_p[key]
         assert r_q.headers["etag"] != r_std.headers["etag"] and "x-shift-wire" in r_q.headers.get("vary", "").lower()
         assert client.get(path, headers={"If-None-Match": r_std.headers["etag"]}).status_code == 304
         assert client.get(f"{path}{sep}wire=compact", headers={"If-None-Match": r_q.headers["etag"]}).status_code == 304

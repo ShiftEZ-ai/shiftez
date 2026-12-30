@@ -407,17 +407,22 @@ def collection_fingerprint_stamp(db, actor):
 
 def _dept_actor_stamps_static(dialect_name, department_id, identity_id, *, extra_identity_subquery=None):
     """Row revision stamps for department role bindings, self-approval permissions, and visible identities."""
-    RB, I, SA = m.RoleBinding, m.Identity, m.SelfApprovalPermission
+    RB, Ident, SA = m.RoleBinding, m.Identity, m.SelfApprovalPermission
     dept_ids = select(RB.identity_id).where(RB.department_id == department_id)
-    id_or = [I.id == identity_id, I.id.in_(dept_ids)]
+    id_or = [Ident.id == identity_id, Ident.id.in_(dept_ids)]
     if extra_identity_subquery is not None:
-        id_or.append(I.id.in_(extra_identity_subquery))
-    stamp = lambda q: row_revision_stamp(None, q, dialect_name=dialect_name)
-    val = lambda *cols: _row_stamp_value_for_dialect(dialect_name, *cols)
+        id_or.append(Ident.id.in_(extra_identity_subquery))
+
+    def stamp(q):
+        return row_revision_stamp(None, q, dialect_name=dialect_name)
+
+    def val(*cols):
+        return _row_stamp_value_for_dialect(dialect_name, *cols)
+
     return (
         stamp(select(RB.id, val(RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on))
               .where(RB.department_id == department_id)),
-        stamp(select(I.id, val(I.revision, I.display_name, I.disabled, I.person_id)).where(or_(*id_or))),
+        stamp(select(Ident.id, val(Ident.revision, Ident.display_name, Ident.disabled, Ident.person_id)).where(or_(*id_or))),
         stamp(select(SA.id, val(SA.revision, SA.identity_id, SA.role, SA.revoked, SA.starts_on, SA.ends_on))
               .where(SA.department_id == department_id)),
     )
@@ -614,8 +619,8 @@ def _rule_map_etag_query(dialect_name):
 
     workspace_id, department_id, organisation_id, identity_id = (
         bindparam('workspace_id'), bindparam('department_id'), bindparam('organisation_id'), bindparam('identity_id'))
-    W, D, O, A, P, B, C, Pol = (m.Workspace, m.Department, m.Organisation, m.WorkspaceAccessVersion,
-                                m.Publication, m.WorkspaceBaseline, m.WorkspaceReadProjection, m.Policy)
+    W, D, Org, A, P, B, C, Pol = (m.Workspace, m.Department, m.Organisation, m.WorkspaceAccessVersion,
+                                  m.Publication, m.WorkspaceBaseline, m.WorkspaceReadProjection, m.Policy)
     rm_stamp = select(C.stamp).where(
         C.workspace_id == W.id, C.audience == CANONICAL_AUDIENCE, C.kind == 'rule_map').correlate_except(C).scalar_subquery()
     latest_baseline = select(B.id.label('baseline_id'), B.payload_hash.label('baseline_hash')).where(
@@ -631,7 +636,7 @@ def _rule_map_etag_query(dialect_name):
     rb_stamp, id_stamp, sa_stamp = _dept_actor_stamps_static(dialect_name, department_id, identity_id)
     return (
         select(
-            W, D, O, A, stored_check_stamp(W.id), C.stamp, C.value, rm_stamp, P.id, P.effective_until,
+            W, D, Org, A, stored_check_stamp(W.id), C.stamp, C.value, rm_stamp, P.id, P.effective_until,
             latest_baseline.c.baseline_id, latest_baseline.c.baseline_hash, has_blockers,
             policies_agg.c.pp_count, policies_agg.c.pp_rev_sum, policies_agg.c.pp_rev_max, policies_agg.c.pp_id_max,
             policies_agg.c.ap_count, policies_agg.c.ap_rev_sum, policies_agg.c.ap_rev_max, policies_agg.c.ap_id_max,
@@ -641,7 +646,7 @@ def _rule_map_etag_query(dialect_name):
             select(func.count(m.PlanningGroupVersion.id)).where(m.PlanningGroupVersion.department_id == department_id).scalar_subquery(),
             select(func.count(W.access_version_id)).where(W.department_id == department_id).scalar_subquery(),
         )
-        .select_from(W).join(D, D.id == W.department_id).join(O, O.id == D.organisation_id)
+        .select_from(W).join(D, D.id == W.department_id).join(Org, Org.id == D.organisation_id)
         .outerjoin(A, A.id == W.access_version_id)
         .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
         .outerjoin(C, (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'fingerprint'))

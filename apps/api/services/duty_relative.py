@@ -1,11 +1,12 @@
 """Stored rules with a date relative to the duty: found for the Rules pages, a rota and the host. Reads only. The pages get
 the rules without a number (rule_numbers.py), the damaged ones (rule_damage.py) and the limits the app ends
 (rule_lines.limits_running_out) in the same list."""
-from datetime import timedelta
+from datetime import date, timedelta
 
-from sqlalchemy import Text, cast, func, or_, select
+from sqlalchemy import Text, and_, cast, func, or_, select
 
 from apps.api import models as m
+from apps.api.serialization import records_many
 from packages.contracts.schemas import DUTY_RELATIVE_TOKENS, LIMIT_RAN_OUT, LIMIT_RUN_OUT_FIX, LIMIT_RUNS_OUT, RULE_DAMAGED_COPY_FIX
 from packages.domain import rule_damage
 from packages.domain.duty_relative_dates import notices, within
@@ -36,19 +37,30 @@ def stored(connection, department_ids=None, *, statuses=('active', 'proposed'), 
     return found
 
 
+def _restore_dates(row, keys):
+    out = dict(row)
+    for key in ('starts_on', 'ends_on', 'on'):
+        if key in out and isinstance(out[key], str):
+            out[key] = date.fromisoformat(out[key])
+    return {key: out[key] for key in keys}
+
+
 def department_rows(db, department_id, statuses, *, facts=True):
     """Every rule and personal limit of a department in these states, as stored: (rules, personal limits). The one read for
     everything that is said about them."""
     policy_keys = (*_POLICY, 'revision')
     fact_keys = (*_FACT, 'revision', 'calendar_entry_id')
-    policies = [dict(row) for row in db.execute(select(*(getattr(m.Policy, name) for name in policy_keys)).where(
-        m.Policy.department_id == department_id, m.Policy.status.in_(statuses)).order_by(m.Policy.id)).mappings()]
     if not facts:
+        policies = [dict(row) for row in db.execute(select(*(getattr(m.Policy, name) for name in policy_keys)).where(
+            m.Policy.department_id == department_id, m.Policy.status.in_(statuses)).order_by(m.Policy.id)).mappings()]
         return policies, []
-    fact_rows = [dict(row) for row in db.execute(select(*(getattr(m.SchedulingFact, name) for name in fact_keys)).where(
-        m.SchedulingFact.department_id == department_id, m.SchedulingFact.status.in_(statuses)).order_by(
-        m.SchedulingFact.id)).mappings()]
-    return policies, fact_rows
+    acquired = records_many(db, {
+        'policies': (m.Policy, and_(m.Policy.department_id == department_id, m.Policy.status.in_(statuses))),
+        'facts': (m.SchedulingFact, and_(m.SchedulingFact.department_id == department_id,
+                                         m.SchedulingFact.status.in_(statuses))),
+    }, order_by={'policies': (m.Policy.id,), 'facts': (m.SchedulingFact.id,)})
+    return ([_restore_dates(row, policy_keys) for row in acquired['policies']],
+            [_restore_dates(row, fact_keys) for row in acquired['facts']])
 
 
 def damaged_safety_rules(db, workspace, *, captured=True):

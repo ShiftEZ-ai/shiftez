@@ -405,7 +405,7 @@ export function endFirstReads(me:Me,address:string){
   }catch{/* not kept: the app asks */}
 }
 const COMPACT_SHIFT_WIRE_PATH=/^\/api\/workspaces\/[^/?]+(?:\?(?:[^#]*&)?view=schedule(?:&|$)|\/parts\?(?:[^#]*&)?part=(?:shifts|edit)(?:&|$))/;
-type ShiftWireEnvelope={v:number;field:string;types?:Row[];series?:Row[];strings?:string[];str_keys?:string[];str_list_keys?:string[];p_str_keys?:string[];defaults?:Row;p_defaults?:Row};
+type ShiftWireEnvelope={v:number;field:string;types?:Row[];series?:Row[];defaults?:Row;p_defaults?:Row};
 function cloneWireValue<V>(value:V):V{
   if(Array.isArray(value))return value.map(cloneWireValue) as unknown as V;
   if(value&&typeof value==='object'){
@@ -424,8 +424,7 @@ export function hydrateShiftWire<T>(payload:T):T{
   if(!wire||wire.v!==1||typeof wire.field!=='string')return payload;
   const rows=body[wire.field];
   if(!Array.isArray(rows)||!rows.length)return payload;
-  const types=wire.types||[],series=wire.series||[],strings=wire.strings||[];
-  const strKeys=wire.str_keys||[],strListKeys=wire.str_list_keys||[],pStrKeys=wire.p_str_keys||[];
+  const types=wire.types||[],series=wire.series||[];
   const defaults=wire.defaults?Object.entries(wire.defaults):[];
   const pDefaults=wire.p_defaults?Object.entries(wire.p_defaults):[];
   body[wire.field]=rows.map(item=>{
@@ -435,18 +434,12 @@ export function hydrateShiftWire<T>(payload:T):T{
     Object.assign(out,raw);
     if(types.length&&typeof out._t==='number'){out.type_snapshot=cloneWireValue(types[out._t]);delete out._t;}
     if(series.length&&typeof out._s==='number'){out.series_snapshot=cloneWireValue(series[out._s]);delete out._s;}
-    for(const k of strKeys)if(typeof out[k]==='number')out[k]=strings[out[k] as number];
-    for(const k of strListKeys){
-      const list=out[k];
-      if(Array.isArray(list))out[k]=list.map(x=>typeof x==='number'?strings[x]:x);
-    }
-    if((pDefaults.length||pStrKeys.length)&&Array.isArray(out.participants)&&out.participants.length){
+    if(pDefaults.length&&Array.isArray(out.participants)&&out.participants.length){
       out.participants=(out.participants as unknown[]).map(p=>{
         if(!p||typeof p!=='object')return p;
         const pOut:Record<string,unknown>={};
         for(const [pk,pdv] of pDefaults)pOut[pk]=Array.isArray(pdv)?[]:pdv&&typeof pdv==='object'?{}:pdv;
         Object.assign(pOut,p);
-        for(const pk of pStrKeys)if(typeof pOut[pk]==='number')pOut[pk]=strings[pOut[pk] as number];
         return pOut;
       });
     }

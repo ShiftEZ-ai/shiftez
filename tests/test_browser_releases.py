@@ -13,7 +13,7 @@ from apps.api.db import transaction
 from apps.api.services import releases
 from apps.api.version import __version__
 from .conftest import TEST_PASSWORD, grant_branding_editor
-from .test_browser import browser, live_server, navigate, pick, save_dialog, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, pick, route_fetch, save_dialog, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -308,7 +308,7 @@ def test_build_skew_prompt_only_on_commit_change_not_release_id_only(
     )
     try:
         def stamp_index(route):
-            resp = route.fetch()
+            resp = route_fetch(route)
             body = resp.text().replace(
                 '<meta name="rota-web-commit" content="">',
                 '<meta name="rota-web-commit" content="1111111">',

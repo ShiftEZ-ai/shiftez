@@ -432,6 +432,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
             response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
             response.headers["X-Server-Time"] = m.now().isoformat()
+        # This is deliberately the redacted release name only. It lets operators bind a response to the
+        # immutable application release without exposing deployment URLs, credentials, or customer data.
+        response.headers["X-ShiftEZ-Release"] = build()["release"]
         response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",

@@ -11,14 +11,12 @@ from apps.api import models as m
 from apps.api.db import bind_organisation, organisation_engine, transaction
 from apps.api.errors import require
 from apps.api.serialization import json_value
+from packages.contracts.tenancy import TABLES as TENANCY_TABLES
 
 from .organisation_settings import require_editor
 
 CLOSURE_DELETE_BATCH = 500
 _CLOSURE_EVIDENCE_TABLES = {'organisations', 'organisation_closures', 'organisation_closure_events', 'record_insertions'}
-_SECRET_COLUMNS = frozenset({'password_hash', 'oidc_id_token', 'token_hash', 'csrf_hash'})
-
-
 class PurgeIncomplete(RuntimeError):
     """The tenant could not be completely deleted, so closure must remain blocked."""
 
@@ -94,15 +92,21 @@ def _owned_ids(db, organisation_id, department_ids, person_ids, identity_ids):
     for _ in range(len(owned) + len(list(tables)) + 1):
         changed = False
         for table in tables:
-            primary_key = list(table.primary_key.columns)
-            if len(primary_key) != 1:
+            # Platform rows can reference an identity, but that reference does not make the
+            # platform row tenant-owned.  The ownership contract is the source of truth here.
+            if TENANCY_TABLES[table.name].owner.kind != 'organisation':
                 continue
+            primary_key = list(table.primary_key.columns)
             for foreign_key in table.foreign_keys:
                 parent_values = owned.get(foreign_key.column.table.name)
                 if not parent_values:
                     continue
-                found = set(db.scalars(select(primary_key[0]).where(
-                    foreign_key.parent.in_(parent_values))))
+                found = db.execute(select(*primary_key).where(
+                    foreign_key.parent.in_(parent_values))).all()
+                if len(primary_key) == 1:
+                    found = {row[0] for row in found}
+                else:
+                    found = {tuple(row) for row in found}
                 target = owned.setdefault(table.name, set())
                 before = len(target)
                 target.update(found)
@@ -139,6 +143,8 @@ def _scope(db, organisation_id):
 
 
 def _tenant_predicates(table, organisation_id, department_ids, person_ids, identity_ids, owned):
+    if TENANCY_TABLES[table.name].owner.kind != 'organisation':
+        return []
     columns = {column.name for column in table.columns}
     predicates = []
     if 'organisation_id' in columns:
@@ -154,8 +160,13 @@ def _tenant_predicates(table, organisation_id, department_ids, person_ids, ident
         if scoped_identity_ids:
             predicates.append(table.c.identity_id.in_(scoped_identity_ids))
     primary_key = list(table.primary_key.columns)
-    if len(primary_key) == 1 and owned.get(table.name):
-        predicates.append(primary_key[0].in_(owned[table.name]))
+    keys = owned.get(table.name)
+    if keys:
+        if len(primary_key) == 1:
+            predicates.append(primary_key[0].in_(keys))
+        else:
+            predicates.append(or_(*(and_(*(column == value for column, value in zip(primary_key, key)))
+                                    for key in keys)))
     return predicates
 
 
@@ -183,7 +194,9 @@ def export(db, actor):
             continue
         records = []
         for values in db.execute(select(table).where(*predicates)).mappings():
-            records.append({key: _export_value(value) for key, value in values.items() if key not in _SECRET_COLUMNS})
+            secret_columns = TENANCY_TABLES[table.name].secret_columns
+            records.append({key: _export_value(value) for key, value in values.items()
+                            if key not in secret_columns})
         if records:
             tables[table.name] = records
     inventory = [{'table': name, 'rows': len(rows)} for name, rows in sorted(tables.items())]

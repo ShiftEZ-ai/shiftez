@@ -2738,9 +2738,54 @@ def grouping_inputs(db, actor):
     taken = {i for p in rows if p["kind"] == "catalogue" for i in p["definition"].get("merged_ids") or []}
     rows = [p for p in rows if p["kind"] != "catalogue" and p["id"] not in taken]
     named = lambda cls: dict(db.execute(select(cls.id, cls.name).where(cls.department_id == actor.department_id)).all())
-    labels = {"people": dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == organisation.id)).all()),
+    person_ids = _grouping_person_ids(rows)
+    # A rule title may contain a person's name even when its stored definition has no person selector. Keep the
+    # historical full-label read for that ID-free case, including an empty policy set. ID-backed policies can use the
+    # narrow projection because every label that affects their grouping name is then a referenced person.
+    person_query = select(m.Person.id, m.Person.display_name).where(m.Person.organisation_id == organisation.id)
+    if person_ids:
+        person_query = person_query.where(m.Person.id.in_(person_ids))
+    people = dict(db.execute(person_query).all())
+    labels = {"people": people,
               "programmes": named(m.Programme), "services": named(m.Service)}
     return rows, labels, organisation.week_start
+
+
+def _grouping_person_ids(value):
+    """Collect person IDs named by a policy, including IDs nested in condition trees.
+
+    Policy definitions are intentionally row-shaped and have gained nested condition containers over time. Walking
+    the stored JSON keeps this projection complete when a supported person selector is nested below a rule-specific
+    setting, while the allowlist prevents unrelated IDs from inflating the label query.
+    """
+    ids = []
+    seen = set()
+    direct = {"person_id", "person_ids", "supervisor_ids", "when_person_ids"}
+    condition_fields = {"person_ids", "usual_assignee_ids"}
+
+    def visit(node):
+        if isinstance(node, dict):
+            condition_field = node.get("field")
+            for key, child in node.items():
+                if key in direct:
+                    values = child if key != "person_id" and isinstance(child, (list, tuple, set)) else (child,)
+                    for item in values:
+                        if isinstance(item, str) and item and item not in seen:
+                            seen.add(item)
+                            ids.append(item)
+                elif key == "values" and condition_field in condition_fields:
+                    values = child if isinstance(child, (list, tuple, set)) else (child,)
+                    for item in values:
+                        if isinstance(item, str) and item and item not in seen:
+                            seen.add(item)
+                            ids.append(item)
+                visit(child)
+        elif isinstance(node, (list, tuple, set)):
+            for child in node:
+                visit(child)
+
+    visit(value)
+    return ids
 
 
 def _calendar_for(payload, entries):

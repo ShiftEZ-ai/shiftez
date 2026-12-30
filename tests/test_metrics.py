@@ -34,6 +34,19 @@ def test_registry_bounds_series_and_redacts_untrusted_label_values():
     assert 'organisation_id="other"' in output
 
 
+def test_registry_does_not_attribute_overflow_to_an_existing_organisation():
+    registry = MetricsRegistry(max_series=1)
+    registry.register("tenant_requests", "counter", ("organisation_id",))
+    organisation_a = "00000000-0000-4000-8000-000000000001"
+    organisation_b = "00000000-0000-4000-8000-000000000002"
+    registry.inc("tenant_requests", labels={"organisation_id": organisation_a})
+    registry.inc("tenant_requests", labels={"organisation_id": organisation_b})
+    output = registry.render()
+    assert f'organisation_id="{organisation_a}"}} 1' in output
+    assert f'organisation_id="{organisation_a}"}} 2' not in output
+    assert f'organisation_id="{organisation_b}"' not in output
+
+
 def test_metrics_endpoint_requires_internal_bearer_token_and_has_openmetrics_content_type():
     settings = Settings(environment="test", database_url="sqlite:///:memory:",
                         metrics_token="synthetic-metrics-token-01234567890123456789")

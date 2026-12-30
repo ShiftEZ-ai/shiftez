@@ -1283,6 +1283,8 @@ class RotationRecord(Schema):
     person_id: ID
     cohort_id: ID
     service_id: ID | None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     mentor_id: ID | None
     department_available: bool
     starts_on: date
@@ -9445,6 +9447,8 @@ class RotationInput(Schema):
     person_id: ID
     cohort_id: ID = Field(json_schema_extra={"bulk": True})
     service_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})  # noqa: E501
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})  # noqa: E501
     mentor_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     department_available: bool = Field(default=True, json_schema_extra={"bulk": True})
     starts_on: date = Field(json_schema_extra={"bulk": True})
@@ -9454,8 +9458,20 @@ class RotationInput(Schema):
     def valid_dates(self):
         if self.ends_on <= self.starts_on or self.person_id == self.mentor_id:
             raise ValueError("Invalid rotation dates or self-mentorship")
-        if not self.service_id and not self.rotation_type_id:
-            raise ValueError("Select a rotation type or a service")
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError("service_id must match the single included service")
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError("Included and excluded services must be unique")
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError("A service cannot be both included and excluded")
+        self.include_service_ids = include
+        if not self.service_id and len(include) == 1:
+            self.service_id = include[0]
+        if not include and not self.rotation_type_id:
+            raise ValueError("Select a rotation type or an included service")
         return self
 
 
@@ -12469,14 +12485,28 @@ class RotationBlock(Schema):
     """One block of a rotation plan: what the trainee rotates through and for how long."""
     rotation_type_id: ID | None = None
     service_id: ID | None = None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     length: int = Field(default=4, ge=1, le=52)
     unit: RotationBlockUnit = "weeks"
     department_available: bool = True
 
     @model_validator(mode="after")
     def defined(self):
-        if not self.rotation_type_id and not self.service_id:
-            raise ValueError("Choose a rotation type or a service for each block")
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError("service_id must match the single included service")
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError("Included and excluded services must be unique")
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError("A service cannot be both included and excluded")
+        self.include_service_ids = include
+        if not self.service_id and len(include) == 1:
+            self.service_id = include[0]
+        if not self.rotation_type_id and not include:
+            raise ValueError("Choose a rotation type or an included service for each block")  # noqa: E501
         return self
 
 
@@ -12528,6 +12558,8 @@ class RotationChangeInput(Schema):
     rotation_id: ID
     rotation_type_id: ID | None = None
     service_id: ID | None = None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     starts_on: date
     ends_on: date
     private_reason: str = Field(min_length=3, max_length=1000)
@@ -12536,6 +12568,18 @@ class RotationChangeInput(Schema):
     def valid_dates(self):
         if self.ends_on <= self.starts_on:
             raise ValueError("End must follow start")
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError("service_id must match the single included service")
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError("Included and excluded services must be unique")
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError("A service cannot be both included and excluded")
+        self.include_service_ids = include
+        if not self.service_id and len(include) == 1:
+            self.service_id = include[0]
         return self
 
 
@@ -12712,6 +12756,8 @@ class TimelineRotationInput(Schema):
     ends_on: date | None = None
     rotation_type_id: ID | None = None
     service_id: ID | None = None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     cohort_id: ID | None = None
     mentor_id: ID | None = None
     department_available: bool = True
@@ -12720,18 +12766,34 @@ class TimelineRotationInput(Schema):
 
     @model_validator(mode='after')
     def valid_action(self):
+        explicit = set(self.model_fields_set)
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError('service_id must match the single included service')
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError('Included and excluded services must be unique')
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError('A service cannot be both included and excluded')
+        # Keep model_fields_set untouched so callers (e.g. timeline_commands and
+        # action == 'template' checks) see only the fields supplied by the caller.
+        object.__setattr__(self, 'include_service_ids', include)
+        if not self.service_id and len(include) == 1:
+            object.__setattr__(self, 'service_id', include[0])
         if self.ends_on is not None and self.ends_on <= self.starts_on:
             raise ValueError('End must follow start (end is exclusive)')
         if self.action in {'move', 'resize', 'copy'} and (not self.rotation_id or self.expected_revision is None):
             raise ValueError('Choose a source rotation and its current revision')
         if self.action in {'create', 'resize'} and self.ends_on is None:
             raise ValueError('Choose an end date')
-        if self.action == 'create' and (not self.cohort_id or not (self.rotation_type_id or self.service_id)):
-            raise ValueError('Choose a cohort and a rotation type or service')
+        if self.action == 'create' and (not self.cohort_id or not (self.rotation_type_id or include)):  # noqa: E501
+            raise ValueError('Choose a cohort and a rotation type or included service')
         if self.action == 'template' and (not self.template_id or not self.cohort_id):
             raise ValueError('Choose a template and cohort')
-        if self.action == 'template' and self.model_fields_set & {
-                'ends_on', 'rotation_type_id', 'service_id', 'mentor_id', 'department_available'}:
+        if self.action == 'template' and explicit & {
+                'ends_on', 'rotation_type_id', 'service_id', 'include_service_ids', 'exclude_service_ids',
+                'mentor_id', 'department_available'}:
             raise ValueError('A template uses its saved block definitions and durations')
         if self.action in {'create', 'template'} and (self.rotation_id or self.expected_revision is not None):
             raise ValueError('New rotations do not take a source rotation or revision')

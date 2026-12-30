@@ -526,8 +526,11 @@ export function legend(label='Legend'){
   let queued=false;
   const syncLive=()=>{live.clear();for(const [k,v] of items)live.set(k,v);};
   const schedule=()=>{if(!queued){queued=true;queueMicrotask(()=>{if(queued)paint();});}};  // painted already when a successor asked first
-  const entry=(k:string,i:LegendEntry):Node[]=>{
-    const words=[i.mark,el('span',{class:'lg-words'},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
+    const entry=(k:string,i:LegendEntry):Node[]=>{
+    // Keep long explanations available when the one-line key has to collapse behind "+N".
+    // The visible copy may still be shortened by the layout, while the tooltip and accessible
+    // name retain the complete safety explanation.
+    const words=[i.mark,el('span',{class:'lg-words','data-tip':i.label,title:i.label},i.label),...(i.use?.note?[el('small',{class:'lg-note'},i.use.note)]:[])],u=i.use;
     if(!u?.hover&&!u?.act)return words;
     const b=el('button',{type:'button',class:'lg-act',...(u.aria?{'aria-label':u.aria}:{})},...words);
     for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){

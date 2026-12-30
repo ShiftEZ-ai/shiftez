@@ -309,7 +309,12 @@ def main(argv=None):
         )
     with checkout(args.base) as tree:
         failed = capture(
-            tree, args.out / "base", args.only, args.workers, args.web_root, args.url_prefix
+            tree,
+            args.out / "base",
+            args.only,
+            args.workers,
+            args.web_root,
+            args.url_prefix,
         )
     failed = capture(
         ROOT, args.out / "head", args.only, args.workers, args.web_root, args.url_prefix

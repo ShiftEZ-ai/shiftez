@@ -223,7 +223,8 @@ class UiPreferenceInput(BaseModel):
 
 V2_CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'none'; "
-    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+    "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+    "base-uri 'none'; "
     "object-src 'none'; form-action 'self'"
 )
 
@@ -472,9 +473,11 @@ def create_app(settings: Settings | None = None, engine=None):
                                          or getattr(request.state, "v2_shell", False)
                                      )
                                      else (
-                                         "default-src 'self'; script-src 'self'; style-src 'self'; "
-                                         "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
-                                         "base-uri 'none'; object-src 'none'; form-action 'self'"
+                                         "default-src 'self'; script-src 'self'; "
+                                         "style-src 'self'; img-src 'self' data:; "
+                                         "connect-src 'self'; frame-ancestors 'none'; "
+                                         "base-uri 'none'; object-src 'none'; "
+                                         "form-action 'self'"
                                      )
                                  )})
         if secure:
@@ -6509,7 +6512,9 @@ def create_app(settings: Settings | None = None, engine=None):
                         False,
                         settings=settings,
                     )
-                    preference = request.cookies.get("__Host-rota_ui" if secure else "rota_ui")
+                    preference = request.cookies.get(
+                        "__Host-rota_ui" if secure else "rota_ui"
+                    )
                     dynamic_selection = True
                     production_environment = settings.environment not in {
                         "dev",

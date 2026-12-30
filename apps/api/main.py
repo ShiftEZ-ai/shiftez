@@ -24,7 +24,7 @@ from anyio.to_thread import current_default_thread_limiter
 from fastapi.exceptions import RequestValidationError
 from fastapi import BackgroundTasks, Depends, FastAPI, Request, Query
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from sqlalchemy import and_, case, func, or_, select, text
@@ -77,7 +77,7 @@ from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
-from .services import table_views, availability_patterns, independence, monitors
+from .services import table_views, availability_patterns, independence, monitors, public_status
 from .services import collection_filters
 from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
@@ -6382,6 +6382,22 @@ def create_app(settings: Settings | None = None, engine=None):
             response.delete_cookie(oidc_logout_cookie, path="/", secure=secure, httponly=True, samesite="lax")
             return response
         return await index()
+
+    @app.get("/api/public/status")
+    def public_status_api():
+        """Redacted status projection for the unauthenticated status page."""
+        return public_status.projection(settings.status_directory)
+
+    @app.get("/status", response_class=HTMLResponse)
+    def public_status_page():
+        try:
+            stylesheet_url = asset_url("status.css", web)
+            script_url = asset_url("status.js", web)
+        except (FileNotFoundError, ValueError):
+            # API-only and signed-out route tests may use an unbuilt temporary web root. The shell remains valid and
+            # references same-origin assets when a frontend build is available.
+            stylesheet_url, script_url = "/assets/status.css", "/assets/status.js"
+        return HTMLResponse(public_status.html(settings.status_directory, stylesheet_url=stylesheet_url, script_url=script_url))
 
     agent_transport.register(app)
 

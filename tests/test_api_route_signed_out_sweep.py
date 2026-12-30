@@ -35,6 +35,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     # SPA shell, static bundle, PWA manifest/icons
     ("MOUNT", "/assets"): "asset",
     ("GET", "/"): "shell",
+    ("GET", "/status"): "status_shell",
+    ("GET", "/api/public/status"): "public_status",
     ("GET", "/n/{token}"): "shell",
     ("GET", "/invite/{token}"): "shell",
     ("GET", "/reset/{token}"): "shell",
@@ -225,6 +227,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
                 assert response.status_code == 200 and response.content == SCRIPT, key
             elif kind == "shell":
                 assert response.status_code == 200 and response.content == SHELL, key
+            elif kind == "status_shell":
+                assert response.status_code == 200 and b"Service status" in response.content and b"status.js" in response.content, key
             elif kind == "script":
                 assert response.status_code == 200 and response.content == SCRIPT, key
             elif kind == "manifest":
@@ -239,6 +243,11 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
                 assert response.status_code == 200 and response.json() == {"status": "ready"}, key
             elif kind == "health_service":
                 assert response.status_code == 503 and response.json() == {"status": "unavailable"}, key
+            elif kind == "public_status":
+                assert response.status_code == 200
+                payload = response.json()
+                assert payload["status"] in {"operational", "degraded", "outage", "unknown"}
+                assert all(set(row) == {"name", "status"} for row in payload["services"])
             elif kind == "auth_config":
                 assert response.status_code == 200
                 s.AuthConfig.model_validate(response.json())

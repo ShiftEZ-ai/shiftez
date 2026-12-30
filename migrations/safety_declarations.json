@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_enterprise_auth_context": {
+    "class": "destructive",
+    "sha256": "34652fa95c99cae9445c6922513acd56f368857ccc9ac670de166cc1a6a29f5b",
+    "review": "Adds organisation-scoped authentication policy and MFA tables, plus nullable session IP metadata. The migration is classified destructive because it alters the existing sessions table."
   }
 }

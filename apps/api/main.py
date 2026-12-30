@@ -1106,6 +1106,104 @@ def create_app(settings: Settings | None = None, engine=None):
                     "version": __version__, "release": build()["release"],
                     "latest_release_version": releases.latest_published_version_from(published_releases)}  # the web client compares its own build at start
 
+    @app.get('/api/me/mfa')
+    def mfa_status(request: Request):
+        from .services import enterprise_auth
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return {**enterprise_auth.factors(db, actor), 'policy': enterprise_auth.policy_view(db, actor, settings)}
+
+    @app.post('/api/me/mfa/totp/enroll')
+    def mfa_totp_enroll(data: s.TotpEnrollmentInput, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.enroll_totp(
+            db, actor_for(request, db, write=True), settings, data.label))
+
+    @app.post('/api/me/mfa/totp/verify')
+    def mfa_totp_verify(data: s.TotpVerificationInput, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.verify_totp(
+            db, actor_for(request, db, write=True), data.factor_id, data.code, settings))
+
+    @app.post('/api/me/mfa/webauthn/enroll')
+    def mfa_webauthn_enroll(data: s.WebAuthnEnrollmentInput, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.enroll_webauthn(
+            db, actor_for(request, db, write=True), data.credential_id, data.public_key, data.label))
+
+    @app.post('/api/me/mfa/webauthn/verify')
+    def mfa_webauthn_verify(data: s.WebAuthnVerificationInput, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.verify_webauthn(
+            db, actor_for(request, db, write=True), data.factor_id, data.assertion, data.sign_count))
+
+    @app.post('/api/me/mfa/recovery-codes')
+    def mfa_recovery_codes(request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.issue_recovery_codes(db, actor_for(request, db, write=True)))
+
+    @app.post('/api/me/mfa/recovery-codes/verify')
+    def mfa_recovery_verify(data: s.RecoveryCodeInput, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.verify_recovery_code(
+            db, actor_for(request, db, write=True), data.code))
+
+    @app.delete('/api/me/mfa/{factor_id}')
+    def mfa_revoke(factor_id: s.ID, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.revoke_factor(db, actor_for(request, db, write=True), factor_id))
+
+    @app.get('/api/me/sessions')
+    def my_sessions(request: Request):
+        from .services import enterprise_auth
+        with transaction(engine) as db:
+            return enterprise_auth.list_sessions(db, actor_for(request, db))
+
+    @app.delete('/api/me/sessions/{session_id}')
+    def revoke_my_session(session_id: s.ID, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.revoke_one(db, actor_for(request, db, write=True), session_id))
+
+    @app.post('/api/me/sessions/revoke-all-others')
+    def revoke_my_other_sessions(request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.revoke_others(db, actor_for(request, db, write=True)))
+
+    @app.post('/api/me/context')
+    def switch_my_context(data: s.ContextSwitchInput, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        values = retry_write(engine, lambda db: enterprise_auth.switch_context(
+            db, actor_for(request, db, write=True), data.department_id, settings))
+        response = JSONResponse({'expires_at': values['expires_at'], 'display_name': values['display_name']},
+                                headers={session_header: values['session_id']})
+        install_cookies(response, values)
+        return response
+
+    @app.get('/api/admin/auth-policy')
+    def auth_policy(request: Request):
+        from .services import enterprise_auth
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'admin', 'installation_admin')
+            return enterprise_auth.policy_view(db, actor, settings)
+
+    @app.put('/api/admin/auth-policy')
+    def save_auth_policy(data: s.OrganisationAuthPolicyInput, request: Request):
+        request.state.database.write_intent = True
+        from .services import enterprise_auth
+        return retry_write(engine, lambda db: enterprise_auth.save_policy(
+            db, actor_for(request, db, write=True), data, settings))
+
     @app.get("/api/about")
     def about(request: Request):
         """What is running, for every signed-in user: release, build, engines, schema and the worker's last report.

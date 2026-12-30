@@ -9751,6 +9751,53 @@ class DeploymentSessionSettingsInput(SessionSettingsInput):
     max_hours: int = Field(ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
 
 
+class OrganisationAuthPolicyInput(Schema):
+    expected_revision: int = Field(ge=0, strict=True)
+    mfa_required: bool = Field(default=False, strict=True)
+    mfa_methods: list[Literal["totp", "webauthn", "recovery"]] = Field(default_factory=lambda: ["totp", "webauthn", "recovery"], min_length=1)
+    session_idle_minutes: int | None = Field(default=None, ge=SESSION_IDLE_MINUTES_MIN, le=SESSION_LIMITS["idle_minutes"]["max"], strict=True)
+    session_max_hours: int | None = Field(default=None, ge=SESSION_MAX_HOURS_MIN, le=SESSION_DURATION_MAX_HOURS, strict=True)
+    idle_unlimited: bool = Field(default=False, strict=True)
+    max_unlimited: bool = Field(default=False, strict=True)
+    reason: Reason = "Authentication policy"
+
+    @model_validator(mode="after")
+    def valid_session_window(self):
+        if not self.idle_unlimited and not self.max_unlimited and self.session_idle_minutes is not None and self.session_max_hours is not None:
+            if self.session_idle_minutes > self.session_max_hours * 60:
+                raise ValueError("The idle timeout cannot be longer than the maximum session length")
+        return self
+
+
+class ContextSwitchInput(Schema):
+    department_id: ID
+
+
+class TotpEnrollmentInput(Schema):
+    label: str = Field(default="Authenticator", min_length=1, max_length=100)
+
+
+class TotpVerificationInput(Schema):
+    factor_id: ID
+    code: str = Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")
+
+
+class WebAuthnEnrollmentInput(Schema):
+    credential_id: str = Field(min_length=1, max_length=512)
+    public_key: str = Field(min_length=1, max_length=10000)
+    label: str = Field(default="Passkey", min_length=1, max_length=100)
+
+
+class WebAuthnVerificationInput(Schema):
+    factor_id: ID
+    assertion: str = Field(min_length=1, max_length=10000)
+    sign_count: int = Field(ge=1, strict=True)
+
+
+class RecoveryCodeInput(Schema):
+    code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=32)]
+
+
 class AgentConsentDetails(Schema):
     client_name: str
     client_host: str | None

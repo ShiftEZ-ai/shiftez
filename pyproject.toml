@@ -85,6 +85,10 @@ extend-exclude = ["tests/fixtures/guards"]
 [tool.ruff.lint]
 # Keep the repository-wide gate limited to rules with a clean baseline. Broader
 # families are enforced on added lines in changed Python files by PR CI.
+# E501 is intentionally excluded because the current tree has 214,496 existing
+# line-length findings, including 1,546 on added lines across the last 20 main
+# commits. The project has no 88-column formatting contract.
+ignore = ["E501"]
 select = [
   "F821", "F822", "F823",
   "E9",
@@ -97,7 +101,11 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 # Pytest tests must use plain functions/classes with assert (CI shard splitting
 # forbids unittest.TestCase).
-"tests/**/*.py" = ["S101"]
+"tests/**/*.py" = ["S101", "S105", "S106", "S107", "S108", "S311", "S603", "S607"]
+# Scripts use deterministic synthetic data and invoke fixed local tools. These
+# Bandit findings are repository tooling patterns, while production code keeps
+# the corresponding security rules enabled.
+"scripts/**/*.py" = ["S101", "S105", "S106", "S107", "S108", "S311", "S603", "S607"]
 # This test intentionally invokes the local Ruff executable to prove the gate
 # rejects a real violation. The subprocess is fixed and local by construction.
 "tests/test_ruff_config.py" = ["S603"]

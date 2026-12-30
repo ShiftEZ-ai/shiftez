@@ -203,38 +203,93 @@ process.exit(0);
 def test_data_health_separates_missing_and_dated_record_states(client_modules):
     got = _run(client_modules, r"""
 const guide = await load('setup_guide.js');
+const tableView = await load('table_view.js');
+const catalogues = {
+  categories: [{ id: 'cat1', active: true }],
+  services: [{ id: 'svc1', active: true }],
+  people: [
+    { id: 'missing', active: true, current_category_ids: [] },
+    { id: 'dayOne', active: true, current_category_ids: [] },
+    { id: 'dayOneExact', active: true, current_category_ids: [] },
+    { id: 'dayOnePartial', active: true, current_category_ids: [] },
+    { id: 'future', active: true, current_category_ids: [] },
+    { id: 'historical', active: true, current_category_ids: [] },
+    { id: 'inactive', active: true, current_category_ids: [] },
+  ],
+  memberships: [
+    { person_id: 'dayOne', starts_on: '2026-10-01', ends_on: null },
+    { person_id: 'dayOneExact', starts_on: '2026-10-01', ends_on: '2026-10-08' },
+    { person_id: 'dayOnePartial', starts_on: '2026-10-01', ends_on: '2026-10-04' },
+    { person_id: 'future', starts_on: '2026-10-04', ends_on: null },
+    { person_id: 'historical', starts_on: '2025-01-01', ends_on: '2026-09-30' },
+    { person_id: 'inactive', starts_on: '2026-01-01', ends_on: null, active: false },
+  ],
+  eligibilities: [
+    { person_id: 'dayOne', starts_on: '2026-10-01', ends_on: null },
+    { person_id: 'dayOneExact', starts_on: '2026-10-01', ends_on: '2026-10-08' },
+    { person_id: 'dayOnePartial', starts_on: '2026-10-01', ends_on: '2026-10-04' },
+    { person_id: 'future', starts_on: '2026-10-04', ends_on: null },
+    { person_id: 'historical', starts_on: '2025-01-01', ends_on: '2026-09-30' },
+    { person_id: 'inactive', starts_on: '2026-01-01', ends_on: null, revoked: true },
+  ],
+};
 const localCtx = {
   ...ctx,
   me: { roles: ['admin'], organisation: { timezone: 'UTC' } },
   planningWindow: { starts_on: '2026-10-01', ends_on: '2026-10-08' },
-  catalogues: {
-    categories: [{ id: 'cat1', active: true }],
-    services: [{ id: 'svc1', active: true }],
-    people: [
-      { id: 'missing', active: true, current_category_ids: [] },
-      { id: 'future', active: true, current_category_ids: [] },
-      { id: 'historical', active: true, current_category_ids: [] },
-      { id: 'inactive', active: true, current_category_ids: [] },
-    ],
-    memberships: [
-      { person_id: 'future', starts_on: '2026-10-04', ends_on: null },
-      { person_id: 'historical', starts_on: '2025-01-01', ends_on: '2026-09-30' },
-      { person_id: 'inactive', starts_on: '2026-01-01', ends_on: null, active: false },
-    ],
-    eligibilities: [],
-  },
+  catalogues,
 };
-const items = guide.dataHealth(localCtx, { can: () => true, catalogue() {}, page() {} }, []);
-console.log(JSON.stringify({ titles: items.map(i => i.title), failures }));
+const actions = [];
+const open = {
+  can: () => true,
+  catalogue() {},
+  page: view => actions.push({ target: view, filters: tableView.tableFilters(view) }),
+};
+const items = guide.dataHealth(localCtx, open, []);
+const host = document.createElement('div');
+document.body.append(host);
+guide.setupGuidePage(host, guide.setupSteps(localCtx, open, 1), items);
+const listItems = host.querySelector('.health-list')?.children.filter(c => c.tagName === 'LI') || [];
+for (const li of listItems) li.querySelector('button')?.click();
+
+const staffCtx = {
+  ...ctx,
+  me: { roles: ['staff'], organisation: { timezone: 'UTC' } },
+  permits: () => false,
+  planningWindow: { starts_on: '2026-10-01', ends_on: '2026-10-08' },
+  catalogues,
+};
+const staffOpen = { can: () => false, catalogue() {}, page() {} };
+const staffItems = guide.dataHealth(staffCtx, staffOpen, []);
+console.log(JSON.stringify({
+  items: items.map(i => ({ title: i.title, count: i.count, hasFix: Boolean(i.fix) })),
+  staffFixes: staffItems.map(i => Boolean(i.fix)),
+  actions,
+  failures,
+}));
 process.exit(0);
 """)
     assert got['failures'] == [], got
-    assert got['titles'] == [
-        'People missing rank records',
-        'People missing clinic eligibility records',
-        'People with future rank records',
-        'People with historical rank records',
-        'People with inactive rank records',
+    assert got['items'] == [
+        {'title': 'People missing rank records', 'count': 1, 'hasFix': True},
+        {'title': 'People missing clinic eligibility records', 'count': 1, 'hasFix': True},
+        {'title': 'People with future rank records', 'count': 1, 'hasFix': True},
+        {'title': 'People with historical rank records', 'count': 2, 'hasFix': True},
+        {'title': 'People with inactive rank records', 'count': 1, 'hasFix': True},
+        {'title': 'People with future clinic eligibility', 'count': 1, 'hasFix': True},
+        {'title': 'People with historical clinic eligibility', 'count': 2, 'hasFix': True},
+        {'title': 'People with inactive clinic eligibility', 'count': 1, 'hasFix': True},
+    ], got
+    assert got['staffFixes'] == [False] * 8, got
+    assert got['actions'] == [
+        {'target': 'people', 'filters': {'rank': ['No current rank'], 'status': ['Active']}},
+        {'target': 'people', 'filters': {'services': ['No current eligibility'], 'status': ['Active']}},
+        {'target': 'people', 'filters': {'status': ['Active']}},
+        {'target': 'people', 'filters': {'status': ['Active']}},
+        {'target': 'people', 'filters': {'status': ['Active']}},
+        {'target': 'people', 'filters': {'status': ['Active']}},
+        {'target': 'people', 'filters': {'status': ['Active']}},
+        {'target': 'people', 'filters': {'status': ['Active']}},
     ], got
 
 

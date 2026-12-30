@@ -209,13 +209,14 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   const clashList=Array.isArray(clashes)?clashes:outcomeData(clashes)||[];
   const all=(kind:string)=>(ctx.catalogues[kind]||[]) as {[k:string]:any}[];
   const day=ctx.planningWindow?.starts_on||departmentToday(),windowEnd=ctx.planningWindow?.ends_on||day,
-    current=(r:{[k:string]:any})=>(!r.starts_on||r.starts_on<=day)&&(!r.ends_on||r.ends_on>day)&&!r.revoked&&r.active!==false,
+    current=(r:{[k:string]:any})=>(!r.starts_on||r.starts_on<=day)
+      &&(!r.ends_on||(windowEnd>day?r.ends_on>=windowEnd:r.ends_on>day))&&!r.revoked&&!r.withdrawn&&r.active!==false,
     state=(r:{[k:string]:any}):'current'|'future'|'historical'|'inactive'|'missing'=>{
       if(r.active===false||r.revoked||r.withdrawn)return 'inactive';
       if(!r.starts_on&&!r.ends_on)return 'current';
-      if(r.starts_on&&r.starts_on>=day&&r.starts_on<windowEnd)return 'future';
+      if(current(r))return 'current';
+      if(r.starts_on&&r.starts_on>day&&r.starts_on<windowEnd)return 'future';
       if(r.ends_on&&r.ends_on<=day)return 'historical';
-      if(current(r)&&(!r.starts_on||r.starts_on<=day)&&(!r.ends_on||r.ends_on>=windowEnd))return 'current';
       return r.starts_on&&r.starts_on>day?'future':'historical';
     },
     byPerson=(kind:string,predicate:(r:{[k:string]:any})=>boolean)=>{
@@ -240,15 +241,16 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   const canRules=canCap(ctx,open,CAPABILITY.RULES_PAGE);
   const showNoRank=canPeople?()=>{openOnce('people',{rank:['No current rank'],status:['Active']});open.page('people');}:undefined;
   const showNoClinic=canPeople?()=>{openOnce('people',{services:['No current eligibility'],status:['Active']});open.page('people');}:undefined;
+  const reviewPeople=canPeople?()=>{openOnce('people',{status:['Active']});open.page('people');}:undefined;
   const health:HealthItem[]=[
     {title:'People missing rank records',count:has('categories')?peopleWith('rank','missing'):0,fix:showNoRank,fixLabel:'Show them',ownerNote:'An admin or coordinator fixes this'},
     {title:'People missing clinic eligibility records',count:has('services')?peopleWith('eligibility','missing'):0,fix:showNoClinic,fixLabel:'Show them',ownerNote:'A credentialer fixes this'},
-    {title:'People with future rank records',count:has('categories')?peopleWith('rank','future'):0,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
-    {title:'People with historical rank records',count:has('categories')?peopleWith('rank','historical'):0,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
-    {title:'People with inactive rank records',count:has('categories')?peopleWith('rank','inactive'):0,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
-    {title:'People with future clinic eligibility',count:has('services')?peopleWith('eligibility','future'):0,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
-    {title:'People with historical clinic eligibility',count:has('services')?peopleWith('eligibility','historical'):0,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
-    {title:'People with inactive clinic eligibility',count:has('services')?peopleWith('eligibility','inactive'):0,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
+    {title:'People with future rank records',count:has('categories')?peopleWith('rank','future'):0,fix:reviewPeople,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
+    {title:'People with historical rank records',count:has('categories')?peopleWith('rank','historical'):0,fix:reviewPeople,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
+    {title:'People with inactive rank records',count:has('categories')?peopleWith('rank','inactive'):0,fix:reviewPeople,fixLabel:'Review ranks',ownerNote:'An admin or coordinator fixes this'},
+    {title:'People with future clinic eligibility',count:has('services')?peopleWith('eligibility','future'):0,fix:reviewPeople,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
+    {title:'People with historical clinic eligibility',count:has('services')?peopleWith('eligibility','historical'):0,fix:reviewPeople,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
+    {title:'People with inactive clinic eligibility',count:has('services')?peopleWith('eligibility','inactive'):0,fix:reviewPeople,fixLabel:'Review eligibility',ownerNote:'A credentialer fixes this'},
     {title:'Ranks sharing a short code',detail:clashList.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · '),
       count:clashList.length,fix:canRanks?()=>open.catalogue('categories'):undefined,
       fixLabel:'Open ranks',ownerNote:'An admin fixes this'},

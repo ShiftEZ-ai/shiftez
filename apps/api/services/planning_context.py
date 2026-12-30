@@ -142,8 +142,9 @@ def readiness(db, actor, workspace_id, value):
                 key = (reason['code'], reason.get('service_id'), reason.get('rule_id'),
                        shift['assignment_type_id'], shift['start'], shift['end'])
                 groups.setdefault(key, set()).add(pid)
-                effective_states.setdefault(key, []).append(
-                    qualification_record_state(source, pid, shift, reason))
+                effective = qualification_record_state(source, pid, shift, reason)
+                if effective is not None:
+                    effective_states.setdefault(key, []).append(effective)
                 # As for the candidate pool: one person with nothing recorded is enough to ask for the record.
                 if states.get(key) != 'unknown':
                     states[key] = qualification_evidence_state(source, pid, shift, reason)
@@ -162,9 +163,12 @@ def readiness(db, actor, workspace_id, value):
         }
         state_rows = effective_states.get(key, [])
         if state_rows and len({item['state'] for item in state_rows}) == 1:
-            state = state_rows[0]
-            row.update(effective_state=state['state'], effective_reason=state['reason'],
-                       effective_interval=state['interval'])
+            row['effective_state'] = state_rows[0]['state']
+            if len({item['reason'] for item in state_rows}) == 1:
+                row['effective_reason'] = state_rows[0]['reason']
+            if len({(item['interval'] is None, tuple(sorted((item['interval'] or {}).items())))
+                    for item in state_rows}) == 1:
+                row['effective_interval'] = state_rows[0]['interval']
         result['groups'].append(row)
     result['candidate_pool_issues'] = record_completeness_issues(
         source, shifts,

@@ -22,13 +22,19 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
-from .conditions import (LINES, NOTHING, PERSON, PERSON_FACTS, absolute_values, active_rules, asked_of_people, asks_only,
-                         beside_facts, bind_level_window, evaluate as matches_conditions,
-                         freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
-                         duty_date_possible, personal_count_bucket, personal_scope_visible, numbers_beside, read_for, read_once,
-                         quota_target_scope, replaced_people, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness,
-                         unchanged_stretch, witness_scope_key,
-                         ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
+from .conditions import (
+    LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS,
+    absolute_values, active_rules, asked_of_people, asks_only,
+    beside_facts, bind_level_window, evaluate as matches_conditions,
+    freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key,
+    counting_views, flat_scope_values,
+    duty_date_possible, personal_count_bucket, personal_scope_visible,
+    numbers_beside, read_for, read_once,
+    quota_target_scope, replaced_people, safety_scope_inputs,
+    scope_matches_throughout, scope_has_duty_witness,
+    unchanged_stretch, witness_scope_key,
+    ScopeContextLimit, SCOPE_CONTEXT_BUDGET,
+)
 from .input_manifest import digest
 from .time import (
     aware, dated_span, local_midnight, local_stamp, overlaps, union_hours,
@@ -1430,7 +1436,28 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
             counted = _counted_window(data, policy, shift, new, a, b, role=role)
             earned[role] = new, counted, _quota_credit(data, policy, shift, new, *counted) if counted else None
         new, counted, credit = earned[role]
-        if not credit or not _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]):
+        if not credit:
+            return None
+        spans = _split_replaced_spans(data, policy, pid, shift, *counted)
+        if spans is not None:
+            if not spans:
+                return None
+            full_span = [(max(counted[2], counted[0]), min(counted[3], counted[1]))]
+            if spans != full_span:
+                credit = _credit_spans(
+                    data,
+                    policy['definition']['rule'],
+                    shift['type_snapshot']['definition'],
+                    shift,
+                    _presence_for_credit(new, counted[2], counted[3]),
+                    counted[2],
+                    counted[3],
+                    counted[0] <= counted[2] < counted[1],
+                    spans,
+                )
+        elif not _scope_counts(
+            data, policy, pid, shift, *counted[2:], counted[0], counted[1],
+        ):
             return None
         return _permitted_offer(data, pid, shift, {**new, 'person_id': pid}, credit, can_lead) if new['overtime'] else credit
     role = (rule['participation'] or ['staff'])[0] if pid is None else None
@@ -1441,11 +1468,12 @@ def quota_opportunity(data, policy, pid, shift, a, b, *, subject, nominal=False,
         role = v.participation_for(role_data, pid, shift, aware(new['start']), aware(new['end']))
         new['participation'] = role
     counted = _counted_window(data, policy, shift, new, a, b, role=role)
-    if counted is not None and '_counted_scope' in policy:
+    if counted is None:
+        credit = None
+    elif '_counted_scope' in policy:
         credit = _number_credit(data, policy, pid, shift, new, (a, b), *counted)
     else:
-        credit = (_quota_credit(data, policy, shift, new, *counted)
-                  if counted is not None and _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]) else None)
+        credit = _scoped_quota_credit(data, policy, pid, shift, new, *counted)
     # Nominal calendar demand and session selectors are independent of a person's current offers.
     return credit if nominal or pid is None else _permitted_offer(data, pid, shift, new, credit, can_lead)
 
@@ -1472,11 +1500,11 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     callers cannot accidentally treat malformed source data as zero contribution.
     """
     counted = _counted_window(data, policy, shift, participant, a, b)
-    if counted is not None and '_counted_scope' in policy:
-        return _number_credit(data, policy, pid, shift, participant, (a, b), *counted)
-    if counted is None or not _scope_counts(data, policy, pid, shift, *counted[2:], counted[0], counted[1]):
+    if counted is None:
         return None
-    return _quota_credit(data, policy, shift, participant, *counted)
+    if '_counted_scope' in policy:
+        return _number_credit(data, policy, pid, shift, participant, (a, b), *counted)
+    return _scoped_quota_credit(data, policy, pid, shift, participant, *counted)
 
 
 def _counted_window(data, policy, shift, participant, a, b, *, role=None):
@@ -1592,6 +1620,113 @@ def _credit_amounts(data, rule, definition, shift, presence, start, end, duty, a
                 if metric == 'weekends' else ())
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}
+
+
+_REPLACEMENT_FIELDS = frozenset({OUTRANKED, OVERRIDDEN, OWN_LINE})
+
+
+def _credit_spans(data, rule, definition, shift, presence, start, end, duty, spans):
+    """Credit a duty across one or more counted [lo, hi) intervals."""
+    if len(spans) == 1:
+        return _credit_amounts(
+            data, rule, definition, shift, presence, start, end, duty, *spans[0],
+        )
+    metric = rule['metric']
+    if presence is None:
+        windows = [
+            (max(lo, start), min(hi, end))
+            for lo, hi in spans
+            if lo < end and start < hi
+        ]
+    else:
+        windows = [
+            (max(lo, x), min(hi, y))
+            for lo, hi in spans
+            for x, y in presence
+            if overlaps(lo, hi, x, y)
+        ]
+    if definition.get('session_unit_basis', 'fixed') == 'proportional':
+        total = duration_hours(aware(shift['start']), aware(shift['end']))
+        units = definition.get('session_units', 1) * union_hours(windows) / total
+    else:
+        units = definition.get('session_units', 1) if duty else 0
+    intervals = (
+        [(max(lo, start), min(hi, end)) for lo, hi in spans if lo < end and start < hi]
+        if metric == 'reserved_hours'
+        else windows
+    )
+    if metric in {'workload_credit', 'training_credit'}:
+        rate = definition.get(
+            metric + '_per_hour',
+            TypeDefinition.model_fields[metric + '_per_hour'].default,
+        )
+        credits = union_hours(windows) * rate
+    else:
+        credits = 0
+    weekends = (
+        presence_weekends(windows, data['organisation']['timezone'], rule)
+        if metric == 'weekends'
+        else ()
+    )
+    return {
+        'duty': duty,
+        'session_units': units,
+        'intervals': intervals,
+        'presence': windows,
+        'credits': credits,
+        'weekends': weekends,
+    }
+
+
+def _split_replaced_spans(data, policy, pid, shift, a, b, start, end):
+    """Return merged local-day intervals where a replaced maximum holds, or None."""
+    rule, scope = policy['definition']['rule'], policy['definition']['scope']
+    if (
+        policy.get('_throughout')
+        or rule.get('comparison') != 'maximum'
+        or not scope
+        or not _splits_at_period_boundary(rule, shift)
+    ):
+        return None
+    count_start, count_end = max(start, a), min(end, b)
+    if count_start >= count_end:
+        return []
+    tz = zone_info(data['organisation']['timezone'])
+    first_day = count_start.astimezone(tz).date()
+    last_day = (count_end - timedelta(microseconds=1)).astimezone(tz).date()
+    if first_day == last_day:
+        return None
+    if not has_session_lines(scope_tree(scope), _REPLACEMENT_FIELDS):
+        return None
+    matched = []
+    for lo, hi in _parts(data, count_start, count_end):
+        if _scope_counts(data, policy, pid, shift, start, end, lo, hi):
+            if matched and matched[-1][1] == lo:
+                matched[-1] = (matched[-1][0], hi)
+            else:
+                matched.append((lo, hi))
+    return matched
+
+
+def _scoped_quota_credit(data, policy, pid, shift, participant, a, b, start, end):
+    spans = _split_replaced_spans(data, policy, pid, shift, a, b, start, end)
+    if spans is not None:
+        if not spans:
+            return None
+        return _credit_spans(
+            data,
+            policy['definition']['rule'],
+            shift['type_snapshot']['definition'],
+            shift,
+            _presence_for_credit(participant, start, end),
+            start,
+            end,
+            a <= start < b,
+            spans,
+        )
+    if not _scope_counts(data, policy, pid, shift, start, end, a, b):
+        return None
+    return _quota_credit(data, policy, shift, participant, a, b, start, end)
 
 
 def _quota_credit(data, policy, shift, participant, a, b, start, end):

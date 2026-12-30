@@ -11,7 +11,31 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
-from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, SESSION_SETUP_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_person_lines, has_session_lines, read_for, replaced_people, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
+from .conditions import (
+    COUNT_BUCKET,
+    OVERRIDDEN,
+    OWN_LINE,
+    PERSON_FIELDS,
+    SESSION_SETUP_FIELDS,
+    _bucket_descriptor,
+    _source_points,
+    absolute_values,
+    active_rules,
+    bucket_atoms,
+    bucket_count,
+    change_points,
+    effective_severity,
+    has_person_lines,
+    has_session_lines,
+    read_for,
+    replaced_people,
+    scope_applies,
+    scope_has_duty_witness,
+    scope_matches_throughout,
+    scope_segments,
+    scope_tree,
+    selector_sources,
+)
 from .time import (
     aware, dated_span, local_midnight, parse_date, week_start_of, zone_info,
 )
@@ -1392,6 +1416,15 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                 of_person = _quotas.replaced_people(view, scope)
             else:
                 of_person = scope  # a rule for a clinic takes work, not people
+            rule_cuts = sorted(_source_points(
+                selector_sources(
+                    pool, of_person.get('conditions'), view['_line_index_cache'],
+                ),
+                a,
+                b,
+                zone,
+                view['_line_index_cache'],
+            ))
 
             who = person_side_scope(scope)
             who, held = people_sides.setdefault(json.dumps(who, sort_keys=True), (who, {}))
@@ -1404,7 +1437,16 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     held[pid, start, end] = scope_matches_throughout(view, who, pid, None, start, end)
                 return held[pid, start, end]
 
-            def people_between(first, last, *, of_person=of_person, copy=copy):
+            def people_between(
+                first,
+                last,
+                *,
+                of_person=of_person,
+                copy=copy,
+                dated=dated,
+                clinic_people=clinic_people,
+                rule_cuts=rule_cuts,
+            ):
                 found = {}
                 if dated and first < last and not _day_can_match(view, scope, first, last, copy['department_id']):
                     return found
@@ -1413,8 +1455,18 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                         continue
                     paths = set()
                     for lo, hi in spans_in(copy['department_id'], pid, first, last):
-                        contexts = (_scope_duty_contexts(view, [of_person], pid, lo, hi, copy['department_id'])
-                                    if dated or pid in clinic_people else [(lo, hi, None)])
+                        if dated or pid in clinic_people:
+                            contexts = _scope_duty_contexts(
+                                view, [of_person], pid, lo, hi, copy['department_id'],
+                            )
+                        elif rule_cuts:
+                            cuts = [lo, *(pt for pt in rule_cuts if lo < pt < hi), hi]
+                            contexts = [
+                                (x, y, None)
+                                for x, y in zip(cuts, cuts[1:], strict=False)
+                            ]
+                        else:
+                            contexts = [(lo, hi, None)]
                         for start, end, duty in contexts:
                             duty = one_session(duty)
                             # Ordinary catalogue rows can share the person-level answer across lines. A

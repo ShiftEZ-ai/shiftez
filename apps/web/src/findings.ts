@@ -24,9 +24,23 @@ export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:
  *  say who is away, or which supervisor or limit is missing.
  *  Two carry the server's own words: a closed day its calendar's reason and place, a session that is too long its length,
  *  the limit and the duty type that sets it. Someone who is not eligible reads each cause. */
+function programmeMissingMessage(names?:readonly string[]):string{
+  const base=PLAIN.PROGRAMME_MISSING;
+  const clean=[...new Set((names||[]).map(n=>typeof n==='string'?n.trim():'').filter(Boolean))];
+  if(!clean.length)return base;
+  const listed=clean.length===1?clean[0]:clean.length===2?`${clean[0]} or ${clean[1]}`
+    :clean.length<=4?`${clean.slice(0,-1).join(', ')} or ${clean.at(-1)}`:`${clean.slice(0,3).join(', ')}, or ${clean.length-3} more`;
+  return `${base}: ${listed}`;
+}
 export function findingMessage(f:Finding):string{
   const own=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length||f.code==='DURATION_LIMIT',causes=f.code==='NOT_ELIGIBLE'&&f.detail?.qualification_failures;
-  return own&&String(f.message||'')||(causes||[f.code]).map(plainCode).filter(Boolean).join(' · ')||String(f.message||f.code||'');
+  if(own&&String(f.message||''))return String(f.message);
+  if(causes)return causes.map(c=>c==='PROGRAMME_MISSING'?programmeMissingMessage(f.detail?.required_programme_names):plainCode(c)).filter(Boolean).join(' · ')||String(f.message||f.code||'');
+  if(f.code==='PROGRAMME_MISSING'){
+    if(f.detail?.required_programme_names?.length)return programmeMissingMessage(f.detail.required_programme_names);
+    if(typeof f.message==='string'&&f.message.startsWith(PLAIN.PROGRAMME_MISSING+': '))return f.message;
+  }
+  return plainCode(f.code)||String(f.message||f.code||'');
 }
 /** One finding of someone who could take a place, in words. */
 export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||findingMessage(f as Finding);
@@ -161,7 +175,7 @@ export const leaveText=(l:Leave)=>[l.type,leaveDates(l),l.note].filter(Boolean).
 export const issueKind=(f:{code?:string;message?:string;[k:string]:unknown},ruleName?:string)=>ruleName||(f.code==='UNAVAILABLE'?leaveLabel():f.code==='TIME_OVERLAP'?'Double-booked':String(f.message));
 /** The leave type as a pill, beside the person on an issue or a Why row. */
 export const leavePill=(l:Leave|undefined)=>l?badge(l.type,'info'):'';
-type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};detail?:{qualification_failures?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
+type Finding={code?:unknown;message?:unknown;display?:{closed_days?:string[]};detail?:{qualification_failures?:string[];programme_ids?:string[];required_programme_names?:string[]};severity?:unknown;technical?:string;leave?:Leave;outside_rota?:boolean;window?:{start:string;end:string};reach?:'before'|'after'};
 type Rota={starts_on?:unknown;ends_on?:unknown;validation?:unknown;workspace?:Rota};
 type Span={starts_on?:string;ends_on?:string};
 /** Rewrites findings in place (anything with a code and message that belongs to a check: it has a severity or a session; API errors are left alone).

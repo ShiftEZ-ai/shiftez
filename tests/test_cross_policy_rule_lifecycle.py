@@ -69,6 +69,20 @@ def test_narrow_stricter_rule_is_allowed_and_other_tenant_is_isolated():
     assert all('foreign' not in (item['predecessor_id'], item['successor_id']) for item in findings)
 
 
+def test_broader_weaker_successor_does_not_weaken_a_narrower_stricter_floor():
+    tagged = policy('tagged', kind='min_rest', value=11,
+                    scope={'tags': ['night-team']})
+    baseline = policy('baseline', kind='min_rest', value=10)
+
+    findings = cross_policy_rule_findings([tagged, baseline], candidate_id='baseline',
+                                          tenant_id='org', department_id='dept')
+
+    assert len(findings) == 1
+    assert findings[0]['category'] != 'weakens_mandatory_floor'
+    assert findings[0]['precedence_tier'] == {'predecessor': 2, 'successor': 1}
+    assert findings[0]['predecessor_strictly_broader'] is False
+
+
 def test_policy_check_api_rejects_a_weaker_successor_against_an_active_rule(h):
     active = h.policy({'kind': 'min_rest', 'hours': 12})
 

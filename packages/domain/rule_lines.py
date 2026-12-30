@@ -1123,6 +1123,10 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                     (relation == 'left_contains' and predecessor is left)
                     or (relation == 'right_contains' and predecessor is right)
                 )
+                successor_strictly_broader = (
+                    (relation == 'left_contains' and successor is left)
+                    or (relation == 'right_contains' and successor is right)
+                )
                 predecessor_scope = predecessor.get('definition', {}).get('scope') or {}
                 successor_scope = successor.get('definition', {}).get('scope') or {}
                 before_values = _lifecycle_strictnesses(predecessor)
@@ -1167,7 +1171,10 @@ def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, d
                 elif relation == 'equal' and ((not before_values and not after_values) or all_equal_values):
                     category = 'duplicate'
                 elif before_values and after_values:
-                    if same_shape and mandatory_floor and weaker:
+                    # A broader successor still leaves the predecessor's stricter
+                    # floor in force for its narrower scope. It is an overlap, not
+                    # a weakening, unless the operator explicitly replaced it.
+                    if same_shape and mandatory_floor and weaker and not successor_strictly_broader:
                         category = 'weakens_mandatory_floor'
                     elif same_shape and (weaker or (tier_before == tier_after
                                                     and any(old[3] != new[3] for old, new in comparable))):

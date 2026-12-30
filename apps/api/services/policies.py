@@ -1011,13 +1011,19 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False, rea
             if preview:
                 blocking = [finding for finding in lifecycle
                             if finding['category'] in {'duplicate', 'precedence_conflict', 'weakens_mandatory_floor'}]
-            elif activating:
-                blocking = [finding for finding in lifecycle
-                            if finding['category'] == 'weakens_mandatory_floor']
             else:
+                # A weaker copy can coexist with a stricter mandatory rule. Runtime
+                # evaluation still binds the strictest applicable floor, so activation
+                # must reject only a narrow weakening of a broader predecessor (or an
+                # immutable organisation floor). Preview continues to report every
+                # lifecycle warning for operators.
+                candidate_scope = (dumped.get('scope') or {}) if isinstance(dumped, dict) else {}
+                person_copy = bool(candidate_scope.get('person_id') or candidate_scope.get('person_ids'))
                 blocking = [finding for finding in lifecycle
                             if finding['category'] == 'weakens_mandatory_floor'
-                            and (finding.get('predecessor_org_floor') or finding.get('predecessor_strictly_broader'))]
+                            and (finding.get('predecessor_org_floor')
+                                 or (finding.get('predecessor_strictly_broader')
+                                     and (not person_copy or finding.get('explicit_replacement'))))]
             if blocking:
                 issues.extend({
                     'code': f"RULE_LIFECYCLE_{finding['category'].upper()}",

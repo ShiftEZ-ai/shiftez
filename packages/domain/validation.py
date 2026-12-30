@@ -1144,7 +1144,29 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     if allowed and not any(m["category_id"] in allowed for m in memberships):
         findings.append({"code": "RANK_NOT_ALLOWED", "person_id": person_id,
                          "allowed_category_ids": list(allowed)})
+    # A dated rotation is also a service-scope grant. Legacy rows with only
+    # service_id project to a one-service include scope. Every reader calls
+    # this canonical eligibility function, so checker, evidence, CP-SAT and
+    # greedy generation make the same fail-closed decision.
+    scoped_rotations = [row for row in person_rows(data, "rotations", person_id)
+                        if within_dates(row, a, b, data["organisation"]["timezone"])]
+    included_scopes, excluded_scope = [], set()
+    for row in scoped_rotations:
+        included = set(row.get("include_service_ids") or
+                       ([row["service_id"]] if row.get("service_id") else []))
+        excluded = set(row.get("exclude_service_ids") or ())
+        if included:
+            included_scopes.append(included)
+        excluded_scope.update(excluded)
     for service_id in shift["service_ids"]:
+        scope_reason = "excluded" if service_id in excluded_scope else None
+        if scope_reason is None and included_scopes and any(service_id not in included for included in included_scopes):
+            scope_reason = "not_included"
+        if scope_reason is not None:
+            findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
+                             "service_id": service_id, "existing_record_ids": [],
+                             "rotation_scope": scope_reason or "not_included"})
+            continue
         if not any(e["service_id"] == service_id
                    and valid_dates(e, a, b, data["organisation"]["timezone"]) for e in person_rows(data, "eligibilities", person_id)):
             findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,

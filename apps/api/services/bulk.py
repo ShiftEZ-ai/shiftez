@@ -1089,6 +1089,14 @@ def _expand(db, actor, item, value, *, include_leavers=False):
             target_fields = destination.setdefault(spec["path"], {}) if spec.get("path") else destination
             require(isinstance(target_fields, dict), "SCHEMA_INVALID", "Enter a valid recurring session definition")
             target_fields[field] = _apply_value(target_fields.get(field, before.get(field)), change, moves.get(field))
+        if kind == "catalogue.update" and catalogue == "rotations":
+            changed_fields = {change["field"] for change in fields}
+            if "include_service_ids" in changed_fields and "service_id" not in changed_fields:  # noqa: E501
+                included = destination.get("include_service_ids") or []
+                destination["service_id"] = included[0] if len(included) == 1 else None
+            elif "service_id" in changed_fields and "include_service_ids" not in changed_fields:  # noqa: E501
+                service_id = destination.get("service_id")
+                destination["include_service_ids"] = [service_id] if service_id else []
         moved_days = _days_moved(instants)
         if moved_days and aware(interval["start"]) < aware(interval["end"]) and aware(destination["start"]) >= aware(destination["end"]):
             _require_hours_on(interval["start"], moved_days, zone)

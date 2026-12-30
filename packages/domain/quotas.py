@@ -574,7 +574,7 @@ def rotation_working_days(data, pid, present, first, last, department_days, cach
     for day in present:
         active_ids = {service_id for row in rotations
                       if row['starts_on'] <= day.isoformat() < row['ends_on']
-                      for service_id in (row.get('include_service_ids') or ([row['service_id']] if row.get('service_id') else []))
+                      for service_id in (row.get('include_service_ids') or ([row['service_id']] if row.get('service_id') else []))  # noqa: E501
                       if service_id not in set(row.get('exclude_service_ids') or ())}
         active = [data.get('services', {}).get(service_id) for service_id in active_ids]
         if any(clinic is None or clinic['department_id'] != department_id for clinic in active):

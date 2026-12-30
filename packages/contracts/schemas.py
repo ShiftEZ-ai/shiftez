@@ -9416,8 +9416,8 @@ class RotationInput(Schema):
     person_id: ID
     cohort_id: ID = Field(json_schema_extra={"bulk": True})
     service_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
-    include_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})
-    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})  # noqa: E501
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})  # noqa: E501
     mentor_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     department_available: bool = Field(default=True, json_schema_extra={"bulk": True})
     starts_on: date = Field(json_schema_extra={"bulk": True})
@@ -9432,7 +9432,7 @@ class RotationInput(Schema):
             include = [self.service_id]
         if self.service_id and include != [self.service_id]:
             raise ValueError("service_id must match the single included service")
-        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
             raise ValueError("Included and excluded services must be unique")
         if set(include) & set(self.exclude_service_ids):
             raise ValueError("A service cannot be both included and excluded")
@@ -12412,7 +12412,7 @@ class RotationBlock(Schema):
             include = [self.service_id]
         if self.service_id and include != [self.service_id]:
             raise ValueError("service_id must match the single included service")
-        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
             raise ValueError("Included and excluded services must be unique")
         if set(include) & set(self.exclude_service_ids):
             raise ValueError("A service cannot be both included and excluded")
@@ -12420,7 +12420,7 @@ class RotationBlock(Schema):
         if not self.service_id and len(include) == 1:
             self.service_id = include[0]
         if not self.rotation_type_id and not include:
-            raise ValueError("Choose a rotation type or an included service for each block")
+            raise ValueError("Choose a rotation type or an included service for each block")  # noqa: E501
         return self
 
 
@@ -12487,7 +12487,7 @@ class RotationChangeInput(Schema):
             include = [self.service_id]
         if self.service_id and include != [self.service_id]:
             raise ValueError("service_id must match the single included service")
-        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
             raise ValueError("Included and excluded services must be unique")
         if set(include) & set(self.exclude_service_ids):
             raise ValueError("A service cannot be both included and excluded")
@@ -12685,7 +12685,7 @@ class TimelineRotationInput(Schema):
             include = [self.service_id]
         if self.service_id and include != [self.service_id]:
             raise ValueError('service_id must match the single included service')
-        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
             raise ValueError('Included and excluded services must be unique')
         if set(include) & set(self.exclude_service_ids):
             raise ValueError('A service cannot be both included and excluded')
@@ -12698,12 +12698,13 @@ class TimelineRotationInput(Schema):
             raise ValueError('Choose a source rotation and its current revision')
         if self.action in {'create', 'resize'} and self.ends_on is None:
             raise ValueError('Choose an end date')
-        if self.action == 'create' and (not self.cohort_id or not (self.rotation_type_id or include)):
+        if self.action == 'create' and (not self.cohort_id or not (self.rotation_type_id or include)):  # noqa: E501
             raise ValueError('Choose a cohort and a rotation type or included service')
         if self.action == 'template' and (not self.template_id or not self.cohort_id):
             raise ValueError('Choose a template and cohort')
         if self.action == 'template' and self.model_fields_set & {
-                'ends_on', 'rotation_type_id', 'service_id', 'mentor_id', 'department_available'}:
+                'ends_on', 'rotation_type_id', 'service_id', 'include_service_ids', 'exclude_service_ids',
+                'mentor_id', 'department_available'}:
             raise ValueError('A template uses its saved block definitions and durations')
         if self.action in {'create', 'template'} and (self.rotation_id or self.expected_revision is not None):
             raise ValueError('New rotations do not take a source rotation or revision')

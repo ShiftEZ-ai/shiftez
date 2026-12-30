@@ -113,22 +113,24 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   const external=(id:string)=>membershipsOf(id).some(m=>m.external);
   const changeOf=(rotationId:string)=>changesBy.get(rotationId);
   const referenceConflicts=new Set(board.reference_leave_conflicts);
-  const rotationName=(r:Row)=>named('rotation_types',r.rotation_type_id)||named('services',r.service_id)||'Rotation';
+  const rotationServices=(r:Row)=>r.include_service_ids?.length?r.include_service_ids:(r.service_id?[r.service_id]:[]);
+  const rotationServiceNames=(r:Row)=>rotationServices(r).map((id:string)=>named('services',id)).filter(Boolean).join(', ');
+  const rotationName=(r:Row)=>named('rotation_types',r.rotation_type_id)||rotationServiceNames(r)||'Rotation';
   /** What a bar too narrow for that name says instead (the server's short-code rule). */
-  const rotationCode=(r:Row)=>board.codes?.rotation_types?.[r.rotation_type_id]||board.codes?.services?.[r.service_id]||'';
+  const rotationCode=(r:Row)=>board.codes?.rotation_types?.[r.rotation_type_id]||rotationServices(r).map((id:string)=>board.codes?.services?.[id]||'').filter(Boolean).join(', ');
   // Each value of Colour by shown (a rotation type, service or cohort) gets its own hue, in name order, so neighbouring
   // blocks differ; by rotation type, a rotation with none takes its service's. A rotation with neither is slate.
   // shortcut: the hue follows the values shown in these months; give them a stored colour if it must never move.
   const byName=(m:Record<string,string>)=>Object.entries(m).sort((x,y)=>x[1].localeCompare(y[1])).map(([id])=>id);
   // Types offered in the palette too, so a chip and the bar it becomes share their hue.
   const kinds=view.colourBy==='rotation_type'?[...byName({...board.choices.rotation_types,...board.names.rotation_types}),...byName({...board.choices.services,...board.names.services})]:byName(board.names[view.colourBy==='service'?'services':'cohorts']);
-  const keyOf=(r:Row)=>view.colourBy==='rotation_type'?r.rotation_type_id||r.service_id:view.colourBy==='service'?r.service_id:r.cohort_id;
+  const keyOf=(r:Row)=>view.colourBy==='rotation_type'?r.rotation_type_id||rotationServices(r)[0]:view.colourBy==='service'?rotationServices(r)[0]:r.cohort_id;
   const colour=(r:Row)=>{const i=kinds.indexOf(keyOf(r));return i<0?'slate':HUES[i%HUES.length];};
   /** A rotation's colour in the key (the timeline's legend): what its hue stands for, in the hues' order. */
   const colourKey=(r:Row):NonNullable<Bar['keys']>=>{const k=keyOf(r);
     // A rotation with nothing to colour it by is slate: that, too, is in the key.
     if(!k)return [{key:'colour:none',mark:'tl-block duty-slate',words:view.colourBy==='rotation_type'?'No rotation type':view.colourBy==='service'?'No clinic':'No cohort',order:0.999}];
-    const words=view.colourBy==='rotation_type'?(r.rotation_type_id?named('rotation_types',r.rotation_type_id):named('services',r.service_id)):named(view.colourBy==='service'?'services':'cohorts',k);
+    const words=view.colourBy==='rotation_type'?(r.rotation_type_id?named('rotation_types',r.rotation_type_id):rotationServiceNames(r)):view.colourBy==='service'?rotationServiceNames(r):named('cohorts',k);
     return [{key:'colour:'+k,mark:`tl-block duty-${colour(r)}`,words,order:(kinds.indexOf(k)+1)/(kinds.length+1)}];};
   /** What a bar is, and its dates. */
   const datesCard=(what:string,from:string,to:string):Node[]=>[el('strong',{},what),el('div',{class:'muted'},`${span(from,to)} · ${lengthWords(from,to)}`)];
@@ -380,7 +382,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function rotationCard(r:Row):Node[]{const change=changeOf(r.id);
     return [el('div',{class:'tl-card-head'},el('span',{class:`tl-swatch tl-block duty-${colour(r)}`,'aria-hidden':'true'}),el('strong',{},rotationName(r)),change?statusBadge('waiting','Change waiting'):null),
       el('div',{class:'muted'},fullNameOf(person(r.person_id))),
-      ruleFacts([['Dates',`${span(r.starts_on,r.ends_on)} · ${lengthWords(r.starts_on,r.ends_on)}`],['Type',typeWords(r)],['Service',named('services',r.service_id)||'Not set'],['Cohort',named('cohorts',r.cohort_id)||'—']]),
+      ruleFacts([['Dates',`${span(r.starts_on,r.ends_on)} · ${lengthWords(r.starts_on,r.ends_on)}`],['Type',typeWords(r)],['Service',rotationServiceNames(r)||'Not set'],['Excluded services',(r.exclude_service_ids||[]).map((id:string)=>named('services',id)).filter(Boolean).join(', ')||'None'],['Cohort',named('cohorts',r.cohort_id)||'—']]),
       el('div',{class:'tl-card-foot'},'Click to open')];}
   function rotationPanel(r:Row){
     const p=person(r.person_id),change=changeOf(r.id),own=!!ctx.me.person_id&&r.person_id===ctx.me.person_id,list=rotationsOf(r.person_id),i=list.findIndex(x=>x.id===r.id);
@@ -400,11 +402,11 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
           bars:[{id:r.id,start:r.starts_on,end:r.ends_on,label:rotationName(r),style:'block',hue:colour(r),external:r.department_available===false,meta:lengthWords(r.starts_on,r.ends_on),aria:''}],
           zones:clashes.map(o=>({start:o.start,end:o.end,label:'',tone:'error' as const}))}),
         ruleFacts([['Trainee',fullNameOf(p)],['Dates',`${span(r.starts_on,r.ends_on)} · ${lengthWords(r.starts_on,r.ends_on)}`],['Rotation type',named('rotation_types',r.rotation_type_id)||'Not set'],
-          ['Service',named('services',r.service_id)||'Not set'],['Cohort',named('cohorts',r.cohort_id)||'—'],['Department duties',typeWords(r)]]),
+          ['Service',rotationServiceNames(r)||'Not set'],['Excluded services',(r.exclude_service_ids||[]).map((id:string)=>named('services',id)).filter(Boolean).join(', ')||'None'],['Cohort',named('cohorts',r.cohort_id)||'—'],['Department duties',typeWords(r)]]),
         ...conflictCards(),
         change?(()=>{const v=change.proposed||{};
           return el('section',{class:'rb-card wait'},el('h3',{},icon('clock'),'Change waiting'),
-            el('p',{},[named('rotation_types',v.rotation_type_id),named('services',v.service_id)].filter(Boolean).join(' · ')||rotationName(r),' · ',span(v.starts_on,v.ends_on)),
+            el('p',{},[named('rotation_types',v.rotation_type_id),v.include_service_ids?.length?v.include_service_ids.map((id:string)=>named('services',id)).join(', '):named('services',v.service_id)].filter(Boolean).join(' · ')||rotationName(r),' · ',span(v.starts_on,v.ends_on)),
             decides(change)?el('div',{class:'actions'},formButton('Approve',()=>decide(change,true,close),'primary small'),formButton('Decline',()=>decide(change,false,close),'secondary small'))
               :el('p',{class:'muted'},own?'Waiting for your programme lead.':'A programme lead decides it in Requests.'));})():null);
       const count=(text:string,n:number)=>el('span',{},text,' ',el('span',{class:'tab-count'},String(n)));
@@ -449,13 +451,14 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       const options=(kind:'rotation_types'|'services',current:string)=>[...(current&&!(current in board.choices[kind])?[{value:current,label:board.names[kind][current]||current}]:[]),
         ...Object.entries(board.choices[kind]).map(([value,label])=>({value,label}))];
       const type=select('Rotation type',options('rotation_types',r.rotation_type_id||''),r.rotation_type_id||'',false);
-      const service=select('Service',options('services',r.service_id||''),r.service_id||'',false);
+      const serviceIds=rotationServices(r),service=multi('Included services',options('services',serviceIds[0]||''),serviceIds,'None');
+      const excluded=multi('Excluded services',options('services',serviceIds[0]||''),r.exclude_service_ids||[],'None');
       const from=field('From','date',r.starts_on,{required:true}),until=field('Until (included)','date',r.ends_on,{required:true});
       lastDayIncluded(until.input);
       const why=area('Why',' ',3);why.input.value='';why.input.required=true;why.input.minLength=3;why.wrap.classList.add('span-2');
       why.wrap.setAttribute('data-private','');  // never in a feedback screenshot
-      form.append(type.wrap,service.wrap,dateRange('Dates',from,until),why.wrap);
-      return async()=>{const x=await command<{message:string}>('rotation.request_change',{rotation_id:r.id,rotation_type_id:type.input.value||null,service_id:service.input.value||null,
+      form.append(type.wrap,service.wrap,excluded.wrap,dateRange('Dates',from,until),why.wrap);
+      return async()=>{const included=service.values(),x=await command<{message:string}>('rotation.request_change',{rotation_id:r.id,rotation_type_id:type.input.value||null,service_id:included.length===1?included[0]:null,include_service_ids:included,exclude_service_ids:excluded.values(),
         starts_on:dateValue(from.input),ends_on:dateValue(until.input),private_reason:why.input.value});notify(x.message);await ctx.refresh();};
     },'Send request');
   }

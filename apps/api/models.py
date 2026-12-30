@@ -1334,8 +1334,8 @@ class Rotation(Withdrawable, InsertionOrdered, Record, DepartmentRecord, Base):
     service_id: Mapped[str | None] = mapped_column(ForeignKey("services.id"))
     # Canonical rotation scope. ``service_id`` remains for old clients and is kept in
     # sync with a one-service include scope by the contract/service writers.
-    include_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
-    exclude_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    include_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")  # noqa: E501
+    exclude_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")  # noqa: E501
     # Retained for old database/snapshot readers; live mentors come from the attachment.
     mentor_id: Mapped[str | None] = mapped_column(ForeignKey("people.id"), deferred=True)
     attachment_link: Mapped["RotationAttachment | None"] = relationship(lazy="selectin", viewonly=True)

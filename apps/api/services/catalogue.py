@@ -322,7 +322,7 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
         if value.mentor_id:
             person_access(db, actor, value.mentor_id, department_people=department_people)
         cohort = scoped(db, m.Cohort, value.cohort_id, actor)
-        for service_id in set(value.include_service_ids) | set(value.exclude_service_ids) | ({value.service_id} if value.service_id else set()):
+        for service_id in set(value.include_service_ids) | set(value.exclude_service_ids) | ({value.service_id} if value.service_id else set()):  # noqa: E501
             scoped(db, m.Service, service_id, actor)
         require(cohort.starts_on <= value.starts_on and value.ends_on <= cohort.ends_on,
                 "ROTATION_WINDOW", "Rotation must lie within its cohort window")
@@ -345,7 +345,7 @@ def validate_references(db, actor, kind, value, existing_id=None, *, rotation_co
             scoped(db, m.Programme, value.programme_id, actor)
         for cls, ids in ((m.RotationType, {b.rotation_type_id for b in value.blocks} - {None}),
                          (m.Service, {service_id for b in value.blocks for service_id in
-                                      (b.include_service_ids + b.exclude_service_ids + ([b.service_id] if b.service_id else []))})):
+                                      (b.include_service_ids + b.exclude_service_ids + ([b.service_id] if b.service_id else []))})):  # noqa: E501
             known = set(db.scalars(select(cls.id).where(cls.department_id == actor.department_id, cls.id.in_(ids)))) if ids else set()
             known -= {row.id for row in db.deleted if isinstance(row, cls)}
             require(known == ids, "NOT_FOUND", "Record not found", 404)
@@ -460,13 +460,15 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         payload.value = {**payload.value, 'definition': with_programme_limits(
             payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
             (row.definition.get('supervision') or {}).get('programme_required', False))}
-    value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
+    raw_value = dict(payload.value)
+    if kind == 'rotations' and row is not None:
+        if 'include_service_ids' not in raw_value and 'service_id' not in raw_value:
+            raw_value['include_service_ids'] = list(row.include_service_ids or ([row.service_id] if row.service_id else []))  # noqa: E501
+        if 'exclude_service_ids' not in raw_value:
+            raw_value['exclude_service_ids'] = list(row.exclude_service_ids or [])
+    value = s.CATALOGUE_SCHEMAS[kind].model_validate(raw_value)
     if kind == 'rotations':
-        include = list(value.include_service_ids) or ([value.service_id] if value.service_id else [])
-        if row is not None and 'service_id' not in payload.value and 'include_service_ids' not in payload.value:
-            include = list(row.include_service_ids or ([row.service_id] if row.service_id else []))
-        value = value.model_copy(update={'include_service_ids': include,
-                                         'service_id': include[0] if len(include) == 1 else None})
+        value = s.RotationInput.model_validate(value.model_dump(mode='python'))
     if kind == 'recurring_series':
         from .series_conflicts import complete_series_timezone
         value = complete_series_timezone(db, actor, value, row)
@@ -750,9 +752,11 @@ def sync_rotation_attachments(db, actor, changes, reason):
             m.RotationAttachment.mentorship_id == attachment.id, m.RotationAttachment.rotation_id != rotation.id).limit(1))
         if shared:
             continue
+        service_ids = list(rotation.include_service_ids or ([rotation.service_id] if rotation.service_id else []))
+        service_ids = [service_id for service_id in service_ids if service_id not in set(rotation.exclude_service_ids or ())]
         value = s.MentorshipInput(person_id=rotation.person_id, mentor_id=mentor_id,
             starts_on=rotation.starts_on, ends_on=rotation.ends_on,
-            service_ids=[rotation.service_id] if rotation.service_id else [])
+            service_ids=service_ids)
         if all(getattr(attachment, key) == val for key, val in value.model_dump().items()):
             continue
         staged.append((attachment, link, value))
@@ -781,9 +785,11 @@ def sync_rotation_attachment(db, actor, rotation, mentor_id, reason):
         select(m.RotationAttachment.rotation_id).where(m.RotationAttachment.mentorship_id == attachment.id,
                                                       m.RotationAttachment.rotation_id != rotation.id).limit(1)))
     if mentor_id:
+        service_ids = list(rotation.include_service_ids or ([rotation.service_id] if rotation.service_id else []))
+        service_ids = [service_id for service_id in service_ids if service_id not in set(rotation.exclude_service_ids or ())]
         value = s.MentorshipInput(person_id=rotation.person_id, mentor_id=mentor_id,
             starts_on=rotation.starts_on, ends_on=rotation.ends_on,
-            service_ids=[rotation.service_id] if rotation.service_id else [])
+            service_ids=service_ids)
         if owned and all(getattr(attachment, key) == val for key, val in value.model_dump().items()):
             return 0
         # A separately maintained attachment keeps its scope and strength, including on an Undo.

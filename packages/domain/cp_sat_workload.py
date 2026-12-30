@@ -247,11 +247,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         ended = reasoned_groups([row for row in selected if overlaps(*span, row[2], row[3])],
                                                 lambda day: day - timedelta(days=day.weekday()))
                         if ended:
-                            context_count = sum(context_weekends.get(day, False)
-                                                and (day - timedelta(days=day.weekday())) not in ended
-                                                for day in window)
-                            expression = expression + sum(ended.values())
-                            bound = kept_bound(rule['maximum'], context_count, enabled) + len(ended)
+                            expression, bound = expression + sum(ended.values()), rule['maximum'] + len(ended)
                         else:
                             context_count = sum(context_weekends.get(day, False) for day in window)
                             bound = kept_bound(rule['maximum'], context_count, enabled)

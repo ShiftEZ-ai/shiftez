@@ -23,6 +23,7 @@ SUP_WEEK_RULE = {'kind': 'max_duties', 'maximum': 1, 'window': 'week', 'group_by
 SUP_ROLLING_RULE = {'kind': 'max_duties', 'maximum': 1, 'window': 'rolling', 'window_days': 7, 'group_by': 'supervisor'}
 WEEKDAY_RULE = {'kind': 'max_duties', 'maximum': 1, 'window': 'week', 'group_by': 'weekday'}
 WEEKEND_OT_RULE = {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 5, 'weekend_days': 2, 'overtime_only': True}
+WEEKEND_SUN_MON_RULE = {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 6, 'weekend_days': 2}
 
 
 def _errors(validation):
@@ -383,3 +384,56 @@ def test_overtime_only_consecutive_weekends_kept_breach_allows_weekday_and_block
     bad_data, _ = _single_person_rota([*kept, (19, 8, 'open', False, True)], WEEKEND_OT_RULE, locked_kept=False, pin_kept=True)
     assert cp_sat.generate(bad_data, 5, workers=1, deterministic=True)['status'] == 'requirements_conflict'
     assert cp_sat.generate(bad_data, 5, workers=1, deterministic=True, feasibility_only=True)['status'] == 'requirements_conflict'
+
+
+def test_sun_mon_weekend_reasoned_monday_blocks_new_monday_work_without_translation_error():
+    """Sun-Mon weekend (weekend_start=6, weekend_days=2): kept Sun Jun 20 (W-1), kept Sun Jun 27 (W),
+    excused kept Mon Jun 28 (W+1, override_reason), plus an open Mon Jun 28 shift.
+
+    Validation excuses the kept work as a warning; a new unexcused Mon Jun 28 shift ends that excuse
+    and turns it into CONSECUTIVE_WEEKENDS error, so CP-SAT must leave optional open and conflict on required.
+    """
+    base_kept = [
+        (6, 8, 'kept', False, True),   # Sun Jun 20 (ISO week Jun 14)
+        (13, 8, 'kept', False, True),  # Sun Jun 27 (ISO week Jun 21)
+        (14, 8, 'kept', False, True),  # Mon Jun 28 (ISO week Jun 28, reasoned)
+    ]
+
+    def _build(required):
+        data, open_ids = _single_person_rota([*base_kept, (14, 14, 'open', False, required)], WEEKEND_SUN_MON_RULE)
+        data['policies'][0]['definition']['exception_allowed'] = True
+        data['shifts'][2]['participants'][0]['override_reason'] = 'Synthetic reviewed reason'
+        return data, open_ids
+
+    # Optional open Mon Jun 28 (minimum=0, target=1): kept work is excused; adding the open shift errors.
+    opt_data, [open_id] = _build(required=False)
+    assert _errors(evaluate(opt_data)) == []
+    filled_opt = copy.deepcopy(opt_data)
+    open_shift = next(s for s in filled_opt['shifts'] if s['id'] == open_id)
+    open_shift['participants'].append(participant(open_shift['id'], P0, open_shift['start'], open_shift['end']))
+    assert _errors(evaluate(filled_opt)) == ['CONSECUTIVE_WEEKENDS']
+
+    for feasibility_only in (False, True):
+        res = cp_sat.generate(opt_data, 5, workers=1, deterministic=True, feasibility_only=feasibility_only)
+        assert res['status'] == 'candidate_feasible', res
+        assert res['solver_status'] in {'OPTIMAL', 'FEASIBLE'}, res
+        assert res['additions'] == []
+        assert res['removals'] == []
+        if not feasibility_only:
+            assert _errors(res['validation']) == []
+            assert _errors(evaluate(_apply_result(opt_data, res))) == []
+    greedy_opt = generation.generate(opt_data, 5, deterministic=True)
+    assert greedy_opt['status'] == 'candidate_feasible', greedy_opt
+    assert greedy_opt['additions'] == []
+    assert _errors(evaluate(_apply_result(opt_data, greedy_opt))) == []
+
+    # Required open Mon Jun 28 (minimum=1, target=1): strict requirements_conflict in regular & feasibility_only.
+    req_data, _ = _build(required=True)
+    assert _errors(evaluate(req_data)) == ['COVERAGE_GAP']
+    for feasibility_only in (False, True):
+        res = cp_sat.generate(req_data, 5, workers=1, deterministic=True, feasibility_only=feasibility_only)
+        assert res['status'] == 'requirements_conflict', res
+        assert res['solver_status'] == 'INFEASIBLE', res
+    greedy_req = generation.generate(req_data, 5, deterministic=True)
+    assert greedy_req['additions'] == []
+    assert _errors(evaluate(_apply_result(req_data, greedy_req))) == ['COVERAGE_GAP']

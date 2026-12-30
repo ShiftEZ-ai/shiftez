@@ -191,7 +191,9 @@ class HierarchicalSetting(Record, Base):
     setting_key: Mapped[str] = mapped_column(String(120), nullable=False)
     value: Mapped[object | None] = mapped_column(JSON)
     state: Mapped[str] = mapped_column(String(12), nullable=False, default="override", server_default="override")
-    locked_by: Mapped[str | None] = mapped_column(String(36))
+    # Provenance is encoded as ``scope:<id>`` and therefore exceeds UUID width.
+    locked_by: Mapped[str | None] = mapped_column(String(120))
+    compliance_floor_id: Mapped[str | None] = mapped_column(ForeignKey("organisation_compliance_floors.id"))
     overridden_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now, nullable=False)
@@ -206,6 +208,9 @@ class HierarchicalSetting(Record, Base):
                         name="ck_hierarchical_settings_owner"),
         CheckConstraint("state = 'inherit' OR value IS NOT NULL", name="ck_hierarchical_settings_value"),
         Index("ix_hierarchical_settings_lookup", "organisation_id", "setting_key", "scope_type", "scope_id"),
+        Index("uq_hierarchical_settings_system_key", "scope_type", "scope_id", "setting_key",
+              unique=True, sqlite_where=text("organisation_id IS NULL"),
+              postgresql_where=text("organisation_id IS NULL")),
     )
 
 

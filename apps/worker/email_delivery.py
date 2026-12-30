@@ -29,7 +29,7 @@ from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
 from . import organisation_faults, unsent
 from .failure_logging import failure_code
-from apps.api.tracing import trace_context, trace_headers
+from apps.api.tracing import extract_trace_refs, trace_context, trace_headers
 
 log = logging.getLogger("rota.worker.email")
 
@@ -655,7 +655,9 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 person_id=identity.person_id if identity.id is None else None)
             if child.id not in _ACCEPTED:
                 asked.append(child.id)
-                with trace_context(child.trace_metadata or child.payload.get('_trace')):
+                organisation_id = department.organisation_id
+                trace = extract_trace_refs(child.trace_metadata) or extract_trace_refs(child.payload)
+                with trace_context({**trace, 'organisation_id': organisation_id}):
                     send(db, delivery, message, config, settings)
                 _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None

@@ -238,9 +238,9 @@ jobs:
   agent_access:
     name: Agent access (${{ matrix.environment }})
     needs: [web-build]
-    # Credentials are never made available to pull requests or merge queues. Those events run code from an
-    # untrusted ref, so this qualification is reserved for repository-controlled runs.
-    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    # Credentials are reserved for pushes and schedules. A manual run can select an untrusted workflow definition
+    # whose credentialed steps execute before checkout, so workflow_dispatch is deliberately excluded.
+    if: github.event_name == 'push' || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -633,7 +633,7 @@ jobs:
             [[ "$STATIC_RESULT" == success && "$WEB_BUILD_RESULT" == skipped && "$PLAN_RESULT" == skipped && "$TESTS_RESULT" == skipped && "$BROWSER_RESULT" == skipped ]]
             exit 0
           fi
-          if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
+          if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group || "$EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$AGENT_ACCESS_RESULT" == skipped ]]
           else
             [[ "$AGENT_ACCESS_RESULT" == success ]]

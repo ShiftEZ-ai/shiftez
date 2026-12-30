@@ -996,6 +996,8 @@ def test_release_workflow_contracts_and_security_hygiene():
 
     # 4. agent_access: read-only staging qualification uses no deployment credentials or host access.
     agent_job = jobs["agent_access"]
+    assert "github.event_name == 'push'" in agent_job["if"]
+    assert "workflow_dispatch" not in agent_job["if"]
     assert agent_job["needs"] == ["plan-release", "dispatch-deploy"]
     assert agent_job["permissions"] == {"contents": "read"}
     assert agent_job["environment"] == "stg"
@@ -1250,15 +1252,14 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
     for ref in ("refs/heads/main", "refs/heads/release/v0.1", "refs/tags/v0.1.3"):
         assert publish not in running(**{**from_ci, "ref": ref}), ref
     for ref in ("refs/heads/main", "refs/heads/release/v0.1"):
-        assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch, "agent_access"]
+        assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
     assert dispatch not in running("workflow_dispatch", skip_deploy=True, targets="dev stg prod")
 
     # A Tier 0 rollback skips the build and needs only one target.
     rollback = {"event_name": "workflow_dispatch", "mode": "rollback", "rollback_digest": PRIOR_DIGEST, "build_res": "skipped"}
     for targets in ("dev", "stg", "prod", "dev stg prod"):
-        expected = [plan, dispatch] + (["agent_access"] if "stg" in targets else [])
-        assert running(**rollback, targets=targets) == expected, targets
+        assert running(**rollback, targets=targets) == [plan, dispatch], targets
     assert running(**rollback) == [plan]
 
     # An unpublished or unverified image, an unexpected mode, and a cancelled run are never handed off.

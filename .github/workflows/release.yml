@@ -894,6 +894,7 @@ jobs:
     name: Agent access release qualification (stg)
     needs: [plan-release, dispatch-deploy]
     if: >-
+      github.event_name == 'push' &&
       always() && !cancelled() &&
       needs.plan-release.result == 'success' &&
       needs.plan-release.outputs.run_stg == 'true' &&

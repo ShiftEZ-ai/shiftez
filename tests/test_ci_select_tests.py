@@ -2181,7 +2181,7 @@ def gate_passes(event, *results, web_build="success", draft=False):
             f"${{{{ needs.{job}.result }}}}"
         )
         for job in ("static", "web-build", "plan", "tests", "browser", "agent_access")}
-    agent_access = "skipped" if event in ("pull_request", "merge_group") else "success"
+    agent_access = "skipped" if event in ("pull_request", "merge_group", "workflow_dispatch") else "success"
     return subprocess.run(["bash", "-e", "-c", step["run"]],
                           env={**dict(zip(names, (event, str(draft).lower(), *results), strict=True)),
                                "AGENT_ACCESS_RESULT": agent_access,

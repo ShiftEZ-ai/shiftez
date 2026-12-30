@@ -2,6 +2,7 @@
 from __future__ import annotations
 from functools import partial
 import http.server
+import logging
 import subprocess
 import threading
 from pathlib import Path
@@ -36,7 +37,10 @@ def test_csp_spike_all_browsers():
                 browser_type = getattr(pw, name)
                 try:
                     browser = browser_type.launch()
-                except Exception:
+                except Exception as exc:
+                    logging.getLogger(__name__).debug(
+                        'Skipping unavailable browser %s: %s', name, exc
+                    )
                     continue
                 try:
                     page = browser.new_page()

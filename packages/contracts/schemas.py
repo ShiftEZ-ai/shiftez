@@ -93,6 +93,8 @@ UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
     'OIDC_PKCE_REQUIRED': 'definite',
     'OIDC_SIGNING_KEY': 'definite',
     'OIDC_UNCONFIGURED': 'definite',
+    'PAYMENT_WEBHOOK_OFF': 'definite',
+    'PAYMENT_WEBHOOK_SECRET': 'unknown',
     'PUSH_CONTACT_REQUIRED': 'definite',
     'PUSH_KEY_UNAVAILABLE': 'definite',
     'PUSH_STORAGE_NOT_CONFIGURED': 'definite',

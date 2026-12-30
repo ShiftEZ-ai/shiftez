@@ -1203,14 +1203,15 @@ def collection_fresh_checks(db, workspaces, checks, *, review_inputs=None):
     return fresh | current_amendments(db, amendments, checks, current)
 
 
-def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=None, review_inputs=None):
+def cheap_fingerprints(db, workspaces, *, checks, feasibility=False, stored_ids=None, review_inputs=None,
+                       revision_stamps=None):
     """Use stored hints and verify canonical full projections for the requested workspace IDs."""
     from packages.domain.input_manifest import feasibility_token
     from .services.events import projection_expiry
 
     current_toolchain = current_toolchain_digest()
     departments = {}
-    revision_stamps = {}
+    revision_stamps = dict(revision_stamps) if revision_stamps else {}
     result = {}
     context_hints = context_draft_hints(db, workspaces)
     unresolved = {}
@@ -3166,7 +3167,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                 for p in own_department if p.workspace_id in used]
             result["quota_context"]["planned_publication_intervals"] = planned_intervals
     from .services.planning_population import applied_population
-    if coverage_window is None:
+    if coverage_window is None and not rule_map_bindings:
         pop_key = workspace.id
         if _edit_sources is not None and 'applied_population' in _edit_sources and _edit_sources['applied_population'][0] == pop_key:
             population = _edit_sources['applied_population'][1]

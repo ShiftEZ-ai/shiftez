@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import subprocess
+from datetime import date, timedelta
 
 import pytest
 
@@ -20,6 +21,10 @@ from .test_quota_working_day_proration import working_data  # noqa: F401
 
 
 BLOCK_28 = {'starts_on': '2026-09-27', 'ends_on': '2026-10-25', 'window_alignment': 'fixed', 'window_days': 28}
+BLOCK_28_WORKING_DAYS = ('2026-09-27', '2026-09-28', '2026-09-29', '2026-09-30',
+                         '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07',
+                         '2026-10-11', '2026-10-12', '2026-10-13', '2026-10-14',
+                         '2026-10-18', '2026-10-19', '2026-10-20', '2026-10-21')
 
 
 def _block28_data(working_data):
@@ -139,6 +144,77 @@ def test_partial_rotation_proration_with_eligible_duty_days_and_fixed_schedule_d
     assert pror['eligible_dates'] == ['2026-09-28', '2026-10-05']
     assert {e['date']: e['reason'] for e in pror['excluded_dates']} == {
         '2026-10-12': 'leave', '2026-10-19': 'rotation_away'}
+
+
+def _eligible_block_quota_data(working_data, eligible_days, leave_days=()):
+    data, pid = _block28_data(working_data)
+    data['shifts'] = []
+    data['focus_ids'] = []
+    for day in BLOCK_28_WORKING_DAYS:
+        _shift(data, day, participants=[{'person_id': pid}] if day in eligible_days else ())
+    if eligible_days:
+        cutoff = BLOCK_28_WORKING_DAYS[len(eligible_days)] if len(eligible_days) < len(BLOCK_28_WORKING_DAYS) else None
+        if cutoff is not None:
+            for row in data['eligibilities']:
+                if row['person_id'] == pid:
+                    row['ends_on'] = cutoff
+    data['availability'] = [
+        {'id': uid(f'eligible-block-leave-{day}'), 'person_id': pid, 'kind': 'approved_leave',
+         'start': f'{day}T00:00:00+02:00',
+         'end': f'{(date.fromisoformat(day) + timedelta(days=1)).isoformat()}T00:00:00+02:00'}
+        for day in leave_days
+    ]
+    return data, pid
+
+
+@pytest.mark.parametrize('eligible_count', [2, 12])
+def test_eligible_duty_days_rotation_uses_full_reference_duty_denominator(working_data, eligible_count):
+    eligible_days = BLOCK_28_WORKING_DAYS[:eligible_count]
+    data, pid = _eligible_block_quota_data(working_data, eligible_days)
+    policy = quota(data, pid, name=f'eligible-rotation-{eligible_count}', **BLOCK_28,
+                   assignment_type_ids=[data['shifts'][0]['assignment_type_id']],
+                   proration_basis='eligible_duty_days', **exact(16, rounding='nearest'))
+
+    checked, rows = report(data)
+    pair = by_comparison(rows, policy)
+    pror = pair['minimum']['proration']
+    assert (pror['working_days'], pror['full_working_days'], pair['minimum']['amount']) == (
+        eligible_count, 16, eligible_count)
+    assert len(pror['eligible_dates']) == eligible_count
+    assert not any(f['code'] == 'PERSON_MINIMUM_SHORTFALL' for f in checked['findings'])
+
+
+def test_eligible_duty_days_rotation_leave_counts_available_days_against_full_denominator(working_data):
+    eligible_days = BLOCK_28_WORKING_DAYS[:12]
+    leave_days = BLOCK_28_WORKING_DAYS[8:12]
+    data, pid = _eligible_block_quota_data(working_data, eligible_days, leave_days)
+    policy = quota(data, pid, name='eligible-rotation-leave', **BLOCK_28,
+                   assignment_type_ids=[data['shifts'][0]['assignment_type_id']],
+                   proration_basis='eligible_duty_days', **exact(16, rounding='nearest'))
+
+    checked, rows = report(data)
+    pair = by_comparison(rows, policy)
+    pror = pair['minimum']['proration']
+    assert (pror['working_days'], pror['full_working_days'], pair['minimum']['amount']) == (8, 16, 8)
+    assert {item['date'] for item in pror['excluded_dates'] if item['reason'] == 'leave'} == set(leave_days)
+    assert not any(f['code'] == 'PERSON_MINIMUM_SHORTFALL' for f in checked['findings'])
+
+
+def test_eligible_duty_days_short_rotation_strict_probe_is_feasible(working_data):
+    from packages.domain.cp_sat import generate
+
+    eligible_days = BLOCK_28_WORKING_DAYS[:2]
+    data, pid = _eligible_block_quota_data(working_data, eligible_days)
+    policy = quota(data, pid, name='eligible-strict-probe', **BLOCK_28,
+                   assignment_type_ids=[data['shifts'][0]['assignment_type_id']],
+                   proration_basis='eligible_duty_days', **exact(16, rounding='nearest'))
+
+    result = generate(data, time_budget_seconds=5, deterministic=True, feasibility_only=True)
+
+    assert result['status'] == 'candidate_feasible', result
+    assert result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}
+    assert not any(issue.get('code') == 'PERSON_MINIMUM_SHORTFALL' and issue.get('rule_id') == policy['id']
+                   for issue in result.get('issues', []))
 
 
 def test_fixed_schedule_opt_out_from_fair_share_keeps_validation_intact(working_data):

@@ -7,11 +7,12 @@ session so revocation and existing session liveness checks remain the source of 
 from datetime import UTC, datetime, timedelta
 
 from apps.api import models as m
+from packages.contracts import schemas as s
 from apps.api.errors import require
 
 PHISHING_RESISTANT = "phishing_resistant"
 STEP_UP_REQUIRED = "PRIVILEGED_STEP_UP_REQUIRED"
-PRIVILEGED_WRITES_DISABLED = "PRIVILEGED_WRITES_DISABLED"
+PRIVILEGED_WRITES_DISABLED = s.PRIVILEGED_WRITES_DISABLED
 
 # These values are interoperable OIDC amr/acr spellings used by WebAuthn-capable identity providers.  A bare mfa
 # claim is deliberately excluded because it does not prove phishing resistance.
@@ -62,7 +63,7 @@ def require_recent_phishing_resistant_step_up(
     for lightweight callers that provide a settings-like object.
     """
     if getattr(settings, "privileged_writes_kill_switch", False):
-        require(False, PRIVILEGED_WRITES_DISABLED,
+        require(False, s.PRIVILEGED_WRITES_DISABLED,
                 "Privileged platform changes are temporarily disabled", 503)
     assurance = getattr(actor, "auth_assurance", None)
     issued = getattr(actor, "auth_assurance_at", None)

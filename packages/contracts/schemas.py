@@ -6696,6 +6696,7 @@ class RotaCauseSummary(Schema):
     workspace_id: ID
     revision: int
     fingerprint: str
+    release_evidence: dict[str, Any] = Field(default_factory=dict)
     observations: list[FindingObservationSummary] = Field(default_factory=list)
     repair_tasks: list[RotaRepairTask] = Field(default_factory=list)
     cause_groups: PublicCauseGroups = Field(default_factory=list)
@@ -6707,6 +6708,7 @@ class WorkerSummary(Schema):
     revision: int
     worker_liveness: WorkerLiveness
     worker_heartbeat_max_age_seconds: int = Field(ge=1, le=86400, strict=True)
+    release_evidence: dict[str, Any] = Field(default_factory=dict)
     # A check of this rota waits or runs: a page that may not read its jobs asks here whether an answer is still to come.
     checking: bool = False
 
@@ -6724,6 +6726,7 @@ class RotaSummary(Schema):
     workspace_id: ID
     revision: int
     fingerprint: str
+    release_evidence: dict[str, Any] = Field(default_factory=dict)
     as_of: datetime
     checked: bool
     valid: bool | None

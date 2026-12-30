@@ -12,6 +12,7 @@ from apps.api.input_changes import POLICY_INPUT_FIELDS
 from apps.api.snapshots import domain_snapshot, policies_as_of
 from packages.contracts import schemas as s
 from packages.domain.conditions import active_rules, policy_rule_ids
+from packages.domain.input_manifest import digest
 from packages.domain.rule_map import adjusted_rules
 from packages.domain.solver_rules import definition_issues
 
@@ -145,11 +146,58 @@ def compare(db, workspace, *, checked=None):
                                   key=lambda row: (row['name'], row['id']))}
 
 
-def recorded(found):
+def _rule_receipt(row, policy=None, *, change=None, successors=()):
+    """Safe, deterministic rule provenance for persisted approval receipts.
+
+    The receipt deliberately contains identifiers and rule metadata only. It never copies
+    names, people, conditions, or raw definitions into the audit payload.
+    """
+    policy = policy or {}
+    definition = policy.get('definition') if isinstance(policy.get('definition'), dict) else {}
+    scope = definition.get('scope') if isinstance(definition.get('scope'), dict) else {}
+    predecessor_ids = sorted(_earlier_versions(policy))
+    return {
+        'id': row.get('id'),
+        'version': policy.get('revision', row.get('revision')),
+        'revision': policy.get('revision', row.get('revision')),
+        'effective': {'starts_on': policy.get('starts_on'), 'ends_on': policy.get('ends_on')},
+        'scope_digest': digest(scope),
+        'predecessor_ids': predecessor_ids,
+        'successor_ids': sorted(successors),
+        'impact_summary': {
+            'change': change or row.get('change'),
+            'kind': policy.get('kind'),
+            'severity': definition.get('severity'),
+            'safety': bool(s.safety_rule(definition)) if definition else False,
+        },
+        # Source is a provenance class plus an opaque record ID. Raw free text is intentionally excluded.
+        'source': {'kind': 'policy', 'id': policy.get('id', row.get('id'))},
+    }
+
+
+def evidence(db, workspace, found):
+    """Build receipt metadata without changing the reader-facing comparison contract."""
+    ids = {row['id'] for key in ('changed', 'not_checked') for row in found.get(key, []) if row.get('id')}
+    policies = {row.id: {**row.__dict__, 'definition': row.definition, 'revision': row.revision,
+                         'starts_on': row.starts_on.isoformat() if row.starts_on else None,
+                         'ends_on': row.ends_on.isoformat() if row.ends_on else None, 'kind': row.kind,
+                         'source': row.source} for row in db.scalars(select(m.Policy).where(
+                             m.Policy.department_id == workspace.department_id, m.Policy.id.in_(ids or [''])))}
+    all_rows = list(db.scalars(select(m.Policy).where(m.Policy.department_id == workspace.department_id)))
+    successors = {ident: sorted(row.id for row in all_rows if ident in _earlier_versions({
+        'definition': row.definition})) for ident in ids}
+    rules = [_rule_receipt(row, policies.get(row.get('id')), successors=successors.get(row.get('id'), []))
+             for key in ('changed', 'not_checked') for row in found.get(key, []) if row.get('id')]
+    from apps.api.version import release_evidence
+    return {'release': release_evidence(), 'rules': rules}
+
+
+def recorded(found, *, receipt_evidence=None):
     """The comparison as a publication's reply, its receipt and the audit log keep it: which version of which rule. No names,
     as not every reader of the log may read rules, and a rule can carry a person's name."""
-    return {'state': found['state'], **{key: [{field: value for field, value in row.items() if field != 'name'} for row in found[key]]
+    result = {'state': found['state'], **{key: [{field: value for field, value in row.items() if field != 'name'} for row in found[key]]
                                         for key in ('changed', 'not_checked') if found[key]}}
+    return {**result, 'evidence': receipt_evidence} if receipt_evidence else result
 
 
 def for_reader(db, actor, workspace, *, outdated):

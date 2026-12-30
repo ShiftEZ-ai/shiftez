@@ -495,6 +495,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                 if data is None:
                     data = domain_snapshot(db, workspace)
                 check = evaluate(data, _skip_rounds=True)
+                from apps.api.version import release_evidence
+                check['release_evidence'] = release_evidence()
                 check['score'] = schedule_score(data, check, data['department'].get('generation_defaults'))
                 check['fix_list_context'] = fix_list_context(data)
                 check['evaluated_at'] = m.now().isoformat()
@@ -598,8 +600,10 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     people = current_people_counts(db, actor)
     liveness = worker_state(db, m.now())
     summary = with_leave_wording(db, actor, redact_summary(db, actor, summary))
+    from apps.api.version import release_evidence
+    evidence = (workspace.validation or {}).get('release_evidence') or release_evidence()
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
-            'as_of': m.now().isoformat(), 'checked_at': checked_at,
+            'as_of': m.now().isoformat(), 'checked_at': checked_at, 'release_evidence': evidence,
             'worker_liveness': liveness['worker_liveness'],
             'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db), **summary,
             'people': {key: people[key] for key in ('active_people', 'people_without_current_rank')},
@@ -612,9 +616,11 @@ def workspace_worker_summary(db, workspace):
     from .operations import worker_heartbeat_max_age_seconds, worker_state
     now = m.now()
     liveness = worker_state(db, now)
+    from apps.api.version import release_evidence
     return {
         'workspace_id': workspace.id,
         'revision': workspace.revision,
+        'release_evidence': (workspace.validation or {}).get('release_evidence') or release_evidence(),
         'worker_liveness': liveness['worker_liveness'],
         'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
         'checking': checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)['checking'],
@@ -718,5 +724,7 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     from .leave_disclosure import with_leave_wording
     projected = with_leave_wording(
         db, actor, redact_cause_summary(db, actor, cause_summary(validation, workspace.accepted_issues or [])))
+    from apps.api.version import release_evidence
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
-            'fingerprint': current_fingerprint, **projected}
+            'fingerprint': current_fingerprint,
+            'release_evidence': (workspace.validation or {}).get('release_evidence') or release_evidence(), **projected}

@@ -179,27 +179,49 @@ def subscribe(db, actor, endpoint_id, value, correlation_id=""):
             "catalog_version": row.catalog_version, "state": row.state}
 
 
+def _project_public_data(value, schema):
+    """Project internal event data to the fields declared by a public catalog schema."""
+    if not isinstance(schema, dict):
+        return {}
+    if isinstance(value, dict):
+        properties = schema.get("properties")
+        if not isinstance(properties, dict):
+            return value if schema.get("additionalProperties") is True else {}
+        projected = {key: _project_public_data(value[key], child)
+                     for key, child in properties.items() if key in value}
+        if schema.get("additionalProperties") is True:
+            projected.update({key: item for key, item in value.items() if key not in properties})
+        return projected
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        return [_project_public_data(item, schema["items"]) for item in value]
+    return value
+
+
 def queue_for_event(db, event: m.Outbox):
     """Fan out one outbox event exactly once to matching active subscriptions."""
     organisation_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == event.department_id))
     if organisation_id is None:
         return 0
-    subscriptions = list(db.scalars(select(m.WebhookSubscription).join(m.WebhookEndpoint,
-        m.WebhookEndpoint.id == m.WebhookSubscription.endpoint_id).where(
+    subscriptions = list(db.execute(select(m.WebhookSubscription, m.PublicEventCatalog.schema_json).join(
+        m.WebhookEndpoint, m.WebhookEndpoint.id == m.WebhookSubscription.endpoint_id).join(
+        m.PublicEventCatalog, (m.PublicEventCatalog.event_type == m.WebhookSubscription.event_type)
+        & (m.PublicEventCatalog.version == m.WebhookSubscription.catalog_version)).where(
         m.WebhookSubscription.department_id == event.department_id, m.WebhookSubscription.state == "active",
         m.WebhookSubscription.organisation_id == organisation_id,
         m.WebhookEndpoint.department_id == event.department_id, m.WebhookEndpoint.organisation_id == organisation_id,
-        m.WebhookEndpoint.state == "active", m.WebhookSubscription.event_type == event.kind)))
+        m.WebhookEndpoint.state == "active", m.WebhookSubscription.event_type == event.kind,
+        m.PublicEventCatalog.status.in_(("active", "retired")))))
     if not subscriptions:
         return 0
-    payload = {"id": event.id, "type": event.kind, "version": 1,
-               "occurred_at": event.created_at.astimezone(timezone.utc).isoformat(), "data": event.payload}
     made = 0
-    for sub in subscriptions:
+    for sub, schema in subscriptions:
         key = f"{event.id}:{sub.id}"
         if db.scalar(select(m.WebhookDelivery.id).where(m.WebhookDelivery.delivery_key == key)):
             continue
         endpoint = db.get(m.WebhookEndpoint, sub.endpoint_id)
+        payload = {"id": event.id, "type": event.kind, "version": sub.catalog_version,
+                   "occurred_at": event.created_at.astimezone(timezone.utc).isoformat(),
+                   "data": _project_public_data(event.payload, schema)}
         db.add(m.WebhookDelivery(organisation_id=endpoint.organisation_id, department_id=event.department_id,
             endpoint_id=endpoint.id, subscription_id=sub.id, event_id=event.id, delivery_key=key,
             payload=payload, next_attempt_at=m.now()))

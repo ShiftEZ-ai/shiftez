@@ -16,8 +16,10 @@ log = logging.getLogger("rota.worker.webhooks")
 
 def _organisations(engine):
     with transaction(engine) as db:
-        return list(db.scalars(select(m.Department.organisation_id).join(
-            m.WebhookEndpoint, m.WebhookEndpoint.department_id == m.Department.id).distinct()))
+        # Webhook tables use organisation RLS, so they cannot be queried until a tenant
+        # context exists. Discover the tenant ids from the platform-owned organisation
+        # table, then bind each pass below before touching webhook rows.
+        return list(db.scalars(select(m.Organisation.id).order_by(m.Organisation.id)))
 
 
 def _pass(bound, settings, limit):

@@ -7,6 +7,7 @@ import pytest
 
 from apps.api.services import webhooks
 from apps.api.errors import Problem
+from apps.worker import webhook_delivery
 
 
 def test_webhook_signature_uses_timestamp_dot_canonical_payload():
@@ -63,3 +64,32 @@ def test_webhook_ping_is_ephemeral_and_does_not_invent_subscription_fk(monkeypat
     assert result == {"status": "delivered", "http_status": 204}
     assert not hasattr(seen["delivery"], "subscription_id")
     assert any(row.action == "webhook.endpoint.ping" for row in db.added)
+
+
+def test_webhook_public_projection_drops_internal_fields_and_projects_nested_values():
+    schema = {
+        "type": "object",
+        "properties": {
+            "request_id": {"type": "string"},
+            "person": {"type": "object", "properties": {"id": {"type": "string"}}},
+            "items": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}},
+        },
+    }
+    value = {"request_id": "request-1", "internal_reason": "private", "person": {"id": "person-1", "name": "private"},
+             "items": [{"id": "item-1", "secret": "private"}]}
+
+    assert webhooks._project_public_data(value, schema) == {
+        "request_id": "request-1", "person": {"id": "person-1"}, "items": [{"id": "item-1"}],
+    }
+
+
+def test_webhook_worker_binds_each_discovered_organisation_before_pass(monkeypatch):
+    engine = object()
+    bound = object()
+    seen = []
+    monkeypatch.setattr(webhook_delivery, "_organisations", lambda _engine: ["org-1"])
+    monkeypatch.setattr(webhook_delivery, "organisation_engine", lambda _engine, organisation_id: seen.append(organisation_id) or bound)
+    monkeypatch.setattr(webhook_delivery, "_pass", lambda passed, _settings, _limit: seen.append(passed) or {"department-1"})
+
+    assert webhook_delivery.dispatch_pending(engine, settings=object(), limit=1) == {"department-1"}
+    assert seen == ["org-1", bound]

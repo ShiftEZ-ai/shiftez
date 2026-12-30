@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .conditions import active_rules, counting_key, trainee_place_placement
 from .recurrence import inactive
-from .time import aware
+from .time import aware, week_start_of
 
 from packages.contracts.schemas import GENERATION_STAGE_LABELS
 
@@ -175,7 +175,7 @@ def trainee_place_source(policy):
 def allocation_week(data, shift):
     org = data['organisation']
     day = aware(shift['start']).astimezone(ZoneInfo(org['timezone'])).date()
-    return day - timedelta(days=(day.weekday() - org['week_start']) % 7)
+    return day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)
 
 
 def counts_distinct_trainees(policy):

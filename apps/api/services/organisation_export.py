@@ -502,12 +502,8 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
     _validate_foreign_keys(db, bundle, metadata, inventory)
     if bundle["files"] and file_writer is None:
         raise OrganisationExportError("Restore requires an organisation-scoped file writer")
-    written_files = []
-    if file_writer is not None:
-        for item in bundle["files"]:
-            content = _from_json_value(item["content"])
-            file_writer(item["path"], content)
-            written_files.append({"path": item["path"], "content": content})
+    written_files = [{"path": item["path"], "content": _from_json_value(item["content"])}
+                     for item in bundle["files"]]
 
     try:
         _hold_restore_revisions(db, target_id)
@@ -523,6 +519,11 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
                        if target_id != source_id else readback["content_sha256"])
     if readback_digest != bundle["content_sha256"]:
         raise OrganisationExportError("Organisation restore readback checksum mismatch")
+    try:
+        for item in written_files:
+            file_writer(item["path"], item["content"])
+    except Exception as exc:
+        raise OrganisationExportError("Organisation file restore failed; transaction must be rolled back") from exc
     result["readback_content_sha256"] = readback_digest
     if actor is not None:
         _audit(db, actor, "organisation.restore", target_id, bundle, reason, correlation_id)

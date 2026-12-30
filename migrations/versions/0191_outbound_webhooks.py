@@ -8,7 +8,8 @@ import sqlalchemy as sa
 revision = "0191_outbound_webhooks"
 down_revision = "0190_org_policy_blueprints"
 branch_labels = depends_on = None
-SAFETY_CLASS = "additive"
+SAFETY_CLASS = "destructive"
+DESTRUCTIVE_REVIEWED = "Seeds only the newly created public event catalog with explicit versioned event kinds. No existing table or customer row is changed."
 
 
 def upgrade():
@@ -24,6 +25,13 @@ def upgrade():
         sa.Column("status", sa.String(16), nullable=False, server_default="active"),
         sa.UniqueConstraint("event_type", "version"), sa.CheckConstraint("status IN ('active','retired')"))
     op.create_index("ix_public_event_catalog_type_status", "public_event_catalog", ["event_type", "status"])
+    op.execute("""INSERT INTO public_event_catalog
+        (id, revision, created_at, event_type, version, schema_json, status) VALUES
+        ('public-event-publication-v1', 1, CURRENT_TIMESTAMP, 'publication', 1, '{"type":"object"}', 'active'),
+        ('public-event-event-v1', 1, CURRENT_TIMESTAMP, 'event', 1, '{"type":"object"}', 'active'),
+        ('public-event-availability-v1', 1, CURRENT_TIMESTAMP, 'availability', 1, '{"type":"object"}', 'active'),
+        ('public-event-swap-v1', 1, CURRENT_TIMESTAMP, 'swap', 1, '{"type":"object"}', 'active'),
+        ('public-event-request-v1', 1, CURRENT_TIMESTAMP, 'request', 1, '{"type":"object"}', 'active')""")
     op.create_table("webhook_endpoints", sa.Column("id", sa.String(36), primary_key=True), sa.Column("revision", sa.Integer(), nullable=False, server_default="1"), sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("organisation_id", sa.String(36), sa.ForeignKey("organisations.id"), nullable=False), sa.Column("department_id", sa.String(36), sa.ForeignKey("departments.id"), nullable=False),
         sa.Column("name", sa.String(120), nullable=False), sa.Column("url", sa.String(2048), nullable=False),

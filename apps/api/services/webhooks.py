@@ -152,14 +152,8 @@ def subscribe(db, actor, endpoint_id, value, correlation_id=""):
         m.WebhookEndpoint.department_id == actor.department_id, m.WebhookEndpoint.organisation_id == actor.organisation_id))
     require(endpoint is not None, "NOT_FOUND", "Webhook endpoint not found", 404)
     catalog = db.scalar(select(m.PublicEventCatalog).where(
-        m.PublicEventCatalog.event_type.in_((value.event_type, "*")), m.PublicEventCatalog.version == value.catalog_version,
-        m.PublicEventCatalog.status == "active").order_by(m.PublicEventCatalog.event_type.desc()))
-    if catalog is None and db.scalar(select(m.PublicEventCatalog.id).limit(1)) is None:
-        catalog = m.PublicEventCatalog(id="public-event-default-v1", event_type="*", version=1,
-            schema_json={"type": "object", "required": ["id", "type", "version", "occurred_at", "data"]})
-        db.add(catalog)
-    # A wildcard catalog row is the deployment's versioned default. Deployments may add
-    # narrower rows later without changing the subscription contract.
+        m.PublicEventCatalog.event_type == value.event_type, m.PublicEventCatalog.version == value.catalog_version,
+        m.PublicEventCatalog.status == "active"))
     require(catalog is not None, "EVENT_NOT_PUBLIC", "Event type is not in the public event catalog", 422)
     row = db.scalar(select(m.WebhookSubscription).where(m.WebhookSubscription.endpoint_id == endpoint.id,
         m.WebhookSubscription.event_type == value.event_type))
@@ -185,7 +179,7 @@ def queue_for_event(db, event: m.Outbox):
         m.WebhookSubscription.department_id == event.department_id, m.WebhookSubscription.state == "active",
         m.WebhookEndpoint.department_id == event.department_id, m.WebhookEndpoint.organisation_id ==
         db.scalar(select(m.Department.organisation_id).where(m.Department.id == event.department_id)),
-        m.WebhookEndpoint.state == "active", m.WebhookSubscription.event_type.in_((event.kind, "*")))))
+        m.WebhookEndpoint.state == "active", m.WebhookSubscription.event_type == event.kind)))
     if not subscriptions:
         return 0
     payload = {"id": event.id, "type": event.kind, "version": 1,

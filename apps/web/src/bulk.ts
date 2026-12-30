@@ -122,7 +122,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{
 });
 const post=<T>(path:string,body:unknown,signal?:AbortSignal)=>request<T>(path,{method:'POST',body:JSON.stringify(body),signal});
 export const resolveSelection=(sel:SelectionValue,signal?:AbortSignal)=>post<Resolved>('/api/bulk/resolve',sel,signal);
-export const bulkRows=(selection:SelectionValue,o:{columns?:string[];offset?:number;limit?:number;q?:string;sort_by?:string;sort_dir?:'asc'|'desc';include_ids?:string[]}={})=>
+export const bulkRows=(selection:SelectionValue,o:{columns?:string[];offset?:number;limit?:number;q?:string;sort_by?:string;sort_dir?:'asc'|'desc'}={})=>
   post<{count:number;total?:number;rows:Record<string,any>[];offset?:number;limit?:number;has_more?:boolean;token?:string}>('/api/bulk/rows',{
     selection,limit:o.limit??200,...o,
   });
@@ -202,7 +202,7 @@ export const canChange=(collection:string)=>Object.values(registry(collection)?.
 // a trip into its child records and back; another page starts afresh.
 // A server selection (Select all N matching, by condition, pasted names) is kept whole: its base, members and overlays,
 // so a redraw (an activity pulse, a reload after a change, a layout or view switch) still sends it, not the rows loaded.
-type ServerSelection={sel:SelectionValue;count:number;base:string;members?:Set<string>;include:Set<string>;exclude:Set<string>};
+type ServerSelection={sel:SelectionValue;count:number;base:string;members?:Set<string>;subset?:boolean;include:Set<string>;exclude:Set<string>};
 const kept=new Map<string,{page:string;ids:Set<string>;whole:ServerSelection|null}>(),selectionGenerations=new Map<string,number>();
 const pageOf=()=>typeof location==='undefined'?'':location.hash.replace(/^#/,'').split(/[/?]/)[0];
 const keptOf=(key:string)=>{const k=kept.get(key);return k&&k.page===pageOf()?k:undefined;};
@@ -325,7 +325,7 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
   const replace=(ids:string[])=>{bump();everything=null;selected.clear();boxes.forEach((_,id)=>paint(id));tick(ids,true);};
   /** Select from a paste or a condition: on a paged list the server's selection (its count), ticking the rows loaded. */
   const takeAll=(ids:string[],whole?:SelectionValue,n?:number,members?:string[])=>{const srv=o.server?.();replace(ids);
-    if(whole&&srv&&n!==undefined){const listed=members||ids;everything={sel:whole,count:n,base:JSON.stringify(srv),...(n<=listed.length?{members:new Set(listed)}:{}),include:new Set(),exclude:new Set()};sync();}};
+    if(whole&&srv&&n!==undefined){const listed=members||ids;everything={sel:whole,count:n,base:JSON.stringify(srv),members:new Set(listed),...(n>listed.length?{subset:true}:{}),include:new Set(),exclude:new Set()};sync();}};
   /** Invert, within every match: on a list paged on the server, every server match except the ones selected now (a server
    *  selection with them excluded); inverting that again gives back just those. */
   const invert=()=>bulkWork(invertNow).catch(e=>{if(!sessionChanged(e))showSelectionError(e);});

@@ -2,7 +2,7 @@ import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
-import {dataTable,type SheetLayout,tableAsOf,tableAsOfReady,tableFilters,tableSearch,tableSort,tableServerConditions,type Column} from './table_view.js';
+import {dataTable,type SheetLayout,tableAsOf,tableAsOfReady,tableFilters,tableFiltered,tableSearch,tableSort,tableServerConditions,type Column} from './table_view.js';
 import {type Context} from './forms.js';
 import {skeleton} from './loading.js';
 import {PERMISSIONS,type Conditions} from './generated.js';
@@ -517,7 +517,8 @@ export const sheetLayout:SheetLayout=o=>sheetGrid({collection:o.collection,table
 async function sheetRows(collection:string,as_of:string,offset=0,limit=200,o:{q?:string;sort_by?:string;sort_dir?:'asc'|'desc';filters?:Record<string,string[]>;conditions?:Conditions|null}={}){
   // No column list: the server sends each whole record with its related columns (the registry's columns include
   // schema-only names the rows endpoint refuses).
-  const where={as_of,...(o.q?{q:o.q}:{}),...(o.filters&&Object.keys(o.filters).length?{filters:o.filters}:{}),...(o.conditions?{conditions:o.conditions}:{})};
+  const filters=Object.fromEntries(Object.entries(o.filters||{}).filter(([,v])=>!(Array.isArray(v)&&v.length===0)));
+  const where={as_of,...(o.q?{q:o.q}:{}),...(Object.keys(filters).length?{filters}:{}),...(o.conditions?{conditions:o.conditions}:{})};
   return request<{rows:SheetRow[];count:number;total?:number;has_more?:boolean}>('/api/bulk/rows',{method:'POST',body:JSON.stringify({selection:{collection,where},offset,limit,...(o.q?{q:o.q}:{}),...(o.sort_by?{sort_by:o.sort_by,sort_dir:o.sort_dir||'asc'}:{})})});
 }
 let editorType='';
@@ -555,7 +556,9 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   const counts=new Map<string,number>();
   let countsRead:Promise<{collections:Record<string,{count:number}>}>|null=null;
   // Each type's list keeps its As of day in the shared View: the rows read start from it, also on re-entry.
-  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],displayRows:SheetRow[]=[],read=0,total=0,unfilteredTotal=0,page=0,loaded=false,showAllPermissions=false,pageSize=200,q=tableSearch('bulk-editor-'+editorType).trim(),sort=tableSort('bulk-editor-'+editorType) as [string,'asc'|'desc']|null,filters:Record<string,string[]>=tableFilters('bulk-editor-'+editorType),table:ReturnType<typeof dataTable<SheetRow>>|null=null;
+  const collectionDefaults=(key:string)=>{const fs=sheetFields(key,[]),e=REGISTRY[key],defaultStatuses=[...(e.status?.defaults||[])];return {sort:[fs.some(f=>f.key==='person.display_name')?'person.display_name':fs.some(f=>f.key==='display_name')?'display_name':'name','asc'] as [string,'asc'|'desc'],filters:defaultStatuses.length?{status:defaultStatuses}:{} as Record<string,string[]>};};
+  const initialDefaults=collectionDefaults(editorType);
+  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],displayRows:SheetRow[]=[],read=0,total=0,unfilteredTotal=0,page=0,loaded=false,showAllPermissions=false,pageSize=200,q=tableSearch('bulk-editor-'+editorType).trim(),sort:[string,'asc'|'desc']|null=(tableSort('bulk-editor-'+editorType) as [string,'asc'|'desc']|null)||initialDefaults.sort,filters:Record<string,string[]>=tableFiltered('bulk-editor-'+editorType)?tableFilters('bulk-editor-'+editorType):{...initialDefaults.filters},hasMore=false,table:ReturnType<typeof dataTable<SheetRow>>|null=null;
   let loading=false;
   async function load(nextPage=0){
     const n=++read,key=editorType;
@@ -569,8 +572,8 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       const statusMap=Object.fromEntries((REGISTRY[key].status?.options||[]).map(o=>[o.label,o.value]));
       const requestFilters=filters.status?{...filters,status:filters.status.map(x=>statusMap[x]||x)}:filters;
       const r=await sheetRows(key,asOf||departmentToday(),nextPage*pageSize,pageSize,{q,sort_by:sort?.[0],sort_dir:sort?.[1],filters:requestFilters,conditions:tableServerConditions('bulk-editor-'+key)});
-      if(n!==read||!alive(host))return;if(!q&&!Object.keys(requestFilters).length&&!tableServerConditions('bulk-editor-'+key))unfilteredTotal=r.total??r.count;rows.splice(0,rows.length,...r.rows);page=nextPage;counts.set(key,r.count);total=r.total??r.count;loaded=true;loading=false;draw();}
-    catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
+      if(n!==read||!alive(host))return;if(!q&&!Object.keys(requestFilters).length&&!tableServerConditions('bulk-editor-'+key))unfilteredTotal=r.total??r.count;rows.splice(0,rows.length,...r.rows);page=nextPage;counts.set(key,r.count);total=r.total??r.count;hasMore=r.has_more??((nextPage+1)*pageSize<total);loaded=true;loading=false;draw();}
+    catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;table=null;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
     finally{loading=false;}
   }
   function draw(){
@@ -607,16 +610,16 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
     // Current permissions first within each person (then upcoming, then ended when shown), without mutating caller rows.
     const statusRank=(r:SheetRow)=>{const i=statusLabels.indexOf(statusOf(r));return i<0?statusLabels.length:i;};
     const permissionRows=isPermissions?[...rows].map(r=>typeof r.status==='string'&&r.status?r:{...r,status:statusValue(r)}):rows;
-    const visibleStatuses=isPermissions?(showAllPermissions?[]:(filters.status?.length?filters.status:defaultStatuses)):[];
+    const visibleStatuses=isPermissions?(showAllPermissions?[]:(filters.status?.length?filters.status.map(statusWord):defaultStatuses)):[];
     const hideEndedDefault=isPermissions&&!showAllPermissions&&!visibleStatuses.some(x=>/ended/i.test(x));
     const nextRows=isPermissions?permissionRows.filter(r=>(hideEndedDefault&&r.status==='ended')?false:(!visibleStatuses.length||visibleStatuses.includes(statusWord(r.status))))
-      .sort((a,b)=>statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
+      .sort((a,b)=>String(a['person.display_name']||'').localeCompare(String(b['person.display_name']||''))||statusRank(a)-statusRank(b)||String(a['service.name']||'').localeCompare(String(b['service.name']||''))||String(a.starts_on||'').localeCompare(String(b.starts_on||''))):rows;
     displayRows.splice(0,displayRows.length,...nextRows);
     const views=isPermissions?()=>[
-      {label:'Current & upcoming',filters:{status:defaultStatuses},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
-      {label:statusWord('current'),filters:{status:[statusWord('current')]},empty:['No current clinic permissions',''] as [string,string]},
-      {label:statusWord('ended'),filters:{status:[statusWord('ended')]},empty:['No ended clinic permissions',''] as [string,string]},
-      {label:'All permissions',filters:{status:[]}},
+      {label:'Current & upcoming',filters:{status:[...(e.status!.defaults||[])]},open:()=>{filters={status:[...(e.status!.defaults||[])]};showAllPermissions=false;void load(0);},empty:['No current clinic permissions','Ended clinic permissions are hidden in this view.'] as [string,string]},
+      {label:statusWord('current'),filters:{status:['current']},open:()=>{filters={status:['current']};showAllPermissions=false;void load(0);},empty:['No current clinic permissions',''] as [string,string]},
+      {label:statusWord('ended'),filters:{status:['ended']},open:()=>{filters={status:['ended']};showAllPermissions=true;void load(0);},empty:['No ended clinic permissions',''] as [string,string]},
+      {label:'All permissions',filters:{status:[]},open:()=>{filters={};showAllPermissions=true;void load(0);}},
     ]:undefined;
     if(table){table.refresh(true);if(host.isConnected)liftFooterStatus(host);return;}
     table=dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:displayRows,rowId:r=>r.id,columns,
@@ -627,7 +630,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         ...(defaultStatuses.length?{filters:{status:defaultStatuses}}:{})},
       ...(isPermissions?{filterAliases:{status:Object.fromEntries(statusOptions.map(o=>[o.label,o.value]))},serverFilters:['status']}:{}) ,
       asOf:day=>{asOf=day;void load(0);return true;},afterChange:()=>load(0),
-      serverPaged:true,serverTotal:()=>total,serverPage:()=>({page,total,pageSize,hasMore:page*pageSize+displayRows.length<total,loading,onPage:(next:number)=>load(next)}),
+      serverPaged:true,serverTotal:()=>total===rows.length?displayRows.length:total,serverPage:()=>({page,total,pageSize,hasMore,loading,onPage:(next:number)=>load(next)}),
       countWords:rs=>{const n=unfilteredTotal||total;return rs.length===n?`${n} ${n===1?noun[0]:noun[1]}`:`${rs.length} of ${n} ${noun[1]}`},
       onSearch:(text)=>{q=text.trim();return load(0);},
       onSort:(value)=>{sort=value?value as [string,'asc'|'desc']:null;return load(0);},
@@ -637,8 +640,6 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       // Changing rows matches them, so it needs some; adding rows does not.
       actions:changes||addFields(key)?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
       empty:[`No ${noun[1]} yet`,'']});
-    const searchInput=table!.root.querySelector<HTMLInputElement>('input[type=search]');
-    searchInput?.addEventListener('input',()=>{const next=searchInput.value.trim();if(next!==q){q=next;void load(0);}});
     host.replaceChildren(table!.root);
     if(host.isConnected)liftFooterStatus(host);
   }
@@ -658,7 +659,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       const choices=groups.flatMap(g=>types.filter(t=>groupOf(t.key)===g).map(t=>({value:t.key,label:t.label,group:g,hint:counts.get(t.key)?.toLocaleString()})));
       openPicker(b,b.parentElement!,{label:'Record types',choices,multiple:false,selected:new Set([editorType]),recentKey:'bulk-editor-types',
         footer:'From the shared record definitions — new types appear here on their own.',
-        onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}asOf=tableAsOf('bulk-editor-'+key);q=tableSearch('bulk-editor-'+key).trim();sort=tableSort('bulk-editor-'+key) as [string,'asc'|'desc']|null;filters=tableFilters('bulk-editor-'+key);rows=[];displayRows=[];page=0;total=0;unfilteredTotal=0;loaded=false;showAllPermissions=false;table=null;void load(0);}});});
+        onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}const defaults=collectionDefaults(key);asOf=tableAsOf('bulk-editor-'+key);q=tableSearch('bulk-editor-'+key).trim();sort=(tableSort('bulk-editor-'+key) as [string,'asc'|'desc']|null)||defaults.sort;filters=tableFiltered('bulk-editor-'+key)?tableFilters('bulk-editor-'+key):{...defaults.filters};rows=[];displayRows=[];page=0;total=0;unfilteredTotal=0;loaded=false;showAllPermissions=false;hasMore=false;table=null;void load(0);}});});
     return b;
   }
   /** Paste from Excel (artboard B3): identifiers are matched by the server and fetched in bounded pages. */

@@ -1516,9 +1516,9 @@ export function dataTable<T>(spec:TableSpec<T>){
   const builtins=()=>spec.views?.()||[];
   type Builtin=ReturnType<typeof builtins>[number];
   const presetOn=()=>!v.viewId&&v.preset?spec.presets?.find(x=>x.label===v.preset):undefined;
-  const dims=()=>[...new Set(builtins().filter(b=>!b.open).flatMap(b=>Object.keys(b.filters)))];
+  const dims=()=>[...new Set(builtins().flatMap(b=>Object.keys(b.filters)))];
   const sameSet=(a:string[]=[],b:string[]=[])=>[...a].sort().join('\n')===[...b].sort().join('\n');
-  const builtinOn=()=>{if(v.viewId||presetOn())return undefined;const keys=dims();return builtins().find(b=>!b.open&&keys.every(k=>sameSet(v.filters[k],b.filters[k])));};
+  const builtinOn=()=>{if(v.viewId||presetOn())return undefined;const keys=dims();return builtins().find(b=>keys.every(k=>sameSet(v.filters[k],b.filters[k])));};
   const withView=(b:Builtin,baseFilters=v.filters)=>{const f={...baseFilters};for(const k of dims()){if(b.filters[k]?.length)f[k]=[...b.filters[k]];else delete f[k];}return f;};
   // A view's own count: its rows, whatever is typed in the search (R-35: "All requests 4", not "0" while searching).
   const countOf=(b:Builtin)=>b.count??matches(withView(b),'',null).length;

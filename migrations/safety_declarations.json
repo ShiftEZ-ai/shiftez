@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_session_auth_assurance": {
+    "class": "additive",
+    "sha256": "8364d377e8d53553a99fce5cf45c7079438c9b9fd9b4819fb8bf4d99e98c3da1",
+    "review": "Adds nullable session assurance claim and authentication instant columns. Existing sessions remain unassured and cannot perform privileged platform writes until a verified phishing-resistant sign-in establishes the claim."
   }
 }

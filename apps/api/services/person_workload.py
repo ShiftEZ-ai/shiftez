@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import (
-    domain_snapshot, holds_escaped_nul, inactive_series_shift_ids, project_series_shifts, scheduling_rule_inputs,
+    domain_snapshot, frozen_series_states, holds_escaped_nul, inactive_series_shift_ids, project_series_shifts, scheduling_rule_inputs,
     shift_records, workspace_shifts,
 )
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
@@ -275,6 +275,42 @@ def _issued_publication_parts(db, counted, department_id, organisation_id):
             for pub, archived in counted if pub.id in parts]
 
 
+def _issued_publication_own_parts(db, counted, department_id, organisation_id, person_id):
+    """Fetch only this person's shift rows for real publications, falling back to snapshot only if synthetic or segmented."""
+    if not counted:
+        return []
+    publication, S, A = m.Publication, m.Shift, m.Assignment
+    publications = [pub for pub, _ in counted]
+    own_rows = list(db.scalars(select(S).where(
+        S.workspace_id.in_([pub.workspace_id for pub in publications]), S.cancelled.is_(False),
+        S.id.in_(select(A.shift_id).where(A.person_id == person_id))).order_by(S.start, S.id)))
+    shifts_by_ws = defaultdict(list)
+    for item in (shift_records(db, own_rows) if own_rows else ()):
+        shifts_by_ws[item['workspace_id']].append(item)
+    has_rows = {pub.id: True for pub in publications if pub.workspace_id in shifts_by_ws}
+    empty_ids = [pub.id for pub in publications if pub.workspace_id not in shifts_by_ws]
+    if empty_ids:
+        exists_expr = select(literal(1)).where(S.workspace_id == publication.workspace_id).exists()
+        for pid, flag in db.execute(select(publication.id, exists_expr).join(
+            m.Department, m.Department.id == publication.department_id).where(
+            publication.id.in_(empty_ids), publication.department_id == department_id,
+            m.Department.organisation_id == organisation_id)):
+            has_rows[pid] = bool(flag)
+    need_snapshot = {pub.id for pub in publications if pub.id in has_rows and (
+        not has_rows[pub.id] or any(p.get('segments') for s in shifts_by_ws.get(pub.workspace_id, ()) for p in s['participants']))}
+    fallback = ({row[0].id: row for row in _issued_publication_parts(
+        db, [(pub, arch) for pub, arch in counted if pub.id in need_snapshot], department_id, organisation_id)}
+        if need_snapshot else {})
+    result = []
+    for pub, archived in counted:
+        if pub.id in fallback:
+            result.append(fallback[pub.id])
+        elif has_rows.get(pub.id):
+            ws_shifts = shifts_by_ws.get(pub.workspace_id, [])
+            result.append((pub, frozen_series_states(ws_shifts, pub) if ws_shifts else [], 'scheduled-v2', False, archived))
+    return result
+
+
 def _applies_during(data, policy, person_id, a, b):
     zone = data['organisation']['timezone']
     sources = [policy, *selector_sources(data['policies'], scope_tree(policy['definition']['scope']),
@@ -449,9 +485,14 @@ def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
     return display.astimezone(ZoneInfo(zone)).date()
 
 
-def read(db, actor, person_id, on: date | None = None, workspace_id=None):
+def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, person=None, shared_context=None,
+         own_shifts_from_rows=False):
     viewer(actor)
-    require_person(db, actor, person_id, READERS)
+    if person is None:
+        require_person(db, actor, person_id, READERS)
+    else:
+        require(actor.permits(*READERS) or actor.person_id == person_id,
+                'FORBIDDEN', 'Your current role does not permit reading this person record', 403)
     department = db.get(m.Department, actor.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
     on = on or now().astimezone(ZoneInfo(organisation.timezone)).date()
@@ -460,13 +501,35 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         require(actor.permits(*READERS), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
         chosen = scoped(db, m.Workspace, workspace_id, actor)
         require(chosen.status in {'draft', 'submitted', 'approved'}, 'VALUE_INVALID', 'Choose a current planning rota')
-    base = current_publications(db, [actor.department_id], light=True, as_query=True).add_columns(m.Workspace).options(
-        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
-    base = base.order_by(None).order_by(m.Publication.starts_on.desc()).limit(1)
-    context = db.execute(base.where(m.Publication.starts_on <= on,
-                                   func.coalesce(m.Publication.effective_until, m.Publication.ends_on) > on)).first()
-    context = context or db.execute(base).first()
-    rota, published_workspace = context if context else (None, None)
+    rota = published_workspace = None
+    if shared_context and shared_context.get('running_pubs') is not None:
+        covering = [p for p in shared_context['running_pubs']
+                    if getattr(p, 'current', True) and getattr(p, 'running', None) is None
+                    and p.starts_on <= on < until(p)]
+        if covering:
+            rota = max(covering, key=lambda p: p.starts_on)
+            prefetched_ws = shared_context.get('prefetched_rota_workspace')
+            if prefetched_ws is not None and prefetched_ws.get('id') == rota.workspace_id:
+                from types import SimpleNamespace
+                published_workspace = SimpleNamespace(**{
+                    'id': prefetched_ws['id'],
+                    'name': prefetched_ws['name'],
+                    'status': prefetched_ws['status'],
+                    'starts_on': date.fromisoformat(prefetched_ws['starts_on']) if isinstance(prefetched_ws['starts_on'], str) else prefetched_ws['starts_on'],
+                    'ends_on': date.fromisoformat(prefetched_ws['ends_on']) if isinstance(prefetched_ws['ends_on'], str) else prefetched_ws['ends_on'],
+                    'target_overrides': prefetched_ws.get('target_overrides') or [],
+                })
+            else:
+                published_workspace = db.get(m.Workspace, rota.workspace_id,
+                                             options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+    if rota is None:
+        base = current_publications(db, [actor.department_id], light=True, as_query=True).add_columns(m.Workspace).options(
+            defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
+        base = base.order_by(None).order_by(m.Publication.starts_on.desc()).limit(1)
+        context = db.execute(base.where(m.Publication.starts_on <= on,
+                                       func.coalesce(m.Publication.effective_until, m.Publication.ends_on) > on)).first()
+        context = context or db.execute(base).first()
+        rota, published_workspace = context if context else (None, None)
     workspace = chosen or published_workspace
     week = on - timedelta(days=(on.weekday() - organisation.week_start) % 7)
     month = on.replace(day=1)
@@ -490,10 +553,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                local_midnight(last + timedelta(days=32), organisation.timezone))]
     active = active_rules(current_policies, context={**data, 'policies': current_policies})
     quota_windows = set()
+    has_quotas = False
     for key, start, end in periods:
         if chosen and key == 'this_rota':
             continue
         for policy in applicable_policies(_period_data({**data, 'policies': current_policies}, start, end), active=active):
+            has_quotas = True
             try:
                 quota_window = quota_context_bounds(policy, organisation.timezone)
                 bounds.append(quota_window)
@@ -501,13 +566,26 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
             except ValueError:
                 pass  # The quota evaluator returns an explicit incomplete result for an ambiguous boundary.
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
-    data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
-        m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
+    if shared_context is not None and 'prefetched_exceptions' in shared_context:
+        exceptions = shared_context['prefetched_exceptions']
+    else:
+        exceptions = [record(e) for e in db.scalars(select(m.PolicyException).where(
+            m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id)
+            .order_by(m.PolicyException.starts_on, m.PolicyException.seq))]
+    data['exceptions'] = exceptions
     shifts, planned_intervals = [], []
     counted = counted_with_archived(
         db, [actor.department_id], *overlap_dates(start, end, organisation.timezone), light=True,
     )
-    issued = _issued_publication_parts(db, counted, actor.department_id, organisation.id)
+    if own_shifts_from_rows and not has_quotas and not chosen:
+        issued = _issued_publication_own_parts(db, counted, actor.department_id, organisation.id, person_id)
+        if shared_context is not None:
+            shared_context['own_published_shifts'] = {
+                pub.workspace_id: [{**s, 'publication_id': pub.id} for s in (projected_shifts or ())
+                                   if any(p['person_id'] == person_id for p in s.get('participants', ()))]
+                for pub, projected_shifts, _, has_escaped_nul, _ in issued if not has_escaped_nul and isinstance(projected_shifts, list)}
+    else:
+        issued = _issued_publication_parts(db, counted, actor.department_id, organisation.id)
     publications = [pub for pub, _, _, _, _ in issued]
     for pub, projected_shifts, projected_metric, has_escaped_nul, archived in issued:
         if chosen and pub.id == chosen.base_publication_id:
@@ -545,7 +623,18 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         periods = [(key, start, display_end if key == 'this_rota' else end)
                    for key, start, end in periods]
     # Quota and limit windows can extend beyond the displayed periods, including edge duties' full envelopes.
-    data.update(period_records(db, actor.department_id, *overlap_dates(start, end, organisation.timezone)))
+    p_first, p_last = overlap_dates(start, end, organisation.timezone)
+    ctx = shared_context or {}
+    bounds_pf = ctx.get('prefetched_period_bounds')
+    reuse_pf = (ctx.get('prefetched_period_records') is not None and bounds_pf is not None
+                and bounds_pf[0] <= p_first and p_last <= bounds_pf[1]
+                and (not ctx.get('prefetched_period_person_only') or (not has_quotas and not chosen)))
+    records_in_period = (ctx['prefetched_period_records'] if reuse_pf
+                         else period_records(db, actor.department_id, p_first, p_last, whole=ctx.get('whole_person_id')))
+    if shared_context is not None:
+        shared_context.update(department_data=data, period_records=records_in_period, period_bounds=(p_first, p_last),
+                              period_person_only=bool(reuse_pf and ctx.get('prefetched_period_person_only')), exceptions=exceptions)
+    data.update(records_in_period)
     data.update(shifts=shifts, focus_ids=[s['id'] for s in shifts], quota_subjects={person_id},
                 quota_context={'start': start.isoformat(), 'end': end.isoformat(), 'complete': True,
                     'planned_publication_intervals': planned_intervals,

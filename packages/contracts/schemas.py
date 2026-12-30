@@ -158,7 +158,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     'catalogue.read': ('admin', 'coordinator', 'approver', 'credentialer', 'auditor', 'programme_lead'),
     # Rules readers may list, inspect capabilities, and explain department rules.
     'rules.read': ('admin', 'coordinator', 'approver', 'auditor', 'programme_lead'),
-    "schedule.read_team": ("admin", "coordinator", "approver", "programme_lead", "auditor"),
+    "schedule.read_team": ("admin", "coordinator", "approver", "credentialer", "programme_lead", "auditor"),
     "fairness.read_team": TEAM_READER_ROLES,
     "publications.read_team": ("coordinator", "approver", "auditor"),
     "date_sets.read_all": ("admin", "coordinator"),
@@ -184,7 +184,9 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "system.operations": ("operator", "auditor"),
     "system.auth_summary": ("operator",),
     "agent_calls.read": ("admin", "auditor", "operator"),
-    "job.cancel": ("coordinator", "operator"),
+    # Approvers may stop only feasibility checks.  The job service narrows this
+    # capability to that kind and keeps generation/control authority unchanged.
+    "job.cancel": ("coordinator", "approver", "operator"),
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft', 'workspace.worked'), ('admin', 'coordinator')),
     # Bulk item authority shares this map with the command bus, receipts and generated registry.
     **dict.fromkeys((

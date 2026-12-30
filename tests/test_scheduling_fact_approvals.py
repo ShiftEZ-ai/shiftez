@@ -73,8 +73,11 @@ def test_pending_fact_role_visibility_detail_and_activation(h, role):
     may_read = role in {"admin", "coordinator", "approver", "programme_lead", "auditor"}
     may_decide = role in {"admin", "approver"}
     if role in {"credentialer", "operator", s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE}:
-        h.get(role, "/api/requests/all", status=403)
-        h.get(role, "/api/requests/all?id=" + fact["id"], status=403)
+        if role == "credentialer":
+            assert h.get(role, "/api/requests/all")["items"] == []
+        else:
+            h.get(role, "/api/requests/all", status=403)
+        h.get(role, "/api/requests/all?id=" + fact["id"], status=404 if role == "credentialer" else 403)
     else:
         listed = read(h, role)
         assert listed["counts"]["to_decide"] == int(may_decide)
@@ -471,10 +474,11 @@ def test_fact_filters_search_and_auditor_projection_keep_private_requests_out(h)
     for query in ({"person_id": person}, {"person_ids": person}):
         assert [row["id"] for row in read(h, type="other", **query)["items"]] == [fact["id"]]
     auditor = read(h, "auditor")
-    assert {row["id"] for row in auditor["items"]} == {fact["id"], calendar["id"]}
+    assert {row["id"] for row in auditor["items"]} == {fact["id"], calendar["id"], ordinary["id"]}
     assert auditor["counts"]["to_decide"] == 0
     assert read(h, "auditor", q="Family matter")["total"] == 0
-    h.get("auditor", "/api/requests/all?id=" + ordinary["id"], status=404)
+    ordinary_view = h.get("auditor", "/api/requests/all?id=" + ordinary["id"])["item"]
+    assert "private_reason" not in ordinary_view
     assert read(h, q="nonexistent proposal")["total"] == 0
 
 

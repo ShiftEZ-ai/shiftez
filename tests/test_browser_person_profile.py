@@ -39,9 +39,9 @@ TABS = {'admin': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offer
 # Person-record reads: sign-ins and devices only for administrators and the person; leave for the request roles.
 PERSON_ACCESS = re.compile(r'/api/people/[^/]+/(?:accounts|sessions)')
 LEAVE, RECORD = ('/availability?',), ('/workload', '/fairness', '/score')
-FORBIDDEN = {'credentialer': ('/api/calendar?', '/api/requests/all', '/api/audit', '/api/access', '/api/wishes', *LEAVE, *RECORD),
+FORBIDDEN = {'credentialer': ('/api/calendar?', '/api/audit', '/api/access', '/api/wishes', *LEAVE, *RECORD),
              'programme_lead': ('/api/audit', '/api/access', *LEAVE),
-             'auditor': ('/api/requests/all', '/api/access', *LEAVE), 'approver': ('/api/audit', '/api/access', '/api/wishes'),
+             'auditor': ('/api/access', *LEAVE), 'approver': ('/api/audit', '/api/access', '/api/wishes'),
              'coordinator': ('/api/audit', '/api/access', '/api/wishes'), 'admin': ('/api/wishes', '/api/access'),
              'staff': ('/api/catalogues', '/api/audit', '/api/access'),
              'unlinked': ('/api/me/profile', '/api/calendar?', '/api/requests/all', '/api/audit', '/api/access', '/api/catalogues', *LEAVE, *RECORD)}

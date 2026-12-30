@@ -2829,9 +2829,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
   const started=new Map<string,string>();
   // Draft results load independently of the safety check for self-approval.
   // The drafts' effect checks this panel queues: at most CHECKS_AT_ONCE at a time (the server runs them one by one), and
-  // none once it is closed; a coordinator's close also cancels the ones it queued (approvers may not cancel jobs).
+  // none once it is closed; a coordinator's close also cancels the ones it queued.
   const safety=new AbortController();
-  const life={closed:false,jobs:new Set<string>()},mayStop=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.OPERATOR);
+  const life={closed:false,jobs:new Set<string>()},mayStop=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.OPERATOR);
   let stopReviewPoll=()=>{};
   dockPanel({key:'rule-proposal',className:'rc-line-panel',title,width:560,
     sub:[p.created_by_name||(mine?'You':'Another person'),when].filter(Boolean).join(' · '),

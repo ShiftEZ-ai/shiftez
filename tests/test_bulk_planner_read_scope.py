@@ -22,13 +22,17 @@ def test_only_planning_readers_get_draft_sessions_and_issues_from_any_endpoint(p
             {"code": "SYNTHETIC_PRIVATE_FINDING", "severity": "error", "message": finding}]}
     # An administrator holds every department role; auditor, developer and installation admin are only ever granted.
     held = {role: {role} for role in s.ROLE_NAMES} | {"admin": set(s.ROLE_NAMES) - s.EXPLICIT_ROLES}
-    readers = {role for role in s.ROLE_NAMES if held[role] & set(s.PERMISSIONS["planning.read"])}
+    # Pin the product policy first.  Endpoint parity alone can pass when every
+    # endpoint accidentally shares the same permissive or restrictive bug.
+    canonical_readers = {"admin", *s.PERMISSIONS["planning.read"]}
+    expected_status = {role: 200 if role in canonical_readers else 403 for role in s.ROLE_NAMES}
+    readers = {role for role, status in expected_status.items() if status == 200}
     assert readers and readers < set(s.ROLE_NAMES)
     for role in s.ROLE_NAMES:
         if role not in h.seed["identities"]:
             identity(h, role, [role])
         client = h.client(role)
-        status = 200 if role in readers else 403
+        status = expected_status[role]
         replies = {path: client.get(path) for path in ("/api/workspaces", "/api/workspaces/" + workspace["id"])}
         for collection in ("sessions", "issues"):
             selection = {"collection": collection}

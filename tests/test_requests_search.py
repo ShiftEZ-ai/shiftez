@@ -149,10 +149,15 @@ def test_person_filters_search_and_counts_preserve_role_and_department_scope(bot
         assert result["total"] == sum(result["counts"]["stages"].values()) == 0
         assert result["items"] == []
     identity(h, "programme_lead", ["programme_lead"])
-    for role in ("credentialer", "operator"):
+    response = h.client("credentialer").get("/api/requests/all", params={"q": "Scope needle", "person_ids": me})
+    assert response.status_code == 200 and response.json()["items"] == []
+    for role in ("operator",):
         response = h.client(role).get("/api/requests/all", params={"q": "Scope needle", "person_ids": me})
         assert response.status_code == 403
-    for role in ("auditor", "programme_lead"):
+    response = read(h, "auditor", q="Scope needle", person_ids=me)
+    assert response["total"] == 1 and response["items"][0]["person_id"] == me
+    assert "private_reason" not in response["items"][0]
+    for role in ("programme_lead",):
         response = read(h, role, q="Scope needle", person_ids=me)
         assert response["items"] == [] and response["total"] == 0
 

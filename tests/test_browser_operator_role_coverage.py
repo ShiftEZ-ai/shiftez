@@ -32,7 +32,7 @@ ROLE_PAGES = {
     'admin': set(PAGES) - {'console'},
     'coordinator': set('home schedule requests people programmes insights rules configuration access system inbox'.split()),
     'approver': set('home schedule requests people insights rules access system inbox'.split()),
-    'credentialer': set('home people system inbox'.split()),
+    'credentialer': set('home schedule requests people system inbox'.split()),
     'staff': set('home schedule requests people insights inbox'.split()),
     'operator': set('home inbox configuration access system console'.split()),
     'installation_admin': set('home inbox configuration access'.split()),

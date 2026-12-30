@@ -806,7 +806,15 @@ def cancel_job(db, actor, command):
     from .generation_sequence import KIND as SEQUENCE_KIND
     require(job.kind != SEQUENCE_KIND, 'NOT_FOUND', 'Record not found', 404)
     from .planning_groups import guard_job_control
-    guard_job_control(db, actor, job)
+    # Rule-effect checks are read-only and may be stopped by an approver in the
+    # same department.  Keep every other job on the normal ownership/editor
+    # guard so adding this capability cannot widen generation control.
+    approver_only = actor.permits("approver") and not actor.permits("coordinator", "operator", "admin")
+    if approver_only:
+        require(job.kind == "feasibility", "FORBIDDEN", "Approvers may only stop feasibility checks", 403)
+        scoped(db, m.Workspace, job.workspace_id, actor)
+    else:
+        guard_job_control(db, actor, job)
     # Every cancellation takes the Job row lock before inspecting state. Generation jobs use the row-first command
     # path, while swap-audience and other jobs enter the shared writer queue first, preserving one lock order.
     db.refresh(job, with_for_update=True)

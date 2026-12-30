@@ -721,9 +721,12 @@ def test_legacy_absence_withdrawal_text_is_private_in_request_and_bulk_reads(h):
         assert bulk_rows(role, q=note, search_options={'scope': 'self'})['count'] == int(role == 'staff')
         assert bulk_rows(role, filters={'decision_reason': [note]})['count'] == int(role == 'staff')
 
-    h.get('auditor', '/api/requests?status=withdrawn', status=403)
-    assert h.get('auditor', '/api/requests/all?status=withdrawn')['items'] == []
-    h.get('auditor', f'/api/requests/all?id={request_id}', status=404)
+    listed = h.get('auditor', '/api/requests?status=withdrawn')['requests']
+    assert next(row for row in listed if row['id'] == request_id)['decision_reason'] is None
+    unified = h.get('auditor', '/api/requests/all?status=withdrawn')['items']
+    assert next(row for row in unified if row['id'] == request_id)['decision_reason'] is None
+    panel = h.get('auditor', f'/api/requests/all?id={request_id}')
+    assert panel['item']['decision_reason'] is None and note not in json.dumps(panel)
     bulk_rows('auditor')
     bulk_rows('auditor', q=note, search_options={'scope': 'self'})
     assert events(h, 'people=false&q=' + quote_plus(note)) == []

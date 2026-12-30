@@ -61,18 +61,37 @@ def test_staff_see_their_own_requests_of_every_kind(h):
     assert everything(h, "approver")["total"] == 6
 
 
-@pytest.mark.parametrize("role", ["credentialer", "operator"])
+@pytest.mark.parametrize("role", ["operator"])
 def test_other_roles_have_no_requests_list(h, role):
     h.get(role, "/api/requests/all", status=403)
 
 
+def test_linked_credentialer_reads_only_own_requests(h):
+    person, other = h.seed["people"][:2]
+    identity(h, "linked_credentialer", ["credentialer"], person=person)
+    row = leave(h)
+    leave(h, "coordinator", other)
+    listed = everything(h, "linked_credentialer")
+    assert [item["id"] for item in listed["items"]] == [row["id"]]
+    assert listed["items"][0]["private_reason"] == "Family matter"
+    h.get("linked_credentialer", "/api/requests/all?id=" + row["id"])
+    h.get("linked_credentialer", "/api/requests/all?id=" + listed["items"][0]["id"])
+
+
 @pytest.mark.parametrize("role", ["auditor", "programme_lead"])
-def test_fact_readers_do_not_gain_access_to_private_requests(h, role):
+def test_auditor_reads_redacted_department_requests(h, role):
     if role == "programme_lead":
         identity(h, role, [role])
     row = leave(h)
-    assert everything(h, role)["items"] == []
-    h.get(role, "/api/requests/all?id=" + row["id"], status=404)
+    response = everything(h, role)
+    if role == "auditor":
+        item = next(item for item in response["items"] if item["id"] == row["id"])
+        assert "private_reason" not in item
+        detail = everything(h, role, id=row["id"])
+        assert detail["item"]["id"] == row["id"] and "private_reason" not in detail["item"]
+    else:
+        assert response["items"] == []
+        h.get(role, "/api/requests/all?id=" + row["id"], status=404)
 
 
 def test_waiting_first_filters_and_paging(both):

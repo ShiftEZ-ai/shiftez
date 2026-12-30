@@ -159,33 +159,48 @@ def test_direct_coverage_shortages_fast_path_and_shortage_parity(h):
 
 
 @pytest.mark.unit
-def test_solver_control_check_deadline_cancellation_stop_grace_and_cadence(monkeypatch):
-    """SolverControl.check() stays immediate for deadlines/cancellation/stop-grace and strides tight live loops."""
-    # 1. Default no-op callbacks: immediate deadline enforcement.
+def test_solver_control_check_deadline_cancellation_stop_grace_and_noop_fast_path(monkeypatch):
+    """SolverControl.check() skips no-op sentinels in O(1) and invokes custom callbacks on every call."""
+    # 1. Default no-op callbacks: zero clock reads when no deadline, immediate enforcement when deadline set.
+    clock_reads = [0]
     now = [100.0]
-    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+
+    def read_clock():
+        clock_reads[0] += 1
+        return now[0]
+
+    monkeypatch.setattr(solver_control.time, 'monotonic', read_clock)
     ctrl = SolverControl()
+    assert ctrl.cancelled is solver_control._no_cancel
+    assert ctrl.search_control is solver_control._no_search_control
+    clock_reads[0] = 0
+    for _ in range(100):
+        ctrl.check()
+    assert clock_reads[0] == 0
     ctrl.deadline = 105.0
     ctrl.check()
+    assert clock_reads[0] == 1
     now[0] = 105.0
     with pytest.raises(TimeLimit):
         ctrl.check()
 
-    # 2. Frozen clock with cancellation + search_control: immediate detection on every call (zero stale stride).
+    # 2. Custom cancellation + search_control callbacks are invoked on every check(), never throttled.
     flagged = [False]
     update = {}
     ctrl2 = SolverControl(cancelled=lambda: flagged[0], search_control=lambda: update)
     ctrl2.check()
+    now[0] = 105.001
     flagged[0] = True
     with pytest.raises(Cancelled):
         ctrl2.check()
 
     flagged[0] = False
     update['stop'] = True
+    now[0] = 105.002
     with pytest.raises(TimeLimit):
         ctrl2.check()
 
-    # 3. Stop grace expiration under frozen/stepped clock.
+    # 3. Stop grace expiration under stepped clock.
     now[0] = 100.0
     ctrl3 = SolverControl(search_control=lambda: {'stop': True})
     ctrl3.configure_stop_conditions(GenerationOptions(generation_stop_grace_seconds=2))
@@ -197,26 +212,30 @@ def test_solver_control_check_deadline_cancellation_stop_grace_and_cadence(monke
     with pytest.raises(StopGraceExpired):
         ctrl3.check()
 
-    # 4. Near-deadline (< 1s) disables stride even under an advancing clock.
+    # 4. Tight live loop with custom search_control polls on every check (including immediate extensions).
     monkeypatch.undo()
     polls = [0]
-    stop_flag = [False]
+    extension = {}
 
     def count_control():
         polls[0] += 1
-        return {'stop': stop_flag[0]}
+        return extension
 
     ctrl4 = SolverControl(search_control=count_control)
-    for _ in range(5000):
+    ctrl4.search_budget = 60
+    polls[0] = 0
+    for _ in range(5):
         ctrl4.check()
-    # Tight live loop strides polls dramatically (~5000 / 256 ~= 20 polls), never 5000.
-    assert 1 <= polls[0] < 100, polls[0]
-    # force=True and phase/stage boundaries always poll immediately.
-    before_force = polls[0]
-    stop_flag[0] = True
+    assert polls[0] == 5
+    extension['minutes'] = 2
+    ctrl4.check()
+    assert polls[0] == 6
+    assert ctrl4.search_budget == 120
+    extension['stop'] = True
+    ctrl4.search_budget = None
     with pytest.raises(TimeLimit):
-        ctrl4.check(force=True)
-    assert polls[0] == before_force + 1
+        ctrl4.check()
+    assert polls[0] == 7
 
 
 @pytest.mark.unit
@@ -270,27 +289,27 @@ def test_score_model_expression_caches_keep_objects_alive(monkeypatch):
 
 
 @pytest.mark.unit
-def test_solver_control_check_advancing_clock_deadline_and_cancellation(monkeypatch):
-    """Advancing clocks enforce deadline on every check and bound callback throttling strictly by monotonic time."""
+def test_solver_control_check_advancing_clock_never_skips_custom_callbacks(monkeypatch):
+    """Advancing clocks enforce deadline and invoke custom callbacks on every check without throttling."""
     now = [100.0]
     monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
 
-    # 1. Deadline expiry is NEVER skipped even 1 call after entering a throttle window with custom callbacks.
+    # 1. Sub-millisecond advancing clock still invokes custom search_control on every check and enforces deadline.
     polls = [0]
     ctrl = SolverControl(cancelled=lambda: False, search_control=lambda: (polls.__setitem__(0, polls[0] + 1) or {}))
     polls[0] = 0  # Ignore the initial search_spent read in __init__.
     ctrl.deadline = 105.0
-    ctrl.check()  # t=100.0 -> polls (count=1), sets _last_poll_at=100.0
+    ctrl.check()
     assert polls[0] == 1
     now[0] = 100.001
-    ctrl.check()  # t=100.001 -> throttled within 10ms (count stays 1)
-    assert polls[0] == 1
+    ctrl.check()
+    assert polls[0] == 2
     now[0] = 105.0
     with pytest.raises(TimeLimit):
-        ctrl.check()  # t=105.0 -> deadline enforced immediately (never skipped by stride)
-    assert polls[0] == 2
+        ctrl.check()
+    assert polls[0] == 3
 
-    # 2. Cancellation under an advancing clock is detected as soon as CHECK_POLL_INTERVAL_SECONDS elapses.
+    # 2. Cancellation is detected on the very next check even 1ms later under an advancing clock.
     now[0] = 200.0
     flagged = [False]
     cancel_calls = [0]
@@ -300,47 +319,26 @@ def test_solver_control_check_advancing_clock_deadline_and_cancellation(monkeypa
         return flagged[0]
 
     ctrl2 = SolverControl(cancelled=check_cancelled)
-    ctrl2.check()  # t=200.0 -> polls (1)
+    ctrl2.check()
     assert cancel_calls[0] == 1
     flagged[0] = True
-    now[0] = 200.005
-    ctrl2.check()  # t=200.005 -> within 10ms throttle window, skipped
-    assert cancel_calls[0] == 1
-    now[0] = 200.010
+    now[0] = 200.001
     with pytest.raises(Cancelled):
-        ctrl2.check()  # t=200.010 -> 10ms elapsed, polls immediately
+        ctrl2.check()
     assert cancel_calls[0] == 2
 
-    # 3. Near-deadline (< 1.0s) and phase() bypass callback throttling even under an advancing clock.
-    now[0] = 300.0
-    flagged[0] = False
-    cancel_calls[0] = 0
-    ctrl3 = SolverControl(cancelled=check_cancelled)
-    ctrl3.deadline = 305.0
-    ctrl3.check()  # t=300.0 -> polls (1)
-    assert cancel_calls[0] == 1
-    now[0] = 304.5  # inside near-deadline window
-    ctrl3.check()  # polls (2) and clears _last_poll_at
-    assert cancel_calls[0] == 2
-    flagged[0] = True
-    now[0] = 304.501  # only 1ms later, still inside near-deadline window -> immediate detection
-    with pytest.raises(Cancelled):
-        ctrl3.check()
-    assert cancel_calls[0] == 3
-
-    # phase() resets throttle window immediately.
-    now[0] = 400.0
-    flagged[0] = False
-    cancel_calls[0] = 0
-    ctrl4 = SolverControl(cancelled=check_cancelled)
-    ctrl4.check()  # t=400.0 -> polls (1)
-    now[0] = 400.002
-    ctrl4.phase('search')
-    flagged[0] = True
-    now[0] = 400.003
-    with pytest.raises(Cancelled):
-        ctrl4.check()
-    assert cancel_calls[0] == 2
+    # 3. set_diagnostic_mode with empty diagnostic_domains never requires a 'model' key.
+    stub_prepared = {
+        'result': {},
+        'diagnostic_domains': {},
+        'diagnostic_objectives': {},
+        'objective_order': [],
+        'objectives': [],
+    }
+    cp_sat.set_diagnostic_mode(stub_prepared, False)
+    assert stub_prepared['result']['diagnostic_proposal'] is False
+    cp_sat.set_diagnostic_mode(stub_prepared, True)
+    assert stub_prepared['result']['diagnostic_proposal'] is True
 
 
 def test_prepare_candidate_evidence_trainee_exemption_on_fixed_usual_supervised_session(h, monkeypatch):

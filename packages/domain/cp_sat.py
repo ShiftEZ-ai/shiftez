@@ -3875,17 +3875,20 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
 def set_diagnostic_mode(prepared, enabled):
     """Switch only the permitted shortfalls; assignments and safety ceilings keep the same model."""
-    score_domains = getattr(prepared['model'], '_score_domains', None)
-    score_var_exprs = getattr(prepared['model'], '_score_var_exprs', None)
-    for index, maximum in prepared['diagnostic_domains'].items():
-        bound = maximum if enabled else 0
-        domain = prepared['model'].proto.variables[index].domain
-        domain.clear()
-        domain.extend([0, bound])
-        if score_domains is not None:
-            score_domains[index] = (0, bound)
-        if score_var_exprs is not None:
-            score_var_exprs.pop(index, None)
+    diagnostic_domains = prepared['diagnostic_domains']
+    if diagnostic_domains:
+        model = prepared['model']
+        score_domains = getattr(model, '_score_domains', None)
+        score_var_exprs = getattr(model, '_score_var_exprs', None)
+        for index, maximum in diagnostic_domains.items():
+            bound = maximum if enabled else 0
+            domain = model.proto.variables[index].domain
+            domain.clear()
+            domain.extend([0, bound])
+            if score_domains is not None:
+                score_domains[index] = (0, bound)
+            if score_var_exprs is not None:
+                score_var_exprs.pop(index, None)
     order, objectives = prepared['objective_order'], prepared['objectives']
     diagnostic_objectives = prepared['diagnostic_objectives']
     if diagnostic_objectives:

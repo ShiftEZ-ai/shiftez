@@ -204,6 +204,8 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
                         f'definition.requirements.{position}.capabilities.{clause_index}.minimum')
                         for lo, hi in zip(points, points[1:]))
             for lo, hi, minimum, capability, path in checks:
+                if check is not None:
+                    check()
                 # Fast path: prove count >= minimum without allocating per-candidate explanation dicts.
                 if not partial:
                     if capability is None:
@@ -217,6 +219,8 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
                             if capability in cap_for(pid, shift, lo, hi):
                                 matched += 1
                                 if matched >= minimum:
+                                    if check is not None:
+                                        check()
                                     break
                         if matched >= minimum:
                             continue
@@ -238,6 +242,8 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
                                 continue
                             matched += 1
                             if matched >= minimum:
+                                if check is not None:
+                                    check()
                                 break
                         if matched < minimum:
                             all_met = False

@@ -35,8 +35,6 @@ class StopGraceExpired(TimeLimit):
 
 class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
-    CHECK_POLL_INTERVAL_SECONDS = 0.01
-    CHECK_NEAR_DEADLINE_SECONDS = 1.0
 
     def __init__(self, progress=None, cancelled=None, *, search_control=None, checkpoint_solution=None,
                  close_search=None, check_budget=None):
@@ -63,7 +61,6 @@ class SolverControl:
         # Shown with every update: search budget, when the search began, which objective is being improved.
         self.context = {}
         self.search_control = search_control or _no_search_control
-        self._last_poll_at = None
         self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
         self.flush_checkpoint_solution = None
@@ -293,30 +290,10 @@ class SolverControl:
             else:
                 self.phase_timings[key] = self.phase_timings.get(key, 0) + now - self._phase_started
         self._phase, self._phase_started = name, now
-        self._last_poll_at = None
 
-    def check(self, *, force=False):
+    def check(self):
         if self.check_budget is not None:
             self.check_budget()
-        has_callbacks = self.cancelled is not _no_cancel or self.search_control is not _no_search_control
-        if not has_callbacks:
-            if self.stop_deadline is not None:
-                self.check_stop_grace()
-            if self.stopped and self.search_budget is None and self._phase == 'preparation':
-                raise TimeLimit()
-            if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
-                raise TimeLimit()
-            return
-        now = time.monotonic()
-        has_deadline = self.search_budget is None and self.deadline is not None
-        near_deadline = has_deadline and (self.deadline - now < self.CHECK_NEAR_DEADLINE_SECONDS)
-        if not force and not self.stopped and self.stop_deadline is None and not near_deadline:
-            last = self._last_poll_at
-            # Throttle custom callback polls strictly by monotonic wall time; frozen clocks always poll immediately.
-            if last is not None and last < now < last + self.CHECK_POLL_INTERVAL_SECONDS:
-                if has_deadline and now >= self.deadline:
-                    raise TimeLimit()
-                return
         if self.cancelled is not _no_cancel and self.cancelled():
             raise Cancelled()
         if self.search_control is not _no_search_control:
@@ -325,20 +302,11 @@ class SolverControl:
             self.check_stop_grace()
         if self.stopped and self.search_budget is None and self._phase == 'preparation':
             raise TimeLimit()
-        if self.search_budget is None and self.deadline is not None:
-            now = time.monotonic()
-            if now >= self.deadline:
-                raise TimeLimit()
-            near_deadline = self.deadline - now < self.CHECK_NEAR_DEADLINE_SECONDS
-        else:
-            near_deadline = False
-        if force or self.stopped or self.stop_deadline is not None or near_deadline:
-            self._last_poll_at = None
-        else:
-            self._last_poll_at = now
+        if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
+            raise TimeLimit()
 
     def stage(self, stage, **details):
-        self.check(force=True)
+        self.check()
         self._stage = stage
         self.progress({**self.context, 'stage': stage, 'elapsed_seconds': time.monotonic() - self.started,
                        'improvements_found': self.improvements_found,
@@ -441,7 +409,7 @@ class SolverControl:
         or plateau state."""
         # Keep the allocation's baseline even if the admission check sees a live extension.
         initial_budget = self.search_budget
-        self.check(force=True)
+        self.check()
         if self.stopped and tier is not None:
             return cp_model.UNKNOWN
 
@@ -649,7 +617,7 @@ class SolverControl:
                 raise Cancelled()
             return status
         try:
-            self.check(force=True)
+            self.check()
         except StopGraceExpired:
             if tier is None:
                 return cp_model.UNKNOWN

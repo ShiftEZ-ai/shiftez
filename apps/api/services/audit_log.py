@@ -1549,9 +1549,9 @@ def _redacted_change_summary(rows):
     return {"fields": [row["field"] for row in rows]} if rows else None
 
 
-def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
-                 correlation_id=None, target_type=None, outcome="success", impersonator_id=None):
-    """Record one audit event for a change made outside the command bus, in the caller's transaction.
+def _new_record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
+                      correlation_id=None, target_type=None, outcome="success", impersonator_id=None):
+    """Build one audit event without adding it to the session.
 
     The request context is the sole source for transport metadata. Envelope summaries intentionally contain field
     names only. Legacy ``reason``, ``detail`` and ``correlation_id`` remain populated during expand/contract.
@@ -1587,6 +1587,15 @@ def record_event(db, actor, action, *, reason, target_id=None, target_label=None
         after_summary=_redacted_change_summary(rows), reason=reason, correlation_id=legacy_correlation,
         detail={**(detail or {}), **({'target_label': target_label} if target_label else {}),
                 **({'changes': rows} if rows else {})})
+    return event
+
+
+def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
+                 correlation_id=None, target_type=None, outcome="success", impersonator_id=None):
+    """Record one audit event for a change made outside the command bus, in the caller's transaction."""
+    event = _new_record_event(db, actor, action, reason=reason, target_id=target_id, target_label=target_label,
+                              changes=changes, detail=detail, correlation_id=correlation_id,
+                              target_type=target_type, outcome=outcome, impersonator_id=impersonator_id)
     db.add(event)
     return event
 
@@ -1623,7 +1632,7 @@ def command_event(db, kind, result, *, department_id, actor_id, target_id, reaso
         identity_id=actor_id,
         support_grant_id=None,
     )
-    return record_event(
+    return _new_record_event(
         db, actor, event_action(kind, result), reason=reason, target_id=target_id,
         correlation_id=correlation_id, detail={**subject_detail(db, kind, result, department_id=department_id), **detail},
     )

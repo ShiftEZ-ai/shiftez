@@ -219,6 +219,7 @@ def test_command_event_enrichment_does_not_flush_a_pending_legacy_writer(h):
                 reason='Synthetic draft', correlation_id='synthetic-correlation', detail={},
             )
             assert len(flushes) == before
+            assert not db.new
     finally:
         event.remove(Session, 'before_flush', before_flush)
 

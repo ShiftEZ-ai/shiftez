@@ -195,6 +195,8 @@ def test_standard_audit_envelope_support_and_outcomes(h):
             assert event.target_type == 'feature_flag'
             with pytest.raises(ValueError, match='outcome'):
                 audit_log.record_event(db, actor(h), 'feature_flag.update', reason='bad', outcome='unknown')
+            with pytest.raises(ValueError, match='Register'):
+                audit_log.record_event(db, actor(h), 'unregistered.direct_action', reason='bad')
     finally:
         reset_request_context(token)
 
@@ -219,3 +221,20 @@ def test_command_event_enrichment_does_not_flush_a_pending_legacy_writer(h):
             assert len(flushes) == before
     finally:
         event.remove(Session, 'before_flush', before_flush)
+
+
+def test_command_events_use_registered_actions_and_standard_envelopes(h):
+    from apps.api.request_context import RequestContext, reset_request_context, set_request_context
+    actions = ('calendar.protection.propose', 'person.workload.activate', 'rule.catalogue.decline', 'workspace.create')
+    token = set_request_context(RequestContext(request_id='req-command', trace_id='trace-command'))
+    try:
+        with transaction(h.app.state.engine, write=True) as db:
+            events = [audit_log.command_event(
+                db, action, {}, department_id=h.seed['department_id'], actor_id=h.seed['identities']['admin'],
+                target_id=None, reason='Synthetic command event', correlation_id='command-correlation', detail={},
+            ) for action in actions]
+            assert [event.action for event in events] == list(actions)
+            assert all(event.schema_version == 1 for event in events)
+            assert all(event.request_id == 'req-command' and event.trace_id == 'trace-command' for event in events)
+    finally:
+        reset_request_context(token)

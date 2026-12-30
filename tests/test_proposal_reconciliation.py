@@ -39,6 +39,35 @@ def test_transient_overlay_keeps_promoted_assignment_revision(h):
     assert not original['team_lead']
 
 
+def test_overlay_reused_assignment_id_derives_role_and_source_from_written_role(h):
+    data = h.snapshot(h.shift(h.workspace())['workspace'])
+    [shift] = data['shifts']
+    [original] = shift['participants']
+    other_person = next(pid for pid in h.seed['people'] if pid != original['person_id'])
+    removal = {'shift_id': shift['id'], 'assignment_id': original['id'], 'person_id': original['person_id']}
+
+    # Same person, prior unchosen ('staff', 'manual'), proposal brings 'trainee' -> must not drift to chosen ('manual').
+    original.update(participation='staff', source='manual', revision=3)
+    proposal = {'additions': [{'shift_id': shift['id'], 'participant': {**original, 'participation': 'trainee'}}],
+                'removals': [removal]}
+    [updated] = overlay(data, proposal, [0], [0], transient=True)['shifts'][0]['participants']
+    assert (updated['participation'], updated['source']) == ('trainee', 'auto_schedule')
+
+    # Same person, prior chosen ('trainee', 'manual'), proposal brings 'staff' -> keeps chosen ('trainee', 'manual').
+    original.update(participation='trainee', source='manual', revision=3)
+    proposal = {'additions': [{'shift_id': shift['id'], 'participant': {**original, 'participation': 'staff'}}],
+                'removals': [removal]}
+    [kept] = overlay(data, proposal, [0], [0], transient=True)['shifts'][0]['participants']
+    assert (kept['participation'], kept['source']) == ('trainee', 'manual')
+
+    # Reused ID for a different person must not inherit prior person's chosen role or 'manual' source.
+    proposal = {'additions': [{'shift_id': shift['id'], 'participant': {
+        **original, 'person_id': other_person, 'participation': 'staff'}}], 'removals': [removal]}
+    [replaced_person] = overlay(data, proposal, [0], [0], transient=True)['shifts'][0]['participants']
+    assert (replaced_person['person_id'], replaced_person['participation'], replaced_person['source']) == (
+        other_person, 'staff', 'auto_schedule')
+
+
 @pytest.fixture
 def retention(h):
     current = h.snapshot(h.shift(h.workspace(), people=[])['workspace'])

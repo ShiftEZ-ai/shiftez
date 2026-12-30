@@ -151,13 +151,12 @@ def overlay(data, result, additions, removals, *, transient=False):
             p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
         proposed = []
         for p in changes[row['id']]:
+            role, source = written_role(replaced, p)
             if p['id'] in removed and p['id'] in previous:
                 prior = previous[p['id']]
-                role = chosen_role(prior)
-                proposed.append({**prior, **p, **({'participation': role} if role else {}),
+                proposed.append({**prior, **p, 'participation': role, 'source': source,
                                  'revision': prior['revision'] + int(not transient)})
             else:
-                role, source = written_role(replaced, p)
                 proposed.append({**p, 'participation': role, 'source': source})
         row['participants'] = [p for p in row['participants'] if p['id'] not in removed
                                and p['person_id'] not in places.get(row['id'], ())] + proposed

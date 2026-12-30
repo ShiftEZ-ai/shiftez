@@ -1236,6 +1236,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     continue
                 prior = original.get(pid)
                 chosen = chosen_role(prior) if prior is not None else ((snapshot.get('_chosen_roles') or {}).get(sid) or {}).get(pid)
+                if (chosen == 'trainee' and not effective_definition.get('supervision')
+                        and sid not in (data.get('_todays_supervision') or ())):
+                    continue
                 role = chosen or ('staff' if not effective_definition.get('supervision') else participation_for(data, pid, shift, a, b))
                 participant = {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, snapshot['fingerprint'] + sid + pid)),
                     'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],

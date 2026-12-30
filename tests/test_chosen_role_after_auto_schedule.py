@@ -141,6 +141,32 @@ def unsupervised_draft(h, *, way, has_supervisor):
     return h.detail(rota)['workspace'], trainee, replacement
 
 
+def unconfigured_supervision_draft(h, *, way='full', has_replacement=True, locked=False, fixed=False):
+    """A duty with no supervision configured holding a planner-chosen trainee."""
+    if way == 'full':
+        use_cp_sat(h)
+    clinic = h.configure('services', {'name': 'Synthetic unsupervised clinic', 'starts_on': '2020-01-01'})['record']['id']
+    trainee = h.configure('people', {'display_name': 'Synthetic chosen trainee'})['record']['id']
+    replacement = h.configure('people', {'display_name': 'Synthetic replacement'})['record']['id'] if has_replacement else None
+    for person in [trainee, *([replacement] if replacement else [])]:
+        h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': clinic, 'starts_on': '2020-01-01'})
+        h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    duty = h.configure('assignment_types', {'name': 'Synthetic unconfigured duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 1, 'maximum': 1}], 'maximum_duration_minutes': 960, 'supervision': None}})['record']['id']
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T16:00:00+02:00'
+    rota = h.workspace('Synthetic unconfigured supervision', '2026-10-04', '2026-10-11')
+    rota = create_duty(h, rota, start, end, duty=duty, service_id=clinic, people=[
+        {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'fixed': fixed},
+    ])
+    if locked:
+        shift = h.detail(rota)['shifts'][0]
+        h.command('coordinator', 'shift.action', {
+            'workspace_id': rota['id'], 'shift_ids': [shift['id']], 'action': 'lock',
+            'reason': 'Synthetic lock for protected supervision check',
+        }, revision=h.detail(rota)['workspace']['revision'])
+    return h.detail(rota)['workspace'], trainee, replacement
+
+
 @both
 @pytest.mark.parametrize('part', [False, True], ids=['whole', 'part'])
 @pytest.mark.parametrize('role, named', CASES)
@@ -299,3 +325,42 @@ def test_chosen_roles_preparation_key_and_determinism_hash_are_json_safe():
     assert in_memory_preparation_key(first, opts, False, False) != in_memory_preparation_key(second, opts, False, False)
     assert deterministic_input_hash(first, opts) is not None
     assert deterministic_input_hash(first, opts) != deterministic_input_hash(second, opts)
+
+
+@pytest.mark.parametrize('has_replacement', [True, False], ids=['with-replacement', 'without-replacement'])
+def test_cp_sat_rebalance_chosen_trainee_when_supervision_unconfigured(h, has_replacement):
+    rota, trainee, replacement = unconfigured_supervision_draft(h, way='full', has_replacement=has_replacement)
+    job = generate_job(h, rota, 'rebalance', way='full')
+    result = job['result']
+    assert result['status'] != 'translation_error'
+    if has_replacement:
+        assert job['status'] == 'succeeded' and result['status'] == 'candidate_feasible'
+        assert any(r['person_id'] == trainee for r in result['removals'])
+        assert all(a['participant']['person_id'] != trainee for a in result['additions'])
+        assert {a['participant']['person_id'] for a in result['additions']} == {replacement}
+        apply_job(h, rota, job)
+        assert places(h, rota, trainee) == []
+        [(_, seat)] = places(h, rota, replacement)
+        assert (chosen_role(seat), seat['participation'], seat['source']) == (None, 'staff', 'auto_schedule')
+    else:
+        assert result['status'] == 'requirements_conflict'
+        assert result['additions'] == [] and result['removals'] == []
+        assert result['conflict']['message']
+
+
+@pytest.mark.parametrize('way, mode, locked, fixed', [
+    ('full', 'fill_gaps', False, False),
+    ('full', 'rebalance', True, False),
+    ('full', 'rebalance', False, True),
+    ('basic', 'rebalance', False, False),
+], ids=['cp-sat-fill-gaps', 'cp-sat-locked', 'cp-sat-fixed', 'basic-rebalance'])
+def test_protected_or_basic_chosen_trainee_without_supervision_fails_closed(h, way, mode, locked, fixed):
+    rota, trainee, _ = unconfigured_supervision_draft(h, way=way, has_replacement=True, locked=locked, fixed=fixed)
+    job = generate_job(h, rota, mode, way=way)
+    result = job['result']
+    assert result['status'] == 'invalid_inputs'
+    codes = {f['code'] for f in result.get('issues', ())} | {
+        f['code'] for f in (result.get('validation') or {}).get('findings', ())}
+    assert 'SUPERVISION_UNCONFIGURED' in codes
+    [(_, seat)] = places(h, rota, trainee)
+    assert (chosen_role(seat), seat['participation'], seat['source']) == ('trainee', 'trainee', 'manual')

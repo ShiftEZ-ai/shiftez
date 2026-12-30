@@ -5,7 +5,7 @@ import io
 import json
 import pytest
 from uuid import uuid4
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 from sqlalchemy import select, true
@@ -904,7 +904,7 @@ def test_upgrade_grant_uses_its_source_in_raw_folded_filtered_and_exported_histo
     with transaction(h.app.state.engine, write=True) as db:
         holder_name = db.get(m.Identity, holder_id).display_name
         fields = dict(department_id=h.seed['department_id'], actor_id=holder_id, action='role.grant',
-                      target_id=str(uuid4()), created_at=datetime(2026, 10, 4, 9, tzinfo=timezone.utc),
+                      target_id=str(uuid4()), created_at=datetime(2026, 10, 4, 9, tzinfo=UTC),
                       reason='Grant the installation role')
         db.add_all([
             m.AuditEvent(**fields, correlation_id=upgrade_reference, detail={'source': 'migration'}),
@@ -969,7 +969,7 @@ def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monke
         identity(h, role, role.split('_'))
     ids = h.seed['identities']
     target = str(uuid4())
-    stamp = datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+    stamp = datetime(2026, 10, 3, 7, tzinfo=UTC)
     actions = ('auth.config.update', 'account.first_sign_in', 'auth.sign_in', 'auth.sign_in',
                'auth.sign_out', 'auth.session_revoke', 'account.invite')
     other_actions = {'auth.config.update', 'account.invite'}
@@ -1037,7 +1037,7 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
         identity(h, role, role.split('_'))
     ids = h.seed['identities']
     target = str(uuid4())
-    stamp = datetime(2026, 10, 3, 8, tzinfo=timezone.utc)
+    stamp = datetime(2026, 10, 3, 8, tzinfo=UTC)
     actions = (
         ('account.invite_accepted', ids['staff']),
         ('account.password_reset', ids['staff']),
@@ -1192,7 +1192,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     assert submit[4] == '\'=HYPERLINK("x")' and submit[3] == api['summary'] == 'submitted a rota' and submit[5] == 'no' and submit[6]
     zone = ZoneInfo(h.get('auditor', '/api/me')['organisation']['timezone'])
     local = datetime.fromisoformat(api['created_at'].replace('Z', '+00:00'))
-    local = (local if local.tzinfo else local.replace(tzinfo=timezone.utc)).astimezone(zone)
+    local = (local if local.tzinfo else local.replace(tzinfo=UTC)).astimezone(zone)
     assert submit[0] == local.strftime('%Y-%m-%d %H:%M:%S') and submit[1] == api['actor_display_name']
     assert all(r[2].startswith('workspace.') for r in rows[1:])
     monkeypatch.setattr(main, 'AUDIT_EXPORT_MAX', 1)
@@ -1205,7 +1205,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
 @pytest.mark.parametrize('cap', [2, 3])
 def test_csv_rows_stay_exactly_once_when_a_newer_change_arrives_between_batches(h, monkeypatch, cap):
     from packages.domain.reports import CsvWriter
-    engine, target, stamp = h.app.state.engine, str(uuid4()), datetime(2026, 10, 3, 7, tzinfo=timezone.utc)
+    engine, target, stamp = h.app.state.engine, str(uuid4()), datetime(2026, 10, 3, 7, tzinfo=UTC)
 
     def add(minute):
         ident = str(uuid4())
@@ -1595,7 +1595,7 @@ def test_home_rebuilds_the_operator_projection_on_the_first_read_after_upgrade(h
 def test_operator_reads_its_own_sign_ins_but_no_one_elses(h, role):
     ids = h.seed['identities']
     target = str(uuid4())
-    stamp = datetime(2026, 10, 4, 7, tzinfo=timezone.utc)
+    stamp = datetime(2026, 10, 4, 7, tzinfo=UTC)
     # (actor, session owner or None, action, owned by the operator)
     rows = [(ids['operator'], ids['operator'], 'auth.sign_in', True),
             (ids['operator'], None, 'account.first_sign_in', True),

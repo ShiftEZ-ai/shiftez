@@ -1330,10 +1330,13 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
         destination_ids = {destination['id'] for binding in source_bindings
                            for destination in binding.get('destinations', ())
                            if destination.get('kind') == 'policy' and destination.get('id')}
+        policy_status = (m.Policy.status == 'active' if not destination_ids else
+                         or_(m.Policy.status == 'active', and_(m.Policy.status == 'retired', m.Policy.id.in_(destination_ids))))
         policies = seeded_rows(db, [record(row) for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id,
-            or_(m.Policy.status == 'active', and_(m.Policy.status == 'retired', m.Policy.id.in_(destination_ids)))))])
-        policies = [row for row in policies if not row.get('definition', {}).get('workspace_id')]
+            m.Policy.department_id == actor.department_id, policy_status))])
+        policies = [row for row in policies
+                    if (row.get('active', True) or row['id'] in destination_ids)
+                    and not row.get('definition', {}).get('workspace_id')]
         exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
             m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved'))]
     else:

@@ -808,11 +808,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // "Not in force" is a state group, never a catch-all for missing
     // explanation metadata. Active rules without a question answer get a
     // distinct fallback so they remain visible and are not misreported as off.
-    const inForce=(x:Shown)=>isOn(x.e)&&x.lines.some(({line})=>effective(line)==='active');
+    const inForce=(x:Shown)=>isOn(x.e)&&(!x.lines.length||x.lines.some(({line})=>effective(line)==='active'));
     const unplaced=rows.filter(x=>inForce(x)&&!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group));
     const notInForce=rows.filter(x=>!inForce(x));
     return by==='question'
-      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>summaries.get(x.e.id)?.question_group===g.key)})),
+      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>inForce(x)&&summaries.get(x.e.id)?.question_group===g.key)})),
         {id:'other-active',name:unplacedActiveRulesLabel(),rows:unplaced},
         {id:'not-in-force',name:'Not in force',rows:notInForce}].filter(g=>g.rows.length)
       :by==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)

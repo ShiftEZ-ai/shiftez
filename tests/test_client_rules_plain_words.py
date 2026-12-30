@@ -57,6 +57,15 @@ console.log(JSON.stringify({{english,arabic}}));process.exit(0);"""
     assert json.loads(out.stdout) == {'english': 'Other active rules', 'arabic': 'قواعد نشطة أخرى'}
 
 
+def test_question_group_partition_keeps_inactive_rows_only_in_not_in_force():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / 'apps/web/src/rules_tree.ts').read_text(encoding='utf-8')
+    assert "rows:rows.filter(x=>inForce(x)&&summaries.get(x.e.id)?.question_group===g.key)" in source
+    assert "const notInForce=rows.filter(x=>!inForce(x))" in source
+    assert "!x.lines.length||x.lines.some(({line})=>effective(line)==='active')" in source
+
+
 def _rank_line():
     return {'id': 'l1', 'who': {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': ['k1']}]},
             'where': None, 'numbers': {'max': {'value': 5, 'level': 'mandatory'}}, 'measure': 'duties',

@@ -553,7 +553,12 @@ def test_department_explained_reads_no_retired_rule_versions(h):
 
     day = h.get('coordinator', '/api/rules/catalogue')['day']
     current = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    inactive = m.Policy(department_id=h.seed['department_id'], kind='max_duties', name='Synthetic switched-off rule',
+        definition={'rule': {'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, 'scope': {}, 'severity': 'mandatory'},
+        starts_on=date(2021, 1, 1), status='active', active=False, owner='Synthetic owner',
+        source='Synthetic history', created_by=h.seed['identities']['coordinator'])
     with transaction(h.app.state.engine, write=True) as db:
+        db.add(inactive)
         db.add_all(m.Policy(department_id=h.seed['department_id'], kind='max_duties', name=f'Synthetic retired version {i}',
             definition={'rule': {'kind': 'max_duties', 'maximum': 4, 'window': 'week'}, 'scope': {}, 'severity': 'mandatory'},
             starts_on=date(2021, 1, 1), ends_on=date(2026, 1, 1), status='retired', active=False, owner='Synthetic owner',
@@ -570,6 +575,7 @@ def test_department_explained_reads_no_retired_rule_versions(h):
     finally:
         event.remove(Session, 'loaded_as_persistent', row)
     assert current['id'] in {rule['rule_id'] for rule in result['rules']}
+    assert inactive.id not in {rule['rule_id'] for rule in result['rules']}
     assert loaded and 'retired' not in loaded
 
 

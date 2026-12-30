@@ -136,6 +136,14 @@ def _project(db, actor, rows):
     audit_log.mask_balance_details(db, actor, events)
     audit_log.mask_absence_category(db, actor, events)
     audit_log.bound_input_changes(events)
+    # Activity History can span every department in the organisation. Resolve and
+    # anonymise each department's subjects through the canonical audit projection
+    # so former-staff labels and person fields never expose stored raw details.
+    by_department = {}
+    for event in events:
+        by_department.setdefault(event["department_id"], []).append(event)
+    for department_id, department_events in by_department.items():
+        audit_log.subjects(db, department_id, department_events)
     return events
 
 

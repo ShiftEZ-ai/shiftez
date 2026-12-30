@@ -1,5 +1,5 @@
 """Deterministic tenant admission and weighted worker fairness tests."""
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -10,8 +10,9 @@ from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
 from apps.api.services.job_slots import DEFAULT_WORKER_FAIR_SHARE, fair_share_pick, heavy_job_counts, heavy_queue_allowed
 from apps.api.services.job_slots import heavy_queue_admission
-from apps.worker.main import _pick_claim_candidate
+from apps.worker import main as worker
 from packages.contracts.schemas import WorkerFairSharePolicy
+from .test_organisation_isolation import tenants  # noqa: F401 (two organisations)
 
 
 NOW = datetime(2026, 12, 29, 12, tzinfo=UTC)
@@ -65,7 +66,7 @@ def test_claim_falls_through_a_capped_priority_head_to_another_tenant():
     ]
     policies = {'busy': WorkerFairSharePolicy(heavy_running_cap=1), 'quiet': WorkerFairSharePolicy()}
 
-    selected = _pick_claim_candidate(rows, policies, {'busy': 1}, {}, NOW)
+    selected = worker._pick_claim_candidate(rows, policies, {'busy': 1}, {}, NOW)
 
     assert selected['job_id'] == 'quiet-0'
 
@@ -79,7 +80,7 @@ def test_claim_short_lane_is_visible_behind_a_capped_heavy_head():
     ]
     policies = {'busy': WorkerFairSharePolicy(heavy_running_cap=1)}
 
-    selected = _pick_claim_candidate(rows, policies, {'busy': 1}, {}, NOW)
+    selected = worker._pick_claim_candidate(rows, policies, {'busy': 1}, {}, NOW)
 
     assert selected['job_id'] == 'busy-short'
 
@@ -95,6 +96,56 @@ def test_policy_has_bounded_safe_defaults_and_rejects_invalid_caps():
 def test_queue_cap_refuses_the_next_heavy_job_with_a_safe_default():
     assert heavy_queue_allowed({'queued': 19}, DEFAULT_WORKER_FAIR_SHARE)
     assert not heavy_queue_allowed({'queued': 20}, DEFAULT_WORKER_FAIR_SHARE)
+
+
+def test_claim_fairness_persists_across_fresh_option_engines_for_two_organisations(tenants):
+    h, _owner, other, _sibling = tenants
+    engine = h.app.state.engine
+    local_workspace = h.workspace('Fairness local workspace')
+    other_admin = other['identities']['b_admin']
+    with transaction(engine, write=True) as db:
+        other_workspace = m.Workspace(
+            department_id=other['department_id'], name='Fairness other workspace',
+            starts_on=date(2026, 12, 1), ends_on=date(2027, 1, 1),
+            created_by=other_admin, last_edited_by=other_admin,
+        )
+        db.add(other_workspace)
+        db.flush()
+        jobs = [
+            m.Job(department_id=h.seed['department_id'], workspace_id=local_workspace['id'],
+                  requested_by=h.seed['identities']['coordinator'], kind='merge_preview',
+                  input_fingerprint=f'{index:064d}', input_snapshot={}, created_at=NOW)
+            for index in range(2)
+        ]
+        jobs.append(m.Job(department_id=other['department_id'], workspace_id=other_workspace.id,
+                          requested_by=other_admin, kind='merge_preview', input_fingerprint='2' * 64,
+                          input_snapshot={}, created_at=NOW))
+        db.add_all(jobs)
+        db.flush()
+        job_ids = [job.id for job in jobs]
+
+    with worker._CLAIM_FAIRNESS_LOCK:
+        worker._HEAVY_FAIRNESS.pop(engine, None)
+    try:
+        claimed_organisations = []
+        for _ in range(2):
+            claim_engine = engine.execution_options(rota_defer_busy_writer=False)
+            with transaction(claim_engine) as db:
+                claim = worker.claim_job(db, kinds={'merge_preview'})
+                assert claim is not None
+                claimed_organisations.append(claim['organisation_id'])
+            with transaction(engine, write=True) as db:
+                db.get(m.Job, claim['id']).status = 'succeeded'
+
+        assert set(claimed_organisations) == {h.seed['organisation_id'], other['organisation_id']}
+    finally:
+        with transaction(engine, write=True) as db:
+            for job_id in job_ids:
+                row = db.get(m.Job, job_id)
+                if row is not None:
+                    db.delete(row)
+        with worker._CLAIM_FAIRNESS_LOCK:
+            worker._HEAVY_FAIRNESS.pop(engine, None)
 
 
 def test_running_generation_sequence_consumes_the_heavy_running_cap(h):

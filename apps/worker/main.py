@@ -1796,6 +1796,8 @@ _HEAVY_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, objec
 def _claim_fairness_key(db, kinds):
     bind = db.get_bind()
     engine = getattr(bind, 'engine', bind)
+    while getattr(engine, '_proxied', None) is not None:
+        engine = engine._proxied
     lane = tuple(sorted(kinds)) if kinds is not None else ()
     return engine, lane
 

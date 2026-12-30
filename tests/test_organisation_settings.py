@@ -57,6 +57,7 @@ def test_effective_settings_reuses_the_sparse_row_within_a_read_transaction(h):
 
 def test_worker_fair_share_requires_deployment_settings_authority_in_multi_tenant_mode(tenants):
     h, _owner, _other, _sibling = tenants
+    grant_branding_editor(h)
     organisation = h.get('admin', '/api/me')['organisation']
 
     refused = h.command('admin', 'organisation.settings', {

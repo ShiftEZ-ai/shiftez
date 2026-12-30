@@ -157,6 +157,10 @@ def command(db, actor, command, settings):
         m.ScoreCheckExtractionJob.kind == 'test',
         m.ScoreCheckExtractionJob.state.in_(['queued', 'running'])).limit(1)),
         'JOB_ALREADY_RUNNING', 'A connection test is already queued or running', 409)
+    from .organisation_usage import admit_job
+    admission = admit_job(db, actor.organisation_id, 'score_check')
+    require(admission.allowed, admission.code, 'This organisation has reached its AI usage quota', 429,
+            {'resource': admission.resource, 'used': admission.used, 'limit': admission.limit})
     job = m.ScoreCheckExtractionJob(department_id=actor.department_id, profile_id=row.id,
         requested_by=actor.identity_id, profile_revision=row.revision, kind='test')
     db.add(job)
@@ -183,6 +187,10 @@ def queue_file(db, actor, batch, source, profile, settings):
             'SCORE_PROVIDER_DISABLED', 'Enable this provider and set its key first', 409)
     require(batch.profile_revision == profile.revision, 'STALE_REVISION', 'The provider changed; acknowledge it again', 409)
     require(source.extraction_job_id is None, 'JOB_ALREADY_RUNNING', 'This file already has a reading job', 409)
+    from .organisation_usage import admit_job
+    admission = admit_job(db, actor.organisation_id, 'score_check')
+    require(admission.allowed, admission.code, 'This organisation has reached its AI usage quota', 429,
+            {'resource': admission.resource, 'used': admission.used, 'limit': admission.limit})
     job = m.ScoreCheckExtractionJob(department_id=actor.department_id, source_id=source.id,
         profile_id=profile.id, profile_revision=profile.revision, requested_by=actor.identity_id,
         privacy_acknowledged_at=batch.privacy_acknowledged_at, kind='extraction')

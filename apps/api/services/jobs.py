@@ -44,6 +44,17 @@ def require_solver_compatible(snapshot):
     require(not issues, 'SOLVER_RULE_INCOMPATIBLE', 'Resolve rule settings before generating', 422, issues)
 
 
+def require_job_admission(db, actor, kind):
+    """Use the shared entitlement evaluator before creating a durable job."""
+    from .organisation_usage import admit_job
+    decision = admit_job(db, actor.organisation_id, kind)
+    require(decision.allowed, decision.code, 'This organisation has reached its usage quota', 429,
+            {'resource': decision.resource, 'used': decision.used, 'limit': decision.limit,
+             'period_start': decision.period_start.isoformat() if decision.period_start else None,
+             'period_end': decision.period_end.isoformat() if decision.period_end else None})
+    return decision
+
+
 def catalogue_proof_identity():
     from .catalogue_proof_identity import identity
     return identity()
@@ -63,6 +74,7 @@ def enqueue_catalogue_proof(db, actor, candidate):
     require(not candidate['blocked'], 'CONVERSION_BLOCKED', 'Resolve the department conversion blockers first',
             409, candidate['blocked'])
     require(candidate['bindings'], 'NOTHING_TO_MOVE', 'No legacy sources remain to convert', 409)
+    require_job_admission(db, actor, 'catalogue_proof')
     rotas = list(db.scalars(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
         shared_clause(),
         m.Workspace.status.in_(['draft', 'submitted', 'approved'])).order_by(m.Workspace.id)))
@@ -130,6 +142,7 @@ def generation_request_from_snapshot(workspace, snapshot):
 def queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
                              group_metadata=None, *, engine=None):
     """Persist a small generation request; the worker freezes the full graph after leasing it."""
+    require_job_admission(db, actor, 'generation')
     from apps.api.input_changes import watermark
     from .workspace_inputs import effective_inputs
     department = db.get(m.Department, actor.department_id)
@@ -330,6 +343,7 @@ def create_job(db, actor, command, settings):
     snapshot['currency_hint'] = currency_hint(db, workspace)
     snapshot['repair_unavailable'] = False
     snapshot['repair_conflicts'] = False
+    require_job_admission(db, actor, value.kind)
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                 kind=value.kind, input_fingerprint=snapshot['fingerprint'], input_snapshot=snapshot,
                 search_control=None)
@@ -440,6 +454,7 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
         job.revision += 1
     if pending:
         db.flush()
+    require_job_admission(db, actor, 'validation')
     snapshot = {**data, 'validation_request_key': request_key}
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
@@ -503,6 +518,7 @@ def queue_planner_preview(db, actor, command):
         if (snapshot.get('planner_command_key') == key
                 and snapshot.get('planner_source_fingerprint') == source):
             return {'job': job_record(existing), 'source_fingerprint': source, 'joined': True}
+    require_job_admission(db, actor, 'planner_preview')
     snapshot = {
         'workspace': {'id': workspace.id, 'revision': workspace.revision,
                       'content_revision': workspace.content_revision, 'status': workspace.status},
@@ -542,6 +558,7 @@ def queue_fill_options(db, actor, value):
         snapshot = existing.input_snapshot or {}
         if snapshot.get('fill_options_request_key') == key:
             return _attach_fill_options_consumer(db, actor, existing, source, key, joined=True)
+    require_job_admission(db, actor, staffing.FILL_OPTIONS_JOB_KIND)
     snapshot = {'workspace': {'id': workspace.id, 'revision': workspace.revision, 'status': workspace.status},
                 'fill_options': request, 'fill_options_request_key': key, 'fingerprint': source}
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id,

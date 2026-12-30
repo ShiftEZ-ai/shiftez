@@ -5,9 +5,41 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import AuthHomeInbox, { InboxView } from './index'
 
 const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
-afterEach(() => { cleanup(); vi.restoreAllMocks(); window.location.hash = '' })
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  window.history.replaceState(null, '', '/')
+  window.location.hash = ''
+})
 function mount(path: string) { window.location.hash = `#${path}`; return render(<QueryClientProvider client={client()}><AuthHomeInbox /></QueryClientProvider>) }
 describe('Lane 1 auth and inbox', () => {
+  it('reacts to hash navigation and normalizes the /v2 pathname', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = String(input)
+      if (url.includes('/api/me')) return new Response(JSON.stringify({ orgId: 'o1', deptId: 'd1' }))
+      if (url.includes('/api/home')) return new Response(JSON.stringify({}))
+      if (url.includes('/api/notifications')) return new Response(JSON.stringify({ notifications: [], unread_total: 0 }))
+      if (url.includes('/api/releases')) return new Response(JSON.stringify({ releases: [] }))
+      return new Response('{}')
+    })
+
+    window.location.hash = '#/home'
+    render(<QueryClientProvider client={client()}><AuthHomeInbox /></QueryClientProvider>)
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Home' })).toBeTruthy())
+
+    window.location.hash = '#/inbox'
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Inbox' })).toBeTruthy())
+
+    window.location.hash = '#/releases'
+    fireEvent(window, new HashChangeEvent('hashchange'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'What’s new' })).toBeTruthy())
+
+    window.history.replaceState(null, '', '/v2/inbox')
+    fireEvent(window, new PopStateEvent('popstate'))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Inbox' })).toBeTruthy())
+  })
+
   it('keeps typed email after a failed sign-in and reports the failure', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ error: { message: 'Incorrect password' } }), { status: 401 }))
     mount('/auth/sign-in'); fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'clinician@example.test' } }); fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'bad-password' } }); fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))

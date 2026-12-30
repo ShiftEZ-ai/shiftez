@@ -198,6 +198,19 @@ def process_event(db, event, settings, *, adapter=None):
     return event.processing_status
 
 
+def enabled(engine, organisation_id):
+    """Return whether this tenant has the Moyasar webhook boundary enabled."""
+    try:
+        with transaction(engine) as db:
+            bind_organisation(db, str(organisation_id))
+            provider = db.scalar(select(m.PaymentProviderSettings))
+            return provider is not None and provider.provider == 'moyasar'
+    except (ValueError, RuntimeError):
+        # Invalid path values and an unavailable tenant context are both closed to
+        # the caller. The request handler authenticates before exposing any 503.
+        return False
+
+
 def receive(engine, organisation_id, raw, headers, settings):
     """Persist and process one request, returning ``duplicate`` or ``accepted``."""
     organisation_id = str(organisation_id)

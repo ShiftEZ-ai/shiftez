@@ -268,6 +268,15 @@ def webhook(h, organisation_id, payload, secret='synthetic-webhook-secret', **he
                         headers={'origin': h.settings.public_origin, 'x-moyasar-signature': signature, **headers})
 
 
+def test_unconfigured_webhook_authenticates_before_feature_off_response(h):
+    payload = {'id': 'event-feature-off', 'type': 'payment_paid'}
+    raw = json.dumps(payload, separators=(',', ':')).encode()
+    response = TestClient(h.app, base_url=h.settings.public_origin).post(
+        f"/api/billing/webhooks/moyasar/{h.seed['organisation_id']}",
+        content=raw, headers={'origin': h.settings.public_origin})
+    assert response.status_code == 401 and response.json()['error']['code'] == 'PAYMENT_WEBHOOK_SIGNATURE'
+
+
 def test_signed_webhook_is_durable_and_duplicate_safe(h, provider, monkeypatch):
     owed = owing(h)
     connect(h, webhook_secret='synthetic-webhook-secret')

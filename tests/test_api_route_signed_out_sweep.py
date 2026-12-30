@@ -75,6 +75,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("DELETE", AGENT_PATH): "agent_disabled_empty",
     # External monitor webhook (requires configured shared secret token; 404/401 when unconfigured/wrong)
     ("POST", "/api/system/monitor-events"): "monitor_webhook",
+    # Payment webhook is externally callable only when its tenant configuration can verify a signature.
+    ("POST", "/api/billing/webhooks/moyasar/{organisation_id}"): "payment_webhook",
     # A payment provider's notice: its unguessable address is not found, and what was paid is asked of the provider.
     ("POST", "/api/billing/notices/{organisation_id}/{token}"): "public_404",
 }
@@ -100,6 +102,7 @@ QUERY_SAMPLES: dict[str, dict[str, str]] = {
 # Routes that bypass the browser same-origin header check by design.
 ORIGIN_EXEMPT_NON_SAFE = frozenset({
     ("POST", "/api/system/monitor-events"),
+    ("POST", "/api/billing/webhooks/moyasar/{organisation_id}"),
     ("POST", "/api/billing/notices/{organisation_id}/{token}"),
     ("POST", AGENT_PATH),
     ("DELETE", AGENT_PATH),
@@ -264,6 +267,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
                 assert response.status_code == 404 and not response.content, key
             elif kind == "monitor_webhook":
                 assert response.status_code in {401, 403, 404, 422}, (key, response.status_code)
+            elif kind == "payment_webhook":
+                assert response.status_code == 401 and response.json()["error"]["code"] == "AUTH_REQUIRED", key
             else:
                 raise AssertionError(f"Unhandled public route kind {kind!r} for {key}")
 

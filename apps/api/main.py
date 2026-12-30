@@ -5426,6 +5426,12 @@ def create_app(settings: Settings | None = None, engine=None):
         """Receive a signed Moyasar event. The path fixes the tenant before any payload is trusted."""
         from .services import payment_webhooks
         request.state.database.write_intent = True
+        # Provider deliveries are authenticated by their signature. When the
+        # feature is off there is no signature boundary, so require a session
+        # before exposing the configuration's 503 to a caller.
+        if not payment_webhooks.enabled(engine, organisation_id):
+            with transaction(engine) as db:
+                actor_for(request, db, write=True)
         enforce(engine, "billing-webhook-address", [peer_key(request)], 120, 60,
                 "Too many requests; wait a minute and try again")
         result = payment_webhooks.receive(engine, organisation_id, await request.body(), request.headers, settings)

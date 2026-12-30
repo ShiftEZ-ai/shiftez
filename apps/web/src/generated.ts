@@ -2268,6 +2268,11 @@ export type DutyTurnaround = {
   "tight_turnaround"?: boolean;
 };
 
+export type EffectiveRecordInterval = {
+  "starts_at"?: string | null;
+  "ends_at"?: string | null;
+};
+
 export type EligibilityInput = {
   "person_id": string;
   "service_id": string;
@@ -2864,6 +2869,7 @@ export type FindingCause = {
   "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "maximum_below_minimum" | "allocation_order_skipped";
   "maximum"?: OpposingMaximum | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
+  "eligible_people_breakdown"?: LeadPoolBreakdown | null;
   "sessions_found": number;
   "eligible_people": number;
   "places_available"?: number | null;
@@ -3810,6 +3816,14 @@ export type LeadDecision = {
   "skipped": Array<DecisionSkippedPerson>;
 };
 
+export type LeadPoolBreakdown = {
+  "category": number;
+  "service_eligibility": number;
+  "duty_type": number;
+  "tier": number;
+  "availability": number;
+};
+
 export type LeadSelectedPerson = {
   "person_id": string;
   "display_name": string;
@@ -3923,9 +3937,10 @@ export type LineSettings = {
   "when_person_ids"?: Array<string> | null;
   "supervisor_ids"?: Array<string> | null;
   "supervisor_conditions"?: Conditions | null;
-  "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | null;
+  "mode"?: "allowed_ranks" | "capacity" | "levelled" | "maximum_gap" | "round_robin" | null;
   "holder"?: "supervisors" | null;
-  "within"?: "session" | "calendar_week" | null;
+  "within"?: "session" | "calendar_week" | "week" | "rota" | null;
+  "tie_breaker"?: "person_id" | "display_name" | "short_code" | null;
   "trainee_category_ids"?: Array<string> | null;
   "overflow_maximum"?: number | null;
   "overflow_category_ids"?: Array<string> | null;
@@ -5182,6 +5197,9 @@ export type PlanningContextInput = {
 export type PlanningExclusion = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
   "failure_class"?: "data" | "configuration" | "code";
   "service_id"?: string | null;
   "rule_id"?: string | null;
@@ -5324,6 +5342,7 @@ export type PolicyActivationDecision = {
 export type PolicyDefinition = {
   "legacy_lead_conversion"?: LegacyLeadConversion | null;
   "schema_version"?: 1;
+  "role_equivalence_policies"?: Array<RoleEquivalencePolicy>;
   "scope"?: Scope;
   "severity"?: "mandatory" | "advisory";
   "strength"?: "low" | "medium" | "high" | "critical" | "off";
@@ -5938,6 +5957,9 @@ export type ReadinessGroup = {
   "rule_id"?: string | null;
   "people": number;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
   "assignment_type_id": string;
   "start": string;
   "end": string;
@@ -5951,6 +5973,10 @@ export type ReadinessRecordIssue = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "finding_key"?: string | null;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "effective_state"?: "current" | "future" | "historical" | "inactive" | "missing" | null;
+  "effective_reason"?: string | null;
+  "effective_interval"?: EffectiveRecordInterval | null;
+  "effective_state_counts"?: Partial<Record<"current" | "future" | "historical" | "inactive" | "missing", number>>;
   "failure_class"?: "data" | "configuration" | "code";
   "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code";
   "service_id"?: string | null;
@@ -6336,6 +6362,24 @@ export type RevisionRef = {
   "revision": number;
 };
 
+export type RoleEquivalencePolicy = {
+  "schema_version"?: 1;
+  "source_evidence": RoleEquivalenceSource;
+  "target_rank_id": string;
+  "service_ids": Array<string>;
+  "duty_type_ids"?: Array<string>;
+  "location_ids"?: Array<string>;
+  "starts_on": string;
+  "ends_on"?: string | null;
+};
+
+export type RoleEquivalenceSource = {
+  "category_ids"?: Array<string>;
+  "tags"?: Array<string>;
+  "capability_ids"?: Array<string>;
+  "conditions"?: Conditions | null;
+};
+
 export type RoleInput = {
   "identity_id": string;
   "role": "staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin" | "billing";
@@ -6510,6 +6554,7 @@ export type RotaSummary = {
   "workspace_id": string;
   "revision": number;
   "fingerprint": string;
+  "release_evidence"?: Record<string, unknown>;
   "as_of": string;
   "checked": boolean;
   "valid": boolean | null;
@@ -6534,6 +6579,8 @@ export type RotaSummary = {
 export type RotationBlock = {
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "length"?: number;
   "unit"?: "weeks" | "months";
   "department_available"?: boolean;
@@ -6566,6 +6613,8 @@ export type RotationChangeInput = {
   "rotation_id": string;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "starts_on": string;
   "ends_on": string;
   "private_reason": string;
@@ -6606,6 +6655,8 @@ export type RotationInput = {
   "person_id": string;
   "cohort_id": string;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id"?: string | null;
   "department_available"?: boolean;
   "starts_on": string;
@@ -6632,6 +6683,8 @@ export type RotationRecord = {
   "person_id": string;
   "cohort_id": string;
   "service_id": string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "mentor_id": string | null;
   "department_available": boolean;
   "starts_on": string;
@@ -8264,9 +8317,11 @@ export type SolverExclusionCount = {
 export type SpreadEvenly = {
   "kind": "spread_evenly";
   "holder"?: "supervisors";
-  "within"?: "session" | "calendar_week";
-  "mode"?: "levelled" | "maximum_gap";
+  "within"?: "session" | "calendar_week" | "week" | "rota";
+  "mode"?: "levelled" | "maximum_gap" | "round_robin";
   "maximum_gap"?: number;
+  "supervisor_conditions"?: Conditions | null;
+  "tie_breaker"?: "person_id" | "display_name" | "short_code";
 };
 
 export type StaffAccessBulkInput = {
@@ -8849,6 +8904,8 @@ export type TimelineRotationInput = {
   "ends_on"?: string | null;
   "rotation_type_id"?: string | null;
   "service_id"?: string | null;
+  "include_service_ids"?: Array<string>;
+  "exclude_service_ids"?: Array<string>;
   "cohort_id"?: string | null;
   "mentor_id"?: string | null;
   "department_available"?: boolean;
@@ -9696,7 +9753,7 @@ export const PER_PERSON_KINDS: readonly string[] = ["allocation_overtime", "allo
 export const LINE_KINDS: readonly string[] = ["allocation_overtime", "allocation_preference", "block_quota", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "max_duties", "max_hours", "maximum_participants", "min_rest", "minimum_cover", "restriction", "spread_evenly", "supervision_continuity", "supervision_limit"];
 export const NEVER_OVERRIDDEN: readonly string[] = ["forbidden_transition", "handover_overlap", "max_consecutive_duty_days", "maximum_participants", "min_rest", "minimum_cover", "rest_after_duty_run", "restriction", "spread_evenly", "supervision_limit", "team_lead_requirement"];
 export const LINE_NUMBER_FIELDS: Readonly<Record<string, readonly string[]>> = {"allocation_preference": ["priority", "session_priority"], "block_quota": ["amount"], "max_consecutive_days": ["maximum"], "max_consecutive_duty_days": ["maximum"], "max_consecutive_weekends": ["maximum"], "max_duties": ["maximum"], "max_hours": ["hours"], "maximum_participants": ["maximum"], "min_rest": ["hours"], "minimum_cover": ["minimum"], "rest_after_duty_run": ["hours"], "spread_evenly": ["maximum_gap"], "supervision_continuity": ["minimum_pairings"], "supervision_limit": ["maximum"]};
-export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode"], "supervision_continuity": ["period_days", "same_supervisor", "chain_rotations", "supervisor_conditions"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
+export const LINE_SETTINGS: Readonly<Record<string, readonly string[]>> = {"allocation_overtime": ["required_policy_ids"], "allocation_preference": ["supervisor_ids", "supervisor_conditions"], "block_quota": ["maximum_amount", "target_amount"], "minimum_cover": ["when_person_ids"], "spread_evenly": ["holder", "within", "mode", "supervisor_conditions", "tie_breaker"], "supervision_continuity": ["period_days", "same_supervisor", "chain_rotations", "supervisor_conditions"], "supervision_limit": ["mode", "trainee_category_ids", "overflow_maximum", "overflow_category_ids"]};
 export const ANY_LINE_SETTINGS: readonly string[] = ["block_quota"];
 export const QUOTA_AMOUNT_MAX = 100000 as const;
 export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = {"block_quota": ["amount", null, null], "handover_overlap": ["minutes", "minutes", "higher"], "max_consecutive_days": ["maximum", "days", "lower"], "max_consecutive_duty_days": ["maximum", "days", "lower"], "max_consecutive_weekends": ["maximum", "weekends", "lower"], "max_duties": ["maximum", "duties", "lower"], "max_hours": ["hours", "hours", "lower"], "maximum_participants": ["maximum", "people", "lower"], "min_rest": ["hours", "hours", "higher"], "minimum_cover": ["minimum", "people", "higher"], "rest_after_duty_run": ["hours", "hours", "higher"], "spread_evenly": ["maximum_gap", "gap", "lower"], "supervision_continuity": ["minimum_pairings", "pairings", "higher"], "travel_buffer": ["minutes", "minutes", "higher"]};

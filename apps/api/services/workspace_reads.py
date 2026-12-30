@@ -496,6 +496,7 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     from packages.domain.validation import ENGINE_VERSION
     from .operations import worker_state
     from .rota_summary import display_contract, validation_job_stamp
+    from apps.api.version import release_evidence
     now = m.now()
     day = now.astimezone(ZoneInfo(row.timezone)).date()
     versions = (ENGINE_VERSION,)
@@ -509,19 +510,20 @@ def summary_etag(db, actor, workspace, view, group_version_id):
                          worker_state(db, now)['worker_liveness'],
                          workspace.rule_adjustments or [], workspace.target_overrides or [],
                          workspace.accepted_issues or [], *draft_policy_hint(workspace).values(),
-                         *context_draft_hint(db, workspace).values())
+                         *context_draft_hint(db, workspace).values(), release_evidence())
 
 
 def worker_summary_etag(db, actor, workspace):
     """Validator for the bounded worker evidence projection."""
     from .operations import worker_heartbeat_max_age_seconds, worker_state
     from .rota_summary import validation_job_stamp
+    from apps.api.version import release_evidence
     now = m.now()
     return revision_etag("workspace-summary-worker-v2", workspace.id, workspace.revision,
                          validation_job_stamp(db, workspace_id=workspace.id),
                          actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), worker_state(db, now)['worker_liveness'],
-                         worker_heartbeat_max_age_seconds(db))
+                         worker_heartbeat_max_age_seconds(db), release_evidence())
 
 
 def rule_map_etag(db, actor, workspace):

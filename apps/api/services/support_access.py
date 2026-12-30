@@ -49,7 +49,7 @@ def _views(db, actor, *where):
                         'justification': grant.reason, 'ticket': grant.ticket or '',
                         'duration_minutes': grant.duration_minutes or min(grant.hours * 60, 30),
                         'scope': grant.scope or 'read_only', 'scoped_actions': grant.scoped_actions or [],
-                        'write_enabled': bool(grant.write_enabled), 'hours': grant.hours,
+                        'write_enabled': bool(grant.write_enabled),
                         'state': state(grant, moment), 'decided_by': decided_by,
                         **{key: aware(value) if (value := getattr(grant, key)) else None
                            for key in ('created_at', 'decided_at', 'expires_at', 'ended_at')}})

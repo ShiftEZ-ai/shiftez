@@ -19,9 +19,10 @@ def code(response, status):
     return response.json()["error"]["code"]
 
 
-def ask(h, organisation, hours=4, status=200):
+def ask(h, organisation, minutes=30, status=200):
     department = h.get("operator", f"{PATH}/{organisation}/support")["departments"][0]["id"]
-    answer = post(h, f"/{organisation}/support", {"department_id": department, "hours": hours, "reason": REASON}, status=status)
+    answer = post(h, f"/{organisation}/support", {"department_id": department, "duration_minutes": minutes,
+                                                  "ticket": "CASE-SYNTHETIC-3659", "justification": REASON}, status=status)
     return answer["grants"][0] if status == 200 else answer["error"]["code"]
 
 
@@ -168,11 +169,12 @@ def test_another_operator_cannot_open_the_approval(harbour):
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):
     h, organisation, _ = harbour
-    body = {"department_id": h.seed["department_id"], "hours": 4, "reason": REASON}
+    body = {"department_id": h.seed["department_id"], "duration_minutes": 30,
+            "ticket": "CASE-SYNTHETIC-3659", "justification": REASON}
     assert post(h, f"/{organisation}/support", body, status=404)["error"]["code"] == "NOT_FOUND"
     assert post(h, f"/{h.seed['organisation_id']}/support", body, status=409)["error"]["code"] == "OWN_ORGANISATION"
-    for hours in (0, s.SUPPORT_LIMITS["hours"] + 1):
-        post(h, f"/{organisation}/support", {**body, "hours": hours}, status=422)
+    for minutes in (14, s.SUPPORT_LIMITS["minutes"] + 1):
+        post(h, f"/{organisation}/support", {**body, "duration_minutes": minutes}, status=422)
 
 
 def test_every_step_is_audited_in_the_organisation_it_is_about(inside):

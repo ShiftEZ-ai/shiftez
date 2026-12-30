@@ -128305,74 +128305,22 @@
         "type": "string"
       },
       "duration_minutes": {
-        "anyOf": [
-          {
-            "maximum": 30,
-            "minimum": 1,
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Duration Minutes"
+        "maximum": 30,
+        "minimum": 15,
+        "title": "Duration Minutes",
+        "type": "integer"
       },
       "ticket": {
-        "anyOf": [
-          {
-            "maxLength": 160,
-            "minLength": 3,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Ticket"
+        "maxLength": 160,
+        "minLength": 3,
+        "title": "Ticket",
+        "type": "string"
       },
       "justification": {
-        "anyOf": [
-          {
-            "maxLength": 500,
-            "minLength": 3,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Justification"
-      },
-      "hours": {
-        "anyOf": [
-          {
-            "maximum": 30,
-            "minimum": 1,
-            "type": "integer"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Hours"
-      },
-      "reason": {
-        "anyOf": [
-          {
-            "maxLength": 500,
-            "minLength": 3,
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Reason"
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Justification",
+        "type": "string"
       },
       "scope": {
         "default": "read_only",
@@ -128400,7 +128348,10 @@
       }
     },
     "required": [
-      "department_id"
+      "department_id",
+      "duration_minutes",
+      "ticket",
+      "justification"
     ],
     "title": "SupportRequest",
     "type": "object"
@@ -128459,10 +128410,6 @@
       "write_enabled": {
         "title": "Write Enabled",
         "type": "boolean"
-      },
-      "hours": {
-        "title": "Hours",
-        "type": "integer"
       },
       "state": {
         "enum": [
@@ -128541,7 +128488,6 @@
       "scope",
       "scoped_actions",
       "write_enabled",
-      "hours",
       "state",
       "created_at",
       "decided_by",
@@ -128608,10 +128554,6 @@
           "write_enabled": {
             "title": "Write Enabled",
             "type": "boolean"
-          },
-          "hours": {
-            "title": "Hours",
-            "type": "integer"
           },
           "state": {
             "enum": [
@@ -128690,7 +128632,6 @@
           "scope",
           "scoped_actions",
           "write_enabled",
-          "hours",
           "state",
           "created_at",
           "decided_by",
@@ -128795,10 +128736,6 @@
             "title": "Write Enabled",
             "type": "boolean"
           },
-          "hours": {
-            "title": "Hours",
-            "type": "integer"
-          },
           "state": {
             "enum": [
               "pending",
@@ -128876,7 +128813,6 @@
           "scope",
           "scoped_actions",
           "write_enabled",
-          "hours",
           "state",
           "created_at",
           "decided_by",

@@ -11,11 +11,18 @@ from apps.api.schema import supported_revision
 from apps.worker import main as worker
 
 
+def readiness_status(response):
+    body = response.json()
+    assert body.get('status') in {'ready', 'unavailable'}
+    assert isinstance(body.get('dependencies'), dict)
+    return body['status']
+
+
 def test_migrated_database_is_ready_and_matches_actual_packaged_head(h):
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response = client.get('/health/ready')
         assert response.status_code == 200, response.text
-        assert response.json() == {'status':'ready'}
+        assert readiness_status(response) == 'ready'
         assert client.get('/health/live').status_code == 200
 
 
@@ -30,7 +37,7 @@ def test_stale_missing_or_multiple_recorded_heads_are_not_ready(h, versions, pat
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response=client.get(path)
         assert response.status_code==503
-        assert response.json()=={'status':'unavailable'}
+        assert readiness_status(response) == 'unavailable'
         assert client.get('/health/live').status_code==200
 
 
@@ -41,7 +48,7 @@ def test_uninitialised_database_is_explicitly_unready_without_sql_details(tmp_pa
         with TestClient(app,base_url='http://127.0.0.1:8000') as client:
             response=client.get(path)
             assert response.status_code==503
-            assert response.json()=={'status':'unavailable'}
+            assert readiness_status(response) == 'unavailable'
             assert 'alembic_version' not in response.text and str(tmp_path) not in response.text
             assert client.get('/health/live').status_code==200
     finally:
@@ -61,9 +68,9 @@ def test_only_service_readiness_requires_a_recent_worker_using_the_deployment_th
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response = client.get('/health/service')
         assert response.status_code == expected
-        assert response.json() == {'status': 'ready' if expected == 200 else 'unavailable'}
+        assert readiness_status(response) == ('ready' if expected == 200 else 'unavailable')
         response = client.get('/health/ready')
-        assert response.status_code == 200 and response.json() == {'status': 'ready'}
+        assert response.status_code == 200 and readiness_status(response) == 'ready'
         assert client.get('/health/live').status_code == 200
 
 
@@ -76,7 +83,7 @@ def test_service_readiness_requires_a_job_worker_not_a_push_only_pass(h, monkeyp
     worker.heartbeat(h.app.state.engine)
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response = client.get('/health/service')
-        assert response.status_code == 200 and response.json() == {'status': 'ready'}
+        assert response.status_code == 200 and readiness_status(response) == 'ready'
 
 
 def test_a_stale_retired_worker_does_not_make_a_live_worker_unready(h):
@@ -87,7 +94,7 @@ def test_a_stale_retired_worker_does_not_make_a_live_worker_unready(h):
                                      last_seen_at=moment-timedelta(seconds=age), passes=1))
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         response = client.get('/health/service')
-        assert response.status_code == 200 and response.json() == {'status': 'ready'}
+        assert response.status_code == 200 and readiness_status(response) == 'ready'
 
 
 @pytest.mark.parametrize('heads', [0,2])

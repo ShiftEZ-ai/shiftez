@@ -916,6 +916,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 from .email_delivery import queue
                 queue(db, event)
             event.state, event.last_error = "available_in_app", None
+            event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
             event.attempts += 1
         except Exception as exc:
             if organisation_faults.everyones(exc):
@@ -928,6 +929,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                 event.first_failed_at = event.first_failed_at or m.now()
                 event.dead_lettered_at = m.now()
                 event.dead_letter_reason = event.last_error
+            else:
+                event.first_failed_at = event.dead_lettered_at = event.dead_letter_reason = None
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})

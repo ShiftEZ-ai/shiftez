@@ -61,7 +61,10 @@ def asks_for_ranked_turns(policy):
     expands or checks the rules says what is wrong with them."""
     if policy.get('status', 'active') != 'active' or not policy.get('active', True):
         return False
-    rule = policy['definition']['rule']
+    definition = policy.get('definition')
+    rule = definition.get('rule') if isinstance(definition, dict) else None
+    if not isinstance(rule, dict):
+        return False
     if rule.get('kind') != 'catalogue':
         return rule.get('aim') == RANKED_TURNS
     lines = rule.get('lines')

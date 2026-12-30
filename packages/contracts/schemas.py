@@ -1283,6 +1283,8 @@ class RotationRecord(Schema):
     person_id: ID
     cohort_id: ID
     service_id: ID | None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     mentor_id: ID | None
     department_available: bool
     starts_on: date
@@ -2770,9 +2772,16 @@ PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
-# What stops a change to a published rota (#4952), kept in the department's display settings. `older_problems_stop`: a
-# mandatory problem the published rota had already stops it too, not only what the change causes or makes worse.
-PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": False}
+# What stops a change to a published rota (#4952), kept in the department's display settings.
+# `older_problems_stop`: a mandatory problem the published rota had already stops it too (default: False / No).
+# `absence_can_publish_uncovered`: an absence alone can be sent before somebody covers it, with explicit approver
+# confirmation of every open point one by one (default: True / Yes).
+PUBLISHED_CHANGE_DEFAULTS = {
+    "older_problems_stop": False,
+    "absence_can_publish_uncovered": True,
+}
+ABSENCE_OPEN_POINT_KINDS = ("supervision", "team_lead", "skill", "place")
+AbsenceOpenPointKind = Literal["supervision", "team_lead", "skill", "place"]
 
 
 class DepartmentSettingsInput(Schema):
@@ -2794,6 +2803,7 @@ class DepartmentSettingsInput(Schema):
         strict=True,
     )
     older_problems_stop: bool | None = Field(default=None, strict=True)
+    absence_can_publish_uncovered: bool | None = Field(default=None, strict=True)
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
         description='Recursively merges explicitly supplied fields into versioned department defaults; omitted groups and fields are preserved.')
@@ -3401,6 +3411,62 @@ def validate_attributes(definition: TypeDefinition, values: dict) -> dict:
     return values
 
 
+class RoleEquivalenceSource(Schema):
+    """Person-side evidence that may satisfy a target rank on a scoped session."""
+    category_ids: list[ID] = Field(default_factory=list, max_length=100)
+    tags: list[Tag] = Field(default_factory=list, max_length=30)
+    capability_ids: list[ID] = Field(default_factory=list, max_length=100)
+    conditions: Conditions | None = None
+
+    @model_validator(mode='after')
+    def explicit_matcher(self):
+        if not (self.category_ids or self.tags
+                or self.capability_ids or self.conditions):
+            raise ValueError('Choose a source rank, tag, capability or condition')
+        if len(self.category_ids) != len(set(self.category_ids)):
+            raise ValueError('Select each source rank once')
+        if len(self.capability_ids) != len(set(self.capability_ids)):
+            raise ValueError('Select each source capability once')
+        if len({tag.lower() for tag in self.tags}) != len(self.tags):
+            raise ValueError('Select each source tag once')
+        if self.conditions is not None:
+            only_fields(self.conditions, LEAD_FIELDS, 'Role equivalence source')
+        return self
+
+
+class RoleEquivalencePolicy(Schema):
+    """Versioned, dated and service-scoped evidence that satisfies one target rank."""
+    schema_version: Literal[1] = 1
+    source_evidence: RoleEquivalenceSource
+    target_rank_id: ID
+    service_ids: list[ID] = Field(min_length=1, max_length=32)
+    duty_type_ids: list[ID] = Field(default_factory=list, max_length=100)
+    location_ids: list[ID] = Field(default_factory=list, max_length=100)
+    starts_on: date
+    ends_on: date | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def accept_source_alias(cls, value):
+        if (isinstance(value, dict) and 'source' in value
+                and 'source_evidence' not in value):
+            return {key: item for key, item in value.items() if key != 'source'} | {
+                'source_evidence': value['source']}
+        return value
+
+    @model_validator(mode='after')
+    def valid_scope(self):
+        for name in ('service_ids', 'duty_type_ids', 'location_ids'):
+            values = getattr(self, name)
+            if len(values) != len(set(values)):
+                label = name.removesuffix('_ids').replace('_', ' ')
+                raise ValueError(f'Select each {label} once')
+        if self.ends_on is not None and self.ends_on <= self.starts_on:
+            raise ValueError(
+                'The equivalence effective interval must end after it starts')
+        return self
+
+
 class Scope(Schema):
     rotation_type_id: ID | None = None
     person_id: ID | None = None
@@ -3503,6 +3569,16 @@ class MaxDuties(Schema):
 class MinRest(Schema):
     kind: Literal["min_rest"]
     hours: float = Field(gt=0, le=168)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+
+    @model_validator(mode='after')
+    def directional_fields(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Min-rest from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Min-rest to scope')
+        return self
 
 
 class DutyRun(Schema):
@@ -3556,6 +3632,16 @@ class ForbiddenTransition(Schema):
     from_type_ids: list[ID] = Field(min_length=1, max_length=32)
     to_type_ids: list[ID] = Field(min_length=1, max_length=32)
     protected_side: Literal['earlier', 'later'] | None = Field(default=None, exclude_if=lambda value: value is None)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+
+    @model_validator(mode='after')
+    def directional_fields(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Forbidden-transition from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Forbidden-transition to scope')
+        return self
 
     @field_validator('from_type_ids', 'to_type_ids')
     @classmethod
@@ -3978,8 +4064,9 @@ class MaximumParticipants(Schema):
 
 SupervisionMode = Literal['allowed_ranks', 'capacity']
 SpreadHolder = Literal['supervisors']
-SpreadPeriod = Literal['session', 'calendar_week']
-SpreadMode = Literal['levelled', 'maximum_gap']
+SpreadPeriod = Literal['session', 'calendar_week', 'week', 'rota']
+SpreadMode = Literal['levelled', 'maximum_gap', 'round_robin']
+SpreadTieBreaker = Literal['person_id', 'display_name', 'short_code']
 LEVELLED_GAP = 1
 
 
@@ -4014,11 +4101,18 @@ class SpreadEvenly(Schema):
     within: SpreadPeriod = 'session'
     mode: SpreadMode = 'levelled'
     maximum_gap: int = Field(default=LEVELLED_GAP, ge=0, le=100, strict=True)
+    supervisor_conditions: Conditions | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(LEAD_FIELDS)})
+    tie_breaker: SpreadTieBreaker = Field(default='person_id', exclude_if=lambda value: value == 'person_id')  # noqa: E501
 
     @model_validator(mode='after')
     def supported_scope(self):
         if self.mode == 'levelled' and self.maximum_gap > LEVELLED_GAP:
-            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')
+            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')  # noqa: E501
+        if self.mode == 'round_robin' and self.maximum_gap != LEVELLED_GAP:
+            raise ValueError('Round-robin spread uses a maximum gap of 1')
+        only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
         return self
 
 
@@ -4319,9 +4413,15 @@ class ShiftSuccession(Schema):
     within_days: int = Field(default=1, ge=1, le=3, strict=True)
     series_length: int = Field(default=1, ge=1, le=7, strict=True)
     rest_days: int = Field(default=2, ge=1, le=3, strict=True)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
 
     @model_validator(mode='after')
     def configured(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Shift-succession from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Shift-succession to scope')
         lists = (self.type_order, self.from_type_ids, self.to_type_ids)
         if any(len(v) != len(set(v)) for v in lists):
             raise ValueError('Select each duty type once')
@@ -4875,9 +4975,9 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
+LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],  # noqa: E501
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
-                 'spread_evenly': ['holder', 'within', 'mode'],
+                 'spread_evenly': ['holder', 'within', 'mode', 'supervisor_conditions', 'tie_breaker'],  # noqa: E501
                  'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions'],
                  'block_quota': ['maximum_amount', 'target_amount']}
 # Kinds whose every line may set its own settings (a quota line's own at-most and target), not only a rule for its lines.
@@ -5376,8 +5476,9 @@ class LineSettings(Schema):
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: SupervisionMode | SpreadMode | None = None
-    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)
+    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)  # noqa: E501
     within: SpreadPeriod | None = Field(default=None, exclude_if=lambda value: value is None)
+    tie_breaker: SpreadTieBreaker | None = None
     trainee_category_ids: list[ID] | None = Field(default=None, max_length=100)
     overflow_maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
     overflow_category_ids: list[ID] | None = Field(default=None, max_length=100)
@@ -5456,6 +5557,9 @@ MAX_MERGED_RULES = 2000
 class PolicyDefinition(Schema):
     legacy_lead_conversion: LegacyLeadConversion | None = None
     schema_version: Literal[1] = 1
+    # Optional, explicitly scoped rank evidence stored with the existing policy JSON.
+    role_equivalence_policies: list[RoleEquivalencePolicy] = Field(
+        default_factory=list, max_length=200, exclude_if=lambda value: not value)
     scope: Scope = Field(default_factory=Scope)
     severity: Literal["mandatory", "advisory"] = "mandatory"
     # How much an advisory rule weighs; only a Fair share goal may exclude its audience with off.
@@ -5774,7 +5878,7 @@ def validate_blueprint_definition(rule_kind: str, definition_json: dict) -> dict
         value = getattr(rule, field, None)
         if value:
             raise ValueError(f'Organisation policy blueprints cannot bind department-local rule field {field!r}')
-    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within'):
+    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within', 'from_where', 'to_where'):
         _check_blueprint_conditions(getattr(rule, attr, None), attr)
     for attr in ('selection_order', 'groups', 'priority_groups', 'tiers'):
         for item in getattr(rule, attr, None) or ():
@@ -6135,6 +6239,7 @@ class QuotaProration(Schema):
     ends_on: date
     calendar_id: ID | None
     rounding: QuotaRounding = 'up'
+    session_unit_quantum: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
     weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
@@ -6328,6 +6433,25 @@ PublicFixHints = Annotated[list[FindingFixHint], _fitting_rows('fix_hints')]
 FailureClass = Literal['data', 'configuration', 'code']
 RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
 EvidenceState = Literal['unknown', 'confirmed_ineligible']  # No record at all, or a record that rules the person out.
+EffectiveRecordState = Literal['current', 'future', 'historical', 'inactive', 'missing']
+
+
+class EffectiveRecordInterval(Schema):
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
+
+
+class LeadRejectionDimension(Schema):
+    """A privacy-safe count of session candidates rejected for one eligibility dimension."""
+    code: str
+    count: int = Field(ge=1)
+
+
+class LeadTierSummary(Schema):
+    """Counts for one ordered lead tier, without person names or identifiers."""
+    tier: int = Field(ge=1)
+    candidate_count: int = Field(ge=0)
+    selected: bool
 
 
 class FindingSummary(Schema):
@@ -6344,6 +6468,10 @@ class FindingSummary(Schema):
     cause: PublicFindingCause = None
     fix_hints: PublicFixHints = Field(default_factory=list)
     supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
+    lead_rejection_dimensions: list[LeadRejectionDimension] = Field(default_factory=list)
+    lead_tier_summary: list[LeadTierSummary] = Field(default_factory=list)
+    lead_candidate_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    lead_rejected_candidate_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
 class FindingCauseGroup(Schema):
@@ -6531,6 +6659,8 @@ class FixListCause(Schema):
     already_published: bool = Field(default=False, exclude_if=lambda value: not value)
     # What a change that only reports an absence leaves in the absent person's own other duties: shown, it never stops.
     from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
+    # What an absence alone leaves open (supervision, team_lead, skill, place) when the approver confirms it (#4952).
+    absence_open: AbsenceOpenPointKind | None = Field(default=None, exclude_if=lambda value: value is None)
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
@@ -6583,6 +6713,7 @@ class FixListLeanCause(Schema):
     acknowledgeable: bool
     already_published: bool = Field(default=False, exclude_if=lambda value: not value)
     from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
+    absence_open: AbsenceOpenPointKind | None = Field(default=None, exclude_if=lambda value: value is None)
     new: bool
     detail_line: str = ''
     supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
@@ -6640,7 +6771,7 @@ class RotaReviewItem(Schema):
     sentence: str | None = None
     rule_id: str | None = None
     id: str
-    kind: Literal['rule_adjustment', 'target_override', 'acknowledged_gap']
+    kind: Literal['rule_adjustment', 'target_override', 'acknowledged_gap', 'absence_open_point']
     reason: str | None
     name: str | None = None
     source: dict[str, Any]
@@ -6764,6 +6895,7 @@ class RotaSummary(Schema):
     workspace_id: ID
     revision: int
     fingerprint: str
+    release_evidence: dict[str, Any] = Field(default_factory=dict)
     as_of: datetime
     checked: bool
     valid: bool | None
@@ -9454,6 +9586,8 @@ class RotationInput(Schema):
     person_id: ID
     cohort_id: ID = Field(json_schema_extra={"bulk": True})
     service_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})  # noqa: E501
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100, json_schema_extra={"bulk": True})  # noqa: E501
     mentor_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     department_available: bool = Field(default=True, json_schema_extra={"bulk": True})
     starts_on: date = Field(json_schema_extra={"bulk": True})
@@ -9463,8 +9597,20 @@ class RotationInput(Schema):
     def valid_dates(self):
         if self.ends_on <= self.starts_on or self.person_id == self.mentor_id:
             raise ValueError("Invalid rotation dates or self-mentorship")
-        if not self.service_id and not self.rotation_type_id:
-            raise ValueError("Select a rotation type or a service")
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError("service_id must match the single included service")
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError("Included and excluded services must be unique")
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError("A service cannot be both included and excluded")
+        self.include_service_ids = include
+        if not self.service_id and len(include) == 1:
+            self.service_id = include[0]
+        if not include and not self.rotation_type_id:
+            raise ValueError("Select a rotation type or an included service")
         return self
 
 
@@ -10757,6 +10903,7 @@ class LeadContextSegment(InstantInterval):
 class LeadContextFailure(InstantInterval):
     code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'UNAVAILABLE', 'RESTRICTION']
     message: str
+    reason_code: Literal['LEAD_CONTINUITY', 'LEAD_ORDER'] | None = Field(default=None, exclude_if=lambda value: value is None)
     sources: list[LeadSource]
     matched_tier: int | None = Field(default=None, exclude_if=lambda value: value is None)
     matched_tier_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -11528,6 +11675,9 @@ class PlanningRecordReference(Schema):
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
     evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_state: EffectiveRecordState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_interval: EffectiveRecordInterval | None = Field(default=None, exclude_if=lambda value: value is None)
     failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
@@ -11550,6 +11700,9 @@ class PlanningCandidate(Schema):
 
 class ReadinessGroup(SolverExclusionCount):
     evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_state: EffectiveRecordState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_interval: EffectiveRecordInterval | None = Field(default=None, exclude_if=lambda value: value is None)
     assignment_type_id: str
     start: datetime
     end: datetime
@@ -11563,6 +11716,10 @@ class ReadinessRecordIssue(Schema):
     code: PlanningExclusionCode
     finding_key: str | None = None
     evidence_state: EvidenceState | None = None
+    effective_state: EffectiveRecordState | None = None
+    effective_reason: str | None = None
+    effective_interval: EffectiveRecordInterval | None = None
+    effective_state_counts: dict[EffectiveRecordState, int] = Field(default_factory=dict)
     failure_class: FailureClass = 'data'
     remediation_type: RemediationType = 'data'
     service_id: str | None = None
@@ -12423,14 +12580,28 @@ class RotationBlock(Schema):
     """One block of a rotation plan: what the trainee rotates through and for how long."""
     rotation_type_id: ID | None = None
     service_id: ID | None = None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     length: int = Field(default=4, ge=1, le=52)
     unit: RotationBlockUnit = "weeks"
     department_available: bool = True
 
     @model_validator(mode="after")
     def defined(self):
-        if not self.rotation_type_id and not self.service_id:
-            raise ValueError("Choose a rotation type or a service for each block")
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError("service_id must match the single included service")
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError("Included and excluded services must be unique")
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError("A service cannot be both included and excluded")
+        self.include_service_ids = include
+        if not self.service_id and len(include) == 1:
+            self.service_id = include[0]
+        if not self.rotation_type_id and not include:
+            raise ValueError("Choose a rotation type or an included service for each block")  # noqa: E501
         return self
 
 
@@ -12482,6 +12653,8 @@ class RotationChangeInput(Schema):
     rotation_id: ID
     rotation_type_id: ID | None = None
     service_id: ID | None = None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     starts_on: date
     ends_on: date
     private_reason: str = Field(min_length=3, max_length=1000)
@@ -12490,6 +12663,18 @@ class RotationChangeInput(Schema):
     def valid_dates(self):
         if self.ends_on <= self.starts_on:
             raise ValueError("End must follow start")
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError("service_id must match the single included service")
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError("Included and excluded services must be unique")
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError("A service cannot be both included and excluded")
+        self.include_service_ids = include
+        if not self.service_id and len(include) == 1:
+            self.service_id = include[0]
         return self
 
 
@@ -12666,6 +12851,8 @@ class TimelineRotationInput(Schema):
     ends_on: date | None = None
     rotation_type_id: ID | None = None
     service_id: ID | None = None
+    include_service_ids: list[ID] = Field(default_factory=list, max_length=100)
+    exclude_service_ids: list[ID] = Field(default_factory=list, max_length=100)
     cohort_id: ID | None = None
     mentor_id: ID | None = None
     department_available: bool = True
@@ -12674,18 +12861,34 @@ class TimelineRotationInput(Schema):
 
     @model_validator(mode='after')
     def valid_action(self):
+        explicit = set(self.model_fields_set)
+        include = list(self.include_service_ids)
+        if self.service_id and not include:
+            include = [self.service_id]
+        if self.service_id and include != [self.service_id]:
+            raise ValueError('service_id must match the single included service')
+        if len(include) != len(set(include)) or len(self.exclude_service_ids) != len(set(self.exclude_service_ids)):  # noqa: E501
+            raise ValueError('Included and excluded services must be unique')
+        if set(include) & set(self.exclude_service_ids):
+            raise ValueError('A service cannot be both included and excluded')
+        # Keep model_fields_set untouched so callers (e.g. timeline_commands and
+        # action == 'template' checks) see only the fields supplied by the caller.
+        object.__setattr__(self, 'include_service_ids', include)
+        if not self.service_id and len(include) == 1:
+            object.__setattr__(self, 'service_id', include[0])
         if self.ends_on is not None and self.ends_on <= self.starts_on:
             raise ValueError('End must follow start (end is exclusive)')
         if self.action in {'move', 'resize', 'copy'} and (not self.rotation_id or self.expected_revision is None):
             raise ValueError('Choose a source rotation and its current revision')
         if self.action in {'create', 'resize'} and self.ends_on is None:
             raise ValueError('Choose an end date')
-        if self.action == 'create' and (not self.cohort_id or not (self.rotation_type_id or self.service_id)):
-            raise ValueError('Choose a cohort and a rotation type or service')
+        if self.action == 'create' and (not self.cohort_id or not (self.rotation_type_id or include)):  # noqa: E501
+            raise ValueError('Choose a cohort and a rotation type or included service')
         if self.action == 'template' and (not self.template_id or not self.cohort_id):
             raise ValueError('Choose a template and cohort')
-        if self.action == 'template' and self.model_fields_set & {
-                'ends_on', 'rotation_type_id', 'service_id', 'mentor_id', 'department_available'}:
+        if self.action == 'template' and explicit & {
+                'ends_on', 'rotation_type_id', 'service_id', 'include_service_ids', 'exclude_service_ids',
+                'mentor_id', 'department_available'}:
             raise ValueError('A template uses its saved block definitions and durations')
         if self.action in {'create', 'template'} and (self.rotation_id or self.expected_revision is not None):
             raise ValueError('New rotations do not take a source rotation or revision')
@@ -12921,9 +13124,10 @@ class ReviewDelegationInput(Schema):
 
 class RotaItemDecision(Schema):
     item_id: str
-    kind: Literal['adjustment', 'gap']
+    kind: Literal['adjustment', 'gap', 'absence_open_point']
     accept: bool
     reason: Reason | None = None
+    evidence_hash: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode='after')
     def rejection_reason(self):

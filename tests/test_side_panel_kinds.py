@@ -87,7 +87,7 @@ DIALOGS = {
     ('home.ts', "'Calendar file','You"),  # phone personal calendar file download chooser, as on Exports
     ('monitor_connection.ts', "'Monitor token','Cop"),  # the token, shown once: it blocks until it is copied
     ('pwa.ts', "way==='in-app'?'Open"),
-    ('planner_tools.ts', '`Move ${personName}`'),
+    ('planner_tools.ts', "['Move ',bidi(person"),
     ('requests.ts', '`Decline ${plural(op'),
     ('rule_catalogue.ts', '`History · ${e.name}'),
     ('rule_review.ts', "'Review '+(title||po"),

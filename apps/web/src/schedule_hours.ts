@@ -1,6 +1,6 @@
 /** Day by the hour: who is on duty at each time, and every session as a bar as long as it lasts, in rows by the view's
  *  group. Sessions at the same time take lanes of their own, so nothing covers anything. */
-import {el,badge,formatDate,formatTime,hoverCard,plural,toLocal,svg,untilLeft,LEGEND_ORDER} from './dom.js';
+import {bidi,el,badge,formatDate,formatTime,hoverCard,plural,toLocal,svg,untilLeft,LEGEND_ORDER} from './dom.js';
 import {serverNow} from './api.js';
 import {addDays,isClosed} from './planner_logic.js';
 import {ownDutyNotice,markToday,roving,weekView} from './planner_week.js';
@@ -105,12 +105,12 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
         key.mark(bar,'c:'+type.key,el('span',{class:`wl-ico duty-${type.hue}`,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
         if(under.length&&!published)key.mark(bar,'draft',el('span',{class:'wl-session key','aria-hidden':'true'}),'Draft',LEGEND_ORDER.layer);
         if(published)key.mark(bar,'under',el('span',{class:'wl-session under key','aria-hidden':'true'}),'Published',LEGEND_ORDER.layer);
-        hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},type.name),el('small',{},`${times} · ${shown.name}`))),...(f.trouble?[el('p',{},troublesOn(b,f))]:[]),
-          el('ul',{class:'hc-people'},...(s.participants as Row[]).map(p=>el('li',{},[b.fullName(String(p.person_id)),p.team_lead?'team lead':'',p.supervisor_person_id?`with ${b.fullName(String(p.supervisor_person_id))}`:'',p.overtime?'overtime':'',f.away.has(String(p.person_id))?'away':''].filter(Boolean).join(' · ')))),
+        hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},bidi(type.name)),el('small',{},`${times} · `,bidi(shown.name)))),...(f.trouble?[el('p',{},troublesOn(b,f))]:[]),
+          el('ul',{class:'hc-people'},...(s.participants as Row[]).map(p=>{const extra=[p.team_lead?'team lead':'',p.supervisor_person_id?`with ${b.fullName(String(p.supervisor_person_id))}`:'',p.overtime?'overtime':'',f.away.has(String(p.person_id))?'away':''].filter(Boolean).join(' · ');return el('li',{},bidi(b.fullName(String(p.person_id))),extra?` · ${extra}`:'');})),
           el('p',{},placesWords(b,f,[s])||plural((s.participants as Row[]).length,'person','people'))]);
         if(!published&&!o.still){dressSessions(b,bar,[s],{menu:false});withMenu(b,head,'Actions for '+type.name,()=>sessionEntries(b,[s]));}
         return bar;})));
-      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,headed(b,shown,el('b',{class:'clamp-2 wl-rh-name'},shown.name)),waitOf(b,own),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(count,'session')},String(count))),track(day,el('div',{class:'wl-lanes'},...bars))));
+      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,headed(b,shown,el('b',{class:'clamp-2 wl-rh-name'},bidi(shown.name))),waitOf(b,own),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(count,'session')},String(count))),track(day,el('div',{class:'wl-lanes'},...bars))));
     }
   }
   scroll.append(grid);root.append(scroll);host.replaceChildren(root);if(!o.still)roving(grid,scroll);

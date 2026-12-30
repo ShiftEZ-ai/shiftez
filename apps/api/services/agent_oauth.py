@@ -154,6 +154,8 @@ def _exchange(app, values, correlation_id):
     if not token or not client_id or kind == "code" and not (values.get("redirect_uri") and values.get("code_verifier")):
         return _oauth_error("invalid_request")
     with transaction(engine) as db:
+        from apps.api.db import bind_agent_token
+        bind_agent_token(db, digest(token))
         identity = db.scalar(select(m.AgentGrant.identity_id).join(m.AgentToken, (m.AgentToken.grant_id == m.AgentGrant.id)
                              & (m.AgentToken.organisation_id == m.AgentGrant.organisation_id)).where(
             m.AgentToken.token_hash == digest(token), m.AgentToken.kind == kind,

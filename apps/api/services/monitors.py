@@ -9,6 +9,7 @@ import stat
 from sqlalchemy import select
 from apps.api import models as m
 from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, digest, require_permission
+from apps.api.db import bind_monitor_token, bind_organisation
 from apps.api.errors import Problem, require
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
@@ -38,6 +39,8 @@ def authenticate(db, authorization):
     require(bool(authorization), "MONITOR_TOKEN_REQUIRED", "A monitor token is required", 401)
     scheme, _, token = authorization.partition(" ")
     candidate = digest(token)
+    if db.info.get("rota_organisation_id") is None:
+        bind_monitor_token(db, candidate)
     row = db.scalar(select(m.MonitorIntegration).where(m.MonitorIntegration.token_hash == candidate))
     # Compare fixed-size digests even for unknown tokens.
     matches = secrets.compare_digest(candidate, row.token_hash if row else "0" * 64)
@@ -46,6 +49,9 @@ def authenticate(db, authorization):
     paused = db.scalar(select(m.Organisation.paused_at).join(
         m.Department, m.Department.organisation_id == m.Organisation.id).where(m.Department.id == row.department_id))
     require(paused is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
+    organisation_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == row.department_id))
+    require(organisation_id is not None, "MONITOR_TOKEN_INVALID", "The monitor token is invalid", 403)
+    bind_organisation(db, organisation_id)
     return row.department_id
 
 

@@ -254,6 +254,11 @@ def test_only_the_side_that_receives_the_money_records_a_payment(h, role):
     assert h.client(role).get(platform_path(h) + "/billing").status_code == 403
 
 
+def test_an_unauthorised_staff_member_cannot_read_platform_billing(h):
+    reply = h.client("staff").get(platform_path(h) + "/billing")
+    assert (reply.status_code, reply.json()["error"]["code"]) == (403, "FORBIDDEN")
+
+
 def billed_to(h, *, interval="month", activated="2027-01-01", invoiced_on="2027-01-01", tax=0):
     """A plan of 310.00 for each period, invoiced up to a day. Returns the organisation."""
     set_up(h, tax_rate_bp=tax)

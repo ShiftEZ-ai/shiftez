@@ -36,7 +36,7 @@ from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, PreparedJson,
-                         allow_long_idle, bind_organisation, is_transient_database_error, make_engine, organisation_engine, retry_write,
+                         allow_long_idle, bind_organisation, bind_worker_queue_scope, is_transient_database_error, make_engine, organisation_engine, retry_write,
                          transaction)
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
@@ -694,6 +694,7 @@ def due_cover_checks(engine, now, limit):
         return {}
     resting = organisation_faults.resting(engine, 'notices') + organisation_faults.resting(engine, 'cover alerts')
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         organisations = list(db.scalars(select(m.Organisation.id).where(
             m.Organisation.paused_at.is_(None), m.Organisation.id.not_in(resting)).order_by(m.Organisation.id)))
     ended = _cover_look_ended.pop(engine, '')
@@ -729,6 +730,7 @@ def due_cover_checks(engine, now, limit):
 
 def organisations_to_notify(db):
     """The organisations with a notice to deliver or to recheck, the one that waited longest first."""
+    bind_worker_queue_scope(db)
     from apps.api.services import announcements, events
     waiting = db.scalars(select(m.Department.organisation_id).join(m.Outbox, m.Outbox.department_id == m.Department.id).where(
         m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
@@ -798,6 +800,7 @@ def dispatch_due(engine):
     now = m.now()
     checks, reminders = due_cover_checks(engine, now, limit), {}
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         # Off until reminder consent exists. Turning it on needs a look in each organisation, as for cover alerts: this
         # transaction names none.
         for reminder in duty_reminders.due_checks(db, now, limit):
@@ -1478,6 +1481,7 @@ def switched_off_jobs(engine, *, recovering_worker=None):
     The queue belongs to every organisation, but a rota is read only in a transaction that names its own."""
     global _BENCHMARK_JOBS
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         waiting = db.execute(select(m.Job.id, m.Department.organisation_id).join(
             m.Department, m.Department.id == m.Job.department_id).where(
             m.Department.score_check_enabled.is_(False), m.Job.workspace_id.is_not(None), not_paused(m.Job.department_id),
@@ -1502,6 +1506,7 @@ def enabled_jobs(switched_off):
 def oldest_queued_job(engine):
     switched_off = switched_off_jobs(engine)
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(switched_off), generation_sequence.ready_to_lease(), m.Job.status == 'queued')
                          .order_by(m.Job.created_at, m.Job.id).limit(1)).first()
         return ({'job_id': job.id, 'queued_seconds': max(0, (m.now() - aware(job.created_at)).total_seconds())}
@@ -1536,6 +1541,7 @@ def lost_jobs(db, *, recovering_worker=None, kinds=None, switched_off=()):
 
     Those that failed least come first, then the oldest. One on its pause is left out. So jobs that cannot be
     recovered never use up the places of the others."""
+    bind_worker_queue_scope(db)
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     retries = dict(_RECOVERY_RETRIES)
     paused = [job_id for job_id, (_, due) in retries.items() if due > time.monotonic()]
@@ -1549,11 +1555,13 @@ def lost_jobs(db, *, recovering_worker=None, kinds=None, switched_off=()):
 
 def unfinished_statuses(db):
     """Which of queued and running any job has, from the status index: most polls need no more than this."""
+    bind_worker_queue_scope(db)
     return set(db.scalars(select(m.Job.status).where(m.Job.status.in_(('queued', 'running'))).distinct()))
 
 
 def queued_job_available(db, *, kinds=None, switched_off=()):
     """Read-only poll: whether claim_job would admit a queued job."""
+    bind_worker_queue_scope(db)
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     return db.scalar(select(m.Job.id).where(
         wanted_jobs(kinds, switched_off), queued_job_admission(m.now(), settings), generation_sequence.ready_to_lease()).limit(1)) is not None
@@ -1634,12 +1642,13 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
                 raise
             with transaction(engine) as db:
                 db.scalar(select(1))  # refused if the database went away meanwhile; else the fault is this job's own
-            pause_recovery(engine, job_id, attempt, exc, recovering_worker=recovering_worker)
+            pause_recovery(engine, job_id, attempt, exc, recovering_worker=recovering_worker,
+                           organisation_id=organisation_id)
             failed_seconds += time.monotonic() - started
     return recovered
 
 
-def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None):
+def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None, organisation_id=None):
     now = time.monotonic()
     for other, (_, due) in list(_RECOVERY_RETRIES.items()):
         if due < now - RECOVERY_PAUSES[-1]:  # recovered by another worker or cancelled since
@@ -1650,11 +1659,11 @@ def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None):
     log.warning('job_recovery_failed', extra={'job_id': job_id, 'failures': failures, 'retry_seconds': pause,
                                               'error_code': failure_code(exc), **job_exception_fields(exc)})
     if recovering_worker is not None:
-        end_lease(engine, job_id, attempt)
-    note_recovery_wait(engine, job_id, attempt, pause, exc)
+        end_lease(engine, job_id, attempt, organisation_id=organisation_id)
+    note_recovery_wait(engine, job_id, attempt, pause, exc, organisation_id=organisation_id)
 
 
-def note_recovery_wait(engine, job_id, attempt, pause, exc):
+def note_recovery_wait(engine, job_id, attempt, pause, exc, *, organisation_id=None):
     """Tell the page of the run and Operations. If this fails, only their words are missing: the recovery goes on.
 
     Every writer replaces the whole metadata, so it is read under the lock of the row it is written to. Whoever holds that
@@ -1664,6 +1673,15 @@ def note_recovery_wait(engine, job_id, attempt, pause, exc):
              else 'refused' if isinstance(exc, SQLAlchemyError) else 'fault')
 
     def note(db):
+        if organisation_id is None:
+            bind_worker_queue_scope(db)
+            route = db.execute(select(m.Job.id, m.Department.organisation_id).join(
+                m.Department, m.Department.id == m.Job.department_id).where(m.Job.id == job_id)).first()
+            if route is None:
+                return
+            bind_organisation(db, route.organisation_id)
+        else:
+            bind_organisation(db, organisation_id)
         row = db.execute(select(m.Job.read_metadata, m.Job.department_id).where(
             m.Job.id == job_id, m.Job.status == 'running', m.Job.attempts == attempt).with_for_update(skip_locked=True)).first()
         if row is None or not isinstance(row.read_metadata, Mapping):
@@ -1683,13 +1701,22 @@ def note_recovery_wait(engine, job_id, attempt, pause, exc):
         log.warning('job_recovery_note_failed', extra={'job_id': job_id, 'error_code': failure_code(failed)})
 
 
-def end_lease(engine, job_id, attempt):
+def end_lease(engine, job_id, attempt, *, organisation_id=None):
     """Free the place of a job this worker held before it restarted, and could not recover.
 
     Its last renewal can be recent: without this it would keep its place, and wait for its next try, until the lease ran
     out. If the write fails, each later pass tries it again until then. The attempt tells it from the same job taken again
     since."""
     def end(db):
+        if organisation_id is None:
+            bind_worker_queue_scope(db)
+            route = db.execute(select(m.Job.id, m.Department.organisation_id).join(
+                m.Department, m.Department.id == m.Job.department_id).where(m.Job.id == job_id)).first()
+            if route is None:
+                return
+            bind_organisation(db, route.organisation_id)
+        else:
+            bind_organisation(db, organisation_id)
         db.execute(update(m.Job).where(m.Job.id == job_id, m.Job.status == 'running', m.Job.worker_id == WORKER_ID,
                                        m.Job.attempts == attempt, expired_lease(m.now(), seconds=JOB_LEASE_SECONDS).is_not(True))
                    .values(heartbeat_at=m.now() - timedelta(seconds=JOB_LEASE_SECONDS + 1))
@@ -1976,12 +2003,20 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
     names those to leave out (switched_off_jobs)."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
 
+    # Discovery is a narrow SELECT-only scope. The selected row is immediately reloaded after its department names
+    # the organisation, before any frozen input, result or requester data is inspected.
+    bind_worker_queue_scope(db)
+
     require_current_schema(db)
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     now = m.now()
     # Recheck deployment-wide capacity under the writer lock.
     # Count paused features and other departments until their leases expire.
-    queued = select(m.Job).where(wanted_jobs(kinds, switched_off), queued_job_admission(now, settings), generation_sequence.ready_to_lease())
+    # The discovery query returns only queue identity and tenant routing. Frozen snapshots, results and requester ids
+    # are loaded after the selected organisation is bound below.
+    queued = select(m.Job.id, m.Job.department_id, m.Department.organisation_id).join(
+        m.Department, m.Department.id == m.Job.department_id
+    ).where(wanted_jobs(kinds, switched_off), queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if first:
         queued = queued.order_by(m.Job.id.in_(first).desc())
     # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
@@ -2035,13 +2070,16 @@ def claim_job(db, *, kinds=None, first=(), switched_off=()):
             (validation_edit, 1),
             else_=2,
         )
-    job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
-                    .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+    selected = db.execute(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
+                          .with_for_update(skip_locked=True)).first()
+    if selected is None:
+        return None
+    job_id, department_id, organisation_id = selected
+    bind_organisation(db, organisation_id)
+    job = db.get(m.Job, job_id, with_for_update=True, populate_existing=True)
     if job is None:
         return None
     department = db.get(m.Department, job.department_id)
-    organisation_id = department.organisation_id
-    bind_organisation(db, organisation_id)
     if not department.score_check_enabled and benchmark_job(db, job.id):
         return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)
@@ -2824,6 +2862,13 @@ _refused_offers_resumed = WeakKeyDictionary()
 _refused_offers_waiting = WeakKeyDictionary()  # the organisations a round has still to ask
 
 
+def _worker_organisation_ids(engine):
+    """Discover tenant IDs under the narrow queue scope before opening tenant data."""
+    with transaction(engine) as db:
+        bind_worker_queue_scope(db)
+        return list(db.scalars(select(m.Organisation.id)))
+
+
 def prune_security_state(engine, batch=500, *, settings=None):
     """Remove bounded batches of expired sessions, counters and stream leases, and old login attempts, at most
     every 10 minutes. Login attempts are kept for the sign-in rate-limit window plus one day.
@@ -2838,28 +2883,44 @@ def prune_security_state(engine, batch=500, *, settings=None):
     if time.monotonic() - _pruned.get(engine, -3600.0) < 600:
         return 0
     moment = m.now()
+    removed = 0
+    from apps.api.auth import pending_activity_clause
+    from apps.api.services import mailboxes
+    from apps.api.session_activity import prune_orphans
+    cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
+    consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
+    # Discovery is the only cross-tenant operation. Every customer row is then read or
+    # changed in a transaction whose connection is bound to that organisation.
+    for organisation_id in _worker_organisation_ids(engine):
+        tenant_engine = organisation_engine(engine, organisation_id)
+        with transaction(tenant_engine, write=True) as conn:
+            mailboxes.prune(conn, settings)
+            sessions = select(m.Session.id).where(
+                or_(m.Session.expiry_unlimited.is_(False), m.Session.revoked.is_(True)),
+                m.Session.expires_at < cutoff, ~consent,
+                or_(m.Session.revoked.is_(True), ~pending_activity_clause(conn, cutoff))).limit(batch)
+            expired_calls = select(m.AgentCall.id).where(
+                m.AgentCall.created_at < moment - timedelta(days=agent_days)).order_by(
+                m.AgentCall.created_at, m.AgentCall.id).limit(batch)
+            removed += conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
+            removed += conn.execute(delete(m.AgentCall).where(
+                m.AgentCall.id.in_(expired_calls.scalar_subquery()))).rowcount
+        with transaction(tenant_engine) as conn:
+            removed += prune_orphans(conn, batch)
+
+    # Platform-only disposable state has no organisation policy and can be pruned once.
     with transaction(engine, write=True) as conn:
         from apps.api import stream_leases
-        from apps.api.auth import pending_activity_clause
-        from apps.api.services import agent_oauth, mailboxes
-        mailboxes.prune(conn, settings)
-        cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
-        consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
-        sessions = select(m.Session.id).where(or_(m.Session.expiry_unlimited.is_(False), m.Session.revoked.is_(True)),
-            m.Session.expires_at < cutoff, ~consent,
-            or_(m.Session.revoked.is_(True), ~pending_activity_clause(conn, cutoff))).limit(batch)
+        from apps.api.services import agent_oauth
         attempts = select(m.LoginAttempt.id).where(m.LoginAttempt.created_at < moment - timedelta(
             seconds=settings.password_login_window_seconds) - timedelta(days=1)).limit(batch)
         expired_limits = select(m.RateLimit.key_hash).where(m.RateLimit.expires_at < moment).limit(batch)
-        removed = (conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
-                   + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
-                   + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
-                   + agent_oauth.prune_expired_consents(conn, moment, batch)
-                   + stream_leases.prune_expired(conn, batch))
-    # Commit disposable state even if separately privileged audit retention is unavailable.
-    from apps.api.session_activity import prune_orphans
-    with transaction(engine) as conn:
-        removed += prune_orphans(conn, batch)
+        removed += (conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
+                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
+                    + agent_oauth.prune_expired_consents(conn, moment, batch)
+                    + stream_leases.prune_expired(conn, batch))
+
+    # Commit disposable audit state even if separately privileged retention is unavailable.
     with transaction(engine, write=True) as conn:
         if engine.dialect.name == "postgresql":
             removed += conn.scalar(text("SELECT prune_auth_login_events(:days, :batch)"),
@@ -2870,10 +2931,6 @@ def prune_security_state(engine, batch=500, *, settings=None):
                 m.AuthLoginEvent.created_at, m.AuthLoginEvent.id).limit(batch)
             removed += conn.execute(delete(m.AuthLoginEvent).where(
                 m.AuthLoginEvent.id.in_(expired_events.scalar_subquery()))).rowcount
-        expired_calls = select(m.AgentCall.id).where(
-            m.AgentCall.created_at < moment - timedelta(days=agent_days)).order_by(
-            m.AgentCall.created_at, m.AgentCall.id).limit(batch)
-        removed += conn.execute(delete(m.AgentCall).where(m.AgentCall.id.in_(expired_calls.scalar_subquery()))).rowcount
     _pruned[engine] = time.monotonic()
     return removed
 
@@ -2884,13 +2941,17 @@ def prune_feedback_screenshots(engine, batch=500):
         return 0
     _feedback_pruned[engine] = time.monotonic()
     moment = m.now()
-    expired = select(m.FeedbackReport.id).where(
-        m.FeedbackReport.screenshot.is_not(None),
-        m.FeedbackReport.created_at <= moment - timedelta(days=FEEDBACK_SCREENSHOT_DAYS),
-    ).order_by(m.FeedbackReport.created_at).limit(batch)
-    with engine.begin() as conn:
-        return conn.execute(update(m.FeedbackReport).where(m.FeedbackReport.id.in_(expired.scalar_subquery())).values(
-            screenshot=None, screenshot_media_type=None)).rowcount
+    removed = 0
+    for organisation_id in _worker_organisation_ids(engine):
+        expired = select(m.FeedbackReport.id).where(
+            m.FeedbackReport.screenshot.is_not(None),
+            m.FeedbackReport.created_at <= moment - timedelta(days=FEEDBACK_SCREENSHOT_DAYS),
+        ).order_by(m.FeedbackReport.created_at).limit(batch)
+        with transaction(organisation_engine(engine, organisation_id), write=True) as db:
+            removed += db.execute(update(m.FeedbackReport).where(
+                m.FeedbackReport.id.in_(expired.scalar_subquery())).values(
+                    screenshot=None, screenshot_media_type=None)).rowcount
+    return removed
 
 
 def prune_bulk_staged(engine):
@@ -2898,7 +2959,9 @@ def prune_bulk_staged(engine):
     if time.monotonic() - _bulk_staged_pruned.get(engine, -3600.0) < 600:
         return 0
     from apps.api.services.bulk_staged import EXPIRE_BATCH_SIZE, expire
-    count = retry_write(engine, expire)
+    count = 0
+    for organisation_id in _worker_organisation_ids(engine):
+        count += retry_write(organisation_engine(engine, organisation_id), expire)
     # Drain a full batch on the next pass instead of leaving a retention backlog for ten minutes.
     if count < EXPIRE_BATCH_SIZE:
         _bulk_staged_pruned[engine] = time.monotonic()
@@ -2928,7 +2991,8 @@ def resume_refused_offers(engine, limit=25):
         for swap_id, due in list(_REFUSED_OFFER_RETRIES.items()):
             if due <= started:
                 _REFUSED_OFFER_RETRIES.pop(swap_id, None)
-        with transaction(engine) as db:  # names no organisation: it reads offers, jobs and notices, never a rota
+        with transaction(engine) as db:  # names no organisation: it reads queue metadata, never a rota
+            bind_worker_queue_scope(db)
             waiting = _refused_offers_waiting[engine] = deque(
                 swaps.organisations_with_refused_automation(db, paused=list(_REFUSED_OFFER_RETRIES)))
     resumed = 0
@@ -2977,6 +3041,7 @@ def watch_agreed_swaps(engine):
     if started - _agreed_swaps_watched.get(engine, -3600.0) < AGREED_SWAP_SECONDS:
         return 0
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         organisations = swaps.organisations_with_agreed(db)
     changed = 0
     for organisation_id in organisations:
@@ -3024,6 +3089,7 @@ def tell_swaps_ended_earlier(engine):
         return 0
     _ended_earlier_due[engine] = time.monotonic() + ENDED_EARLIER_SECONDS  # a look that fails is repeated
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         organisations = published_changes.organisations_with_ended_earlier(db)
     told = 0
     for organisation_id in organisations:
@@ -3057,6 +3123,7 @@ def tell_published_limit_notices(engine, *, limit=PUBLISHED_LIMIT_NOTICE_BATCH,
     progress = _published_limit_notices_progress.get(engine)
     if progress is None:
         with transaction(engine) as db:
+            bind_worker_queue_scope(db)
             organisations = deque(published_limit_notices.organisations_to_check(db))
         progress = [organisations, None]
         _published_limit_notices_progress[engine] = progress
@@ -3119,6 +3186,7 @@ def _supersessions_done(engine):
 
 def _mark_supersessions_done(engine):
     def mark(db):
+        bind_worker_queue_scope(db)
         cursor = db.get(m.ReadProjectionWarmCursor, _SUPERSESSION_CURSOR_KEY, with_for_update=True)
         pending = db.scalar(select(m.Job.id).where(m.Job.kind == 'generation', m.Job.supersedes.is_(None)).limit(1))
         if pending is not None:
@@ -3148,6 +3216,7 @@ def fill_supersessions(engine, *, settings=None):
         from apps.api.services.jobs import (apply_supersession_backfill, prepare_supersession_backfill)
         # The potentially expensive JSON scan and supersession computation are read-only.
         with transaction(engine) as db:
+            bind_worker_queue_scope(db)
             if engine.dialect.name == 'postgresql':
                 timeout_ms = min(settings.command_statement_timeout_ms,
                                  max(1, settings.command_write_budget_ms - 1000))
@@ -3155,6 +3224,7 @@ def fill_supersessions(engine, *, settings=None):
             records, has_pending = prepare_supersession_backfill(
                 db, workspaces=settings.worker_supersession_workspaces,
                 rows=settings.worker_supersession_batch_size)
+            organisation_id = db.info.get('rota_organisation_id')
         if not has_pending:
             _mark_supersessions_done(engine)
             _supersessions_failures.pop(engine, None)
@@ -3162,7 +3232,10 @@ def fill_supersessions(engine, *, settings=None):
             return 0
         if not records:
             raise RuntimeError('supersession backfill found pending rows without readable facts')
-        count = retry_write(engine, lambda db: apply_supersession_backfill(db, records), serialize=False)
+        if not organisation_id:
+            raise RuntimeError('supersession backfill did not bind its organisation')
+        count = retry_write(organisation_engine(engine, organisation_id),
+                            lambda db: apply_supersession_backfill(db, records), serialize=False)
     except Exception:
         failures = _supersessions_failures.get(engine, 0) + 1
         _supersessions_failures[engine] = failures
@@ -3191,13 +3264,15 @@ def prune_generation_state(engine, *, settings=None):
     if time.monotonic() - _generation_pruned.get(engine, -3600.0) < 600:
         return 0
     settings = settings or engine.get_execution_options().get('rota_write_settings') or Settings.from_env()
-    retry_write(engine, lambda db: prune_abandoned_feasibility_results(db, settings.worker_batch_size), serialize=False)
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         organisations = list(db.scalars(select(m.Department.organisation_id).join(
-            m.Job, m.Job.department_id == m.Department.id).where(m.Job.kind == 'generation',
-            or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None))).distinct()))
+            m.Job, m.Job.department_id == m.Department.id).where(m.Job.kind == 'generation').distinct()))
     count = 0
     for organisation_id in organisations:  # whether a rota is still a draft is read under its own organisation
+        retry_write(organisation_engine(engine, organisation_id),
+                    lambda db: prune_abandoned_feasibility_results(db, settings.worker_batch_size),
+                    serialize=False)
         count += retry_write(organisation_engine(engine, organisation_id), lambda db: prune_generation_resume(
             db, days=settings.generation_resume_days, limit=settings.worker_batch_size,
             organisation_id=organisation_id), serialize=False)
@@ -3430,10 +3505,19 @@ def departments_with_email(engine):
 
     One whose settings cannot be read is left out: its emails wait until they can be."""
     with transaction(engine) as db:
-        rows = list(db.execute(select(m.Department.id, m.Department.email_settings).where(
+        bind_worker_queue_scope(db)
+        routes = list(db.execute(select(m.Department.id, m.Department.organisation_id).where(
             not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
                 m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
+    by_organisation = {}
+    for department_id, organisation_id in routes:
+        by_organisation.setdefault(organisation_id, []).append(department_id)
+    rows = []
+    for organisation_id, department_ids in by_organisation.items():
+        with transaction(organisation_engine(engine, organisation_id)) as db:
+            rows.extend(db.execute(select(m.Department.id, m.Department.email_settings).where(
+                m.Department.id.in_(department_ids))).all())
     return [(department_id, values) for department_id, values in rows if sent_or_later(
         'email_settings_unreadable', lambda: s.EmailSettings.model_validate(values), department_id=department_id)]
 
@@ -3450,6 +3534,7 @@ def issue_invoices(engine, settings=None):
     if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
         return 0
     with transaction(engine) as db:
+        bind_worker_queue_scope(db)
         if db.scalar(select(m.InvoiceSettings.id)) is None:
             return 0
         organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))

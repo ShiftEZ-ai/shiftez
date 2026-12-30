@@ -14,6 +14,7 @@ from packages.domain.time import aware
 from apps.api import models as m
 from apps.api.auth import (clear_account_delay, digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
+from apps.api.db import bind_account_link_token, bind_organisation
 from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
@@ -315,6 +316,8 @@ INVALID = "This link is not valid: it may have expired, been replaced or been us
 def find_link(db, token, *, for_update=False):
     require(isinstance(token, str) and 20 <= len(token) <= 100, "LINK_INVALID", INVALID, 404)
     hashed = digest(token)
+    if db.info.get("rota_organisation_id") is None:
+        bind_account_link_token(db, hashed)
     query = select(m.AccountLink).where(m.AccountLink.token_hash == hashed)
     account = None
     if for_update:
@@ -333,6 +336,9 @@ def find_link(db, token, *, for_update=False):
         require_sign_in(identity)
     require(identity is not None and account is not None and not identity.disabled, "LINK_INVALID", INVALID, 404)
     require(link.purpose != "invite" or account.accepted_at is None, "LINK_INVALID", INVALID, 404)
+    department_organisation = db.scalar(select(m.Department.organisation_id).where(m.Department.id == link.department_id))
+    require(department_organisation is not None, "LINK_INVALID", INVALID, 404)
+    bind_organisation(db, department_organisation)
     return link, identity, account
 
 

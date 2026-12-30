@@ -15,7 +15,7 @@ from sqlalchemy import case, func, or_, select, update
 from apps.api import models as m
 from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.db import organisation_engine, retry_write, transaction
+from apps.api.db import bind_worker_queue_scope, organisation_engine, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
@@ -135,6 +135,7 @@ def _free_slots(db, config):
 
 def next_batch(db, resting=()):
     """The due pushes of the next batch by organisation. Departments take turns, whichever organisation they are in."""
+    bind_worker_queue_scope(db)
     config = pwa.system(db)[0]
     slots = _free_slots(db, config)[0] if config.enabled else 0
     if not slots:

@@ -2035,6 +2035,9 @@ def retain_snapshot_input_savepoint(session, transaction):
     if transaction.nested:
         state = _snapshot_stamp_state(session)
         state['savepoints'][transaction] = (set(state['general']), set(state['availability']), set())
+        session.info.setdefault('_rota_scope_savepoints', {})[transaction] = {
+            key: session.info.get(key) for key in ('rota_platform_scope', 'rota_worker_queue_scope')
+        }
 
 
 @event.listens_for(Session, 'after_commit')
@@ -2067,6 +2070,36 @@ def discard_rolled_back_snapshot(session, previous_transaction):
             row = session.identity_map.get(key)
             if row is not None:
                 session.expire(row)
+    # SET LOCAL values written inside a savepoint disappear with ROLLBACK TO SAVEPOINT. Keep the
+    # application context and PostgreSQL context atomic so a later statement cannot run unbound.
+    if previous_transaction.nested and session.get_transaction() is not None:
+        connection = session.connection()
+        if organisation_id := session.info.get("rota_organisation_id"):
+            _set_organisation(connection, organisation_id)
+        if identity_id := session.info.get("rota_identity_id"):
+            _set_identity(connection, identity_id)
+        if department_ids := session.info.get("rota_sign_in_department_ids"):
+            _set_sign_in_departments(connection, department_ids)
+        for key, setting in (
+            ("rota_session_token_hash", SESSION_TOKEN_SETTING),
+            ("rota_calendar_token_hash", CALENDAR_TOKEN_SETTING),
+            ("rota_agent_token_hash", AGENT_TOKEN_SETTING),
+            ("rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING),
+            ("rota_monitor_token_hash", MONITOR_TOKEN_SETTING),
+        ):
+            if value := session.info.get(key):
+                _set_preauth(connection, setting, value)
+        scope_state = session.info.get('_rota_scope_savepoints', {}).pop(previous_transaction, None)
+        if scope_state is not None:
+            for key, setting in (("rota_platform_scope", PLATFORM_SCOPE_SETTING),
+                                 ("rota_worker_queue_scope", WORKER_QUEUE_SCOPE_SETTING)):
+                value = scope_state.get(key)
+                if value is None:
+                    session.info.pop(key, None)
+                    _clear_scope(connection, setting)
+                else:
+                    session.info[key] = value
+                    _set_scope(connection, setting, value)
 
 
 @event.listens_for(Session, 'after_rollback')
@@ -2080,6 +2113,7 @@ def discard_rolled_back_snapshot_inputs(session):
 @event.listens_for(Session, 'after_transaction_end')
 def discard_finished_snapshot_input_state(session, transaction):
     if transaction.parent is None:
+        session.info.pop('_rota_scope_savepoints', None)
         if (parents := session.info.pop('_request_parents', None)) is not None:
             parents.clear()
         session.info.pop('_request_authority', None)
@@ -2095,9 +2129,21 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_staffing_stamp_meta', None)
 
 
-# Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only
-# _set_organisation writes it, always transaction-locally.
+# Row security reads these transaction-local settings. Organisation context is the normal tenant boundary.
+# Identity context is used only during sign-in, before a department has selected the organisation. Its policies
+# expose the candidate identity's own role bindings and their parent departments so the normal organisation bind can
+# happen before any customer row is read or written.
 ORGANISATION_SETTING = "rota.organisation_id"
+IDENTITY_SETTING = "rota.identity_id"
+SIGN_IN_DEPARTMENTS_SETTING = "rota.sign_in_department_ids"
+# These are PostgreSQL GUC key names used to bind hashed tokens, not secret values.
+SESSION_TOKEN_SETTING = "rota.session_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+CALENDAR_TOKEN_SETTING = "rota.calendar_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+AGENT_TOKEN_SETTING = "rota.agent_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+ACCOUNT_LINK_TOKEN_SETTING = "rota.account_link_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+MONITOR_TOKEN_SETTING = "rota.monitor_token_hash"  # noqa: S105 - PostgreSQL GUC key name, not a secret value
+PLATFORM_SCOPE_SETTING = "rota.platform_scope"
+WORKER_QUEUE_SCOPE_SETTING = "rota.worker_queue_scope"
 
 
 class OrganisationContextError(RuntimeError):
@@ -2114,7 +2160,138 @@ def _set_organisation(connection, organisation_id):
         raise OrganisationContextError("The connection already carries another organisation")
 
 
-def bind_organisation(db, organisation_id):
+def _set_identity(connection, identity_id):
+    if connection.dialect.name != "postgresql":
+        return
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": IDENTITY_SETTING, "value": identity_id}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another sign-in identity")
+
+
+def _clear_identity(connection):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": IDENTITY_SETTING})
+
+
+def _set_sign_in_departments(connection, department_ids):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, :value, true)"),
+                       {"name": SIGN_IN_DEPARTMENTS_SETTING, "value": ",".join(department_ids)})
+
+
+def _clear_sign_in_departments(connection):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": SIGN_IN_DEPARTMENTS_SETTING})
+
+
+def _set_preauth(connection, name, value):
+    if connection.dialect.name != "postgresql":
+        return
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) "
+        "WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": name, "value": value}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another pre-authentication context")
+
+
+def _bind_preauth(db, info_key, setting, value):
+    if not isinstance(value, str) or len(value) != 64:
+        raise OrganisationContextError("The pre-authentication context must be a token digest")
+    bound = db.info.get(info_key)
+    if bound not in (None, value):
+        raise OrganisationContextError("This unit of work is already bound to another pre-authentication token")
+    _set_preauth(db.connection(), setting, value)
+    db.info[info_key] = value
+
+
+def bind_session_token(db, token_hash):
+    _bind_preauth(db, "rota_session_token_hash", SESSION_TOKEN_SETTING, token_hash)
+
+
+def bind_calendar_token(db, token_hash):
+    _bind_preauth(db, "rota_calendar_token_hash", CALENDAR_TOKEN_SETTING, token_hash)
+
+
+def bind_agent_token(db, token_hash):
+    _bind_preauth(db, "rota_agent_token_hash", AGENT_TOKEN_SETTING, token_hash)
+
+
+def bind_account_link_token(db, token_hash):
+    _bind_preauth(db, "rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING, token_hash)
+
+
+def bind_monitor_token(db, token_hash):
+    _bind_preauth(db, "rota_monitor_token_hash", MONITOR_TOKEN_SETTING, token_hash)
+
+
+def _clear_preauth(connection, setting):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": setting})
+
+
+def _set_scope(connection, name, value):
+    if connection.dialect.name != "postgresql":
+        return
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) "
+        "WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": name, "value": value}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another elevated read scope")
+
+
+def _clear_scope(connection, name):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": name})
+
+
+def clear_organisation(db):
+    """Drop a tenant binding after an already-authorised identity is retained in memory.
+
+    Platform routes authenticate in the operator's own tenant, then explicitly bind the target tenant (or a
+    platform read scope). Keeping this transition here prevents callers from mutating the PostgreSQL setting directly.
+    """
+    if db.in_nested_transaction():
+        raise OrganisationContextError("Clear the organisation before opening a savepoint")
+    if db.info.pop("rota_organisation_id", None) is not None:
+        _clear_scope(db.connection(), ORGANISATION_SETTING)
+    for key, setting in (("rota_platform_scope", PLATFORM_SCOPE_SETTING),
+                         ("rota_worker_queue_scope", WORKER_QUEUE_SCOPE_SETTING)):
+        if db.info.pop(key, None) is not None:
+            _clear_scope(db.connection(), setting)
+
+
+def bind_platform_scope(db, actor):
+    """Authorize a platform-wide metadata read through the installation permission only."""
+    if actor is None or not actor.permits(*s.PERMISSIONS["platform.organisations"]):
+        raise OrganisationContextError("Platform scope requires the platform organisation permission")
+    if db.info.get("rota_organisation_id") is not None:
+        raise OrganisationContextError("Clear the tenant before opening a platform scope")
+    if db.info.get("rota_worker_queue_scope") is not None:
+        raise OrganisationContextError("Clear the worker queue scope before opening a platform scope")
+    _set_scope(db.connection(), PLATFORM_SCOPE_SETTING, "platform.organisations")
+    db.info["rota_platform_scope"] = "platform.organisations"
+
+
+def bind_worker_queue_scope(db):
+    """Expose queue metadata for discovery, before the selected job is bound to its tenant."""
+    if db.info.get("rota_organisation_id") is not None:
+        raise OrganisationContextError("Worker queue discovery cannot widen a bound tenant transaction")
+    if db.info.get("rota_platform_scope") is not None:
+        raise OrganisationContextError("Worker queue discovery cannot widen a platform transaction")
+    _set_scope(db.connection(), WORKER_QUEUE_SCOPE_SETTING, "worker.queue")
+    db.info["rota_worker_queue_scope"] = "worker.queue"
+
+
+def bind_organisation(db, organisation_id, *, allow_nested=False):
     """Fix the session's organisation for row security. The current transaction and each one the session begins
     after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
     try:
@@ -2132,6 +2309,56 @@ def bind_organisation(db, organisation_id):
     # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
     _set_organisation(db.connection(), organisation_id)
     db.info["rota_organisation_id"] = organisation_id
+    # The identity context is only a pre-authentication bridge. Once the tenant is selected, clear it so the
+    # sign-in policies cannot widen reads beyond the bound organisation in the remainder of this transaction.
+    if db.info.pop("rota_identity_id", None) is not None:
+        _clear_identity(db.connection())
+    if db.info.pop("rota_sign_in_department_ids", None) is not None:
+        _clear_sign_in_departments(db.connection())
+    if db.info.pop("rota_platform_scope", None) is not None:
+        _clear_scope(db.connection(), PLATFORM_SCOPE_SETTING)
+    if db.info.pop("rota_worker_queue_scope", None) is not None:
+        _clear_scope(db.connection(), WORKER_QUEUE_SCOPE_SETTING)
+    for key, setting in (
+        ("rota_session_token_hash", SESSION_TOKEN_SETTING),
+        ("rota_calendar_token_hash", CALENDAR_TOKEN_SETTING),
+        ("rota_agent_token_hash", AGENT_TOKEN_SETTING),
+        ("rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING),
+        ("rota_monitor_token_hash", MONITOR_TOKEN_SETTING),
+    ):
+        if db.info.pop(key, None) is not None:
+            _clear_preauth(db.connection(), setting)
+
+
+def bind_identity(db, identity_id):
+    """Name the sign-in identity while resolving its department grants before an organisation is known."""
+    try:
+        valid = isinstance(identity_id, str) and str(uuid.UUID(identity_id)) == identity_id
+    except ValueError:
+        valid = False
+    if not valid:
+        raise OrganisationContextError("The sign-in identity context must be one stored identity id")
+    bound = db.info.get("rota_identity_id")
+    if bound not in (None, identity_id):
+        raise OrganisationContextError("This unit of work is already bound to another sign-in identity")
+    _set_identity(db.connection(), identity_id)
+    db.info["rota_identity_id"] = identity_id
+
+
+def bind_sign_in_departments(db, department_ids):
+    """Expose only the candidate identity's departments while sign-in chooses its organisation."""
+    ids = tuple(dict.fromkeys(department_ids))
+    try:
+        valid = all(isinstance(value, str) and str(uuid.UUID(value)) == value for value in ids)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise OrganisationContextError("The sign-in departments must be stored department ids")
+    bound = db.info.get("rota_sign_in_department_ids")
+    if bound not in (None, ids):
+        raise OrganisationContextError("This unit of work is already bound to other sign-in departments")
+    _set_sign_in_departments(db.connection(), ids)
+    db.info["rota_sign_in_department_ids"] = ids
 
 
 def organisation_engine(engine, organisation_id):
@@ -2153,6 +2380,39 @@ def remember_driver_connection(session, _transaction, connection):
 def set_transaction_organisation(session, _transaction, connection):
     if organisation_id := session.info.get("rota_organisation_id"):
         _set_organisation(connection, organisation_id)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_identity(session, _transaction, connection):
+    if identity_id := session.info.get("rota_identity_id"):
+        _set_identity(connection, identity_id)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_sign_in_departments(session, _transaction, connection):
+    if department_ids := session.info.get("rota_sign_in_department_ids"):
+        _set_sign_in_departments(connection, department_ids)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_preauth(session, _transaction, connection):
+    for key, setting in (
+        ("rota_session_token_hash", SESSION_TOKEN_SETTING),
+        ("rota_calendar_token_hash", CALENDAR_TOKEN_SETTING),
+        ("rota_agent_token_hash", AGENT_TOKEN_SETTING),
+        ("rota_account_link_token_hash", ACCOUNT_LINK_TOKEN_SETTING),
+        ("rota_monitor_token_hash", MONITOR_TOKEN_SETTING),
+    ):
+        if value := session.info.get(key):
+            _set_preauth(connection, setting, value)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_elevated_scopes(session, _transaction, connection):
+    if scope := session.info.get("rota_platform_scope"):
+        _set_scope(connection, PLATFORM_SCOPE_SETTING, scope)
+    if scope := session.info.get("rota_worker_queue_scope"):
+        _set_scope(connection, WORKER_QUEUE_SCOPE_SETTING, scope)
 
 
 def allow_long_idle(db, minutes: int):

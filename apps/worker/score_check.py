@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from apps.api import live, models as m
 from apps.api.auth import Actor, current_roles
-from apps.api.db import DatabaseWriteDeferred, organisation_engine, retry_write, transaction
+from apps.api.db import DatabaseWriteDeferred, bind_worker_queue_scope, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.settings import Settings
 from apps.api.services import score_check_provider as provider
@@ -234,6 +234,7 @@ def score_check_pending(engine):
     reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
               if engine.dialect.name == 'postgresql' else engine)
     with transaction(reader) as db:
+        bind_worker_queue_scope(db)
         now = m.now()
         return db.scalar(select(m.Department.organisation_id).join(
             m.ScoreCheckExtractionJob, m.ScoreCheckExtractionJob.department_id == m.Department.id).where(

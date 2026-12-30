@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, Actor, build_agent_actor, digest
-from apps.api.db import transaction
+from apps.api.db import bind_agent_token, bind_organisation, transaction
 from apps.api.errors import Problem, require
 from packages.domain.time import aware
 from .agent_grants import grant_audit, revoke_grants
@@ -76,6 +76,10 @@ def _current_actor(db, grant, settings, moment, *, correlation_id):
     if identity is None or identity.disabled:
         return Problem(401, "ACCESS_REVOKED", "Access has been revoked")
     organisation = db.get(m.Organisation, grant.organisation_id)
+    if organisation is not None:
+        bind_organisation(db, organisation.id)
+    else:
+        return _invalid_token()
     if organisation.paused_at is not None:
         return Problem(403, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE)
     day = moment.astimezone(ZoneInfo(organisation.timezone)).date()
@@ -100,6 +104,8 @@ def exchange(db, value, kind, client_id, resource, redirect_uri, verifier, setti
     if not _TOKEN.fullmatch(value or ""):
         return None
     key = digest(value)
+    if db.info.get("rota_organisation_id") is None:
+        bind_agent_token(db, key)
     token = db.get(m.AgentToken, key)
     if token is None or token.kind != kind or (kind == "code" and not _pkce(token, verifier, redirect_uri)):
         return None
@@ -149,6 +155,7 @@ def authenticate_request(request):
     from .agent_oauth import resource_url
     now = m.now()
     with transaction(request.app.state.engine, write=True, serialize=False) as db:
+        bind_agent_token(db, digest(value))
         row = db.execute(select(m.AgentGrant).join(m.AgentToken, (m.AgentToken.grant_id == m.AgentGrant.id)
                          & (m.AgentToken.organisation_id == m.AgentGrant.organisation_id)).where(
             m.AgentToken.token_hash == digest(value), m.AgentToken.kind == "access", m.AgentToken.expires_at > now,

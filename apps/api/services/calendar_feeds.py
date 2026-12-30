@@ -5,7 +5,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import JSON, and_, column, func, select, true
 from apps.api import models as m
-from apps.api.db import bind_organisation
+from apps.api.db import bind_calendar_token, bind_organisation
 from packages.contracts import schemas as s
 from apps.api.errors import require
 from apps.api.models import now as utc_now
@@ -76,12 +76,17 @@ def feed_calendar(db, token):
     require(pwa.system(db)[0].calendar_feeds_enabled, "NOT_FOUND", "Calendar not found", 404)
     # Resolve the complete tenant boundary in one read. The token is untrusted, so
     # joins stay scoped by the feed's foreign keys before any access check runs.
+    hashed = digest(token)
+    if db.info.get("rota_organisation_id") is None:
+        bind_calendar_token(db, hashed)
     row = db.execute(select(m.CalendarFeed, m.Identity, m.Department, m.Organisation)
         .join(m.Identity, m.Identity.id == m.CalendarFeed.identity_id)
         .join(m.Department, m.Department.id == m.CalendarFeed.department_id)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-        .where(m.CalendarFeed.token_hash == digest(token), m.CalendarFeed.revoked.is_(False))).first()
+        .where(m.CalendarFeed.token_hash == hashed, m.CalendarFeed.revoked.is_(False))).first()
     feed, identity, department, organisation = row if row else (None, None, None, None)
+    if organisation is not None:
+        bind_organisation(db, organisation.id)
     from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, current_roles
     # The link dies with the person's access to the department, not only with their sign-in.
     require(feed is not None and identity is not None and not identity.disabled and identity.person_id == feed.person_id
@@ -90,7 +95,6 @@ def feed_calendar(db, token):
     # Refused, not empty: a calendar app then keeps the duties it already has.
     require(organisation.paused_at is None,
             ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
-    bind_organisation(db, organisation.id)
     from .schedule import running_publications, zone_of
     zone = zone_of(db, feed.department_id)
     since = (utc_now().astimezone(ZoneInfo(zone)) - timedelta(days=60)).date()

@@ -1,6 +1,7 @@
 """Idle session timeout, pruning of expired security state, fail-safe ROTA_ENV, no echoed values in errors, proxy trust."""
 from .clock_support import freeze_clock
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from http.cookies import SimpleCookie
@@ -1125,6 +1126,51 @@ def test_activity_finishing_at_idle_expiry_does_not_renew_the_session(h, monkeyp
     assert clock[0] == start + timedelta(minutes=5)
     assert expiry(h, digest(token)) == clock[0]
     assert client.get('/api/pulse').status_code == 401
+
+
+@pytest.mark.postgres
+def test_postgres_keep_alive_binds_discovered_organisation_and_rejects_wrong_context(pg, monkeypatch):
+    from apps.api import auth
+
+    clock = [m.now()]
+    start = freeze_clock(monkeypatch, lambda: clock[0])
+    set_session_policy(pg, idle_minutes=5, max_hours=1)
+    client = pg.client('staff')
+    token = client.cookies['rota_session']
+    token_hash = digest(token)
+    with transaction(pg.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == token_hash))
+        session.last_active_at = start - timedelta(minutes=2)
+        session.expires_at = start + timedelta(minutes=5)
+        session_id = session.id
+
+    auth.keep_alive(pg.app.state.engine, token, pg.settings, moment=start)
+    with transaction(pg.app.state.engine) as db:
+        session = db.get(m.Session, session_id)
+        assert aware(session.last_active_at) == start
+        assert aware(session.expires_at) == start + timedelta(minutes=5)
+
+    # A connection already carrying another tenant must fail closed after token discovery, without touching this row.
+    clock[0] = start + timedelta(minutes=1)
+
+    @contextmanager
+    def wrong_context_transaction():
+        with pg.app.state.engine.begin() as connection:
+            connection.execute(text("SELECT set_config('rota.organisation_id', :organisation_id, true)"),
+                               {"organisation_id": str(uuid4())})
+            yield connection
+
+    class WrongContextEngine:
+        dialect = pg.app.state.engine.dialect
+
+        def begin(self):
+            return wrong_context_transaction()
+
+    auth.keep_alive(WrongContextEngine(), token, pg.settings, moment=clock[0])
+    with transaction(pg.app.state.engine) as db:
+        session = db.get(m.Session, session_id)
+        assert aware(session.last_active_at) == start
+        assert aware(session.expires_at) == start + timedelta(minutes=5)
 
 
 def test_unlimited_flags_are_explicit_and_retained_numbers_stay_validated():

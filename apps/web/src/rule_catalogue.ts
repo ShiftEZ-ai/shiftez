@@ -983,6 +983,15 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const show=(id:string)=>{if(!rows.some(r=>r.line.id===id))return;panel.open(id);};
   // Retire, as on every rule (an approver's action): the rule stops applying to rotas being planned.
   const live=e.rule?.status==='active'?e.rule:null;
+  const pending=live?.pending_approval as {action?:string;approvals_received:number;approvals_required:number;approved_by?:string[];policy_revision?:number}|null|undefined;
+  const pendingLabel=pending?.action==='retire'
+    ?`Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals`:'';
+  const withdraw=pending&&pending.action==='retire'&&pending.approved_by?.includes(ctx.me.identity_id)
+    ?button('Withdraw approval',async()=>{
+        await command('policy.withdraw_approval',{reason:'Withdraw retirement approval'},live!.id,live!.revision);
+        notify('Retirement approval withdrawn.','success');await refresh();
+      },'secondary small'):'';
+  const pendingNode=pendingLabel?el('span',{class:'rc-pending-approval','role':'status'},pendingLabel,' ',withdraw):'';
   // What the retire brings back is the server's answer (retireConfirmation), as on app.ts's rule sheet.
   const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',async()=>{
     // The returning version by what changes back to it (as History lists each version's changes).
@@ -1000,7 +1009,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const about=[e.description,whoWins(e),balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   const settingsShown=balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?settingsBtn:'',history=()=>button('History',()=>historyDialog(ctx,e,names),'secondary');
   const impact=live&&o.impact&&maySeeImpact(ctx)?compact(formButton('Preview impact',()=>o.impact!(live),'secondary'),'chart'):'';
-  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft,held:refusal}):[
+  target.append(...(o.bench?o.bench.head({entry:e,family,about,facts:headFacts,state:[draftSwitch(),onText,pendingNode],settings:settingsShown,history:history(),impact,review:reviewAction,retire:retire||'',discard:canEdit?discardBtn:'',propose:proposeDraft,held:refusal}):[
     sectionHead(e.name,'',settingsShown,moreActions('More actions for this rule',[compact(history(),'clock'),impact,reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),

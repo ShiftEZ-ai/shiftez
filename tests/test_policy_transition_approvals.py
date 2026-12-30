@@ -176,6 +176,54 @@ def test_one_approval_requires_independence_or_audited_self_approval_for_safety_
         assert {notice["target_id"] for notice in notices} == {row["id"], preference["id"]}
 
 
+def test_safety_retirement_allows_creator_as_one_of_two_distinct_approvers_and_projects_pending(h):
+    settings(h, 2)
+    second = identity(h, "hf13_second_approver", ["approver"])
+
+    def approve_in_order(first, second_role):
+        row = active(h)
+        h.command("admin", "role.grant", {"identity_id": row["created_by"], "role": "approver",
+            "starts_on": "2020-01-01", **REASON})
+        pending = h.command(first, "policy.retire", REASON, row["id"], row["revision"])
+        assert pending["approval"] == {
+            "approvals_required": 2, "approvals_received": 1, "complete": False,
+            "policy_revision": row["revision"], "action": "retire", "approved_by": [
+                h.seed["identities"][first]],
+        }
+        listed = next(p for p in h.get(first, "/api/policies?status=active")["policies"] if p["id"] == row["id"])
+        assert listed["pending_approval"]["approvals_received"] == 1
+        retirement = h.get(first, f"/api/policies/{row['id']}/retirement")
+        assert retirement["pending_approval"]["approvals_required"] == 2
+        h.command(first, "policy.withdraw_approval", REASON, row["id"], row["revision"])
+        assert next(p for p in h.get(first, "/api/policies?status=active")["policies"] if p["id"] == row["id"])["pending_approval"] is None
+        pending = h.command(first, "policy.retire", REASON, row["id"], row["revision"])
+        assert pending["approval"]["approvals_received"] == 1
+        duplicate = h.command(first, "policy.retire", REASON, row["id"], row["revision"], status=409)
+        assert "already recorded 1 of 2 approvals" in duplicate["error"]["message"]
+        completed = h.command(second_role, "policy.retire", REASON, row["id"], row["revision"])
+        assert completed["approval"]["complete"] and completed["record"]["status"] == "retired"
+        assert next(p for p in h.get(second_role, "/api/policies?status=retired")["policies"] if p["id"] == row["id"])["pending_approval"] is None
+
+    creator = "coordinator"
+    approve_in_order(creator, "hf13_second_approver")
+
+    row = active(h)
+    h.command("admin", "role.grant", {"identity_id": row["created_by"], "role": "approver",
+        "starts_on": "2020-01-01", **REASON})
+    first = h.command("hf13_second_approver", "policy.retire", REASON, row["id"], row["revision"])
+    assert not first["approval"]["complete"]
+    second = h.command("coordinator", "policy.retire", REASON, row["id"], row["revision"])
+    assert second["approval"]["complete"] and second["record"]["status"] == "retired"
+
+    advisory = h.command("coordinator", "policy.create", {
+        "name": "HF13 advisory rule", "owner": "Synthetic owner", "source": "Synthetic test rule",
+        "starts_on": "2026-10-01", "definition": {"severity": "advisory", "scope": {},
+        "rule": {"kind": "max_duties", "maximum": 5}}, **REASON})["record"]
+    advisory = h.command("approver", "policy.activate", REASON, advisory["id"], advisory["revision"])["record"]
+    refused = h.command("coordinator", "policy.retire", REASON, advisory["id"], advisory["revision"], status=403)
+    assert refused["error"]["code"] == "SELF_APPROVAL"
+
+
 @pytest.mark.parametrize("count", [1, 2])
 @pytest.mark.parametrize("vehicle", ["individual", "bulk"])
 def test_retirement_restoration_and_undo_respect_the_approval_count(h, count, vehicle):

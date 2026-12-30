@@ -2190,8 +2190,10 @@ def create_app(settings: Settings | None = None, engine=None):
             rows = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == status).order_by(m.Policy.id).offset(offset).limit(limit + 1)))
             has_more, rows = len(rows) > limit, rows[:limit]
             from .services.scoring_defaults import seeded_rows
-            from .services.policies import policy_versions
-            result = {"policies": policy_versions(db, actor, seeded_rows(db, [record(r) for r in rows])),
+            from .services.policies import pending_transition_approval, policy_versions
+            projected = policy_versions(db, actor, seeded_rows(db, [record(r) for r in rows]))
+            result = {"policies": [{**row, "pending_approval": pending_transition_approval(db, actor, stored)}
+                                    for row, stored in zip(projected, rows)],
                       'has_more': has_more, 'offset': offset, 'limit': limit}
             if effective:
                 from .services.policies import effective_sources
@@ -4503,7 +4505,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def retirement(policy_id: str, request: Request):
         """What an ordinary retire of this rule brings back, as the retire itself decides (its confirmation reads this
         and sends the versions back: the retire refuses to do otherwise)."""
-        from .services.policies import retirement_plan
+        from .services.policies import pending_transition_approval, retirement_plan
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'approver')
@@ -4516,6 +4518,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # Each comes back as approved before its retirement: in force, or inactive (as the retire sets it).
             return {"brings_back": policy_version_rows(db, actor, back,
                                                        {old.id: before[old.id].snapshot["active"] for old in back}),
+                    "pending_approval": pending_transition_approval(db, actor, policy),
                     **({"stays_retired": s.NO_NUMBER_RETURN} if numberless else {})}
 
     @app.get("/api/policies/{policy_id}/restoration")

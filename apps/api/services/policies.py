@@ -1784,10 +1784,10 @@ def activate_many(db, actor, command):
     return activate_policies(db, actor, _activation_commands(command))
 
 
-def transition_approval_state(db, actor, policy, *, excluded=(), signer=None):
+def transition_approval_state(db, actor, policy, *, excluded=(), signer=None, include_creator=False):
     """Replay eligible votes, or one signer's votes for Undo even if their authority changed."""
     proposers = set(excluded)
-    if policy.created_by:
+    if policy.created_by and not include_creator:
         proposers.add(independence.person_key(db, policy.created_by))
     kind = "policy_transition_approval"
     H = m.DefinitionHistory
@@ -1844,12 +1844,18 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
         proposers.add(independence.person_key(db, policy.created_by))
     reviewer = independence.person_key(db, actor.identity_id)
     safety = s.safety_rule(policy.definition)
-    if action == 'retire' and reviewer in proposers and _safety_retirement(view):
+    safety_multi_approval = action == 'retire' and required >= 2 and _safety_retirement(view)
+    creator_can_approve = safety_multi_approval and policy.created_by and reviewer == independence.person_key(db, policy.created_by)
+    if action == 'retire' and reviewer in proposers and _safety_retirement(view) and not creator_can_approve:
         _require_independent_safety_change(True)
-    independence.ensure(db, actor, "rule.activate", reviewer not in proposers,
-        "The rule proposer cannot approve its retirement or restoration", reason, policy.id,
-        allow_self_approval=required == 1 and (
-            not safety or independence.permission_for(db, actor, "rule.activate") is not None))
+    if creator_can_approve:
+        require("approver" in current_roles(db, actor.identity_id, actor.department_id), "ROLE_REQUIRED",
+                "An approver role is required to record a safety-rule retirement approval", 403)
+    else:
+        independence.ensure(db, actor, "rule.activate", reviewer not in proposers,
+            "The rule proposer cannot approve its retirement or restoration", reason, policy.id,
+            allow_self_approval=required == 1 and (
+                not safety or independence.permission_for(db, actor, "rule.activate") is not None))
     if not start_only and (trial := db.info.get("bulk", {}).get("policy_undo_trial")):
         trial["required"] = max(trial["required"], required)
         trial["excluded"].update(proposers)
@@ -1860,12 +1866,14 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
     if required == 1:
         return None
     decision_hash = snapshot_hash(effects)
-    last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded)
+    last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded,
+                                                     include_creator=creator_can_approve)
     approved = {key[1]: row.actor_id for key, row in votes.items()
         if key[0] == action and row.snapshot["decision_hash"] == decision_hash}
     recorded_vote = {}
     if not start_only or not approved:
-        require(reviewer not in approved, "DUPLICATE_REVIEWER", "Each approval must represent a different person", 409)
+        require(reviewer not in approved, "DUPLICATE_REVIEWER",
+                f"You already recorded {len(approved)} of {required} approvals", 409)
         db.add(m.DefinitionHistory(department_id=actor.department_id, kind="policy_transition_approval", object_id=policy.id,
             object_revision=last_revision + 1,
             snapshot={"policy_revision": policy.revision, "action": action, "decision_hash": decision_hash,
@@ -1879,22 +1887,53 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
             **recorded_vote}
 
 
+def pending_transition_approval(db, actor, policy):
+    """Return the current incomplete retirement vote, if one is recorded for this revision."""
+    if policy.status != "active":
+        return None
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    required = transition_approvals_required(configured, record(policy), "retire")
+    if required < 2:
+        return None
+    include_creator = _safety_retirement(record(policy))
+    _, votes = transition_approval_state(db, actor, policy, include_creator=include_creator)
+    approved = {key[1]: row.actor_id for key, row in votes.items() if key[0] == "retire"}
+    if len(approved) >= required:
+        return None
+    if not approved:
+        return None
+    return {
+        "action": "retire",
+        "approvals_received": len(approved),
+        "approvals_required": required,
+        "approved_by": sorted(approved.values()),
+        "policy_revision": policy.revision,
+    }
+
+
 def withdraw_transition_approval(db, actor, command, *, activation_vote=None):
     """Withdraw one's own pending vote, or the exact vote bound to an authorized activation Undo."""
     require_role(actor, "approver")
     value = s.Decision.model_validate(command.payload)
     policy = scoped(db, m.Policy, command.target_id, actor)
     action = {"active": "retire", "retired": "restore"}.get(policy.status)
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    include_creator = (
+        action == "retire"
+        and transition_approvals_required(configured, record(policy), action) >= 2
+        and _safety_retirement(record(policy))
+    )
     if activation_vote is None:
         expected(policy, command.expected_revision)
-        last_revision, votes = transition_approval_state(db, actor, policy)
+        last_revision, votes = transition_approval_state(db, actor, policy, include_creator=include_creator)
         vote = next((row for key, row in votes.items() if key[0] == action and row.actor_id == actor.identity_id), None)
         require(vote is not None, "WORKFLOW_STATE", "There is no approval of yours waiting to withdraw", 409)
     else:
         if action != "retire":
             return None
         signer, revision = activation_vote
-        last_revision, votes = transition_approval_state(db, actor, policy, signer=signer)
+        last_revision, votes = transition_approval_state(db, actor, policy, signer=signer,
+                                                         include_creator=include_creator)
         vote = next((row for key, row in votes.items() if key[0] == action and row.object_revision == revision), None)
         if vote is None:
             return None

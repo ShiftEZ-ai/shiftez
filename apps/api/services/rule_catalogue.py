@@ -231,13 +231,15 @@ def migrate_to_catalogue(db, actor, command):
 
 def _rows(db, actor, data, *, with_versions=True):
     from .scoring_defaults import seeded_rows
-    from .policies import policy_versions, reads_retired_policies
+    from .policies import pending_transition_approval, policy_versions, reads_retired_policies
     # Retired versions connect converted source bindings to their current replacement. Without a binding or fact
     # source reference no reader uses them, and a long edit history would otherwise dominate this read.
     query = select(m.Policy).where(m.Policy.department_id == actor.department_id,
         *([] if can_read_rules(actor) else [m.Policy.status != 'proposed']),
         *([] if reads_retired_policies(data) else [m.Policy.status != 'retired']))
-    rows = [record(p) for p in db.scalars(query)]
+    stored_policies = list(db.scalars(query))
+    stored_by_id = {policy.id: policy for policy in stored_policies}
+    rows = [record(p) for p in stored_policies]
     rows = seeded_rows(db, rows)
     for row in rows:
         rule = row["definition"]["rule"]
@@ -249,6 +251,10 @@ def _rows(db, actor, data, *, with_versions=True):
     if not with_versions:
         return rows
     current = {row['id']: row for row in policy_versions(db, actor, [row for row in rows if row['status'] in ('active', 'proposed')])}
+    for row in rows:
+        if row['status'] == 'active' and row['id'] in current:
+            current[row['id']] = {**current[row['id']], 'pending_approval': pending_transition_approval(
+                db, actor, stored_by_id[row['id']])}
     return [{**current.get(row['id'], row), 'safety': s.safety_rule(row['definition'])} for row in rows]
 
 

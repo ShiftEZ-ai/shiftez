@@ -262,8 +262,10 @@ def _eligible_notification(db, delivery, parent, child):
         raise DeliveryError('EMAIL_ACCESS_ENDED')
     note = db.get(m.Notification, child.payload['notification_id'])
     if (note is None or note.outbox_id != parent.id or note.identity_id != identity.id
-            or not pwa.notification_reaches(db, note) or not pwa.channel_allowed(db, parent.department_id,
-                identity.id, child.payload['event_id'], 'email')):
+            or not pwa.notification_reaches(db, note)
+            or (not (parent.kind == 'subscription_dunning' and parent.payload.get('channel') == 'email')
+                and not pwa.channel_allowed(
+                db, parent.department_id, identity.id, child.payload['event_id'], 'email'))):
         raise DeliveryError('EMAIL_ACCESS_ENDED')
     if parent.kind == published_cover_alerts.KIND:
         with db.begin_nested():

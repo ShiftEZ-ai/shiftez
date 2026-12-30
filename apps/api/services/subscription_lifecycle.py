@@ -99,7 +99,11 @@ def transition(db, organisation_id: str, to_state: str, transition_key: str, *, 
     sequence = row.lifecycle_sequence + 1
     row.lifecycle_state = to_state
     row.lifecycle_sequence = sequence
-    row.lifecycle_changed_at = now
+    # A self-transition is an idempotent lifecycle notification. Keep the
+    # original occurrence timestamp stable so retries cannot create new
+    # reminder dedupe keys.
+    if to_state != old:
+        row.lifecycle_changed_at = now
     row.revision += 1
     item = m.SubscriptionTransition(id=m.uid(), organisation_id=organisation_id, subscription_id=row.id,
                                    transition_key=transition_key, sequence=sequence, from_state=old,
@@ -151,12 +155,15 @@ def enqueue_due(db, organisation_id: str, *, now=None):
     current = effective_state(row)
     if row is None or current not in {"past_due", "restricted", "read_only", "suspended"}:
         return 0
-    # Keep the occurrence anchored to the latest entry into past_due.  Later
-    # dunning transitions update lifecycle_changed_at, but they are part of the
-    # same occurrence and must not reopen every reminder.
+    # Keep the occurrence anchored to the latest genuine entry into past_due.
+    # Repeated notifications may record past_due -> past_due transitions, but
+    # those self-transitions are part of the same occurrence and must not
+    # reopen every reminder. A later return from another state starts a new
+    # occurrence and is intentionally selected here.
     entered = db.scalar(select(m.SubscriptionTransition.occurred_at).where(
         m.SubscriptionTransition.subscription_id == row.id,
-        m.SubscriptionTransition.to_state == "past_due").order_by(
+        m.SubscriptionTransition.to_state == "past_due",
+        m.SubscriptionTransition.from_state != "past_due").order_by(
             m.SubscriptionTransition.sequence.desc()).limit(1)) or row.lifecycle_changed_at or row.created_at
     schedules = db.scalars(select(m.SubscriptionDunningSchedule).where(
         m.SubscriptionDunningSchedule.organisation_id == organisation_id,

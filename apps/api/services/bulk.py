@@ -3383,9 +3383,9 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     named = {ref["id"] for item in undo for ref in _policy_version_refs(item.get("item_kind") or item.get("kind"),
                                                                          item.get("payload"))}
     versions = {}
-    for batch in chunked_ids(named, db=db):
+    for version_batch in chunked_ids(named, db=db):
         versions.update({row.id: row for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id, m.Policy.id.in_(batch)))})
+            m.Policy.department_id == actor.department_id, m.Policy.id.in_(version_batch)))})
     for item in undo:
         kind = item.get("item_kind") or item.get("kind")
         cls = _model(kind, item.get("payload", {}))

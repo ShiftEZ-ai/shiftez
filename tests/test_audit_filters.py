@@ -1107,6 +1107,7 @@ def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_e
     actor_detail = str(uuid4())
     detail_actor = str(uuid4())
     paired = str(uuid4())
+    collision = str(uuid4())
     unknown = str(uuid4())
     with transaction(h.app.state.engine, write=True) as db:
         rows = [
@@ -1118,6 +1119,9 @@ def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_e
                          detail={'identity_id': ids['staff']}, correlation_id=detail_actor),
             m.AuditEvent(id=paired, department_id=h.seed['department_id'], actor_id=ids['admin'],
                          action='session.revoke', target_id=unknown, reason='Synthetic revoke', detail={},
+                         correlation_id=paired),
+            m.AuditEvent(id=collision, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=str(uuid4()), reason='Synthetic revoke', detail={},
                          correlation_id=paired),
             m.AuditEvent(id=unknown, department_id=h.seed['department_id'], actor_id=ids['staff'],
                          action='session.revoke', target_id=str(uuid4()), reason='Synthetic revoke', detail={},

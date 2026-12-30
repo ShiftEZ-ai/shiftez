@@ -274,15 +274,82 @@ def _normalize_pg_policy_expr(expr: str | None) -> str | None:
     if expr is None:
         return None
 
-    def normalize_array(match: re.Match[str]) -> str:
-        body = re.sub(
-            r"\((('[^']*'(?:::[^()\],]+)*)|[A-Za-z_][A-Za-z0-9_.]*)\)",
-            r"\1", match.group(1),
-        )
-        return f"ARRAY[{body}]"
+    def matching_close(text: str, start: int, opening: str, closing: str) -> int | None:
+        depth = 0
+        quoted = False
+        i = start
+        while i < len(text):
+            char = text[i]
+            if char == "'":
+                if quoted and i + 1 < len(text) and text[i + 1] == "'":
+                    i += 2
+                    continue
+                quoted = not quoted
+            elif not quoted:
+                if char == opening:
+                    depth += 1
+                elif char == closing:
+                    depth -= 1
+                    if depth == 0:
+                        return i
+            i += 1
+        return None
 
-    return re.sub(r"ARRAY\[([^\[\]]*)\]", normalize_array, expr)
+    def strip_outer_parentheses(value: str) -> str:
+        left = len(value) - len(value.lstrip())
+        right = len(value.rstrip())
+        if left >= right or value[left] != "(":
+            return value
+        close = matching_close(value, left, "(", ")")
+        if close != right - 1:
+            return value
+        return value[:left] + value[left + 1:close] + value[close + 1:]
 
+    def normalize_array_body(body: str) -> str:
+        parts = []
+        start = 0
+        parens = brackets = 0
+        quoted = False
+        i = 0
+        while i < len(body):
+            char = body[i]
+            if char == "'":
+                if quoted and i + 1 < len(body) and body[i + 1] == "'":
+                    i += 2
+                    continue
+                quoted = not quoted
+            elif not quoted:
+                if char == "(":
+                    parens += 1
+                elif char == ")":
+                    parens -= 1
+                elif char == "[":
+                    brackets += 1
+                elif char == "]":
+                    brackets -= 1
+                elif char == "," and parens == 0 and brackets == 0:
+                    parts.append(strip_outer_parentheses(body[start:i]))
+                    start = i + 1
+            i += 1
+        parts.append(strip_outer_parentheses(body[start:]))
+        return ",".join(parts)
+
+    pieces = []
+    start = 0
+    while start < len(expr):
+        array_start = expr.find("ARRAY[", start)
+        if array_start < 0:
+            pieces.append(expr[start:])
+            break
+        pieces.append(expr[start:array_start])
+        close = matching_close(expr, array_start + 5, "[", "]")
+        if close is None:
+            pieces.append(expr[array_start:])
+            break
+        body = _normalize_pg_policy_expr(expr[array_start + 6:close])
+        pieces.append(f"ARRAY[{normalize_array_body(body)}]")
+        start = close + 1
+    return "".join(pieces)
 
 
 def test_policy_expression_normalization_accepts_parenthesized_array_elements():
@@ -291,6 +358,12 @@ def test_policy_expression_normalization_accepts_parenthesized_array_elements():
     restored = ("setting_key = ANY (ARRAY[('timezone'::character varying), "
                 "('default_timezone'::character varying)])")
     assert _normalize_pg_policy_expr(restored) == _normalize_pg_policy_expr(plain)
+
+
+def test_policy_expression_normalization_handles_adversarial_cast_chain():
+    expression = "ARRAY[(" + "'timezone'" + "::" * 2000 + "text)]"
+    expected = "ARRAY[" + "'timezone'" + "::" * 2000 + "text]"
+    assert _normalize_pg_policy_expr(expression) == expected
 
 
 def _catalog_snapshot(engine) -> dict:

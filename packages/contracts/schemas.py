@@ -9643,8 +9643,6 @@ class PlatformOrganisationChanged(Schema):
 SUPPORT_LIMITS = {'minutes': 30, 'minimum_minutes': 1, 'hours': 30, 'pending_days': 7, 'rows': 50}
 # Kept as a compatibility export for clients that still render the old selector. New clients must use minutes.
 SUPPORT_MINUTES = [15, 20, 25, 30]
-# Compatibility export for generated clients while the contract name migrates to minutes.
-SUPPORT_HOURS = SUPPORT_MINUTES
 # What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
 SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
 
@@ -9661,10 +9659,10 @@ class SupportRequest(Schema):
 
     @model_validator(mode='after')
     def safe_scope(self):
-        if self.scope == 'read_only' and (self.scoped_actions or self.write_enabled):
-            raise ValueError('read_only support cannot declare actions or enable writes')
-        if self.scope == 'scoped_action' and not self.scoped_actions:
-            raise ValueError('scoped_action support requires an explicit action scope')
+        if self.write_enabled:
+            raise ValueError('support writes are disabled')
+        if self.scope != 'read_only' or self.scoped_actions:
+            raise ValueError('scoped_action support is not enabled')
         return self
 
 

@@ -318,7 +318,7 @@ def _support_roles(db, session, department, moment):
         SupportGrant.department_id == department.id, SupportGrant.requested_by == session.identity_id)
         .execution_options(populate_existing=True))
     require(grant is not None and grant.ticket and grant.reason and grant.duration_minutes is not None
-            and 1 <= grant.duration_minutes <= 30 and grant.scope in ('read_only', 'scoped_action')
+            and 15 <= grant.duration_minutes <= 30 and grant.scope == 'read_only'
             and not grant.write_enabled and grant.ended_at is None and grant.expires_at is not None
             and aware(grant.expires_at) > moment and operator_home(db, session.identity_id, moment) is not None,
             "SUPPORT_ENDED", SUPPORT_ENDED_MESSAGE, 401)

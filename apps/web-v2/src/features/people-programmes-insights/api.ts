@@ -50,14 +50,14 @@ export async function readWorkloadPoints(signal?: AbortSignal) {
 }
 export async function previewBulk(selection: BulkSelection, changes: Record<string, unknown>) {
   const body = { kind: 'bulk.apply', payload: { selection, changes } }
-  const data = await request<{ preview?: BulkPreview }>(lane3Paths.bulkPreview, { method: 'POST', body: JSON.stringify(body) })
+  const data = await request<{ preview?: BulkPreview }>(lane3Paths.bulkPreview, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   return data.preview ?? data as unknown as BulkPreview
 }
 export function isStaleRevision(error: unknown) {
   return error instanceof ApiError && (error.status === 409 || error.refusal.code === 'STALE_REVISION')
 }
 export async function readSheetRows(selection: BulkSelection, offset = 0, limit = 500, signal?: AbortSignal) {
-  const data = await request<{ rows?: SheetRow[] }>(lane3Paths.bulkRows, { method: 'POST', body: JSON.stringify({ selection, offset, limit }), signal })
+  const data = await request<{ rows?: SheetRow[] }>(lane3Paths.bulkRows, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ selection, offset, limit }), signal })
   return data.rows ?? []
 }
 

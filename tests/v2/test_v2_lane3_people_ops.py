@@ -33,3 +33,16 @@ def test_lane3_has_no_raw_palette_or_inline_style_classes() -> None:
     for palette in ("slate-500", "gray-500", "red-500", "blue-500", "green-500", "yellow-500", "purple-500"):
         assert palette not in text
     assert "disabled:opacity-" not in text
+
+
+def test_lane3_permissions_use_contract_names() -> None:
+    import re
+
+    from packages.contracts.schemas import PERMISSIONS
+
+    text = source()
+    invented = re.findall(r"['\"]([a-z][a-z0-9_-]*:[a-z0-9_.-]+)['\"]", text)
+    assert invented == []
+    permission_strings = set(re.findall(r"['\"]([a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+)['\"]", text))
+    assert permission_strings
+    assert permission_strings <= set(PERMISSIONS)

@@ -118,7 +118,7 @@ def detail(db, actor, organisation_id, settings):
                or_(E.action != 'account.resend', E.detail['platform'].as_boolean().is_(True) & (E.target_id == first)))
         .order_by(E.created_at.desc(), E.id).limit(s.PLATFORM_ORGANISATION_LIMITS['events']))
     return {'organisation': _rows(db, actor, [organisation])[0], 'pause_billed': invoices.pause_billed(db, organisation),
-            'events': [{'id': row.id, 'action': row.action, 'actor': None, 'reason': row.reason,
+            'events': [{'id': row.id, 'action': row.action, 'actor': None, 'reason': None,
                         'created_at': aware(row.created_at)} for row in events],
             'department_admins': possible_first_admins(db, actor, settings)
                                  if organisation.id == actor.organisation_id and is_test_deployment(settings) else None}

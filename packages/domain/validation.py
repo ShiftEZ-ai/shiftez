@@ -1501,10 +1501,24 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     groups = {}
     unknown = set()
     effective_states = {}
+
+    def effective_state_key(state):
+        interval = state.get('interval') or {}
+        return (
+            state.get('state') != 'missing',
+            state.get('state') or '',
+            state.get('reason') or '',
+            interval.get('starts_at') or '',
+            interval.get('ends_at') or '',
+        )
+
     def add_effective_state(key, person_id, failure):
         state = qualification_record_state(data, person_id, shift, failure)
         if state is not None:
-            effective_states.setdefault(key, {}).setdefault(person_id, state)
+            states_for_key = effective_states.setdefault(key, {})
+            previous = states_for_key.get(person_id)
+            if previous is None or effective_state_key(state) < effective_state_key(previous):
+                states_for_key[person_id] = state
 
     people = data.get('people') or {}
     peers = _completeness_peers(data, active_shifts)

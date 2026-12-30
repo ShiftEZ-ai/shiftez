@@ -897,6 +897,76 @@ def test_record_completeness_asks_once_for_duties_that_share_an_answer(h, monkey
         assert once < every_duty
 
 
+def test_record_completeness_population_filter_is_order_independent_for_effective_states(monkeypatch):
+    """S1(K1, historical), S2(K2, missing), S3(K1, historical) stays stable when grouped."""
+    from packages.domain import validation
+
+    person_id = 'p1'
+    historical_programme = 'K1'
+    missing_programme = 'K2'
+    data = {
+        'organisation': {'timezone': 'UTC'},
+        'workspace': {'department_id': 'd1', 'starts_on': '2026-10-01', 'ends_on': '2026-10-08'},
+        'people': {person_id: {'id': person_id, 'active': True}},
+        'types': {'duty-type': {'definition': {}}},
+        'memberships': [], 'eligibilities': [], 'grants': [], 'availability': [],
+        'rotations': [], 'mentorships': [], 'programme_memberships': [],
+        'programmes': {
+            historical_programme: {'id': historical_programme, 'active': True, 'starts_on': '2020-01-01'},
+            missing_programme: {'id': missing_programme, 'active': True, 'starts_on': '2020-01-01'},
+        },
+    }
+    first = {
+        'id': 'template-1', 'start': '2026-10-02T08:00:00Z', 'end': '2026-10-02T12:00:00Z',
+        'assignment_type_id': 'duty-type', 'service_ids': [], 'participants': [],
+        'type_snapshot': {'definition': {}},
+    }
+    second = {**first, 'id': 'template-2'}
+    data['programme_memberships'] = [{
+        'id': 'historical-membership', 'person_id': person_id, 'programme_id': historical_programme,
+        'department_id': None, 'starts_on': '2020-01-01', 'ends_on': '2026-10-01',
+    }]
+
+    shifts = []
+    for index, (source, programme_id) in enumerate(((first, historical_programme),
+                                                    (second, missing_programme),
+                                                    (first, historical_programme))):
+        shift = deepcopy(source)
+        shift['id'] = f'S{index + 1}'
+        shift['type_snapshot']['definition']['required_programme_ids'] = [programme_id]
+        shift['participants'] = []
+        shifts.append(shift)
+    data['shifts'] = shifts
+
+    monkeypatch.setattr(
+        validation,
+        'qualification_failures',
+        lambda _data, _pid, shift, _definition, _a, _b: [{
+            'code': 'PROGRAMME_MISSING', 'department_id': 'd1',
+            'programme_ids': [historical_programme if shift['id'] != 'S2' else missing_programme],
+        }],
+    )
+
+    grouped_peers = validation._completeness_peers
+
+    def one_by_one(source, duties):
+        return [peer for duty in duties for peer in grouped_peers(source, [duty])]
+
+    population_filter = lambda shift, pid: shift['id'] in {'S2', 'S3'}
+    monkeypatch.setattr(validation, '_completeness_peers', one_by_one)
+    one_by_one_result = validation.record_completeness_issues(
+        data, shifts, population_filter=population_filter,
+    )
+    monkeypatch.setattr(validation, '_completeness_peers', grouped_peers)
+    grouped = validation.record_completeness_issues(
+        data, shifts, population_filter=population_filter,
+    )
+    assert grouped == one_by_one_result
+    programme_issue = next(row for row in grouped if row['code'] == 'PROGRAMME_MISSING')
+    assert programme_issue['evidence_state'] == 'unknown'
+    assert programme_issue['effective_state_counts'] == {'missing': 1}
+
+
 def test_record_completeness_work_does_not_grow_with_repeated_duties(h, monkeypatch):
     from packages.domain import validation
     from tests.scheduler_departments import department

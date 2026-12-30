@@ -3556,6 +3556,7 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                     or any(p['definition']['rule']['comparison'] not in ('maximum', 'minimum')
                            or p['definition']['rule']['metric'] not in ('duties', 'hours', 'reserved_hours', 'session_units')
                            or p['definition']['rule'].get('exclude_fixed_schedule')
+                           or p['definition']['rule'].get('adjust_mode')  # one duty more can lower the number itself
                            or has_session_lines(p.get('_count_scope', p['definition']['scope']).get('conditions'), {'person_ids'})
                            for p in covering)):
                 quota_skip_ctx = False

@@ -912,6 +912,7 @@ _SKIP_CATEGORY = {
     'CONSECUTIVE_DAYS': 'quota_cap',
     'CONSECUTIVE_WEEKENDS': 'quota_cap',
     'CONSECUTIVE_DUTY_DAYS': 'quota_cap',
+    'DAY_PAIRING_LIMIT': 'quota_cap',
     'MIN_REST': 'rest_or_transition',
     'REST_AFTER_DUTY_RUN': 'rest_or_transition',
     'FORBIDDEN_TRANSITION': 'rest_or_transition',

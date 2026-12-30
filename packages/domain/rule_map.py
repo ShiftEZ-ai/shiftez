@@ -25,7 +25,8 @@ NUMBERS = {'handover_overlap': ('minutes', 'minutes', None), 'min_rest': ('hours
            'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
            'maximum_participants': ('maximum', 'people', None), 'travel_buffer': ('minutes', 'minutes', 'higher'),
            'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower'),
-           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher')}
+           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher'),
+           'day_pairing_limit': ('maximum', 'days', 'lower')}
 NUMBERS = {kind: (field, unit, {'min': 'lower', 'max': 'higher'}.get(safety_direction(kind, field), direction))
            for kind, (field, unit, direction) in NUMBERS.items()}
 NUMERIC_LIMITS = {'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
@@ -1648,7 +1649,8 @@ def _reach_unobserved(rule, a, b, *, status=None):
     """The configured bounds without inventing a count when there is no loaded/observed comparison."""
     kind = rule['kind']
     bounds = []
-    if kind in {'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'maximum_participants', 'supervision_limit'}:
+    if kind in {'max_duties', 'max_consecutive_days', 'max_consecutive_weekends', 'maximum_participants', 'supervision_limit',
+                'day_pairing_limit'}:
         if rule.get('maximum') is not None:
             bounds.append(('maximum', rule['maximum']))
     elif kind == 'max_hours':

@@ -145,6 +145,37 @@ def dated(policy, **window):
                if '_read_as' in policy else {})}
 
 
+ADJUSTMENT_FIELDS = ('adjust_mode', 'adjust_by', 'adjust_when', 'adjust_weekdays', 'adjust_start_time', 'adjust_end_time')
+
+
+def quota_adjustment(rule):
+    """What changes a quota's number, as a comparable value (None: nothing does)."""
+    return [rule.get(field) for field in ADJUSTMENT_FIELDS] if rule.get('adjust_mode') else None
+
+
+def adjustment_selector(data, rule):
+    """The duties that change a quota's number, or None."""
+    if not rule.get('adjust_mode'):
+        return None
+    from .duty_selectors import DutySelector
+    return DutySelector(data, rule.get('adjust_when'), rule.get('adjust_weekdays'), rule.get('adjust_start_time'),
+                        rule.get('adjust_end_time'))
+
+
+def adjusts_quota(selector, shift, participant, a, b):
+    """Whether one booking changes the number of the counting period [a, b): it starts there and matches."""
+    start = aware(participant.get('start') or shift['start'])
+    return a <= start < b and selector.matches(shift, start)
+
+
+def adjusted_amount(rule, amount):
+    """The number once a matching duty falls in the period (None: the number does not apply)."""
+    mode = rule['adjust_mode']
+    if mode == 'skip':
+        return None
+    return 0.0 if mode == 'zero' else float(max(0, Fraction(str(amount)) + Fraction(str(rule['adjust_by']))))
+
+
 def quota_loss_terms(comparison, difference):
     if comparison == 'target':
         return (-difference, difference)
@@ -283,6 +314,8 @@ def quota_bound(policy, person=None):
     if explicit_proration(rule):
         # Legacy identities stay byte-identical; an explicit policy is a different obligation.
         proration.append([rule['proration_bounds'], rule['rounding'], rule.get('workload_mode')])
+    if (adjustment := quota_adjustment(rule)) is not None:
+        proration = [proration, adjustment]  # absent, the identity stays byte-identical
     return digest([rule['metric'], flat_scope, False if tree is False else _canonical_tree(tree), span,
                    sorted(rule['assignment_type_ids']),
                    [] if participation == _ALL_PARTICIPATION else sorted(participation), rule['overtime'],
@@ -2231,6 +2264,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             continue
         rule_fingerprint = policy.get('_target_rule_fingerprint')
         person_predicate = has_session_lines(policy.get('_count_scope', scope).get('conditions'), {'person_ids'})
+        adjusting = adjustment_selector(data, rule)
         bound = None
         for pid in sorted(subjects):
             data.get('_check_budget', lambda: None)()
@@ -2305,17 +2339,28 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                              'dates, or choose other “Days counted for partial periods” in the rule.' if isinstance(error, ProrationUnresolvedError) else '')
                 unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid, a=a, b=b, extra=detail)
                 continue
+            # An amount set by hand for this rota is the last word; other numbers follow the person's other duties.
+            adjustment = None
+            if adjusting is not None and not override and any(
+                    adjusts_quota(adjusting, shift, p, a, b) for shift, p in by_person[pid]):
+                adjustment = {'mode': rule['adjust_mode'], 'amount_before': amount}
+                amount = adjusted_amount(rule, amount)
+                if amount is not None and proration and proration.get('status') is not None:
+                    proration.update({key: amount for key in ('amount', 'effective_minimum', 'effective_maximum') if key in proration})
             counted = policy
             if comparison == 'maximum' and proration and proration.get('status') == 'zero':
                 # A line with no day of the period has no part in it: only a duty that is its own throughout is too many.
                 counted = {**policy, '_throughout': True}
                 intervals, credits, duties, invalid, session_units, weekends, contributing = _contributions(
                     data, counted, pid, by_person[pid], members, a, b)
-            if not invalid and draft_assignment_save and defer_draft_assignment_rule(policy['definition'], quota_amount=amount):
+            if (not invalid and amount is not None and draft_assignment_save
+                    and defer_draft_assignment_rule(policy['definition'], quota_amount=amount)):
                 # Scope, proration and malformed-presence refusals still belong to admission.
                 deferred_rows += 1
                 continue
             actual = _measured(metric, duties, weekends, session_units, credits, intervals)
+            if amount is None:
+                amount = round(actual, 4)  # The number does not apply: whatever is worked is what is asked for.
             if proration and proration.get('status') is not None:
                 # Outside the planning population only the cap applies.
                 if comparison == 'maximum' and planning_people is not None and pid not in planning_people:
@@ -2394,6 +2439,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     row['display'] += f" ({days})"
                 else:
                     row['display'] += f" (prorated: {days})"
+            if adjustment is not None:
+                row['adjustment'] = adjustment
+                row['display'] = (f"{row['actual']:g} (number not applied: other duties this period)" if adjustment['mode'] == 'skip' else
+                                  f"{row['display']} (changed from {adjustment['amount_before']:g} by other duties this period)")
             if calculation is not None:
                 row['target_calculation'] = calculation
             if comparison == 'target' or state not in {"met", "unresolved"}:
@@ -2431,6 +2480,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         **({'override_applied': True} if overridden else {}),
                         **({'slot': row['slot']} if row['slot'] is not None else {}),
                         **({'count_bucket': row['count_bucket']} if 'count_bucket' in row else {}),
+                        **({'adjustment': adjustment} if adjustment is not None else {}),
                         # Keep each line's observation when the validator groups the visible issue.
                         **({"line": row["line"]} if row["line"] is not None else {})},
                     **({'explanation': explain(policy, pid, a, b, amount, state=state, actual=row['actual'], proration=proration, catalogue=catalogue)}

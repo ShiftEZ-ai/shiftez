@@ -1,7 +1,7 @@
 """Person workload from effective departmental publications and shared scheduled metrics."""
 
 from contextvars import ContextVar
-from packages.domain.recurrence import inactive
+from packages.domain.recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -349,17 +349,17 @@ def _applies_during(data, policy, person_id, a, b):
 def _totals(data, person_id, first, last, offers=None):
     zone = data['organisation']['timezone']
     a, b = local_midnight(first, zone), local_midnight(last, zone)
-    snapshot = {'shifts': data['shifts'], 'people': data['people'], 'workspace': data['workspace'],
-                'timezone': zone, 'metric_version': 'scheduled-v2',
+    snapshot = {**data, 'timezone': zone, 'metric_version': 'scheduled-v2',
                 'input_revision': data['organisation']['input_revision'],
                 'availability_revision': data['organisation']['availability_revision']}
     rows = workload(snapshot, person_id, a, b)['rows']
     row = rows[0] if rows else {}
     policy = {'definition': {'scope': {}, 'rule': {'metric': 'session_units', 'assignment_type_ids': [],
                                                 'participation': [], 'overtime': 'include'}}}
+    closure_policies = active_absence_closure_policies(data)
     units = 0.0
     for shift in data['shifts']:
-        if inactive(shift):
+        if not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
         for participant in shift['participants']:
             if participant['person_id'] == person_id:
@@ -389,7 +389,9 @@ def _weekends(data, person_id, first, last):
     # Without a rule that counts weekends, the department's own weekend, as the fairness screens count it.
     own = weekend_shape(data['department'].get('weekend_days'))
     definitions = definitions or {(own['weekend_start'], own['weekend_days'])}
-    worked = [p for shift in data['shifts'] if not inactive(shift)
+    closure_policies = active_absence_closure_policies(data)
+    worked = [p for shift in data['shifts']
+              if counts_in_workload_targets(data, shift, policies=closure_policies)
               for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last]
     return [{'weekend_start': start, 'weekend_days': length,
              'value': len(set().union(*(participant_weekends(p, zone, {'weekend_start': start, 'weekend_days': length})
@@ -730,7 +732,11 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
     counted = counted_with_archived(
         db, [actor.department_id], *overlap_dates(start, end, organisation.timezone), light=True,
     )
-    if own_shifts_from_rows and not has_quotas and not chosen:
+    has_counted_closures = any(
+        not p['definition']['rule'].get('exclude_from_workload_targets', True)
+        for p in active_absence_closure_policies(data)
+    )
+    if own_shifts_from_rows and not has_quotas and not chosen and not has_counted_closures:
         issued = _issued_publication_own_parts(db, counted, actor.department_id, organisation.id, person_id)
         if shared_context is not None:
             shared_context['own_published_shifts'] = {
@@ -797,7 +803,7 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
                 _scope_interval_cache={}, _line_index_cache={})
     # Totals, weekends and limits only inspect this person's duties.  Quotas below deliberately keep the full list,
     # because session size and countable department days depend on peers too.
-    own_sessions = [s for s in shifts if not inactive(s)
+    own_sessions = [s for s in shifts if (not inactive(s) or has_counted_closures)
                     and any(p['person_id'] == person_id for p in s['participants'])]
     # Resolving reads facts and bindings, never a period's dates: once for the department's rules, once for the rota's.
     resolved = {}

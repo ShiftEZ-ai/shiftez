@@ -1,6 +1,6 @@
 /** The new Schedule's other layouts behind one door: what the page has (its sessions, its view, how the view names and
  *  colours things) becomes the board each layout is drawn from. The page loads this only when it draws one of them. */
-import {el,labelOf,toLocal} from './dom.js';
+import {bidi,el,labelOf,toLocal} from './dom.js';
 import {addDays,isWeekend,waitsForCheck} from './planner_logic.js';
 import {coverOf,weekView} from './planner_week.js';
 import {bucketsOf} from './schedule_axes.js';
@@ -52,7 +52,7 @@ export function boardOf(i:LayoutsInput):LayoutBoard{
   // Two people whose short names are the same say more of them, as the grid does.
   const said=i.name===displayName?(i.paper?paperLabels:distinctNames)(i.sessions.flatMap(s=>(s.participants as Row[]).map(p=>people.get(String(p.person_id))))):i.name;
   // A value without an icon of its own is told apart by its initials: the same icon on every row would say nothing.
-  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},shortMark(name)):null,...personOf(dim,key)};};
+  const shown=(dim:WbDim,key:string):Shown=>{const icon=dims.icon(dim,key),name=dims.name(dim,key);return {key,name,hue:dims.hue(dim,key),icon:()=>icon&&(icon!==wbDim(dim).icon||dim==='part')?wbIcon(icon,12):icon?el('span',{class:'wl-code'},bidi(shortMark(name))):null,...personOf(dim,key)};};
   const duties=new Map<string,Shown>(),wishes=new Map<string,number>();
   for(const w of i.data.wishes||[])for(let d=String(w.first_day);d<=String(w.last_day);d=addDays(d,1))wishes.set(d,(wishes.get(d)||0)+1);
   const shows=new Map(propertiesOf(v.props,v.layout==='month'?'pill':v.layout==='hours'?'bar':'card').map(p=>[p.key,!!p.on]));

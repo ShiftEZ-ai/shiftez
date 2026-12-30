@@ -64,6 +64,16 @@ export type AdjustmentEffectInput = {
   "expected_revision": number;
   "adjustment": RuleAdjustmentInput;
   "fit_person_ids"?: Array<string>;
+  "cause_id"?: string | null;
+  "finding_keys"?: Array<string>;
+};
+
+export type AdjustmentRowEffect = {
+  "status": "clears_row" | "does_not_clear_row" | "no_number_clears_row" | "unresolved";
+  "clears_row": boolean;
+  "can_clear_with_number": boolean;
+  "message"?: string | null;
+  "next_step"?: string | null;
 };
 
 export type AgentCallList = {
@@ -4046,6 +4056,7 @@ export type Me = {
   "production_qualified": boolean;
   "version": string;
   "release": string;
+  "latest_release_version"?: string | null;
   "bulk_staged_count": number;
   "bulk_review_count": number;
 };

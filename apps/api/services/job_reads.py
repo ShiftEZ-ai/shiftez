@@ -1,6 +1,7 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
+from types import SimpleNamespace
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import Integer, JSON, Text, literal_column, and_, or_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
+from sqlalchemy import Integer, JSON, Text, bindparam, literal_column, and_, or_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
@@ -62,16 +63,28 @@ def currency_stamp(db, actor, workspace_ids):
          remember_baseline_hint(db, rota, rota.baseline_id, rota.payload_hash), contexts.get(rota.id)) for rota in rotas)]
 
 
-def history_versions(db):
+def _build_history_versions(dialect_name):
     """Use the physical row version, even for a repair which did not bump revision."""
-    if db.get_bind().dialect.name == 'postgresql':
+    if dialect_name == 'postgresql':
         # Moving an unchanged feasibility payload from staging to inline
         # storage does not change its public history or logical revision.
-        return [case((m.Job.kind == 'generation', literal_column('jobs.xmin::text'))).label('xmin_text'),
-                case((m.Job.kind == 'generation', literal_column('jobs.ctid::text'))).label('ctid_text')]
+        return (case((m.Job.kind == 'generation', literal_column('jobs.xmin::text'))).label('xmin_text'),
+                case((m.Job.kind == 'generation', literal_column('jobs.ctid::text'))).label('ctid_text'))
     # SQLite has no per-row MVCC identifier. Limit hashes to the requested page.
-    return [case((m.Job.kind == 'generation', func.sha256_hex(func.coalesce(source, '')))).label(name)
-            for name, source in (('source', m.Job.result), ('detail', m.Job.result_summary), ('indexed', m.Job.read_metadata))]
+    return tuple(case((m.Job.kind == 'generation', func.sha256_hex(func.coalesce(source, '')))).label(name)
+                 for name, source in (('source', m.Job.result), ('detail', m.Job.result_summary), ('indexed', m.Job.read_metadata)))
+
+
+_HISTORY_VERSIONS = {'sqlite': _build_history_versions('sqlite'), 'postgresql': _build_history_versions('postgresql')}
+
+
+def history_versions(db):
+    dialect = db.get_bind().dialect.name
+    return list(_HISTORY_VERSIONS.get(dialect) or _build_history_versions(dialect))
+
+
+def _dialect_handle(dialect_name):
+    return SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name=dialect_name)))
 
 
 def json_fields(db, source, names, joins, *, known_object=False, path=()):
@@ -88,9 +101,10 @@ def json_fields(db, source, names, joins, *, known_object=False, path=()):
     return {key: record.c[key] for key in names}
 
 
-def result_state_column(db):
+def _build_result_state_column(dialect_name):
     """Classify the same physical row as the projection. Keep large JSON out of the sort and the client."""
-    sqlite = db.get_bind().dialect.name == 'sqlite'
+    db = _dialect_handle(dialect_name)
+    sqlite = dialect_name == 'sqlite'
     root = func.json_type(m.Job.result) if sqlite else func.json_typeof(m.Job.result)
     joins = []
     identity = ('status', 'solver_status', 'algorithm_version', 'lookahead', 'proof_scope', 'completion', 'diagnostic_proposal')
@@ -152,6 +166,16 @@ def result_state_column(db):
     return case((m.Job.kind != 'generation', 'ordinary'),
                 ((root == 'object').is_not(True), 'absent'),
                 (visible.is_not(None) & (visible != 'true'), 'private'), else_=state)
+
+
+_RESULT_STATE_COLUMN = {'sqlite': _build_result_state_column('sqlite'),
+                        'postgresql': _build_result_state_column('postgresql')}
+
+
+def result_state_column(db):
+    dialect = db.get_bind().dialect.name
+    expr = _RESULT_STATE_COLUMN.get(dialect)
+    return expr if expr is not None else _build_result_state_column(dialect)
 
 
 def unvalidated_checkpoint_column(db):
@@ -293,9 +317,11 @@ def retained_reconciliations(db, classified):
             for job, receipt, people in candidates.values() if people <= permitted[job.department_id]}
 
 
+_RECONCILIATION_COLUMN = case((m.Job.kind == 'generation', job_reconciliation_columns()[0]))
+
+
 def reconciliation_column():
-    receipt, _, _ = job_reconciliation_columns()
-    return case((m.Job.kind == 'generation', receipt))
+    return _RECONCILIATION_COLUMN
 
 
 def projected_job_metadata(db, classified):
@@ -362,23 +388,23 @@ def legacy_run_context(db, job):
     return job_run_context({'workspace': {'starts_on': start, 'ends_on': end}, 'focus_ids': ids, 'shifts': shifts})
 
 
-def status_metadata(db, job_id, *, version=None):
-    """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
+def _build_status_metadata_query(dialect_name, has_version):
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
     from .hand_over import KEY as HANDED_OVER
     from .recovery_wait import KEY as RECOVERY_WAIT
-    inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'}]
-    paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
+    db = _dialect_handle(dialect_name)
+    inputs = tuple(key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'})
+    paths = (('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
              ('solver_status',), ('score',), ('score_completed',), ('search_elapsed_seconds',), ('search_stop',),
              ('stop_reason',), ('continuation',), ('on_conflict',), ('resume_available',),
              ('planning_group_version_id',), ('planning_context',), ('lookahead',), ('proof_scope',), ('completion',),
              ('error_detail',), ('generation_scope',), ('generation_scope_source',),
-             *[('validation', key) for key in ('valid', 'error_count', 'warning_count')],
-             *[('summary', key) for key in JOB_SUMMARY_FIELDS]]
-    boolean_paths = {('validation', 'valid'), ('score_completed',), ('diagnostic_proposal',), ('resume_available',)}
+             *(('validation', key) for key in ('valid', 'error_count', 'warning_count')),
+             *(('summary', key) for key in JOB_SUMMARY_FIELDS))
+    boolean_paths = frozenset({('validation', 'valid'), ('score_completed',), ('diagnostic_proposal',), ('resume_available',)})
     # PostgreSQL parses a JSON document again for every path expression, and a kept run's metadata holds its whole
     # reconciliation. Take each part's fields in one pass there, and read deeper paths from those small values.
-    sqlite, joins = db.get_bind().dialect.name == 'sqlite', []
+    sqlite, joins = dialect_name == 'sqlite', []
     parts = {} if sqlite else {
         'input_snapshot': json_fields(db, m.Job.read_metadata, [*inputs, 'input_manifest', 'generation_manifest'],
                                       joins, path=('input_snapshot',)),
@@ -396,13 +422,13 @@ def status_metadata(db, job_id, *, version=None):
     for path in paths:
         result_path = ('result', *path)
         if path in boolean_paths:
-            column = (generation_boolean(db, m.Job.read_metadata, *result_path) if sqlite
-                      else generation_boolean(db, at(*result_path[:2]), *result_path[2:]))
+            col = (generation_boolean(db, m.Job.read_metadata, *result_path) if sqlite
+                   else generation_boolean(db, at(*result_path[:2]), *result_path[2:]))
         elif path == ('search_elapsed_seconds',):
-            column = _search_seconds_column(db, m.Job.read_metadata, result_path) if sqlite else at(*result_path)
+            col = _search_seconds_column(db, m.Job.read_metadata, result_path) if sqlite else at(*result_path)
         else:
-            column = at(*result_path)
-        result_columns.append(column)
+            col = at(*result_path)
+        result_columns.append(col)
 
     def metadata_type(*path, exact=False):
         if sqlite:
@@ -433,16 +459,36 @@ def status_metadata(db, job_id, *, version=None):
         *input_launch, *launch_columns('result'),
         metadata_type('input_fingerprint', exact=True), m.Job.read_metadata['input_fingerprint'].as_string(),
         m.Job.input_fingerprint, input_type(),
-        result_state_column(db),
+        _RESULT_STATE_COLUMN[dialect_name] if dialect_name in _RESULT_STATE_COLUMN else _build_result_state_column(dialect_name),
         m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.read_metadata[RECOVERY_WAIT],
         m.Job.read_metadata[HANDED_OVER]
-        ).where(m.Job.id == job_id)
-    query = query.select_from(m.Job)
+        ).select_from(m.Job)
     for part in joins:
         query = query.join(part, true())
-    if version is not None:
-        query = query.where(m.Job.revision == version[0], m.Job.attempts == version[1])
-    values = db.execute(query).one_or_none()
+    query = query.where(m.Job.id == bindparam('job_id'))
+    if has_version:
+        query = query.where(m.Job.revision == bindparam('revision'), m.Job.attempts == bindparam('attempts'))
+    return query, inputs, paths, boolean_paths, len(input_launch)
+
+
+_STATUS_METADATA_QUERIES = {
+    ('sqlite', False): _build_status_metadata_query('sqlite', False),
+    ('sqlite', True): _build_status_metadata_query('sqlite', True),
+    ('postgresql', False): _build_status_metadata_query('postgresql', False),
+    ('postgresql', True): _build_status_metadata_query('postgresql', True),
+}
+
+
+def status_metadata(db, job_id, *, version=None):
+    """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
+    from .hand_over import KEY as HANDED_OVER
+    from .recovery_wait import KEY as RECOVERY_WAIT
+    dialect = db.get_bind().dialect.name
+    key = (dialect, version is not None)
+    query, inputs, paths, boolean_paths, input_launch_len = (
+        _STATUS_METADATA_QUERIES.get(key) or _build_status_metadata_query(*key))
+    params = {'job_id': job_id} if version is None else {'job_id': job_id, 'revision': version[0], 'attempts': version[1]}
+    values = db.execute(query, params).one_or_none()
     if values is None:
         # A new lease or completion intervened. Never attach its evidence to the previous status.
         return {'input_snapshot': {}, 'result': None, 'input_fingerprint': None}
@@ -466,7 +512,7 @@ def status_metadata(db, job_id, *, version=None):
                                for key, kind, value in (('toolchain', tool_type, tools), ('build_digest', build_type, build))
                                if kind not in (None, 'null')}}
 
-    if (launch := launch_projection(launch_values[:len(input_launch)])) is not None:
+    if (launch := launch_projection(launch_values[:input_launch_len])) is not None:
         snapshot['generation_manifest'] = launch
     result = {}
     for path, value in zip(paths, values[len(inputs):offset]):
@@ -487,7 +533,7 @@ def status_metadata(db, job_id, *, version=None):
     else:
         result = checkpoint_result(result, state)
     if (result or status in ('queued', 'running')) and (
-            launch := launch_projection(launch_values[len(input_launch):])) is not None:
+            launch := launch_projection(launch_values[input_launch_len:])) is not None:
         result = {**(result or {}), 'generation_manifest': launch}
     projection = {'input_snapshot': snapshot, 'result': result}
     if fingerprint_type is not None:
@@ -662,17 +708,22 @@ def proposals(db, actor, workspaces):
     drafts = {w.id: w for w in workspaces if w.status == 'draft'}
     if not drafts:
         return {}
-    ranked = select(m.Job.id, func.row_number().over(partition_by=m.Job.workspace_id,
-        order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')).where(
-            m.Job.department_id == actor.department_id, m.Job.workspace_id.in_(drafts),
-            m.Job.kind == 'generation', m.Job.status == 'succeeded').subquery()
     from .jobs import superseded_flag
-    rows = db.execute(select(m.Job, superseded_flag(db, m.Job), result_state_column(db), reconciliation_column())
-                      .join(ranked, ranked.c.id == m.Job.id)
-                      .where(ranked.c.position == 1).options(
-                          load_only(m.Job.id, m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.workspace_id,
-                                    m.Job.department_id,
-                                    m.Job.input_fingerprint, m.Job.read_metadata, m.Job.created_at))).all()
+    fields = load_only(m.Job.id, m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.workspace_id,
+                       m.Job.department_id, m.Job.input_fingerprint, m.Job.read_metadata, m.Job.created_at)
+    base = select(m.Job, superseded_flag(db, m.Job), result_state_column(db), reconciliation_column()).options(fields)
+    if len(drafts) == 1:
+        wid = next(iter(drafts))
+        rows = db.execute(base.where(
+            m.Job.department_id == actor.department_id, m.Job.workspace_id == wid,
+            m.Job.kind == 'generation', m.Job.status == 'succeeded'
+        ).order_by(m.Job.created_at.desc(), m.Job.seq.desc()).limit(1)).all()
+    else:
+        ranked = select(m.Job.id, func.row_number().over(partition_by=m.Job.workspace_id,
+            order_by=(m.Job.created_at.desc(), m.Job.seq.desc())).label('position')).where(
+                m.Job.department_id == actor.department_id, m.Job.workspace_id.in_(drafts),
+                m.Job.kind == 'generation', m.Job.status == 'succeeded').subquery()
+        rows = db.execute(base.join(ranked, ranked.c.id == m.Job.id).where(ranked.c.position == 1)).all()
     projections = projected_job_metadata(db, [(job, state, receipt) for job, _, state, receipt in rows])
     found = {}
     for job, superseded, _, _ in rows:
@@ -688,12 +739,14 @@ def proposals(db, actor, workspaces):
     return found
 
 
+_COMPLETED_FEASIBILITY_PAYLOAD = select(m.JobFeasibilityResult.payload).where(
+    m.JobFeasibilityResult.job_id == m.Job.id, m.JobFeasibilityResult.attempt == m.Job.attempts,
+    m.Job.kind == 'feasibility', m.Job.status == 'succeeded',
+).correlate(m.Job).scalar_subquery()
+
+
 def completed_feasibility_payload():
-    payload = m.JobFeasibilityResult
-    return select(payload.payload).where(
-        payload.job_id == m.Job.id, payload.attempt == m.Job.attempts,
-        m.Job.kind == 'feasibility', m.Job.status == 'succeeded',
-    ).correlate(m.Job).scalar_subquery()
+    return _COMPLETED_FEASIBILITY_PAYLOAD
 
 
 def full_job_result(db, job):

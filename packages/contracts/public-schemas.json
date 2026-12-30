@@ -3942,6 +3942,18 @@
         "title": "Release",
         "type": "string"
       },
+      "latest_release_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Release Version"
+      },
       "bulk_staged_count": {
         "description": "Active staged changes owned by this identity in the current department that have not expired.",
         "minimum": 0,
@@ -88781,6 +88793,61 @@
     "title": "RuleAdjustmentInput",
     "type": "object"
   },
+  "AdjustmentRowEffect": {
+    "additionalProperties": false,
+    "description": "Server verdict on whether a rota adjustment clears the row it was opened from.",
+    "properties": {
+      "status": {
+        "enum": [
+          "clears_row",
+          "does_not_clear_row",
+          "no_number_clears_row",
+          "unresolved"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "clears_row": {
+        "title": "Clears Row",
+        "type": "boolean"
+      },
+      "can_clear_with_number": {
+        "title": "Can Clear With Number",
+        "type": "boolean"
+      },
+      "message": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Message"
+      },
+      "next_step": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Step"
+      }
+    },
+    "required": [
+      "status",
+      "clears_row",
+      "can_clear_with_number"
+    ],
+    "title": "AdjustmentRowEffect",
+    "type": "object"
+  },
   "AdjustmentEffectInput": {
     "$defs": {
       "RuleAdjustmentInput": {
@@ -88972,6 +89039,29 @@
         },
         "maxItems": 500,
         "title": "Fit Person Ids",
+        "type": "array"
+      },
+      "cause_id": {
+        "anyOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cause Id"
+      },
+      "finding_keys": {
+        "items": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 200,
+        "title": "Finding Keys",
         "type": "array"
       }
     },

@@ -319,10 +319,11 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
             m.StaffWish.repeat['ends_on'].as_string().is_(None), m.StaffWish.repeat['ends_on'].as_string() >= start.isoformat()))))
     if end:
         query = query.where(m.StaffWish.first_day < end)
-    department = db.get(m.Department, actor.department_id)
-    settings = scoring(db, actor.department_id)
-    # Keep the row alive so usage's snapshot lookup reuses the session identity map.
-    organisation = db.get(m.Organisation, actor.organisation_id)
+    # Keep department and organisation alive in one join so usage's snapshot lookup reuses the session identity map.
+    department, organisation = db.execute(select(m.Department, m.Organisation)
+        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .where(m.Department.id == actor.department_id)).one()
+    settings = s.GenerationOptions.model_validate(department.generation_defaults or {}).scoring
     week_start = organisation.week_start
     rows = list(db.scalars(query.order_by(m.StaffWish.first_day, m.StaffWish.created_at, m.StaffWish.seq).limit(2001)))
     partial = len(rows) > 2000
@@ -330,11 +331,15 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
     people = {person_id} if person_id else {w.person_id for w in rows}
     # Days of submitted (or later) rotas: wishes there are settled and the screen offers no change.
     workspace = scoped(db, m.Workspace, workspace_id, actor) if workspace_id else None
-    closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status, m.Workspace.name, m.Workspace.id).where(
+    closed = db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on, m.Workspace.status, m.Workspace.name,
+                               m.Workspace.id, m.Workspace.base_publication_id).where(
         m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
         m.Workspace.status.in_(SETTLED))).all()
     settled = [row for row in closed if start and end and row.starts_on < end and row.ends_on > start]
-    names = rota_names(db, actor.roles, actor.person_id, {row.id: row.name for row in settled})
+    amendment_labels = {row.id: row.name for row in settled if row.base_publication_id is not None}
+    swap_names = rota_names(db, actor.roles, actor.person_id, amendment_labels) if amendment_labels else {}
+    names = {row.id: swap_names.get(row.id, neutral_rota_name(row.name)) for row in settled}
+    standing_ids = [w.id for w in rows if w.repeat]
     return {"wishes": [{**wish_record(w, actor), "locked": any(a <= (date.fromisoformat(w.repeat['ends_on']) if w.repeat and w.repeat.get('ends_on') else
                     date.max if w.repeat else w.last_day) and w.first_day < b and
                     (not w.repeat or status in ('submitted', 'approved')) for a, b, status, *_ in closed)} for w in rows],
@@ -342,8 +347,8 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
             # same overlap `locked` refuses (a rota's ends_on is exclusive).
             "settled": [{"name": names[row.id], "starts_on": row.starts_on.isoformat(), "ends_on": row.ends_on.isoformat()}
                         for row in settled],
-            "overrides": [record(o) for o in db.scalars(select(m.WishOverride).where(
-                m.WishOverride.wish_id.in_([w.id for w in rows])))],
+            "overrides": ([record(o) for o in db.scalars(select(m.WishOverride).where(
+                m.WishOverride.wish_id.in_(standing_ids)))] if standing_ids else []),
             "budget_points": settings.wish_budget_points, "period": settings.wish_period, "week_start": week_start,
             "max_points": MAX_POINTS, "partial": partial,
             "type_settings": s.WishSettings.model_validate(
@@ -351,8 +356,10 @@ def list_wishes(db, actor, start: date | None, end: date | None, person_id: str 
             "usage": usage(db, actor.department_id, person_id, start, end, settings, week_start, workspace) if person_id and start and end else [],
             "multipliers": multipliers(db, actor.department_id, people, settings),
             # Staff have no catalogue access: the duty types a wish can name travel with the list.
-            "duty_types": [{"id": t.id, "name": t.name} for t in db.scalars(select(m.AssignmentType).where(
-                m.AssignmentType.department_id == actor.department_id, m.AssignmentType.active.is_(True)).order_by(m.AssignmentType.name))]}
+            "duty_types": [{"id": tid, "name": tname} for tid, tname in db.execute(select(
+                m.AssignmentType.id, m.AssignmentType.name).where(
+                m.AssignmentType.department_id == actor.department_id,
+                m.AssignmentType.active.is_(True)).order_by(m.AssignmentType.name)).all()]}
 
 
 def usage(db, department_id, person_id, start: date, end: date, settings, week_start, workspace=None):

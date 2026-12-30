@@ -361,6 +361,20 @@ def session_prefill_scope(scope):
     return result
 
 
+def _without_internal_keys(value):
+    """Copy a fix-hint value without server-only underscore-prefixed fields."""
+    if isinstance(value, dict):
+        return {key: _without_internal_keys(item) for key, item in value.items()
+                if not (isinstance(key, str) and key.startswith('_'))}
+    if isinstance(value, list):
+        return [_without_internal_keys(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_without_internal_keys(item) for item in value)
+    if isinstance(value, set):
+        return {_without_internal_keys(item) for item in value}
+    return value
+
+
 class PotentialRoles(dict):
     """Each person's part in one duty, worked out for the people a check asks about."""
 
@@ -535,7 +549,7 @@ class FindingCauses:
     @staticmethod
     def series_defaults(policy):
         from .conditions import absolute_values, reported_rule_id
-        scope = session_prefill_scope(policy['definition']['scope']) if policy else {}
+        scope = _without_internal_keys(session_prefill_scope(policy['definition']['scope'])) if policy else {}
         rule = policy['definition']['rule'] if policy else {}
         result = {'assignment_type_ids': list(rule.get('assignment_type_ids') or
                     ([scope['assignment_type_id']] if scope.get('assignment_type_id') else [])),
@@ -543,7 +557,7 @@ class FindingCauses:
                 'location_ids': {scope['location_id']} if scope.get('location_id') else set(), 'weekdays': scope.get('weekdays'),
                 'start_time': scope.get('start_time'), 'end_time': scope.get('end_time'),
                 'rule_id': reported_rule_id(policy) if policy else None,
-                'scope': {key: value for key, value in scope.items() if key != '_current_safety_scope'}}
+                'scope': scope}
         def required(group):
             if group.get('match', 'all') == 'any' and len(group.get('conditions', [])) > 1:
                 return
@@ -696,8 +710,8 @@ class FindingCauses:
                    'maximum_below_minimum': ['open_rule']}[code]
         if code == 'person_unavailable' and 'EXTERNAL_ROTATION' in unavailable:
             actions = (['open_leave'] if 'UNAVAILABLE' in unavailable else []) + ['open_rotation']
-        hints = [{'action': action, 'prefill': prefill, 'matching_series':
-                  matching_series() if action == 'add_sessions' and matching_series else []}
+        hints = [_without_internal_keys({'action': action, 'prefill': prefill, 'matching_series':
+                  matching_series() if action == 'add_sessions' and matching_series else []})
                  for action in actions]
         return {'cause': cause, 'fix_hints': hints}
 
@@ -861,7 +875,7 @@ class FindingCauses:
             if maximum['rule_id'] is not None:
                 sides.append((maximum['rule_id'], maximum['line'], maximum['line_id']))
             [hint] = result['fix_hints']
-            result['fix_hints'] = [{**hint, 'prefill': {**prefill, 'rule_id': rid, 'line': number, 'line_id': line_id}}
+            result['fix_hints'] = [{**hint, 'prefill': {**_without_internal_keys(prefill), 'rule_id': rid, 'line': number, 'line_id': line_id}}
                                    for rid, number, line_id in dict.fromkeys(sides)]
         if actual is not None:
             result['cause']['actual'] = actual
@@ -1976,7 +1990,8 @@ class FindingCauses:
 
     def allocation_order(self, detail, place, filled):
         """Explain an ALLOCATION_ORDER breach by its open earlier place, so every later place used before it shares one card."""
-        prefill = self.prefill(place.policy, place.start, place.end, shifts=[self.shifts[place.shift_id]])
+        prefill = _without_internal_keys(self.prefill(place.policy, place.start, place.end,
+                                                      shifts=[self.shifts[place.shift_id]]))
         return {
             'cause': {
                 'code': 'allocation_order_skipped',

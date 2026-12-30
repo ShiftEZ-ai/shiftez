@@ -869,7 +869,7 @@
   },
   "0191_subscription_lifecycle": {
     "class": "additive",
-    "sha256": "cb07091dc59b3d5b84ee7a177c965b748fce8e5040d2d6d0e86dba435c82b075",
+    "sha256": "81202824094a6ade08adb2a185cb97e9524efa9d7631571b3d3a1782647f68ae",
     "review": "Adds nullable/defaulted lifecycle columns to organisation_subscriptions and creates three empty tenant-owned tables with PostgreSQL row-level security. Preserves all existing rows and is forward-only."
   }
 }

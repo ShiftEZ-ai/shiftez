@@ -34,6 +34,7 @@ from .time import (
     aware, dated_span, local_midnight, local_stamp, overlaps, union_hours,
     duration_hours, week_start_of, zone_info,
 )
+from .session_units import participant_session_units
 
 METRIC_VERSION = "block-quota-v6"
 _ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
@@ -1576,17 +1577,14 @@ def _presence_for_credit(participant, start, end):
         raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
 
 
-def _credit_amounts(data, rule, definition, shift, presence, start, end, duty, a, b):
+def _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b):
     metric = rule['metric']
     if presence is None:
         windows = [(a if a >= start else start, b if b <= end else end)] if a < end and start < b else []
     else:
         windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
-    if definition.get('session_unit_basis', 'fixed') == 'proportional':
-        units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
-            aware(shift['start']), aware(shift['end']))
-    else:
-        units = definition.get('session_units', 1) if duty else 0
+    units = (participant_session_units(shift, participant, start=a, end=b)
+             if metric == 'session_units' else 0)
     intervals = (([(a if a >= start else start, b if b <= end else end)] if a < end and start < b else [])
                  if metric == 'reserved_hours' else windows)
     credits = (union_hours(windows) * definition.get(
@@ -1601,7 +1599,7 @@ def _credit_amounts(data, rule, definition, shift, presence, start, end, duty, a
 def _quota_credit(data, policy, shift, participant, a, b, start, end):
     """What the counted duty earns."""
     return _credit_amounts(
-        data, policy['definition']['rule'], shift['type_snapshot']['definition'], shift,
+        data, policy['definition']['rule'], shift['type_snapshot']['definition'], shift, participant,
         _presence_for_credit(participant, start, end), start, end, a <= start < b, a, b)
 
 
@@ -1613,7 +1611,7 @@ def _amounts(data, policy, shift, participant, first, last, start, end):
     duty = first <= start < last
 
     def amounts(a, b):
-        return _credit_amounts(data, rule, definition, shift, presence, start, end, duty, a, b)
+        return _credit_amounts(data, rule, definition, shift, participant, presence, start, end, duty, a, b)
     return amounts
 
 

@@ -1417,17 +1417,37 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, line_a, line_b, zone)}
         if field == OUTRANKED:
             by_person, others = _winners(data, values)
+            fixed_people = None
             outrank_window = shift.get('_outrank_window') if shift is not None else None
             date_a, date_b = outrank_window or (line_a, line_b)
             scope_a, scope_b = outrank_window or (a, b)
-            return {key for key, c, level in (*by_person.get(person_id, ()), *others)
-                    if valid_dates(c, date_a, date_b, zone)
-                    and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, scope_a, scope_b,
-                                                 rotation_at=None if outrank_window else rotation_at,
-                                                 at_start=NOTHING if outrank_window else PERSON if at_start else NOTHING,
-                                                 duty_bounds=None if outrank_window else duty_bounds)
-                    and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day, rotation_at=rotation_at if at_start else None)
-                                              for day in _counted_from(data, c, level, shift)))}
+            result = set()
+            for key, c, level in (*by_person.get(person_id, ()), *others):
+                rule = c.get('definition', {}).get('rule') or {}
+                if (c.get('exclude_fixed_schedule') or
+                        (rule.get('kind') == 'block_quota' and
+                         rule.get('exclude_fixed_schedule'))):
+                    if fixed_people is None:
+                        from .recurrence import fixed_schedule_people
+                        fixed_people = fixed_schedule_people(data)
+                    if person_id in fixed_people:
+                        continue
+                if (valid_dates(c, date_a, date_b, zone)
+                        and scope_matches_throughout(
+                            data, c['definition']['scope'], person_id, shift,
+                            scope_a, scope_b,
+                            rotation_at=None if outrank_window else rotation_at,
+                            at_start=(NOTHING if outrank_window
+                                      else PERSON if at_start else NOTHING),
+                            duty_bounds=None if outrank_window else duty_bounds)
+                        and (level is None or all(
+                            _inherited_level(data, level, person_id, a, b,
+                                             shift=shift, day=day,
+                                             rotation_at=(rotation_at
+                                                          if at_start else None))
+                            for day in _counted_from(data, c, level, shift)))):
+                    result.add(key)
+            return result
         if field == INHERITED_LEVEL:
             return {value for value in values if _inherited_level(
                 data, value, person_id, a, b, shift=shift, day=shift[COUNTED][0] if shift and COUNTED in shift else None)}
@@ -2633,7 +2653,8 @@ def cover_trigger_ids(data, rule, shift, person_ids):
 COMPANION_PREVIEW_DAYS = 31
 
 
-def companion_supervision_preview(data, rule, scope, department_id, people, a, b):
+def companion_supervision_preview(data, rule, scope, department_id, people, a, b, *,
+                                  equivalence_policy=None):
     """Authoring preview of one per-supervisor Companion cover line on its own dates [a, b), before any duty exists:
     (whether a duty type its where can reach has supervision set up, whether one of `people`, active that day, whom the
     trigger selects is a qualified supervisor on one in force that day). With no supervised duty type in reach,
@@ -2672,8 +2693,10 @@ def companion_supervision_preview(data, rule, scope, department_id, people, a, b
                     # Trigger fields are person facts (COMPANION_TRIGGER_FIELDS): one answer per day for every duty.
                     here = [pid for pid in people if person_active_for_interval(view, pid, lo, hi)]
                     triggers = sorted(cover_trigger_ids(view, rule, duty, here))
-                if any(qualified_supervisor(view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
-                                            definition=typ['definition']) for pid in triggers):
+                if any(qualified_supervisor(
+                        view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
+                        definition=typ['definition'],
+                        equivalence_policy=equivalence_policy) for pid in triggers):
                     return bool(reached), True
     return bool(reached), False
 

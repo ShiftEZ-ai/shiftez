@@ -19,7 +19,7 @@ from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
 from .time import (
     DEFAULT_WEEK_START, aware, configured_duration_matches, duration_hours,
     duration_refusal, duty_minutes, for_the_whole_duty, local_clock,
-    local_midnight, overlaps, parse_date, union_hours, week_start_of,
+    local_midnight, now, overlaps, parse_date, union_hours, week_start_of,
     within_duty_duration_limit, zone_info,
 )
 from packages.contracts.schemas import (
@@ -29,14 +29,15 @@ from .input_manifest import digest
 from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_FACTS, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, absolute_values, active_rules, asked_of_people, beside_facts, bound_fact_cache, change_points, conditions_match, freeze_key,
                          snapshot_with_token, _ALL_WEEKDAYS, _CLOCK_KEYS, _SCOPE_CACHE_LIMIT, _change_points, _clock_all_day, _interval_invariant_meta, _session_answer, _snapshot_scope_answer,
                          has_dated_person_lines, has_person_lines, has_session_lines, is_universal_scope, necessary_person_values, numbers_beside, own_hours, read_for, replacing_rules, scope_segments, scope_tree, selector_sources, setup_excludes,
-                         counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
+                         counting_key, counting_views, cover_trigger_ids, eligible_supervisors, reported_rule_id, safety_scope_inputs, scope_applies,  # noqa: E501
                          scope_matches_throughout, unchanged_stretch, unreplaced, without_level)
 from .assignment_override import ZERO_LIMIT_FINDING_CODES
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps, overlap_pair_keys, stands_on
-from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
+from .supervision_levelling import (levelled_finding, round_robin_finding, session_spread_groups,  # noqa: E501
+                                    session_spread_policies, spread_gap, spread_policy_key, spread_tie_key)  # noqa: E501
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
 
@@ -470,14 +471,24 @@ def carried_role(data, shift, participant):
     return role if role and role != role_on_duty(data, shift, {**participant, 'participation': 'staff'}) else None
 
 
-def is_trainee(data, supervision, participant, a, b):
+def is_trainee(data, supervision, participant, a, b, shift=None, *, equivalence_policy=None):
     if chosen_role(participant) == 'trainee':
         return True
     pid = participant['person_id']
     ranks = set(supervision['trainee_category_ids'])
-    # Either authority can require supervision; only current authority can qualify someone to work.
-    return bool(ranks & categories_for(data, pid, a, b) or (
-        "_duty_categories" in data and ranks & categories_for(data, pid, a, b, for_duty=True)))
+    shift = shift or participant.get('_shift') or next(
+        (row for row in data.get('shifts', ())
+         if row.get('id') == participant.get('shift_id')), None)
+    if shift is None:
+        return bool(ranks & categories_for(data, pid, a, b) or (
+            "_duty_categories" in data
+            and ranks & categories_for(data, pid, a, b, for_duty=True)))
+    from .role_equivalence import categories_for_requirement
+    return bool(categories_for_requirement(
+        data, pid, shift, ranks, a, b, equivalence_policy=equivalence_policy)
+        or ("_duty_categories" in data and categories_for_requirement(
+            data, pid, shift, ranks, a, b, for_duty=True,
+            equivalence_policy=equivalence_policy)))
 
 
 def trainee_cap(cap, trainees):
@@ -781,7 +792,7 @@ def trainee_intervals(data, shift, participant):
     if not supervision:
         return []
     return [(a, b) for start, end in presence_intervals(participant) for a, b in authority_intervals(data, start, end)
-            if is_trainee(data, supervision, participant, a, b)]
+            if is_trainee(data, supervision, participant, a, b, shift)]
 
 
 def supervision_commitments(data):
@@ -798,7 +809,8 @@ def supervision_commitments(data):
     return entries
 
 
-def qualified_supervisor(data, shift, participant, a, b, *, definition=None):
+def qualified_supervisor(data, shift, participant, a, b, *, definition=None,
+                         equivalence_policy=None):
     """Clinical pairing needs grants and freedom from independent commitments."""
     commitments = data.get('_supervision_commitments')
     if commitments is None:
@@ -810,7 +822,8 @@ def qualified_supervisor(data, shift, participant, a, b, *, definition=None):
     rule = definition.get('supervision')
     if not rule:
         return chosen_role(participant) == 'supervisor'
-    if is_trainee(data, rule, participant, a, b):
+    if is_trainee(data, rule, participant, a, b, shift,
+                  equivalence_policy=equivalence_policy):
         return False
     return all(rule['capability_id'] in capabilities_for(data, participant['person_id'], shift, lo, hi)
                for lo, hi in authority_intervals(data, a, b))
@@ -880,14 +893,23 @@ def shared_participation(data, shift):
 
 def participation_for(data, person_id, shift, a, b):
     cache = data.get('_participation_cache')
-    key = (person_id, shift['id'], a, b)
-    if cache is not None and key in cache:
-        return cache[key]
+    key = (person_id, shift['id'], shift.get('assignment_type_id'), shift.get('location_id'),
+           tuple(shift.get('service_ids') or ()), shift.get('start'), shift.get('end'), a, b)
+    # Keep the expanded key as the canonical cache identity. Older request-local
+    # callers used the compact key, so read and populate that alias as a
+    # compatibility bridge without changing the collision-safe lookup above.
+    legacy_key = (person_id, shift['id'], a, b)
+    if cache is not None:
+        if key in cache:
+            return cache[key]
+        if legacy_key in cache:
+            return cache[legacy_key]
     supervision = _effective_type_definition_view(data, shift).get('supervision')
     if supervision:
         person = {'person_id': person_id, 'participation': 'staff'}
         # An explicit trainee role applies for the whole duty, including non-trainee rank intervals.
-        if all(is_trainee(data, supervision, person, lo, hi) for lo, hi in authority_intervals(data, a, b)):
+        if all(is_trainee(data, supervision, person, lo, hi, shift)
+               for lo, hi in authority_intervals(data, a, b)):
             result = 'trainee'
         elif supervision['capability_id'] in capabilities_during(data, person_id, shift, a, b):
             result = 'supervisor'
@@ -897,6 +919,7 @@ def participation_for(data, person_id, shift, a, b):
         result = 'staff'
     if cache is not None:
         cache[key] = result
+        cache.setdefault(legacy_key, result)
     return result
 
 
@@ -952,8 +975,10 @@ def lead_qualified(data, person_id, shift, lead, a, b):
     """Who may lead: any one listed skill and any one listed rank (an empty list allows anyone), and the conditions."""
     if '_requirements' in lead:
         return leadership.qualified(data, person_id, shift, a, b)
+    from .role_equivalence import categories_for_requirement
     return ((not lead['capability_ids'] or bool(set(lead['capability_ids']) & capabilities_for(data, person_id, shift, a, b)))
-            and (not lead['category_ids'] or bool(set(lead['category_ids']) & categories_for(data, person_id, a, b, for_duty=True)))
+            and (not lead['category_ids'] or bool(set(lead['category_ids']) &
+                                                   categories_for(data, person_id, a, b, for_duty=True)))
             # A duty type's own requirement: its conditions name today's lists in an open draft, like its ranks and skills.
             and conditions_match(safety_scope_inputs(data, {'_current_safety_scope': True}), lead.get('conditions'), person_id, shift, a, b))
 
@@ -1443,6 +1468,7 @@ def _programme_key(definition, shift):
 
 def _qualification_key(data, person_id, shift, definition, a, b):
     return (person_id, type_department(data, shift),
+            shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
             *_programme_key(definition, shift), a, b)
 
@@ -1458,6 +1484,7 @@ def _completeness_peers(data, shifts):
     dated = [row for name in ('categories', '_duty_categories', 'programmes', '_duty_programmes') for row in (data.get(name) or {}).values()]
     dated += [row for name in ('memberships', 'eligibilities', 'programme_memberships')
               for pid in people for row in person_rows(data, name, pid)]
+    from .role_equivalence import effective_points
     # Scoped rotations need their boundaries as peer split points. A legacy
     # single-service row still carries service_id, while department-only rotations
     # have no service scope and must not add completeness work.
@@ -1466,13 +1493,14 @@ def _completeness_peers(data, shifts):
                   or bool(row.get('exclude_service_ids'))
                   or len(row.get('include_service_ids') or ()) > 1)]
     days = {row[field] for row in dated for field in ('starts_on', 'ends_on') if row.get(field)}
+    days.update(effective_points(data))
     days |= {str(person['inactive_from'])[:10] for person in people.values() if person.get('inactive_from')}
     points = sorted({_midnight(day, zone) for day in days})
     peers = {}
     for shift in shifts:
         a, b = aware(shift['start']), aware(shift['end'])
         definition = _effective_type_definition_view(data, shift)
-        key = (shift['assignment_type_id'], tuple(shift['service_ids']),
+        key = (shift['assignment_type_id'], shift.get('location_id'), tuple(shift['service_ids']),
                tuple(definition.get('allowed_category_ids') or ()), *_programme_key(definition, shift),
                bisect_right(points, a), bisect_left(points, b))
         peers.setdefault(key, (shift, definition, a, b, []))[-1].append(shift)
@@ -1501,10 +1529,14 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     groups = {}
     unknown = set()
     effective_states = {}
-    def add_effective_state(key, person_id, failure):
-        state = qualification_record_state(data, person_id, shift, failure)
+    shift_order = {id(row): index for index, row in enumerate(active_shifts)}
+
+    def add_effective_state(key, person_id, failure, *, duty, order):
+        state = qualification_record_state(data, person_id, duty, failure)
         if state is not None:
-            effective_states.setdefault(key, {})[person_id] = state
+            previous = effective_states.setdefault(key, {}).get(person_id)
+            if previous is None or order >= previous[0]:
+                effective_states[key][person_id] = (order, state)
 
     people = data.get('people') or {}
     peers = _completeness_peers(data, active_shifts)
@@ -1529,7 +1561,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                         data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
                         {'code': 'PERSON_INACTIVE'})
                     if state is not None:
-                        effective_states.setdefault(key, {})[pid] = state
+                        effective_states.setdefault(key, {})[pid] = (0, state)
                 elif not department_memberships(data, pid, dept, ws_start, ws_end):
                     key = ('MEMBERSHIP_MISSING', None, None)
                     groups.setdefault(key, set()).add(pid)
@@ -1537,14 +1569,22 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                         data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
                         {'code': 'MEMBERSHIP_MISSING', 'department_id': dept})
                     if state is not None:
-                        effective_states.setdefault(key, {})[pid] = state
+                        effective_states.setdefault(key, {})[pid] = (0, state)
                     if not any(row['department_id'] == dept for row in person_rows(data, 'memberships', pid)):
                         unknown.add(('MEMBERSHIP_MISSING', None, None))
             continue
         for shift, definition, a, b, same in peers:
-            if population_filter is not None and pid not in assigned_people and not any(
-                    population_filter(peer, pid) for peer in same):
+            candidates = same if pid in assigned_people or population_filter is None else [
+                peer for peer in same if population_filter(peer, pid)]
+            if not candidates:
                 continue
+            # Use the last eligible duty in rota order. This keeps the effective-state
+            # representative independent of peer grouping, including when separate
+            # qualification setups feed the same issue row.
+            representative = max(candidates, key=lambda row: shift_order[id(row)])
+            shift = representative
+            definition = _effective_type_definition_view(data, shift)
+            a, b = aware(shift['start']), aware(shift['end'])
             failures = qualification_failures(data, pid, shift, definition, a, b)
             if not failures:
                 continue
@@ -1554,7 +1594,8 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                 groups.setdefault(key, set()).add(pid)
                 add_effective_state(
                     key, pid,
-                    next(f for f in failures if f['code'] == 'PERSON_INACTIVE'))
+                    next(f for f in failures if f['code'] == 'PERSON_INACTIVE'),
+                    duty=shift, order=shift_order[id(shift)])
                 continue
             states = {(f['code'], f.get('service_id')): qualification_evidence_state(data, pid, shift, f)
                       for f in failures}
@@ -1563,7 +1604,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                     key = (code, None, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
                     failure = next(f for f in failures if f['code'] == code)
-                    add_effective_state(key, pid, failure)
+                    add_effective_state(key, pid, failure, duty=shift, order=shift_order[id(shift)])
                     if states[code, None] == 'unknown':
                         unknown.add(key)
             # Only flag clinic eligibility defects when the person's rank is actually allowed on the duty.
@@ -1584,7 +1625,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                         for row in elig_rows) else 'ELIGIBILITY_MISSING')
                     key = (code, service_id, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
-                    add_effective_state(key, pid, failure)
+                    add_effective_state(key, pid, failure, duty=shift, order=shift_order[id(shift)])
                     if states['ELIGIBILITY_MISSING', service_id] == 'unknown':
                         unknown.add(key)
 
@@ -1616,7 +1657,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
         }
         state_key = (code, service_id, assignment_type_id)
         states_for_key = effective_states.get(state_key, {})
-        state_rows = list(states_for_key.values())
+        state_rows = [item[1] for item in states_for_key.values()]
         if state_rows:
             counts = {state: sum(1 for item in state_rows if item['state'] == state)
                       for state in sorted(EFFECTIVE_RECORD_STATES)
@@ -1639,6 +1680,7 @@ def _qualification_setup(data, shift, definition):
     """Everything about a duty, except its time, that decides who qualifies for it."""
     duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
     return (type_department(data, shift),
+            shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
             *_programme_key(definition, shift),
             id(duty_cats) if duty_cats is not None else None,
@@ -1653,7 +1695,10 @@ def _qualification_points(data, person_id, dates_cache):
         points = dates_cache.get(dkey)
         if points is None:
             from .conditions import _change_points
-            points = dates_cache[dkey] = _change_points(data, person_id)
+            from .role_equivalence import effective_points
+            points = dates_cache[dkey] = tuple(sorted(set(_change_points(data, person_id)) | {
+                local_midnight(value, data['organisation']['timezone'])
+                for value in effective_points(data)}))
         return points
     dkey = ('duty_points', person_id, id(duty_cats), id(duty_progs))
     entry = dates_cache.get(dkey)
@@ -1666,6 +1711,8 @@ def _qualification_points(data, person_id, dates_cache):
         held = [(duty_cats or {}).get(r['category_id']) for r in person_rows(data, 'memberships', person_id)]
         held += [(duty_progs or {}).get(r.get('programme_id')) for r in person_rows(data, 'programme_memberships', person_id)]
         extra = {local_midnight(str(row[f]), zone) for row in held if row for f in ('starts_on', 'ends_on') if row.get(f)}
+        from .role_equivalence import effective_points
+        extra |= {local_midnight(value, zone) for value in effective_points(data)}
         points = tuple(sorted(set(base) | extra)) if extra else base
         entry = dates_cache[dkey] = (duty_cats, duty_progs, points)
     return entry[2]
@@ -3606,7 +3653,7 @@ def cover_role_changed(data, previous, shift, participant, definition, *, loss_o
         if loss_only:
             return skills, supervisor, lead
         # Rank determines trainee demand and the validator's rank-specific pairing and capacity limits.
-        trainee = bool(supervision) and is_trainee(context, supervision, participant, a, b)
+        trainee = bool(supervision) and is_trainee(context, supervision, participant, a, b, duty)
         ranks = categories_for(context, pid, a, b) if supervision else set()
         # A lead can fail one Who and newly meet another without changing the aggregate result.
         matches = tuple(leadership.matches(context, pid, duty, r, a, b)
@@ -3668,7 +3715,7 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
     Each duty belongs to the department-local week of its start. Interval observations preserve changes
     in eligibility and capacity within the duty without counting the same pairing twice.
     """
-    spreads = [p for p in policies if p['definition']['rule'].get('within') == 'calendar_week'
+    spreads = [p for p in policies if p['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'}  # noqa: E501
                and p['definition']['rule']['kind'] == 'spread_evenly' and p['status'] == 'active']
     if not spreads or not focus:
         return
@@ -3687,7 +3734,10 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
     buckets = {}
     for shift in shifts:
         week, sid = week_of(shift), shift['id']
-        if week not in weeks:
+        periods = {week} if any(p['definition']['rule'].get('within') in {'calendar_week', 'week'} for p in spreads) else set()  # noqa: E501
+        if any(p['definition']['rule'].get('within') == 'rota' for p in spreads):
+            periods.add('rota')
+        if not (periods & (weeks | {'rota'})):
             continue
         check()
         definition = _effective_type_definition_view(data, shift)
@@ -3695,9 +3745,9 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
         if not supervision:
             continue
         bounds = sorted(coverage_boundaries(data, shift, shift['start'], shift['end'], inputs=inputs))
-        for a, b in zip(bounds, bounds[1:]):
+        for a, b in zip(bounds, bounds[1:], strict=False):
             people = people_at(shift, definition, a, b)
-            trainees = [p for p in people if is_trainee(data, supervision, p, a, b)]
+            trainees = [p for p in people if is_trainee(data, supervision, p, a, b, shift)]
             if not trainees:
                 continue
             supervisors = {}
@@ -3708,26 +3758,42 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
                 supervisors[pid] = supervision_limit_policies(data, shift, pid, a, b, policies=limits)
             for trainee in trainees:
                 tid = trainee['person_id']
-                applicable = session_spread_policies(spreads,
-                    lambda policy, member, duty, lo, hi: (
-                        policy['definition'].get('workspace_id') in (None, duty.get('workspace_id'))
-                        and policy_applies(data, policy, member, duty, lo, hi)), tid, shift, a, b)
+                applicable = [policy for policy in spreads
+                              if policy['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'}  # noqa: E501
+                              and policy['definition'].get('workspace_id') in (None, shift.get('workspace_id'))  # noqa: E501
+                              and policy_applies(data, policy, tid, shift, a, b)]
                 if not applicable:
                     continue
                 eligible = {pid: (capacity, chosen(sid, pid)) for pid, rules in supervisors.items()
                             if (capacity := supervision_opportunity(data, rules, tid, a, b)) is not None}
                 for policy in applicable:
-                    _, sessions, opportunities, loads = buckets.setdefault(
-                        (week, spread_policy_key(policy)), (policy, set(), [], defaultdict(dict)))
+                    if policy['definition']['rule'].get('supervisor_conditions') is not None:  # noqa: E501
+                        selected_supervisors = eligible_supervisors(
+                            data, policy['definition']['rule'], shift, eligible)
+                        policy_eligible = {pid: value for pid, value in eligible.items() if pid in selected_supervisors}  # noqa: E501
+                    else:
+                        policy_eligible = eligible
+                    period = 'rota' if policy['definition']['rule'].get('within') == 'rota' else week  # noqa: E501
+                    _, sessions, opportunities, loads, occurrences = buckets.setdefault(
+                        (period, spread_policy_key(policy)), (policy, set(), [], defaultdict(dict), set()))  # noqa: E501
                     sessions.add(sid)
-                    opportunities.append((chosen(sid, tid), eligible))
-                    for pid in eligible:
+                    occurrence = (sid, tid)
+                    if occurrence not in occurrences:
+                        opportunities.append((chosen(sid, tid), policy_eligible, occurrence))  # noqa: E501
+                        occurrences.add(occurrence)
+                    for pid in policy_eligible:
+                        loads[pid]
                         term = paired(sid, tid, pid)
                         if term is not None:
                             loads[pid][sid, tid] = term
-    for (week, _), (policy, sessions, opportunities, loads) in buckets.items():
+    for (period, _), (policy, sessions, opportunities, loads, _) in buckets.items():
         if sessions & focus:
-            yield policy, sessions, opportunities, loads, local_midnight(week, zone), local_midnight(week + timedelta(days=7), zone)
+            if period == 'rota':
+                start = min((aware(s['start']) for s in shifts), default=local_midnight(now().date(), zone))  # noqa: E501
+                end = max((aware(s['end']) for s in shifts), default=start)
+            else:
+                start, end = local_midnight(period, zone), local_midnight(period + timedelta(days=7), zone)  # noqa: E501
+            yield policy, sessions, opportunities, loads, start, end
 
 
 def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selected, touched):
@@ -3740,13 +3806,38 @@ def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selecte
             data, shifts, focus, policies, people_at, lambda *_: 1,
             lambda sid, tid, pid: int(assignments.get((sid, tid)) == pid), check, touched=touched):
         profiles = defaultdict(list)
-        for opportunity, (_, holders) in enumerate(opportunities):
+        for opportunity, (_, holders, _) in enumerate(opportunities):
             for pid, (capacity, _) in holders.items():
                 profiles[pid].append((opportunity, capacity))
         peers = defaultdict(list)
         for pid, profile in profiles.items():
             peers[tuple(profile)].append(pid)
         gap = spread_gap(policy)
+        if policy['definition']['rule'].get('mode') == 'round_robin':
+            # A trainee attending two sessions is two round-robin turns. Keep
+            # the session address in the occurrence key so the period count
+            # matches the solver's load terms exactly.
+            trainee_keys = [item[2] for item in opportunities]
+            supervisors = sorted({pid for _, holders, _ in opportunities for pid in holders})  # noqa: E501
+            eligible = {item[2]: set(item[1]) for item in opportunities}
+            assignments = {}
+            for occurrence in trainee_keys:
+                chosen_supervisors = [pid for pid in supervisors if loads[pid].get(occurrence)]  # noqa: E501
+                if chosen_supervisors:
+                    assignments[occurrence] = chosen_supervisors[0]
+            capacities = {pid: max((holders[pid][0] for _, holders, _ in opportunities if pid in holders), default=0)  # noqa: E501
+                          for pid in supervisors}
+            tie_breaker = {pid: spread_tie_key(policy, data.get('people', {}).get(pid, {'person_id': pid}))  # noqa: E501
+                           for pid in supervisors}
+            detail = round_robin_finding(trainee_keys, supervisors, assignments, eligible=eligible,  # noqa: E501
+                                         capacities=capacities, tie_breaker=tie_breaker)
+            if detail:
+                add('SUPERVISION_LEVEL', 'Selected members cannot satisfy mandatory round-robin supervision',  # noqa: E501
+                    pooled_anchor(sessions, selected, focus), a=start, b=end, rule=policy,  # noqa: E501
+                    severity='error' if policy['definition']['severity'] == 'mandatory' else 'warning',  # noqa: E501
+                    extra={**detail, 'within': policy['definition']['rule'].get('within'),  # noqa: E501
+                           'affected_shift_ids': sorted(sessions)})
+            continue
         for comparable in peers.values():
             actual = {pid: sum(loads[pid].values()) for pid in sorted(comparable)}
             minimum, maximum = min(actual.values()), max(actual.values())
@@ -3754,7 +3845,7 @@ def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selecte
                 add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across calendar-week supervisors',
                     pooled_anchor(sessions, selected, focus), a=start, b=end, rule=policy,
                     severity='error' if policy['definition']['severity'] == 'mandatory' else 'warning',
-                    extra={'within': 'calendar_week', 'reason': 'imbalance', 'actual': actual,
+                    extra={'within': policy['definition']['rule'].get('within'), 'reason': 'imbalance', 'actual': actual,  # noqa: E501
                            'minimum': minimum, 'maximum': maximum, 'maximum_gap': gap,
                            'affected_shift_ids': sorted(sessions)})
 
@@ -3938,12 +4029,18 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     return eligible if others >= minimum else independent
 
 
-def companion_population(data, rule, shift, a, b, available, supervision):
+def companion_population(data, rule, shift, a, b, available, supervision, *,
+                         equivalence_policy=None):
     """A companion pair joins a selected qualified supervisor and an eligible trainee on this duty."""
     triggers = cover_trigger_ids(data, rule, shift, available)
-    supervisors = {pid for pid in triggers if qualified_supervisor(data, shift, available[pid], a, b)}
+    supervisors = {pid for pid in triggers if qualified_supervisor(
+        data, shift, available[pid], a, b,
+        definition={'supervision': supervision},
+        equivalence_policy=equivalence_policy)}
     # A named supervisor still triggers cover if the duty has lost its supervision setup, but nobody can pair there.
-    trainees = {pid for pid, p in available.items() if is_trainee(data, supervision, p, a, b)} if supervision else set()
+    trainees = {pid for pid, p in available.items() if is_trainee(
+        data, supervision, p, a, b, shift,
+        equivalence_policy=equivalence_policy)} if supervision else set()
     return supervisors, trainees
 
 
@@ -3951,7 +4048,9 @@ def companion_credits(data, policy, shift, a, b, available, supervision, *, incl
     """Only eligible named trainees can satisfy each active supervisor's own minimum."""
     by_person = {p['person_id']: p for p in available}
     rule = policy['definition']['rule']
-    supervisors, trainees = companion_population(data, rule, shift, a, b, by_person, supervision)
+    supervisors, trainees = companion_population(
+        data, rule, shift, a, b, by_person, supervision,
+        equivalence_policy=policy)
     if not include_credit or not supervisors:
         return dict.fromkeys(supervisors)
     pairs = defaultdict(dict)
@@ -4337,7 +4436,7 @@ def supervision_counts(data, policy, shift, a, b, *, available=None):
     if not supervision or rule['mode'] != 'capacity':
         return []
     available = rule_coverage_people(data, shift, a, b, definition=definition) if available is None else available
-    trainees = [p for p in available if is_trainee(data, supervision, p, a, b)]
+    trainees = [p for p in available if is_trainee(data, supervision, p, a, b, shift)]
     rows = []
     for supervisor in available:
         pid = supervisor['person_id']
@@ -4790,7 +4889,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             'staffing': p_staffing,
             'supervision_limits': p_sup_limits,
             'spread_policies': p_spread,
-            'has_weekly_spread': any(p['definition']['rule'].get('within') == 'calendar_week' for p in p_spread),
+            'has_weekly_spread': any(p['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'} for p in p_spread),  # noqa: E501
             'has_sup_continuity': any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies),
             'has_handover': any(p['definition']['rule']['kind'] == 'handover_overlap' for p in policies),
             'has_allocation_order': any(
@@ -5815,7 +5914,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             supervision = definition.get("supervision")
             interval_supervisors, interval_trainees = None, None
             if supervision:
-                trainees = [p for p in available if is_trainee(data, supervision, p, a, b)]
+                trainees = [p for p in available if is_trainee(data, supervision, p, a, b, shift)]
                 supervisors = [p for p in available if qualified_supervisor(data, shift, p, a, b, definition=definition)]
                 interval_supervisors, interval_trainees = supervisors, trainees
                 supervisor_ids = {p['person_id'] for p in supervisors}
@@ -5865,35 +5964,47 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 assignments = {trainee['person_id']: trainee.get('supervisor_person_id') for trainee in trainees}
                 for spread, members in session_spread_groups(
                         spread_policies, lambda policy, member, duty, lo, hi:
-                        policy_applies(data, policy, member, duty, lo, hi), assignments, shift, a, b):
+                        policy_applies(data, policy, member, duty, lo, hi), assignments, shift, a, b):  # noqa: E501
                     mandatory = spread['definition']['severity'] == 'mandatory'
                     gap = spread_gap(spread)
                     eligible = {pid: {sid for sid, limits in limits_by_supervisor.items()
                                       if supervision_opportunity(data, limits, pid, a, b) is not None}
                                 for pid in members}
                     peers = set().union(*eligible.values())
+                    rule = spread['definition']['rule']
+                    if rule.get('supervisor_conditions') is not None:
+                        peers &= eligible_supervisors(data, rule, shift, peers)
+                        eligible = {tid: choices & peers for tid, choices in eligible.items()}  # noqa: E501
                     capacities = dict.fromkeys(peers, cap)
                     if not mandatory:
                         for supervisor_id in peers:
                             for policy in limits_by_supervisor[supervisor_id]:
-                                rule = policy['definition']['rule']
-                                if rule['mode'] != 'capacity':
+                                limit_rule = policy['definition']['rule']
+                                if limit_rule['mode'] != 'capacity':
                                     continue
                                 candidates = [p for p in trainees if p['person_id'] in eligible
-                                              and supervisor_id in eligible[p['person_id']]]
-                                detail, counted = supervision_capacity(data, rule, candidates, a, b,
+                                              and supervisor_id in eligible[p['person_id']]]  # noqa: E501
+                                detail, counted = supervision_capacity(data, limit_rule, candidates, a, b,  # noqa: E501
                                                                          supervisor_id=supervisor_id)
                                 # Only members outside the selected ranks can sit
                                 # beyond this rule's ordinary and overflow places.
-                                permitted = detail.get('permitted_maximum', detail['maximum'])
-                                capacities[supervisor_id] = min(capacities[supervisor_id],
-                                                                permitted + len(candidates) - len(counted))
-                    detail = levelled_finding(members, peers, assignments, eligible=eligible,
-                                              capacities=capacities, maximum_gap=gap, mandatory=mandatory)
+                                permitted = detail.get('permitted_maximum', detail['maximum'])  # noqa: E501
+                                capacities[supervisor_id] = min(capacities[supervisor_id],  # noqa: E501
+                                                                permitted + len(candidates) - len(counted))  # noqa: E501
+                    tie_breaker = {pid: spread_tie_key(spread, data['people'].get(pid, {'person_id': pid}))  # noqa: E501
+                                   for pid in peers}
+                    detail = (round_robin_finding(members, peers, assignments, eligible=eligible, capacities=capacities,  # noqa: E501
+                                                  tie_breaker=tie_breaker)
+                              if rule.get('mode') == 'round_robin' else
+                              levelled_finding(members, peers, assignments, eligible=eligible,  # noqa: E501
+                                               capacities=capacities, maximum_gap=gap, mandatory=mandatory,  # noqa: E501
+                                               tie_breaker=tie_breaker))
                     if detail:
-                        add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across session supervisors',
+                        add('SUPERVISION_LEVEL', ('Selected members cannot satisfy mandatory round-robin supervision'  # noqa: E501
+                                                 if rule.get('mode') == 'round_robin'
+                                                 else 'Selected members are not spread evenly across session supervisors'),  # noqa: E501
                             sid, a=a, b=b, severity='error' if mandatory else 'warning', rule=spread,
-                            extra={**detail, 'maximum_gap': gap})
+                            extra={**detail, 'maximum_gap': gap, 'mode': rule.get('mode', 'levelled')})  # noqa: E501
                 supervision_cover = {'required': required_supervisors(len(trainees), cap), 'available': len(supervisors)}
                 place_requirements.append(supervision_cover)
                 if len(trainees) > len(supervisors) * cap:
@@ -5960,7 +6071,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             maxima = [r['maximum'] for r in applicable if r.get('maximum') is not None]
             # Supervised trainees reserve additional training places, but only available people count as cover.
             supervision = definition.get('supervision') or {}
-            available_trainees = sum(is_trainee(data, supervision, p, a, b) for p in available) if supervision else 0
+            available_trainees = sum(is_trainee(data, supervision, p, a, b, shift)
+                                     for p in available) if supervision else 0
             planning_places = min(maxima) if maxima else planning_demand + available_trainees
             cover_count = len(available)
             if planning_places > 0 and cover_count > planning_places and not maxima:
@@ -6188,7 +6300,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         p_scope = policy['definition']['scope']
         p_req_people = _required_committed_people(p_scope) if policy_setups is not None else None
 
-        def check_person(pid, entries, add, *, policy=policy, kind=kind, rule=rule, p_include_ot=p_include_ot):
+        def check_person(pid, entries, add, *, policy=policy, kind=kind, rule=rule,
+                         p_include_ot=p_include_ot, policy_setups=policy_setups,
+                         severity=severity, defer_limit=defer_limit):
             if kind in DUTY_RUN_CODES:
                 evaluate_duty_run(data, policy, pid, entries, focus, add)
                 return

@@ -6402,7 +6402,8 @@
               {
                 "enum": [
                   "levelled",
-                  "maximum_gap"
+                  "maximum_gap",
+                  "round_robin"
                 ],
                 "type": "string"
               },
@@ -6431,7 +6432,9 @@
               {
                 "enum": [
                   "session",
-                  "calendar_week"
+                  "calendar_week",
+                  "week",
+                  "rota"
                 ],
                 "type": "string"
               },
@@ -6441,6 +6444,23 @@
             ],
             "default": null,
             "title": "Within"
+          },
+          "tie_breaker": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person_id",
+                  "display_name",
+                  "short_code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tie Breaker"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -7002,6 +7022,14 @@
             "title": "Schema Version",
             "type": "integer"
           },
+          "role_equivalence_policies": {
+            "items": {
+              "$ref": "#/$defs/RoleEquivalencePolicy"
+            },
+            "maxItems": 200,
+            "title": "Role Equivalence Policies",
+            "type": "array"
+          },
           "scope": {
             "$ref": "#/$defs/Scope"
           },
@@ -7517,6 +7545,127 @@
           "kind"
         ],
         "title": "Restriction",
+        "type": "object"
+      },
+      "RoleEquivalencePolicy": {
+        "additionalProperties": false,
+        "description": "Versioned, dated and service-scoped evidence that satisfies one target rank.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_evidence": {
+            "$ref": "#/$defs/RoleEquivalenceSource"
+          },
+          "target_rank_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Target Rank Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "duty_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Duty Type Ids",
+            "type": "array"
+          },
+          "location_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Location Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "source_evidence",
+          "target_rank_id",
+          "service_ids",
+          "starts_on"
+        ],
+        "title": "RoleEquivalencePolicy",
+        "type": "object"
+      },
+      "RoleEquivalenceSource": {
+        "additionalProperties": false,
+        "description": "Person-side evidence that may satisfy a target rank on a scoped session.",
+        "properties": {
+          "category_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Category Ids",
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tags",
+            "type": "array"
+          },
+          "capability_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Capability Ids",
+            "type": "array"
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RoleEquivalenceSource",
         "type": "object"
       },
       "RuleCheckChange": {
@@ -8452,7 +8601,9 @@
             "default": "session",
             "enum": [
               "session",
-              "calendar_week"
+              "calendar_week",
+              "week",
+              "rota"
             ],
             "title": "Within",
             "type": "string"
@@ -8461,7 +8612,8 @@
             "default": "levelled",
             "enum": [
               "levelled",
-              "maximum_gap"
+              "maximum_gap",
+              "round_robin"
             ],
             "title": "Mode",
             "type": "string"
@@ -8472,6 +8624,37 @@
             "minimum": 0,
             "title": "Maximum Gap",
             "type": "integer"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "tie_breaker": {
+            "default": "person_id",
+            "enum": [
+              "person_id",
+              "display_name",
+              "short_code"
+            ],
+            "title": "Tie Breaker",
+            "type": "string"
           }
         },
         "required": [
@@ -23516,7 +23699,8 @@
               {
                 "enum": [
                   "levelled",
-                  "maximum_gap"
+                  "maximum_gap",
+                  "round_robin"
                 ],
                 "type": "string"
               },
@@ -23545,7 +23729,9 @@
               {
                 "enum": [
                   "session",
-                  "calendar_week"
+                  "calendar_week",
+                  "week",
+                  "rota"
                 ],
                 "type": "string"
               },
@@ -23555,6 +23741,23 @@
             ],
             "default": null,
             "title": "Within"
+          },
+          "tie_breaker": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person_id",
+                  "display_name",
+                  "short_code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tie Breaker"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -24116,6 +24319,14 @@
             "title": "Schema Version",
             "type": "integer"
           },
+          "role_equivalence_policies": {
+            "items": {
+              "$ref": "#/$defs/RoleEquivalencePolicy"
+            },
+            "maxItems": 200,
+            "title": "Role Equivalence Policies",
+            "type": "array"
+          },
           "scope": {
             "$ref": "#/$defs/Scope"
           },
@@ -24570,6 +24781,127 @@
           "kind"
         ],
         "title": "Restriction",
+        "type": "object"
+      },
+      "RoleEquivalencePolicy": {
+        "additionalProperties": false,
+        "description": "Versioned, dated and service-scoped evidence that satisfies one target rank.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_evidence": {
+            "$ref": "#/$defs/RoleEquivalenceSource"
+          },
+          "target_rank_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Target Rank Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "duty_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Duty Type Ids",
+            "type": "array"
+          },
+          "location_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Location Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "source_evidence",
+          "target_rank_id",
+          "service_ids",
+          "starts_on"
+        ],
+        "title": "RoleEquivalencePolicy",
+        "type": "object"
+      },
+      "RoleEquivalenceSource": {
+        "additionalProperties": false,
+        "description": "Person-side evidence that may satisfy a target rank on a scoped session.",
+        "properties": {
+          "category_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Category Ids",
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tags",
+            "type": "array"
+          },
+          "capability_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Capability Ids",
+            "type": "array"
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RoleEquivalenceSource",
         "type": "object"
       },
       "RuleLine": {
@@ -25324,7 +25656,9 @@
             "default": "session",
             "enum": [
               "session",
-              "calendar_week"
+              "calendar_week",
+              "week",
+              "rota"
             ],
             "title": "Within",
             "type": "string"
@@ -25333,7 +25667,8 @@
             "default": "levelled",
             "enum": [
               "levelled",
-              "maximum_gap"
+              "maximum_gap",
+              "round_robin"
             ],
             "title": "Mode",
             "type": "string"
@@ -25344,6 +25679,37 @@
             "minimum": 0,
             "title": "Maximum Gap",
             "type": "integer"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "tie_breaker": {
+            "default": "person_id",
+            "enum": [
+              "person_id",
+              "display_name",
+              "short_code"
+            ],
+            "title": "Tie Breaker",
+            "type": "string"
           }
         },
         "required": [

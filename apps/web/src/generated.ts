@@ -2978,6 +2978,10 @@ export type FindingSummary = {
   "cause"?: FindingCause | null;
   "fix_hints"?: Array<FindingFixHint>;
   "supervisor_shortfalls"?: Record<string, number> | null;
+  "lead_rejection_dimensions"?: Array<LeadRejectionDimension>;
+  "lead_tier_summary"?: Array<LeadTierSummary>;
+  "lead_candidate_count"?: number | null;
+  "lead_rejected_candidate_count"?: number | null;
 };
 
 export type FixList = {
@@ -3776,6 +3780,7 @@ export type LeadContextFailure = {
   "end": string;
   "code": "LEAD_NOT_QUALIFIED" | "LEAD_NOT_ENABLED" | "NOT_ELIGIBLE" | "EXTERNAL_ROTATION" | "UNAVAILABLE" | "RESTRICTION";
   "message": string;
+  "reason_code"?: "LEAD_CONTINUITY" | "LEAD_ORDER" | null;
   "sources": Array<LeadSource>;
   "matched_tier"?: number | null;
   "matched_tier_label"?: string | null;
@@ -3829,6 +3834,11 @@ export type LeadPoolBreakdown = {
   "availability": number;
 };
 
+export type LeadRejectionDimension = {
+  "code": string;
+  "count": number;
+};
+
 export type LeadSelectedPerson = {
   "person_id": string;
   "display_name": string;
@@ -3850,6 +3860,12 @@ export type LeadSource = {
   "legacy_type_id"?: string | null;
   "legacy_type_revision"?: number | null;
   "ownership_id"?: string | null;
+};
+
+export type LeadTierSummary = {
+  "tier": number;
+  "candidate_count": number;
+  "selected": boolean;
 };
 
 export type LeadTurnCount = {

@@ -1245,6 +1245,10 @@ def requirement_references(findings, accepted_issues):
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
                        **({'supervisor_shortfalls': detail_top['supervisor_shortfalls']}
                           if detail_top.get('supervisor_shortfalls') else {}),
+                       **{key: detail_top[key] for key in (
+                           'lead_rejection_dimensions', 'lead_tier_summary',
+                           'lead_candidate_count', 'lead_rejected_candidate_count')
+                          if key in detail_top},
                        'key': key, 'finding_key': canonical_key, 'accepted': acceptance(accepted, finding) is not None})
         for observation in finding_observations({'findings': [finding]}):
             detail = observation.get('detail') or {}

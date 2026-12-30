@@ -18,6 +18,8 @@ def finding_substance(value):
         ignored = {'finding_key', 'evidence_state', 'rule_id', 'rule_version', 'remediation_type', 'line', 'line_id', 'rule_tier', 'message', 'key',
                    'cause', 'fix_hints', 'proration', 'display', 'derived_findings', 'stood_on',
                    'already_published', 'from_absence', 'absence_open'}
+        ignored |= {'lead_rejection_dimensions', 'lead_tier_summary', 'lead_candidate_count',  # noqa: E501
+                    'lead_rejected_candidate_count'}
         if value.get('code') == 'UNAVAILABLE':
             ignored |= {'classification', 'leave_shift_ids'}  # Optional leave explanation, not another absence.
         substance = {k: v for k, v in value.items() if k not in ignored}

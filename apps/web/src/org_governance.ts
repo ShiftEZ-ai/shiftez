@@ -18,11 +18,11 @@ import {
   helpButton,
   notify,
   readFailed,
-  showDialog,
   statusBadge,
 } from './dom.js';
-import { get, request, sessionChanged } from './api.js';
+import { get, onSessionReset, request, sessionChanged } from './api.js';
 import { skeleton, working } from './loading.js';
+import { dockPanel } from './side_panel.js';
 
 type Floor = {
   id: string;
@@ -114,13 +114,13 @@ const ruleDefinition = (kind: string, values: Record<string, any>) => {
 };
 
 const field = (label: string, name: string, type = 'text', value = '', required = false) => {
-  const input = el('input', { name, type, value, required, class: 'gov-input' });
-  return el('label', { class: 'gov-field' }, el('span', {}, label), input);
+  const input = el('input', { name, type, value, required });
+  return el('label', { class: 'field gov-field' }, el('span', {}, label), input);
 };
 
 const checkbox = (label: string, name: string, checked: boolean, value?: string) => {
   const input = el('input', { name, type: 'checkbox', checked, ...(value === undefined ? {} : { value }) });
-  return el('label', { class: 'gov-check' }, input, el('span', {}, label));
+  return el('label', { class: 'checkbox' }, input, el('span', {}, label));
 };
 
 const selectField = (
@@ -131,10 +131,10 @@ const selectField = (
 ) => {
   const select = el(
     'select',
-    { name, class: 'gov-input' },
+    { name },
     ...choices.map(([choice, text]) => el('option', { value: choice, selected: choice === value }, text)),
   );
-  return el('label', { class: 'gov-field' }, el('span', {}, label), select);
+  return el('label', { class: 'field gov-field' }, el('span', {}, label), select);
 };
 
 const tabs = (labels: string[], active: string, onChange: (value: string) => void) => {
@@ -155,9 +155,7 @@ const kpis = (rows: { status: string }[], words: ReadonlyArray<readonly [string,
   el('div', { class: 'gov-kpis' }, ...words.map(([label, status, tone]) =>
     badge(`${rows.filter(row => row.status === status).length} ${label}`, tone as any)));
 
-const help = (label: string, text: string) => {
-  return el('span', { class: 'gov-help' }, helpButton(label, text));
-};
+const help = (label: string, text: string) => helpButton(label, text);
 
 const summary = (kind: string, definition: Record<string, any>) => {
   const rule = (definition.rule || definition) as Record<string, any>;
@@ -174,7 +172,7 @@ const summary = (kind: string, definition: Record<string, any>) => {
 };
 
 const inspect = (title: string, row: Floor | Blueprint) => {
-  showDialog(`Inspect ${title}`, 'Structured details for this governance record.', body => {
+  dockPanel({key:'org-governance', item: row.id, title: `Inspect ${title}`, sub: 'Structured details for this governance record.', width: 560, build: ({ body }) => {
     const definition = 'definition' in row ? row.definition : row.definition_json;
     const hash = 'content_hash' in row ? row.content_hash : undefined;
     body.append(
@@ -191,7 +189,7 @@ const inspect = (title: string, row: Floor | Blueprint) => {
       el('details', { class: 'gov-advanced' }, el('summary', {}, 'Definition'),
         el('pre', { class: 'gov-json gov-definition' }, JSON.stringify(definition, null, 2))),
     );
-  });
+  }});
 };
 
 const floorRuleFields = (kind: string) => {
@@ -225,7 +223,7 @@ function floorEditor(refresh: () => Promise<void>) {
   formDialog('Propose compliance floor', 'Mandatory across every department. A second org admin activates it.', form => {
     const choices = ORG_FLOOR_ALLOWED_KINDS.map(kind => [kind, labelFor(kind)] as [string, string]);
     const kind = selectField('Rule kind', 'kind', choices, choices[0][0]);
-    const ruleFields = el('div', { class: 'gov-form-grid gov-rule-fields' });
+    const ruleFields = el('div', { class: 'form-grid gov-rule-fields' });
     const render = () => {
       const selected = (kind.querySelector('select') as HTMLSelectElement).value;
       ruleFields.replaceChildren(...floorRuleFields(selected));
@@ -240,7 +238,7 @@ function floorEditor(refresh: () => Promise<void>) {
       window?.addEventListener('change', sync);
       sync();
     };
-    const details = el('div', { class: 'gov-form-grid' }, field('Name', 'name', 'text', '', true), kind,
+    const details = el('div', { class: 'form-grid' }, field('Name', 'name', 'text', '', true), kind,
       field('Effective from', 'starts_on', 'date', departmentToday(), true),
       field('Effective until (optional)', 'ends_on', 'date'), field('Rationale (optional)', 'reason', 'text'));
     form.append(details, ruleFields);
@@ -273,7 +271,7 @@ function blueprintEditor(row: Blueprint | undefined, refresh: () => Promise<void
       let advancedModified = false;
       advanced.addEventListener('input', () => { advancedModified = true; });
       const advancedDetails = el('details', { class: 'gov-advanced' }, el('summary', {}, 'Advanced definition (JSON)'), advanced);
-      form.append(el('div', { class: 'gov-form-grid' }, field('Name', 'name', 'text', row?.name || '', true),
+      form.append(el('div', { class: 'form-grid' }, field('Name', 'name', 'text', row?.name || '', true),
         field('Description', 'description', 'text', row?.description || ''), kind, amount, advancedDetails));
       kind.addEventListener('change', () => {
         const newKind = (kind.querySelector('select') as HTMLSelectElement).value;
@@ -309,14 +307,21 @@ const lifecycle = (title: string, description: string, label: string, run: (reas
   }, label, undefined, true, final);
 };
 
+let activeFloorTab = 'Active';
+let activeBlueprintTab = 'Published';
+onSessionReset(() => {
+  activeFloorTab = 'Active';
+  activeBlueprintTab = 'Published';
+});
+
 function floorsPanel(identity: string) {
-  const root = el('section', { class: 'gov-panel', 'aria-labelledby': 'gov-floors-title' });
+  const root = el('section', { class: 'panel gov-panel', 'aria-labelledby': 'gov-floors-title' });
   const list = el('div', { class: 'gov-list' });
-  let rows: Floor[] = []; let active = 'Active';
+  let rows: Floor[] = [];
   const draw = () => {
     root.querySelector('.gov-kpis')?.replaceWith(kpis(rows, [['Active', 'active', 'ok'], ['Awaiting 2nd approval', 'proposed', 'warn'], ['Retired', 'retired', 'neutral']] as const));
     list.replaceChildren();
-    const shown = rows.filter(row => active === 'All' || row.status === active.toLowerCase())
+    const shown = rows.filter(row => activeFloorTab === 'All' || row.status === activeFloorTab.toLowerCase())
       .sort((a, b) => byLabel({ label: a.name }, { label: b.name }));
     if (!shown.length) { list.append(emptyLine('No compliance floors in this view.')); return; }
     for (const row of shown) {
@@ -349,13 +354,13 @@ function floorsPanel(identity: string) {
   };
   root.append(el('div', { class: 'gov-head' }, el('div', {}, el('h2', { id: 'gov-floors-title' }, 'Compliance floors'), help('About compliance floors', 'Mandatory across all departments. A second org admin approves each proposal.')),
     button('+ Propose floor', () => floorEditor(load), 'primary')), kpis([], [['Active', 'active', 'ok'], ['Awaiting 2nd approval', 'proposed', 'warn'], ['Retired', 'retired', 'neutral']] as const),
-    tabs(['Active', 'Proposed', 'Retired', 'All'], active, value => { active = value; draw(); }), list);
+    tabs(['Active', 'Proposed', 'Retired', 'All'], activeFloorTab, value => { activeFloorTab = value; draw(); }), list);
   void load(); return root;
 }
 
 function blueprintsPanel() {
-  const root = el('section', { class: 'gov-panel', 'aria-labelledby': 'gov-blueprints-title' });
-  const list = el('div', { class: 'gov-list' }); let rows: Blueprint[] = []; let active = 'Published';
+  const root = el('section', { class: 'panel gov-panel', 'aria-labelledby': 'gov-blueprints-title' });
+  const list = el('div', { class: 'gov-list' }); let rows: Blueprint[] = [];
   const load = async () => {
     list.replaceChildren(skeleton('lines', 'Loading policy blueprints…'));
     try { rows = (await get<{ blueprints: Blueprint[] }>('/api/organisation/policy-blueprints', { fresh: true })).blueprints; draw(); }
@@ -364,7 +369,7 @@ function blueprintsPanel() {
   const draw = () => {
     root.querySelector('.gov-kpis')?.replaceWith(kpis(rows, [['Published', 'published', 'ok'], ['Draft', 'draft', 'draft'], ['Archived', 'archived', 'neutral']] as const));
     list.replaceChildren();
-    const shown = rows.filter(row => active === 'All' || row.status === active.toLowerCase())
+    const shown = rows.filter(row => activeBlueprintTab === 'All' || row.status === activeBlueprintTab.toLowerCase())
       .sort((a, b) => byLabel({ label: a.name }, { label: b.name }));
     if (!shown.length) { list.append(emptyLine('No policy blueprints in this view.')); return; }
     for (const row of shown) {
@@ -391,7 +396,7 @@ function blueprintsPanel() {
   root.append(el('div', { class: 'gov-head' }, el('div', {}, el('h2', { id: 'gov-blueprints-title' }, 'Policy blueprints'),
     help('About policy blueprints', 'Copy-on-adopt templates for departments. Publishing never mutates existing rotas.')),
     button('+ New blueprint', () => blueprintEditor(undefined, load), 'primary')), kpis([], [['Published', 'published', 'ok'], ['Draft', 'draft', 'draft'], ['Archived', 'archived', 'neutral']] as const),
-    tabs(['Published', 'Draft', 'Archived', 'All'], active, value => { active = value; draw(); }), list);
+    tabs(['Published', 'Draft', 'Archived', 'All'], activeBlueprintTab, value => { activeBlueprintTab = value; draw(); }), list);
   void load(); return root;
 }
 

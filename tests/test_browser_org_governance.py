@@ -147,7 +147,7 @@ def test_blueprint_revision_preserves_advanced_definition_fields(browser, live_s
         edit.get_by_label('Primary value', exact=True).fill('13')
         save_dialog(edit, 'Save')
         row.get_by_role('button', name='Inspect', exact=True).click()
-        inspection = page.get_by_role('dialog', name='Inspect policy blueprint', exact=True)
+        inspection = page.get_by_role('region', name='Inspect policy blueprint', exact=True)
         inspection.get_by_text('Definition', exact=True).click()
         definition_pre = inspection.locator('pre.gov-definition')
         expect(definition_pre).to_be_visible()

@@ -672,15 +672,15 @@ def test_fix_list_context_derives_scope_for_scope_less_fact_projection(monkeypat
     from packages.domain.rota_summary import fix_list_context
 
     rule_id = 'fact-rule'
-    line = {'who': {'match': 'all', 'conditions': [
+    line = {'id': 'line-1', 'who': {'match': 'all', 'conditions': [
         {'field': 'person_ids', 'op': 'any', 'values': ['person-1']},
     ]}}
     source = {
         'id': rule_id, 'name': 'Approved fact', 'revision': 1,
         'status': 'active', 'active': True,
-        'definition': {'rule': {'kind': 'minimum_cover'}},
+        'definition': {'rule': {'kind': 'minimum_cover', 'lines': [line]}},
     }
-    expanded = {**source, 'template_line': line}
+    expanded = {**source, 'template_line': {'id': 'line-1', 'line': 0, 'slot': 'minimum'}}
     monkeypatch.setattr(conditions, 'active_rules', lambda policies, context=None: [expanded])
     data = {
         'policies': [source],

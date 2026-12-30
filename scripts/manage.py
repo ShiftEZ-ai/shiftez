@@ -622,7 +622,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
                         "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
-                        "check-rule-dates"])
+                        "check-rule-dates", "sync-release-notes"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
@@ -701,6 +701,17 @@ def main():
         return
     if args.action == "check-rule-dates":
         check_rule_dates(args.database_url)
+        return
+    if args.action == "sync-release-notes":
+        from apps.api.schema import require_current_schema
+        from apps.api.services.releases import sync_bundled_notes_for_engine
+        engine = make_engine(args.database_url)
+        try:
+            with transaction(engine) as db:
+                require_current_schema(db)
+            print(json.dumps(sync_bundled_notes_for_engine(engine), sort_keys=True))
+        finally:
+            engine.dispose()
         return
     if args.action == "reissue-first-admin":
         if args.output is None:

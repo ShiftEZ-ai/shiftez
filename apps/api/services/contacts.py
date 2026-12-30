@@ -158,6 +158,8 @@ def _contact_people_and_removed(db, actor, people):
         m.Department.organisation_id == actor.organisation_id,
         m.Department.id != actor.department_id,
         department_person(actor.organisation_id, m.Department.id)).correlate(m.Person).exists()
+    # Second barrier (D67): person.anonymise empties the stored values and keeps the rows and earlier evidence. A
+    # removed person's contacts stay hidden here whatever a stored row holds.
     erased = erased_people(actor.organisation_id, people)
     rows = db.execute(select(m.Person.id, ~other, m.Person.id.in_(erased)).where(
         m.Person.id.in_(people), department_person(actor.organisation_id, actor.department_id))).all()
@@ -170,26 +172,35 @@ def _contact_people_and_removed(db, actor, people):
     return scoped, unshared, removed
 
 
-def visible_contacts(db, actor, people, *, include_empty=False):
+def visible_contacts(db, actor, people, *, include_empty=False, prefetched=None):
     """Batched reads independent of the number of people; never trust a stored contact projection."""
     people = {p['id']: p for p in people}
     result = {pid: [] for pid in people}
     if not people:
         return result
-    acquired = records_many(db, {
-        'organisation': (m.Organisation, m.Organisation.id == actor.organisation_id),
-        'types': (m.ContactType, m.ContactType.department_id == actor.department_id),
-        'rows': (m.PersonContact, (m.PersonContact.department_id == actor.department_id)
-                 & m.PersonContact.person_id.in_(people)),
-    })
+    if prefetched is not None:
+        acquired = prefetched
+        tz = (prefetched['organisation'][0]['timezone'] if prefetched.get('organisation')
+              else db.get(m.Organisation, actor.organisation_id).timezone)
+    else:
+        acquired = records_many(db, {
+            'organisation': (m.Organisation, m.Organisation.id == actor.organisation_id),
+            'types': (m.ContactType, m.ContactType.department_id == actor.department_id),
+            'rows': (m.PersonContact, (m.PersonContact.department_id == actor.department_id)
+                     & m.PersonContact.person_id.in_(people)),
+        })
+        tz = acquired['organisation'][0]['timezone']
     require(len(acquired['types']) <= 2000, 'CATALOGUE_LIMIT', 'Page the contact type catalogue before adding more types', 409)
-    today_iso = m.now().astimezone(ZoneInfo(acquired['organisation'][0]['timezone'])).date().isoformat()
+    today_iso = m.now().astimezone(ZoneInfo(tz)).date().isoformat()
     configured = [SimpleNamespace(**row) for row in sorted(
         acquired['types'], key=lambda r: (r['sort_order'], r['name'], r['id']))]
     scoped, legacy, removed = _contact_people_and_removed(db, actor, people)
-    values = {(row['person_id'], row['contact_type_id']): SimpleNamespace(**row) for row in acquired['rows']}
+    values = {(row['person_id'], row['contact_type_id']): SimpleNamespace(**row)
+              for row in acquired['rows'] if row['person_id'] in scoped}
     for typ in configured:
-        if not typ.active or typ.starts_on > today_iso or typ.ends_on is not None and typ.ends_on <= today_iso:
+        starts_on = typ.starts_on.isoformat() if isinstance(typ.starts_on, date) else typ.starts_on
+        ends_on = typ.ends_on.isoformat() if isinstance(typ.ends_on, date) else typ.ends_on
+        if not typ.active or starts_on > today_iso or ends_on is not None and ends_on <= today_iso:
             continue
         for pid, person in people.items():
             if pid not in scoped or pid in removed:

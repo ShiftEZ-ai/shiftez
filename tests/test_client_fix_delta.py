@@ -286,6 +286,42 @@ def test_typescript_lean_row_hash_numeric_and_json_parity(client_modules):
     )
 
 
+def test_typescript_lean_row_hash_surrogates_unicode_and_escapes(client_modules):
+    vectors = [
+        {"id": "lone_high", "v": "\ud800"},
+        {"id": "lone_low", "v": "\udc00"},
+        {
+            "id": "nested",
+            "scope": {"\ud800k": ["\udc00", {"s": "a\ud800b"}]},
+        },
+        {"id": "emoji_simple", "v": "\U0001f600"},
+        {"id": "emoji_zwj", "v": "\U0001f468\u200d\U0001f469\u200d\U0001f467"},
+        {"id": "arabic_bmp", "v": "مناوبة · café"},
+        {"id": "literal_escape", "v": "\\ud800"},
+        {"id": "controls", "v": '\x00\x1f\n\t"\\'},
+        {
+            "id": "mixed_key_order",
+            "scope": {
+                "\ue000": "bmp_private_use",
+                "\U0001f600": "astral_emoji",
+                "\ud800": "lone_high_key",
+                "a": "ascii",
+            },
+        },
+    ]
+    py_hashes = [lean_row_hash(row) for row in vectors]
+    mod_uri = json.dumps((client_modules / "fix_list.js").as_uri())
+    script = (
+        f"const m=await import({mod_uri});"
+        "const rows=JSON.parse(process.argv[1]);"
+        "console.log(JSON.stringify(rows.map(r=>m.leanRowHash(r))));"
+    )
+    ts_hashes = _node(client_modules, script, vectors)
+    assert ts_hashes == py_hashes
+    assert all(len(h) == 16 for h in ts_hashes)
+    assert py_hashes[0] != lean_row_hash({"id": "lone_high", "v": "\\ud800"})
+
+
 def test_exact_delta_with_scientific_float_applies_without_reread(client_modules):
     before_cause = _full_cause("x", shifts=("s1", "s2"), new=False)
     after_cause = _full_cause("x", shifts=("s2",), new=False)

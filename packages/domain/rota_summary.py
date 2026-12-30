@@ -897,22 +897,28 @@ def _canonical_json(value):
     if isinstance(value, (int, float)):
         return _canonical_number(value)
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value, ensure_ascii=True)
     if isinstance(value, date):
-        return json.dumps(value.isoformat(), ensure_ascii=False)
+        return json.dumps(value.isoformat(), ensure_ascii=True)
     if isinstance(value, (list, tuple)):
         return '[' + ','.join(_canonical_json(item) for item in value) + ']'
     if isinstance(value, dict):
-        items = sorted(value.items(), key=lambda item: str(item[0]))
+        items = sorted(
+            (
+                (json.dumps(str(key), ensure_ascii=True), val)
+                for key, val in value.items()
+            ),
+            key=lambda item: item[0],
+        )
         return (
             '{'
             + ','.join(
-                f'{json.dumps(str(key), ensure_ascii=False)}:{_canonical_json(val)}'
-                for key, val in items
+                f'{key_json}:{_canonical_json(val)}'
+                for key_json, val in items
             )
             + '}'
         )
-    return json.dumps(str(value), ensure_ascii=False)
+    return json.dumps(str(value), ensure_ascii=True)
 
 
 def lean_row_hash(row):

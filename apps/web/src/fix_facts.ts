@@ -82,15 +82,22 @@ function canonicalNumber(value:number):string{
   const coeff=sig.length===1?sig:sig[0]+'.'+sig.slice(1);
   return `${sign}${coeff}e${normExp}`;
 }
+function canonicalString(value:string):string{
+  return JSON.stringify(value).replace(/[\u0080-\uffff]/g,ch=>
+    '\\u'+ch.charCodeAt(0).toString(16).padStart(4,'0'));
+}
 function canonicalJson(value:unknown):string{
   if(value===null)return 'null';
   if(typeof value==='boolean')return value?'true':'false';
   if(typeof value==='number')return canonicalNumber(value);
-  if(typeof value!=='object')return JSON.stringify(value);
+  if(typeof value==='string')return canonicalString(value);
+  if(typeof value!=='object')return canonicalString(String(value));
   if(Array.isArray(value))return '['+value.map(item=>item===undefined?'null':canonicalJson(item)).join(',')+']';
   const obj=value as Record<string,unknown>;
-  const keys=Object.keys(obj).filter(k=>obj[k]!==undefined).sort(CMP);
-  return '{'+keys.map(k=>JSON.stringify(k)+':'+canonicalJson(obj[k])).join(',')+'}';
+  const entries=Object.keys(obj).filter(k=>obj[k]!==undefined)
+    .map(k=>[canonicalString(k),obj[k]] as const)
+    .sort((a,b)=>CMP(a[0],b[0]));
+  return '{'+entries.map(([k,v])=>k+':'+canonicalJson(v)).join(',')+'}';
 }
 const UNASSIGNED_ATTRIBUTION={kind:'unassigned',classification:'unassigned',group_ids:[] as string[],
   responsible_group_ids:[] as string[],required_group_ids:[] as string[],complete:false};

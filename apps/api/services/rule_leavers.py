@@ -232,7 +232,7 @@ def _subtract(xs, ys):
     out = []
     for start, end in xs:
         points = sorted({start, end, *(point for span in ys for point in span if start < point < end)})
-        out.extend((lo, hi) for lo, hi in zip(points, points[1:]) if not any(a <= lo and hi <= b for a, b in ys))
+        out.extend((lo, hi) for lo, hi in zip(points, points[1:], strict=False) if not any(a <= lo and hi <= b for a, b in ys))
     return _joined(out)
 
 

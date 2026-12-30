@@ -1001,6 +1001,7 @@ REDIRECTS={
     'setup':'configuration/setup',
     'governance':'access/routes',
     'data':'system/imports','operations':'system/operations','audit':'system/audit',
+    'developer':'console/developer',
 }
 # Old schedule pages are function aliases in the same map: they land on the one Schedule page.
 SCHEDULE_ALIASES={"planner","timeline","calendar","published"}

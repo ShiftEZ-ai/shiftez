@@ -1,11 +1,12 @@
 /** Desktop-only Developer Console. Credential material is shown once by the API and is never kept in a row. */
 import {
   alive, armed, badge, button, dateUnits, el, emptyLine, field, formButton, formDialog,
-  formatDate, formatTime, iconButton, note, notify, plural, sectionHead, select, showDialog,
+  formatDate, formatTime, note, notify, sectionHead, select,
   table, unavailableNote, type Child,
 } from './dom.js';
 import {get, readOutcome, request, type ReadOutcome} from './api.js';
 import {skeleton} from './loading.js';
+import {dockPanel} from './side_panel.js';
 import {renderPager} from './table_view.js';
 
 type Row = Record<string, any>;
@@ -39,9 +40,10 @@ const copyRow = (label: string, value: string): HTMLElement => {
   }, 'secondary small');
   return el('div', {class: 'field span-2', 'data-private': ''}, el('span', {class: 'pick-label', 'aria-hidden': 'true'}, label), input, copy);
 };
-const secretDialog = (title: string, secret: string, detail: string) => showDialog(title, detail, (body, close) => {
-  body.append(copyRow('Secret', secret), note('This secret is shown once. Store it in your secret manager before closing this dialog.', 'warning'),
-    el('div', {class: 'form-footer'}, button('Done', close, 'primary')));
+const secretPanel = (title: string, secret: string, detail: string) => dockPanel({key:'developer-secret', title, sub: detail, width: 560, build: ({body, close}) => {
+    body.append(copyRow('Secret', secret), note('This secret is shown once. Store it in your secret manager before closing this panel.', 'warning'),
+      el('div', {class: 'form-footer'}, button('Done', close, 'primary')));
+  },
 });
 const unavailable = (what: string, outcome: Extract<ReadOutcome<unknown>, {status: 'unavailable'}>, retry: () => void): HTMLElement =>
   unavailableNote(what, outcome.error, {retry, what});
@@ -64,7 +66,7 @@ function credentialSection(zone: string): HTMLElement {
       form.append(name.wrap, kind.wrap, scopes.wrap);
       return async () => {
         const result = await request<Row>(CREDENTIALS, {method: 'POST', body: JSON.stringify({name: name.input.value.trim(), kind: kind.input.value, scopes: scopes.input.value.split(',').map(v => v.trim()).filter(Boolean)})});
-        if (result.secret) secretDialog('Save this credential secret', String(result.secret), 'Copy it now. The secret cannot be retrieved later.');
+        if (result.secret) secretPanel('Save this credential secret', String(result.secret), 'Copy it now. The secret cannot be retrieved later.');
         notify(`${name.input.value.trim()} created.`); await refresh();
       };
     }, 'Create'), 'primary');
@@ -75,7 +77,7 @@ function credentialSection(zone: string): HTMLElement {
       el('div', {class: 'actions'},
         row.active === false ? null : button('Rotate', safeAction(async () => {
           const result = await request<Row>(`${CREDENTIALS}/${encodeURIComponent(String(row.id))}/rotate`, {method: 'POST'});
-          if (result.secret) secretDialog('Save the rotated secret', String(result.secret), 'The previous secret is no longer accepted.');
+          if (result.secret) secretPanel('Save the rotated secret', String(result.secret), 'The previous secret is no longer accepted.');
           notify(`${text(row.name)} rotated.`); await refresh();
         }), 'secondary small'),
         row.active === false ? null : armed(button('Revoke', safeAction(async () => {
@@ -105,7 +107,7 @@ function oauthSection(): HTMLElement {
       form.append(name.wrap, redirect.wrap, scopes.wrap);
       return async () => {
         const result = await request<Row>(OAUTH_CLIENTS, {method: 'POST', body: JSON.stringify({name: name.input.value.trim(), redirect_uris: [redirect.input.value.trim()], scopes: scopes.input.value.split(',').map(v => v.trim()).filter(Boolean)})});
-        if (result.client_secret || result.secret) secretDialog('Save the client secret', String(result.client_secret || result.secret), 'The client secret cannot be recovered later.');
+        if (result.client_secret || result.secret) secretPanel('Save the client secret', String(result.client_secret || result.secret), 'The client secret cannot be recovered later.');
         notify(`${name.input.value.trim()} registered.`); await refresh();
       };
     }, 'Register'), 'primary');
@@ -138,7 +140,7 @@ function webhookSection(zone: string): HTMLElement {
       form.append(name.wrap, url.wrap);
       return async () => {
         const result = await request<Row>(WEBHOOK_ENDPOINTS, {method: 'POST', body: JSON.stringify({name: name.input.value.trim(), url: url.input.value.trim()})});
-        if (result.secret) secretDialog('Save the webhook signing secret', String(result.secret), 'The signing secret is shown once and is used for X-ShiftEZ-Signature.');
+        if (result.secret) secretPanel('Save the webhook signing secret', String(result.secret), 'The signing secret is shown once and is used for X-ShiftEZ-Signature.');
         notify(`${name.input.value.trim()} added.`); await refresh();
       };
     }, 'Add endpoint'), 'primary');
@@ -146,7 +148,7 @@ function webhookSection(zone: string): HTMLElement {
       el('span', {}, el('strong', {}, text(row.name)), row.active === false ? badge('Off', 'neutral') : badge('On', 'ok')),
       el('span', {class: 'mono'}, text(row.url)), stamp(row.created_at, zone), text(row.active === false ? 'Inactive' : 'Active'),
       el('div', {class: 'actions'}, row.active === false ? null : button('Test ping', safeAction(async () => { await request(`${WEBHOOK_ENDPOINTS}/${encodeURIComponent(String(row.id))}/test`, {method: 'POST'}); notify('Test ping sent.'); }), 'secondary small'),
-        row.active === false ? null : button('Rotate secret', safeAction(async () => { const result = await request<Row>(`${WEBHOOK_ENDPOINTS}/${encodeURIComponent(String(row.id))}/rotate`, {method: 'POST'}); if (result.secret) secretDialog('Save the rotated signing secret', String(result.secret), 'The previous secret remains valid only during the server grace period.'); notify('Signing secret rotated.'); await refresh(); }), 'secondary small'),
+        row.active === false ? null : button('Rotate secret', safeAction(async () => { const result = await request<Row>(`${WEBHOOK_ENDPOINTS}/${encodeURIComponent(String(row.id))}/rotate`, {method: 'POST'}); if (result.secret) secretPanel('Save the rotated signing secret', String(result.secret), 'The previous secret remains valid only during the server grace period.'); notify('Signing secret rotated.'); await refresh(); }), 'secondary small'),
         row.active === false ? null : armed(button('Revoke', safeAction(async () => { await request(`${WEBHOOK_ENDPOINTS}/${encodeURIComponent(String(row.id))}`, {method: 'DELETE'}); notify('Webhook endpoint revoked.'); await refresh(); }), 'danger small'), 'Revoke endpoint?')),
     ])) : emptyLine('No webhook endpoints.');
     const subscriptionRows = subs.length ? table(['Event', 'Endpoint', 'Version', 'Status', ''], subs.map(row => [text(row.event_type), text(rows.find(endpoint => endpoint.id === row.endpoint_id)?.name, row.endpoint_id), text(row.event_version), row.active === false ? badge('Off', 'neutral') : badge('On', 'ok'), armed(button('Remove', safeAction(async () => { await request(`${WEBHOOK_SUBSCRIPTIONS}/${encodeURIComponent(String(row.id))}`, {method: 'DELETE'}); notify('Subscription removed.'); await refresh(); }), 'danger small'), 'Remove subscription?')])) : emptyLine('No event subscriptions.');

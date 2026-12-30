@@ -1095,6 +1095,7 @@ def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None
     from .common import outbox
     outbox(db, actor, f"rule:{row.id}:{row.revision}", "rule", {"policy_id": row.id})
     return {"record": {**record(row), **provenance} if provenance else record(row),
+            "lifecycle_findings": checked.get('lifecycle_findings', []),
             "message": "Proposed policy saved; it is not active until independently approved."}
 
 

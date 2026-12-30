@@ -726,6 +726,52 @@ _BINDING_STRICTNESS = {
     'days_off_run': {'minimum': 'max'},
 }
 
+_LIFECYCLE_STRICTNESS = {**_BINDING_STRICTNESS, **SAFETY_STRICTNESS}
+
+
+def _lifecycle_strictness_qualifier(kind, rule):
+    """Return the hashable measure/window qualifier that must match before two lifecycle copies compare."""
+    base = _strictness_qualifier(kind, rule)
+    if base:
+        return base
+    if kind == 'max_consecutive_duty_days':
+        return (tuple(sorted(rule.get('assignment_type_ids') or ())),)
+    if kind == 'rest_after_duty_run':
+        return (tuple(sorted(rule.get('assignment_type_ids') or ())), rule.get('run_days'))
+    if kind == 'handover_overlap':
+        return (
+            rule.get('service_id'),
+            rule.get('from_type_id'),
+            rule.get('from_start'),
+            rule.get('from_days_before', 0),
+            rule.get('to_type_id'),
+            rule.get('to_start'),
+        )
+    if kind == 'minimum_cover':
+        return (
+            rule.get('aggregation', 'assignment'),
+            tuple(sorted(rule.get('when_person_ids') or ())),
+            json.dumps(rule.get('when_conditions'), sort_keys=True, default=str),
+            rule.get('companion_count', 'session'),
+            json.dumps(rule.get('credit_conditions'), sort_keys=True, default=str),
+            rule.get('credit_minimum_others', 0),
+            json.dumps(rule.get('selection_order') or [], sort_keys=True, default=str),
+            rule.get('selection_period', 'duty'),
+        )
+    if kind == 'maximum_participants':
+        return (
+            rule.get('aggregation', 'assignment'),
+            rule.get('overflow_maximum', 0),
+            tuple(sorted(rule.get('overflow_category_ids') or ())),
+        )
+    if kind == 'team_lead_requirement':
+        return (
+            rule.get('continuity', 'whole_duty'),
+            rule.get('count_scope', 'duty'),
+            json.dumps(rule.get('selection_order') or [], sort_keys=True, default=str),
+        )
+    return ()
+
 
 def _strictness_qualifier(kind, rule):
     """Return the hashable measure/window qualifier that must match before two copies can compare on one scalar."""
@@ -803,6 +849,374 @@ def binding_strictness(copy):
         return None
     field, direction, value = populated[0]
     return (kind, field, direction, value, _strictness_qualifier(kind, rule))
+
+
+def _lifecycle_strictnesses(copy):
+    slot = (copy.get('template_line') or {}).get('slot') or ''
+    if '+' in slot:
+        return ()
+    rule = (copy.get('definition') or {}).get('rule') or {}
+    kind = rule.get('kind')
+    if kind == 'block_quota':
+        info = binding_strictness(copy)
+        return (info,) if info is not None else ()
+    qualifier = _lifecycle_strictness_qualifier(kind, rule)
+    return tuple((kind, field, direction, rule[field], qualifier)
+                 for field, direction in (_LIFECYCLE_STRICTNESS.get(kind) or {}).items()
+                 if rule.get(field) is not None)
+
+
+def _lifecycle_scope_atoms(scope):
+    """Return the simple, absolute predicates in a scope without changing the scope."""
+    atoms = {}
+    aliases = {'person_id': 'person_ids', 'category_id': 'category_ids', 'service_id': 'service_ids',
+               'programme_id': 'programme_ids', 'location_id': 'location_ids',
+               'assignment_type_id': 'assignment_type_ids', 'rotation_type_id': 'rotation_type_ids'}
+
+    def add(field, values, *, intersect=False):
+        field = aliases.get(field, field)
+        if values is None:
+            return
+        items = values if isinstance(values, (list, tuple, set, frozenset)) else [values]
+        normalized = frozenset(
+            value.lower() if field == 'tags' and isinstance(value, str) else value
+            for value in items if value is not None
+        )
+        if not normalized:
+            return
+        if intersect and field in atoms:
+            atoms[field] = atoms[field] & normalized
+        else:
+            atoms[field] = normalized
+
+    for field in ('person_id', 'category_id', 'service_id', 'programme_id', 'location_id',
+                  'assignment_type_id', 'rotation_type_id', 'person_ids', 'category_ids',
+                  'service_ids', 'programme_ids', 'location_ids', 'assignment_type_ids',
+                  'rotation_type_ids', 'cohort_ids', 'capability_ids', 'tags'):
+        add(field, scope.get(field), intersect=True)
+    conditions = scope.get('conditions')
+    unknown = False
+
+    def visit(node):
+        nonlocal unknown
+        if not isinstance(node, dict) or node.get('match', 'all') != 'all' or node.get('count') == 'each':
+            unknown = True
+            return
+        for child in node.get('conditions') or ():
+            if 'conditions' in child:
+                visit(child)
+                continue
+            if child.get('op', 'any') not in {'any', 'is'} or child.get('count') == 'each':
+                unknown = True
+                continue
+            values = absolute_values(child)
+            if not values:
+                unknown = True
+                continue
+            add(child['field'], values, intersect=True)
+
+    if conditions:
+        visit(conditions)
+    return atoms, unknown
+
+
+def _lifecycle_scope_relation(left, right):
+    """Compare two copies conservatively. Unknown predicates are treated as overlapping."""
+    left_atoms, left_unknown = _lifecycle_scope_atoms(left)
+    right_atoms, right_unknown = _lifecycle_scope_atoms(right)
+    if any(not values for values in left_atoms.values()) or any(not values for values in right_atoms.values()):
+        return 'disjoint'
+    left_weekdays = frozenset(left.get('weekdays') or range(7))
+    right_weekdays = frozenset(right.get('weekdays') or range(7))
+    if left_weekdays.isdisjoint(right_weekdays):
+        return 'disjoint'
+    left_start, left_end = left.get('start_time') or '00:00', left.get('end_time') or '24:00'
+    right_start, right_end = right.get('start_time') or '00:00', right.get('end_time') or '24:00'
+    if left_start <= left_end and right_start <= right_end:
+        if left_end <= right_start or right_end <= left_start:
+            return 'disjoint'
+        left_time_contains = left_start <= right_start and left_end >= right_end
+        right_time_contains = right_start <= left_start and right_end >= left_end
+    else:
+        left_time_contains = (left_start, left_end) in {('00:00', '24:00'), (right_start, right_end)}
+        right_time_contains = (right_start, right_end) in {('00:00', '24:00'), (left_start, left_end)}
+    for field in set(left_atoms) & set(right_atoms):
+        if left_atoms[field].isdisjoint(right_atoms[field]):
+            return 'disjoint'
+    if left_unknown or right_unknown:
+        return 'overlap'
+    fields = set(left_atoms) | set(right_atoms)
+
+    def contains(container, contained):
+        # An absent predicate is the universe. A finite container cannot contain
+        # an unconstrained predicate, while an unconstrained container contains
+        # every finite predicate.
+        return all(container.get(field) is None
+                   or (contained.get(field) is not None and contained[field] <= container[field])
+                   for field in fields)
+
+    left_schedule_contains = left_weekdays >= right_weekdays and left_time_contains
+    right_schedule_contains = right_weekdays >= left_weekdays and right_time_contains
+    left_contains = contains(left_atoms, right_atoms) and left_schedule_contains
+    right_contains = contains(right_atoms, left_atoms) and right_schedule_contains
+    if left_contains and right_contains:
+        return 'equal'
+    if left_contains:
+        return 'left_contains'
+    if right_contains:
+        return 'right_contains'
+    return 'overlap'
+
+
+def _lifecycle_interval(copy):
+    starts = [str(value) for value in (copy.get('starts_on'),) if value]
+    ends = [str(value) for value in (copy.get('ends_on'),) if value]
+    line = copy.get('template_line') or {}
+    starts += [str(value) for value in (line.get('starts_on'),) if value]
+    ends += [str(value) for value in (line.get('ends_on'),) if value]
+    return max(starts, default=''), min(ends, default='\uffff')
+
+
+def _lifecycle_overlap(left, right):
+    a, b = _lifecycle_interval(left), _lifecycle_interval(right)
+    return max(a[0], b[0]) < min(a[1], b[1]), (max(a[0], b[0]), min(a[1], b[1]))
+
+
+def _lifecycle_tier(copy):
+    scope = copy.get('definition', {}).get('scope') or {}
+    atoms, unknown = _lifecycle_scope_atoms(scope)
+    if atoms.get('person_ids'):
+        return 3
+    weekdays = frozenset(scope.get('weekdays') or range(7))
+    schedule_narrow = (
+        weekdays != frozenset(range(7))
+        or (scope.get('start_time') or '00:00') != '00:00'
+        or (scope.get('end_time') or '24:00') != '24:00'
+    )
+    return 2 if (atoms or unknown or schedule_narrow) else 1
+
+
+def _lifecycle_semantic_key(copy):
+    infos = _lifecycle_strictnesses(copy)
+    if infos:
+        kind, _field, direction, _value, qualifier = infos[0]
+        if kind == 'block_quota':
+            return ('numeric', kind, direction, qualifier)
+        return ('numeric', kind, qualifier)
+    rule = copy.get('definition', {}).get('rule') or {}
+    ignored = {'amount', 'maximum', 'minimum', 'hours', 'value', 'target_amount', 'maximum_amount'}
+    shape = {key: value for key, value in rule.items() if key not in ignored}
+    return ('rule', rule.get('kind'), json.dumps(shape, sort_keys=True, default=str))
+
+
+def cross_policy_rule_findings(policies, *, candidate_id=None, tenant_id=None, department_id=None,
+                               workspace_id=None, replaces_ids=()):
+    """Find deterministic lifecycle conflicts across effective rules.
+
+    ``policies`` is a tenant-scoped snapshot. Active and proposed rows are resolved as
+    active for this comparison, while organisation-floor projections may have no
+    department. The input is copied before expansion and is never mutated. Findings are
+    informational for ordinary overlap, and blocking for duplicate, precedence, or
+    mandatory-floor weakening conflicts.
+    """
+    from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, safety_rule
+    from .conditions import effective_severity
+    from .rule_groups import _canonical_scope
+
+    raw_rows = deepcopy(list(policies or ()))
+    inferred_workspace_id = workspace_id
+    filter_by_workspace = workspace_id is not None
+    if not filter_by_workspace and candidate_id is not None:
+        for row in raw_rows:
+            if isinstance(row, dict) and row.get('id') == candidate_id and isinstance(row.get('definition'), dict):
+                inferred_workspace_id = row['definition'].get('workspace_id')
+                filter_by_workspace = True
+                break
+
+    rows = []
+    for row in raw_rows:
+        if not isinstance(row, dict) or not isinstance(row.get('definition'), dict):
+            continue
+        if row.get('organisation_id') != tenant_id:
+            continue
+        if department_id is not None and row.get('department_id') not in (None, department_id):
+            continue
+        row_workspace_id = row['definition'].get('workspace_id')
+        if filter_by_workspace:
+            if inferred_workspace_id is None:
+                if row_workspace_id is not None:
+                    continue
+            elif row_workspace_id not in (None, inferred_workspace_id):
+                continue
+        if row.get('status') not in ('active', 'proposed') or not row.get('active', True):
+            continue
+        rows.append({**row, 'status': 'active', 'active': True})
+
+    # ``active_rules`` intentionally omits waiting rows. Marking the copied rows active makes the
+    # same canonical expansion available to preview, save, and activation checks.
+    copies = active_rules(rows, overrides=False, department_id=department_id)
+    by_id = {row['id']: row for row in rows}
+    extra_replaces = frozenset(replaces_ids or ())
+    grouped = {}
+    for copy in copies:
+        if copy.get('id') not in by_id:
+            continue
+        grouped.setdefault(_lifecycle_semantic_key(copy), []).append(copy)
+
+    def is_org_floor(copy):
+        definition = copy.get('definition') or {}
+        return bool(definition.get('org_floor') or copy.get('org_floor'))
+
+    def replaces(successor_copy, predecessor_copy):
+        definition = by_id[successor_copy['id']]['definition']
+        if definition.get('replaces_id') == predecessor_copy['id']:
+            return True
+        if predecessor_copy['id'] in (definition.get('merged_ids') or ()):
+            return True
+        return bool(candidate_id and successor_copy['id'] == candidate_id and predecessor_copy['id'] in extra_replaces)
+
+    def side(left, right, relation):
+        if replaces(left, right) and not replaces(right, left):
+            return right, left
+        if replaces(right, left) and not replaces(left, right):
+            return left, right
+        if candidate_id and left['id'] == candidate_id:
+            return right, left
+        if candidate_id and right['id'] == candidate_id:
+            return left, right
+        if is_org_floor(left) and not is_org_floor(right):
+            return left, right
+        if is_org_floor(right) and not is_org_floor(left):
+            return right, left
+        if relation == 'left_contains':
+            return left, right
+        if relation == 'right_contains':
+            return right, left
+
+        def order(item):
+            return (_lifecycle_interval(item)[0], int(by_id[item['id']].get('revision') or 1), item['id'])
+
+        return (left, right) if order(left) <= order(right) else (right, left)
+
+    findings = []
+    for semantic_key, members in grouped.items():
+        members.sort(key=lambda item: (item['id'], (item.get('template_line') or {}).get('line', -1),
+                                       (item.get('template_line') or {}).get('slot', '')))
+        for index, left in enumerate(members):
+            for right in members[index + 1:]:
+                if left['id'] == right['id']:
+                    continue
+                left_ws = (left.get('definition') or {}).get('workspace_id')
+                right_ws = (right.get('definition') or {}).get('workspace_id')
+                if left_ws is not None and right_ws is not None and left_ws != right_ws:
+                    continue
+                intervals_overlap, interval = _lifecycle_overlap(left, right)
+                if not intervals_overlap:
+                    continue
+                scope_left = left.get('definition', {}).get('scope') or {}
+                scope_right = right.get('definition', {}).get('scope') or {}
+                relation = _lifecycle_scope_relation(scope_left, scope_right)
+                if relation == 'disjoint':
+                    continue
+                predecessor, successor = side(left, right, relation)
+                predecessor_strictly_broader = (
+                    (relation == 'left_contains' and predecessor is left)
+                    or (relation == 'right_contains' and predecessor is right)
+                )
+                successor_strictly_broader = (
+                    (relation == 'left_contains' and successor is left)
+                    or (relation == 'right_contains' and successor is right)
+                )
+                predecessor_scope = predecessor.get('definition', {}).get('scope') or {}
+                successor_scope = successor.get('definition', {}).get('scope') or {}
+                before_values = _lifecycle_strictnesses(predecessor)
+                after_values = _lifecycle_strictnesses(successor)
+                comparisons = [
+                    (old, next((item for item in after_values if item[:2] == old[:2] and item[4] == old[4]), None))
+                    for old in before_values
+                ]
+                comparable = [(old, new) for old, new in comparisons if new is not None]
+                dropped = any(new is None for _, new in comparisons)
+                weaker = dropped or any(new[3] < old[3] if old[2] == 'max' else new[3] > old[3]
+                                        for old, new in comparable)
+                same_shape = bool(before_values) and (bool(comparable) or dropped)
+                all_equal_values = (
+                    bool(before_values)
+                    and len(comparable) == len(before_values)
+                    and len(after_values) == len(before_values)
+                    and all(old[3] == new[3] for old, new in comparable)
+                )
+                tier_before, tier_after = _lifecycle_tier(predecessor), _lifecycle_tier(successor)
+                predecessor_definition = predecessor.get('definition') or {}
+                predecessor_org_floor = is_org_floor(predecessor)
+                explicit_successor = replaces(successor, predecessor)
+                replaces_predecessor = explicit_successor and not predecessor_org_floor
+
+                predecessor_rule = predecessor_definition.get('rule') or {}
+                predecessor_mandatory = effective_severity(
+                    predecessor_rule.get('kind'), predecessor_definition.get('severity', 'mandatory'),
+                    advisory_slot=bool(predecessor.get('_advisory_catalogue_slot'))) == 'mandatory'
+                template_line = predecessor.get('template_line') or {}
+                safety_copy = (safety_rule(predecessor_definition, catalogue_slot=template_line)
+                               if predecessor_rule.get('kind') == 'catalogue' and template_line.get('kind')
+                               else safety_rule(predecessor_definition))
+                mandatory_floor = (predecessor_org_floor
+                                   or (safety_copy and predecessor_mandatory)
+                                   or any(item[0] in ALWAYS_MANDATORY_KINDS for item in before_values))
+
+                category = 'overlap'
+                if replaces_predecessor:
+                    if same_shape and mandatory_floor and weaker and predecessor_strictly_broader:
+                        category = 'weakens_mandatory_floor'
+                elif relation == 'equal' and ((not before_values and not after_values) or all_equal_values):
+                    category = 'duplicate'
+                elif predecessor_rule.get('kind') == 'minimum_cover' and relation != 'equal' and not explicit_successor:
+                    # Coverage minima are additive constraints. A narrower qualified-cover
+                    # requirement does not replace or lower the broader headcount minimum.
+                    category = 'overlap'
+                elif before_values and after_values:
+                    # A broader successor still leaves the predecessor's stricter
+                    # floor in force for its narrower scope. It is an overlap, not
+                    # a weakening, unless the operator explicitly replaced it.
+                    if same_shape and mandatory_floor and weaker and not successor_strictly_broader:
+                        category = 'weakens_mandatory_floor'
+                    elif same_shape and (weaker or (tier_before == tier_after
+                                                    and any(old[3] != new[3] for old, new in comparable))):
+                        category = 'precedence_conflict'
+
+                if len(before_values) == 1 and len(after_values) == 1:
+                    before, after = before_values[0], after_values[0]
+                else:
+                    before, after = next(
+                        ((old, new) for old, new in comparisons
+                         if new is None or (new[3] < old[3] if old[2] == 'max' else new[3] > old[3])),
+                        next(
+                            ((old, new) for old, new in comparable if old[3] != new[3]),
+                            (before_values[0] if before_values else None, after_values[0] if after_values else None),
+                        ),
+                    )
+                findings.append({
+                    'category': category,
+                    'predecessor_id': predecessor['id'],
+                    'predecessor_revision': int(by_id[predecessor['id']].get('revision') or 1),
+                    'successor_id': successor['id'],
+                    'successor_revision': int(by_id[successor['id']].get('revision') or 1),
+                    'predecessor_org_floor': predecessor_org_floor,
+                    'predecessor_strictly_broader': predecessor_strictly_broader,
+                    'explicit_replacement': replaces_predecessor,
+                    'scope': {'predecessor': _canonical_scope(predecessor_scope),
+                              'successor': _canonical_scope(successor_scope)},
+                    'overlapping_effective_interval': {'starts_on': interval[0] or None,
+                                                       'ends_on': None if interval[1] == '\uffff' else interval[1]},
+                    'semantic_rule_key': semantic_key,
+                    'precedence_tier': {'predecessor': tier_before, 'successor': tier_after},
+                    'before_numeric_strictness': (before and {'kind': before[0], 'field': before[1],
+                                                              'direction': before[2], 'value': before[3]}),
+                    'after_numeric_strictness': (after and {'kind': after[0], 'field': after[1],
+                                                            'direction': after[2], 'value': after[3]}),
+                })
+    return sorted(findings, key=lambda item: (item['category'], item['predecessor_id'], item['successor_id'],
+                                              item['semantic_rule_key']))
 
 
 def strictest_copy(copies, *, tiers=None):

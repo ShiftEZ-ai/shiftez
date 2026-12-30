@@ -4177,7 +4177,26 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
             form = s.PolicyReply.model_validate({'reply': body.get('reply', 'full')})
-            return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full')
+            lifecycle_candidate = None
+            if body.get('policy_id'):
+                from .services.common import scoped
+                policy = scoped(db, m.Policy, body['policy_id'], actor)
+                lifecycle_candidate = record(policy)
+            if body.get('starts_on') is not None or body.get('ends_on') is not None:
+                base = dict(lifecycle_candidate) if lifecycle_candidate is not None else {
+                    'id': 'preview', 'revision': 1, 'department_id': actor.department_id,
+                    'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+                    'starts_on': None, 'ends_on': None,
+                }
+                for field in ('starts_on', 'ends_on'):
+                    if body.get(field) is not None:
+                        try:
+                            base[field] = date.fromisoformat(str(body[field])).isoformat()
+                        except ValueError:
+                            require(False, 'INVALID_DATE', f'Use YYYY-MM-DD for {field}', 422)
+                lifecycle_candidate = base
+            return check_policy(db, actor, body.get("definition", {}), reach_details=form.reply == 'full',
+                                lifecycle_candidate=lifecycle_candidate)
 
     @app.get("/api/policies/groups")
     def policy_groups(request: Request):

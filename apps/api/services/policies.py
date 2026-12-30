@@ -1,4 +1,5 @@
 import time
+import uuid
 from datetime import time as clock_time
 
 from .workspace_access import shared_clause
@@ -17,7 +18,8 @@ from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
 from packages.domain.rule_map import numeric_limit
-from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_editor_definition, weakens_safety_rules, tier
+from packages.domain.rule_lines import (cross_policy_rule_findings, mandatory_safety_copies,
+                                        trainee_place_editor_definition, weakens_safety_rules, tier)
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_role, person_access, current_roles
@@ -1004,7 +1006,8 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True,
+                 lifecycle_candidate=None, replaces_ids=(), activating=False):
     """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
@@ -1017,23 +1020,89 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False, rea
         def validate():
             value = s.PolicyDefinition.model_validate(definition, context={"stored_quota": stored_quota})
             policy_references(db, actor, value)
+            dumped = value.model_dump(mode='json')
+            candidate = lifecycle_candidate or {
+                'id': 'preview', 'revision': 1, 'department_id': actor.department_id,
+                'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+                'starts_on': None, 'ends_on': None,
+                'definition': dumped,
+            }
+            candidate = {**candidate, 'definition': dumped, 'organisation_id': actor.organisation_id}
+            candidate_workspace_id = dumped.get('workspace_id')
+            visible_workspace_ids = set(db.scalars(select(m.Workspace.id).where(
+                m.Workspace.department_id == actor.department_id,
+                m.Workspace.archived_at.is_(None),
+                or_(shared_clause(), m.Workspace.created_by == actor.identity_id))))
+            policy_rows = []
+            for row in db.scalars(select(m.Policy).where(
+                    m.Policy.department_id == actor.department_id,
+                    m.Policy.status.in_(('active', 'proposed')))):
+                policy = {**record(row), 'organisation_id': actor.organisation_id}
+                row_workspace_id = (policy.get('definition') or {}).get('workspace_id')
+                if row_workspace_id is not None and (
+                        row_workspace_id != candidate_workspace_id or row_workspace_id not in visible_workspace_ids):
+                    continue
+                policy_rows.append(policy)
+            if lifecycle_candidate is None:
+                matches = [row for row in policy_rows if row.get('definition') == candidate['definition']]
+                if len(matches) == 1:
+                    existing = matches[0]
+                    candidate = {**candidate, 'id': existing['id'],
+                                 'revision': existing.get('revision', 1),
+                                 'starts_on': existing.get('starts_on'),
+                                 'ends_on': existing.get('ends_on')}
+            policy_rows = [row for row in policy_rows if row.get('id') != candidate.get('id')]
+            from .org_floors import active_rows as active_floor_rows
+            lifecycle_rows = [*policy_rows, *active_floor_rows(db, actor.organisation_id)]
+            lifecycle = cross_policy_rule_findings(
+                [*lifecycle_rows, candidate], candidate_id=candidate['id'],
+                tenant_id=actor.organisation_id, department_id=actor.department_id,
+                workspace_id=candidate_workspace_id,
+                replaces_ids=tuple(replaces_ids) + tuple(dumped.get('overrides') or ()))
+            lifecycle = [finding for finding in lifecycle
+                         if candidate['id'] in (finding['predecessor_id'], finding['successor_id'])]
+            result['lifecycle_findings'] = lifecycle
+            if preview:
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] in {'duplicate', 'precedence_conflict', 'weakens_mandatory_floor'}]
+            else:
+                # A weaker copy can coexist with a stricter mandatory rule. Runtime
+                # evaluation still binds the strictest applicable floor, so activation
+                # must reject only a narrow weakening of a broader predecessor (or an
+                # immutable organisation floor). Preview continues to report every
+                # lifecycle warning for operators.
+                candidate_scope = (dumped.get('scope') or {}) if isinstance(dumped, dict) else {}
+                person_copy = bool(candidate_scope.get('person_id') or candidate_scope.get('person_ids'))
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] == 'weakens_mandatory_floor'
+                            and (finding.get('predecessor_org_floor')
+                                 or (finding.get('predecessor_strictly_broader')
+                                     and (not person_copy or finding.get('explicit_replacement'))))]
+            if blocking:
+                issues.extend({
+                    'code': f"RULE_LIFECYCLE_{finding['category'].upper()}",
+                    'message': 'This rule conflicts with an effective predecessor or mandatory floor',
+                    **finding,
+                } for finding in blocking)
+                result['compatible'] = False
             if not preview:
                 # Activation needs the admission checks; reach details belong to the operator's preview.
-                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
+                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, dumped)
                 return result
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
-            check_definition_count_budget(data, value.model_dump(mode='json'))
+            check_definition_count_budget(data, dumped)
             from packages.domain.rule_map import reach
-            preview_record = {'id': 'preview', 'department_id': actor.department_id, 'status': 'active', 'active': True,
-                              'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
+            preview_record = {'id': candidate['id'], 'department_id': actor.department_id, 'status': 'active', 'active': True,
+                              'starts_on': candidate.get('starts_on'), 'ends_on': candidate.get('ends_on'),
+                              'definition': dumped}
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
             found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
             if reach_details:
-                result['reach_details'] = found.get('preview', {'lines': []})
+                result['reach_details'] = found.get(candidate['id'], {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result
@@ -1109,7 +1178,14 @@ def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None
     require(catalogue or value.definition.rule.kind != "catalogue", "USE_RULE_CATALOGUE", "Propose catalogue rules from the rule catalogue", 422)
     require_policy_version(db, actor, value.definition.model_dump(mode='json'))
     # The writer is held here: only what admits the rule, never the editor's preview of whom it reaches.
-    checked = check_policy(db, actor, value.definition, preview=False)
+    candidate_id = str(uuid.uuid4())
+    checked = check_policy(db, actor, value.definition, preview=False, lifecycle_candidate={
+        'id': candidate_id, 'revision': 1, 'department_id': actor.department_id,
+        'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
+        'starts_on': value.starts_on.isoformat(),
+        'ends_on': value.ends_on.isoformat() if value.ends_on else None,
+        'definition': value.definition.model_dump(mode='json'),
+    })
     require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
             "Adjust the highlighted rule settings before saving", 422, checked['issues'])
     values = value.model_dump()
@@ -1119,7 +1195,7 @@ def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None
         sources = value.definition.merged_ids + ([value.definition.replaces_id] if value.definition.replaces_id else [])
         values['definition']['seeded_line_ids'] = sorted(seed_line_ids(db, sources))
     provenance = blueprint_provenance if blueprint_provenance is not None else inherited_provenance
-    row = m.Policy(department_id=actor.department_id, kind=value.definition.rule.kind,
+    row = m.Policy(id=candidate_id, department_id=actor.department_id, kind=value.definition.rule.kind,
                     status="proposed", created_by=actor.identity_id, **values)
     db.add(row)
     db.flush()
@@ -1137,6 +1213,7 @@ def create_policy(db, actor, command, catalogue=False, blueprint_provenance=None
     from .common import outbox
     outbox(db, actor, f"rule:{row.id}:{row.revision}", "rule", {"policy_id": row.id})
     return {"record": {**record(row), **provenance} if provenance else record(row),
+            "lifecycle_findings": checked.get('lifecycle_findings', []),
             "message": "Proposed policy saved; it is not active until independently approved."}
 
 
@@ -1526,7 +1603,8 @@ def _activation_inputs(db, actor, commands):
             rule_numbers.require_number(db, actor, policy, sources)
             require(seed_line_ids(db, sources) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
-        checked = check_policy(db, actor, policy.definition, preview=False)
+        checked = check_policy(db, actor, policy.definition, preview=False, lifecycle_candidate=record(policy),
+                               replaces_ids=value.replaces_ids, activating=True)
         require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
                 "Adjust the rule settings before activation", 422, checked['issues'])
         pending.append((policy, value.reason))

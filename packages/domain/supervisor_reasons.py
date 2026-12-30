@@ -12,6 +12,9 @@ from .validation import (_effective_type_definition_view, attached_to, authority
                          type_department, unavailability_overlaps, valid_dates, within_dates, pair_scope,
                          workload_gaps, workload_selected)
 from .duty_runs import evaluate_duty_run
+from .conditions import active_rules
+from .recurrence import inactive
+from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 
 # Grant gaps a local credentialer can fix. Every other code is not credential-remediable.
 GRANT_CODES = frozenset({'GRANT_MISSING', 'GRANT_OTHER_DEPARTMENT', 'GRANT_WRONG_CLINIC', 'GRANT_EXPIRED',
@@ -80,7 +83,7 @@ def _candidate_entries(context, target, person_id):
     """The candidate's duties plus the proposed target, without private facts."""
     entries = []
     for shift in context.get('shifts', ()):
-        if shift.get('id') == target['id']:
+        if shift.get('id') == target['id'] or inactive(shift):
             continue
         for participant in shift.get('participants', ()):
             if participant.get('person_id') == person_id:
@@ -98,12 +101,14 @@ def _rest_reasons(context, target, person_id, *, cache=None):
         return cache[key]
     entries = _candidate_entries(context, target, person_id)
     codes = []
-    active = [policy for policy in context.get('policies', ())
-              if policy.get('status', 'active') == 'active'
-              and policy.get('definition', {}).get('severity', 'mandatory') == 'mandatory']
-    for policy in active:
+    policies = context.get('_active_policies')
+    if policies is None:
+        policies = active_rules(context.get('policies', ()), context=context)
+    for policy in policies:
         rule = policy['definition']['rule']
         kind = rule.get('kind')
+        if policy['definition'].get('severity', 'mandatory') != 'mandatory' and kind not in ALWAYS_MANDATORY_KINDS:
+            continue
         if kind == 'min_rest':
             selected, _ = workload_selected(context, policy, person_id, entries)
             names = pair_scope(context, policy, person_id)
@@ -112,8 +117,11 @@ def _rest_reasons(context, target, person_id, *, cache=None):
                 codes.append('MIN_REST')
         elif kind in {'rest_after_duty_run', 'max_consecutive_duty_days'}:
             found = []
+            def collect(code, _name, session_id, *_args, bucket=found, target_id=target['id']):
+                if session_id == target_id:
+                    bucket.append(code)
             evaluate_duty_run(context, policy, person_id, entries, {target['id']},
-                              lambda code, *_args: found.append(code))
+                              collect)
             codes.extend(found)
     result = tuple(dict.fromkeys(codes))
     if cache is not None:
@@ -127,6 +135,8 @@ def pool_reasons(context, target, supervisor, a, b, definition=None, *, pool_cac
     pid = supervisor['person_id']
     codes = []
     in_pool = pid in pool_ids(context, target, a, b, definition, pool_cache=pool_cache)
+    if in_pool:
+        return list(_rest_reasons(context, target, pid, cache=pool_cache))
     if not in_pool:
         if not _present(supervisor, a, b):
             codes.append('NOT_PRESENT')

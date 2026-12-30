@@ -210,7 +210,7 @@ def test_an_automatic_supervisor_counts_the_batch_s_earlier_edit_of_the_context_
 
 @both_databases
 def test_bulk_created_linked_rotas_name_after_all_rows_are_visible(h):
-    """Automatic naming sees an earlier created pairing before applying a cross-rota supervisor cap."""
+    """Two automatic pairings use distinct supervisors after linked rows are flushed in context order."""
     from .test_attachments import setup
 
     trainee, other, mentor, typ = setup(h, 'preferred')
@@ -238,8 +238,8 @@ def test_bulk_created_linked_rotas_name_after_all_rows_are_visible(h):
                          'end': f'2026-10-{18 if supervisor else 19}{end}', 'participation': 'supervisor'},
                     ]}}
 
-    payload = sent(later, [created(earlier, first_start, first_end, mentor),
-                          created(later, second_start, second_end)])
+    payload = sent(later, [created(later, second_start, second_end),
+                          created(earlier, first_start, first_end)])
     status, preview = post(h, '/api/commands/preview', {'payload': payload})
     assert status == 200, preview
     status, reply = post(h, '/api/commands', {'payload': payload, 'expected_fingerprint': preview['fingerprint']})
@@ -247,7 +247,10 @@ def test_bulk_created_linked_rotas_name_after_all_rows_are_visible(h):
 
     named = [p.get('supervisor_person_id') for workspace in (earlier, later)
              for row in h.detail(workspace)['shifts'] for p in row['participants'] if p['person_id'] == trainee]
-    assert named[0] == mentor and named[1] != mentor
+    assert all(named) and named[0] != named[1]
+    check = checks(h, later)
+    assert check.current and 'MAX_DUTIES' not in {
+        finding['code'] for finding in (*check.stored['findings'], *check.fresh['findings'])}
 
 
 @both_databases

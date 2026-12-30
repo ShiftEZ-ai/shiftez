@@ -1303,6 +1303,7 @@ def _finish_session_creation(db, actor, groups):
             saved = db.get(m.Shift, shift_id)
             named = planning.name_attached_supervisors(db, workspace, saved)
             if named:
+                db.flush()
                 planning.require_pairing_authority(db, actor, workspace, [shift_record(db, saved)], lambda _: None,
                                                    {saved.id: named})
     for group in ordered:

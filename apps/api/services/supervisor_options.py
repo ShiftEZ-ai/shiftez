@@ -63,7 +63,7 @@ def _reason(disclosure, code):
     """Disclose a credential or attendance cause only to roles that may read it; otherwise one generic reason.
     `disclosure` is what the actor may read: {'grants': ..., 'planner': ...}."""
     if (code in CREDENTIAL_CODES and not disclosure['grants']
-            or code in reasons.ATTENDANCE_CODES and not disclosure['planner']):
+            or code in (reasons.ATTENDANCE_CODES | reasons.REST_CODES) and not disclosure['planner']):
         return RESTRICTED
     return {'code': code, 'message': MESSAGES[code], 'credential_remediable': code in reasons.GRANT_CODES}
 
@@ -419,10 +419,6 @@ def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pic
                                                include_objectives=False, include_manifest=False)
                 able = pick_order(data, shift, seat, able)
             seat['supervisor_person_id'] = able[0]
-        elif able and not ask:
-            data = data or domain_snapshot(db, workspace, own_shifts=proposed['shifts'], include_fairness=False,
-                                           include_objectives=False, include_manifest=False)
-            seat['supervisor_person_id'] = pick_order(data, shift, seat, able)[0]
         elif able:
             open_choices.append({'shift_id': shift_id, 'person_id': person_id, 'supervisor_person_ids': able})
         else:
@@ -443,13 +439,17 @@ def pick_order(data, shift, trainee, supervisors):
     supervisor already carrying more pairings there.
     """
     from packages.domain.validation import attached_to, presence_intervals
+    from packages.domain.recurrence import inactive
     links = [attached_to(data, trainee['person_id'], shift, a, b) for a, b in presence_intervals(trainee)]
     taken = [p.get('supervisor_person_id') for p in shift['participants'] if p['person_id'] != trainee['person_id']]
     loads = {pid: 0 for pid in supervisors}
     for row in data.get('shifts', ()):
+        if inactive(row):
+            continue
         for participant in row.get('participants', ()):
             supervisor = participant.get('supervisor_person_id')
-            if supervisor in loads and participant.get('person_id') != trainee['person_id']:
+            if (supervisor in loads
+                    and not (row.get('id') == shift.get('id') and participant.get('id') == trainee.get('id'))):
                 loads[supervisor] += 1
 
     def order(pid):

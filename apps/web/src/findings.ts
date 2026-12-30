@@ -311,6 +311,24 @@ function otherDuty(f:Row):string{
 /** A finding's numbers, its rule window when that reaches outside the rota, and the other rota's duty: shown beside every
  *  issue's details. */
 export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f),otherDuty(f)].filter(Boolean).join(' · ');
+/** Compact, privacy-safe lead-gap evidence.  The server sends only dimension codes and counts. */
+const LEAD_DIMENSION_WORDS:Record<string,string>={
+  availability:'unavailable',rotation:'away on rotation',restriction:'restricted',rank:'rank eligibility',
+  membership:'department membership',service_eligibility:'service eligibility',programme:'programme eligibility',
+  capability:'capability',eligibility:'eligibility',inactive:'inactive',lead_qualification:'lead qualification',
+  continuity:'whole-duty continuity',priority_tier:'priority tier',rest:'rest',conflicting_duty:'conflicting duty',
+};
+export const leadRejectionText=(f:Row):string=>{
+  if(f.code!=='LEAD_GAP')return '';
+  const d=(f.detail||{}) as Row;
+  const dimensions=(f.lead_rejection_dimensions?.length?f.lead_rejection_dimensions:d.lead_rejection_dimensions||[]) as Row[];
+  if(!dimensions.length)return '';
+  const words=dimensions.map(x=>`${x.count} ${LEAD_DIMENSION_WORDS[String(x.code)]||String(x.code).replaceAll('_',' ')}`);
+  const tiers=(f.lead_tier_summary?.length?f.lead_tier_summary:d.lead_tier_summary||[]) as Row[];
+  const priority=dimensions.some(x=>x.code==='priority_tier');
+  const tierWords=tiers.length?` · ${tiers.map(x=>`tier ${x.tier}: ${x.candidate_count} candidate${x.candidate_count===1?'':'s'}${x.selected?(priority?' first tier':' selected'):' eligible'}`).join(', ')}`:'';
+  return `Rejected lead eligibility: ${words.join(', ')}${tierWords}`;
+};
 
 // ---- Why a breach happened (server: packages/domain/finding_causes.py), said once for every screen ----------------
 /** Names of configured records (clinics, duty types, places), given once by the app so every screen words causes alike. */

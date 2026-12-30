@@ -3375,6 +3375,22 @@
             "title": "Message",
             "type": "string"
           },
+          "reason_code": {
+            "anyOf": [
+              {
+                "enum": [
+                  "LEAD_CONTINUITY",
+                  "LEAD_ORDER"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason Code"
+          },
           "sources": {
             "items": {
               "$ref": "#/$defs/LeadSource"
@@ -5867,6 +5883,44 @@
             ],
             "default": null,
             "title": "Protected Side"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -6364,7 +6418,8 @@
               {
                 "enum": [
                   "levelled",
-                  "maximum_gap"
+                  "maximum_gap",
+                  "round_robin"
                 ],
                 "type": "string"
               },
@@ -6393,7 +6448,9 @@
               {
                 "enum": [
                   "session",
-                  "calendar_week"
+                  "calendar_week",
+                  "week",
+                  "rota"
                 ],
                 "type": "string"
               },
@@ -6403,6 +6460,23 @@
             ],
             "default": null,
             "title": "Within"
+          },
+          "tie_breaker": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person_id",
+                  "display_name",
+                  "short_code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tie Breaker"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -6642,6 +6716,44 @@
             "maximum": 168,
             "title": "Hours",
             "type": "number"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -6925,6 +7037,14 @@
             "default": 1,
             "title": "Schema Version",
             "type": "integer"
+          },
+          "role_equivalence_policies": {
+            "items": {
+              "$ref": "#/$defs/RoleEquivalencePolicy"
+            },
+            "maxItems": 200,
+            "title": "Role Equivalence Policies",
+            "type": "array"
           },
           "scope": {
             "$ref": "#/$defs/Scope"
@@ -7441,6 +7561,127 @@
           "kind"
         ],
         "title": "Restriction",
+        "type": "object"
+      },
+      "RoleEquivalencePolicy": {
+        "additionalProperties": false,
+        "description": "Versioned, dated and service-scoped evidence that satisfies one target rank.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_evidence": {
+            "$ref": "#/$defs/RoleEquivalenceSource"
+          },
+          "target_rank_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Target Rank Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "duty_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Duty Type Ids",
+            "type": "array"
+          },
+          "location_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Location Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "source_evidence",
+          "target_rank_id",
+          "service_ids",
+          "starts_on"
+        ],
+        "title": "RoleEquivalencePolicy",
+        "type": "object"
+      },
+      "RoleEquivalenceSource": {
+        "additionalProperties": false,
+        "description": "Person-side evidence that may satisfy a target rank on a scoped session.",
+        "properties": {
+          "category_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Category Ids",
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tags",
+            "type": "array"
+          },
+          "capability_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Capability Ids",
+            "type": "array"
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RoleEquivalenceSource",
         "type": "object"
       },
       "RuleCheckChange": {
@@ -8310,6 +8551,44 @@
             "minimum": 1,
             "title": "Rest Days",
             "type": "integer"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -8338,7 +8617,9 @@
             "default": "session",
             "enum": [
               "session",
-              "calendar_week"
+              "calendar_week",
+              "week",
+              "rota"
             ],
             "title": "Within",
             "type": "string"
@@ -8347,7 +8628,8 @@
             "default": "levelled",
             "enum": [
               "levelled",
-              "maximum_gap"
+              "maximum_gap",
+              "round_robin"
             ],
             "title": "Mode",
             "type": "string"
@@ -8358,6 +8640,37 @@
             "minimum": 0,
             "title": "Maximum Gap",
             "type": "integer"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "tie_breaker": {
+            "default": "person_id",
+            "enum": [
+              "person_id",
+              "display_name",
+              "short_code"
+            ],
+            "title": "Tie Breaker",
+            "type": "string"
           }
         },
         "required": [
@@ -10603,6 +10916,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -12463,7 +12794,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -16085,6 +16417,18 @@
         ],
         "default": null,
         "title": "Older Problems Stop"
+      },
+      "absence_can_publish_uncovered": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Absence Can Publish Uncovered"
       },
       "bulk_settings": {
         "anyOf": [
@@ -23100,6 +23444,44 @@
             ],
             "default": null,
             "title": "Protected Side"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -23364,7 +23746,8 @@
               {
                 "enum": [
                   "levelled",
-                  "maximum_gap"
+                  "maximum_gap",
+                  "round_robin"
                 ],
                 "type": "string"
               },
@@ -23393,7 +23776,9 @@
               {
                 "enum": [
                   "session",
-                  "calendar_week"
+                  "calendar_week",
+                  "week",
+                  "rota"
                 ],
                 "type": "string"
               },
@@ -23403,6 +23788,23 @@
             ],
             "default": null,
             "title": "Within"
+          },
+          "tie_breaker": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person_id",
+                  "display_name",
+                  "short_code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tie Breaker"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -23642,6 +24044,44 @@
             "maximum": 168,
             "title": "Hours",
             "type": "number"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -23925,6 +24365,14 @@
             "default": 1,
             "title": "Schema Version",
             "type": "integer"
+          },
+          "role_equivalence_policies": {
+            "items": {
+              "$ref": "#/$defs/RoleEquivalencePolicy"
+            },
+            "maxItems": 200,
+            "title": "Role Equivalence Policies",
+            "type": "array"
           },
           "scope": {
             "$ref": "#/$defs/Scope"
@@ -24380,6 +24828,127 @@
           "kind"
         ],
         "title": "Restriction",
+        "type": "object"
+      },
+      "RoleEquivalencePolicy": {
+        "additionalProperties": false,
+        "description": "Versioned, dated and service-scoped evidence that satisfies one target rank.",
+        "properties": {
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source_evidence": {
+            "$ref": "#/$defs/RoleEquivalenceSource"
+          },
+          "target_rank_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Target Rank Id",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "duty_type_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Duty Type Ids",
+            "type": "array"
+          },
+          "location_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Location Ids",
+            "type": "array"
+          },
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "source_evidence",
+          "target_rank_id",
+          "service_ids",
+          "starts_on"
+        ],
+        "title": "RoleEquivalencePolicy",
+        "type": "object"
+      },
+      "RoleEquivalenceSource": {
+        "additionalProperties": false,
+        "description": "Person-side evidence that may satisfy a target rank on a scoped session.",
+        "properties": {
+          "category_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Category Ids",
+            "type": "array"
+          },
+          "tags": {
+            "items": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 30,
+            "title": "Tags",
+            "type": "array"
+          },
+          "capability_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Capability Ids",
+            "type": "array"
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "RoleEquivalenceSource",
         "type": "object"
       },
       "RuleLine": {
@@ -25068,6 +25637,44 @@
             "minimum": 1,
             "title": "Rest Days",
             "type": "integer"
+          },
+          "from_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
+          },
+          "to_where": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "assignment_type_ids",
+              "date",
+              "date_set_ids",
+              "location_ids",
+              "service_ids",
+              "usual_assignee_ids"
+            ]
           }
         },
         "required": [
@@ -25096,7 +25703,9 @@
             "default": "session",
             "enum": [
               "session",
-              "calendar_week"
+              "calendar_week",
+              "week",
+              "rota"
             ],
             "title": "Within",
             "type": "string"
@@ -25105,7 +25714,8 @@
             "default": "levelled",
             "enum": [
               "levelled",
-              "maximum_gap"
+              "maximum_gap",
+              "round_robin"
             ],
             "title": "Mode",
             "type": "string"
@@ -25116,6 +25726,37 @@
             "minimum": 0,
             "title": "Maximum Gap",
             "type": "integer"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "tie_breaker": {
+            "default": "person_id",
+            "enum": [
+              "person_id",
+              "display_name",
+              "short_code"
+            ],
+            "title": "Tie Breaker",
+            "type": "string"
           }
         },
         "required": [
@@ -28875,6 +29516,27 @@
         "title": "Service Id",
         "type": "string"
       },
+      "scope_service_ids": {
+        "bulk": true,
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 32,
+        "title": "Scope Service Ids",
+        "type": "array"
+      },
+      "duty_mode": {
+        "bulk": true,
+        "default": "any",
+        "enum": [
+          "any",
+          "regular",
+          "overtime"
+        ],
+        "title": "Duty Mode",
+        "type": "string"
+      },
       "starts_on": {
         "bulk": true,
         "format": "date",
@@ -31301,6 +31963,46 @@
             ],
             "default": null,
             "title": "Supervisor Shortfalls"
+          },
+          "lead_rejection_dimensions": {
+            "items": {
+              "$ref": "#/$defs/LeadRejectionDimension"
+            },
+            "title": "Lead Rejection Dimensions",
+            "type": "array"
+          },
+          "lead_tier_summary": {
+            "items": {
+              "$ref": "#/$defs/LeadTierSummary"
+            },
+            "title": "Lead Tier Summary",
+            "type": "array"
+          },
+          "lead_candidate_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lead Candidate Count"
+          },
+          "lead_rejected_candidate_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lead Rejected Candidate Count"
           }
         },
         "required": [
@@ -31641,6 +32343,24 @@
             "default": false,
             "title": "From Absence",
             "type": "boolean"
+          },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
           },
           "acknowledgement": {
             "anyOf": [
@@ -32099,6 +32819,54 @@
         "title": "LeadPoolBreakdown",
         "type": "object"
       },
+      "LeadRejectionDimension": {
+        "additionalProperties": false,
+        "description": "A privacy-safe count of session candidates rejected for one eligibility dimension.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "count"
+        ],
+        "title": "LeadRejectionDimension",
+        "type": "object"
+      },
+      "LeadTierSummary": {
+        "additionalProperties": false,
+        "description": "Counts for one ordered lead tier, without person names or identifiers.",
+        "properties": {
+          "tier": {
+            "minimum": 1,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "candidate_count": {
+            "minimum": 0,
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "selected": {
+            "title": "Selected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tier",
+          "candidate_count",
+          "selected"
+        ],
+        "title": "LeadTierSummary",
+        "type": "object"
+      },
       "OpposingMaximum": {
         "additionalProperties": false,
         "description": "The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own\nrecord. `text` says both sides, the same on every screen.",
@@ -32371,6 +33139,19 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
           },
           "basis": {
             "anyOf": [
@@ -32939,7 +33720,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -38167,7 +38949,8 @@
           "kind": {
             "enum": [
               "adjustment",
-              "gap"
+              "gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -38189,6 +38972,20 @@
             ],
             "default": null,
             "title": "Reason"
+          },
+          "evidence_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Hash"
           }
         },
         "required": [
@@ -84605,6 +85402,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -92806,6 +93621,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -94396,6 +95224,19 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
           },
           "basis": {
             "anyOf": [
@@ -96497,6 +97338,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -97840,6 +98694,19 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
           },
           "basis": {
             "anyOf": [
@@ -99761,6 +100628,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -100231,7 +101116,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -100886,6 +101772,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "new": {
             "title": "New",
             "type": "boolean"
@@ -101444,7 +102348,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -101866,6 +102771,24 @@
             "default": false,
             "title": "From Absence",
             "type": "boolean"
+          },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
           },
           "acknowledgement": {
             "anyOf": [

@@ -193,18 +193,13 @@ class Harness:
             response = client.post("/auth/login", json={"username": role, "password": TEST_PASSWORD})
             assert response.status_code == 200, response.text
             client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
-            # Privileged fixture identities model a verified phishing-resistant sign-in. Keep explicit tests that
-            # clear these fields as the missing/stale assurance regression cases.
-            from apps.api.auth import digest
-            from apps.api.services.auth_assurance import PHISHING_RESISTANT
-            with transaction(self.app.state.engine, write=True) as db:
-                session = db.scalar(select(m.Session).where(
-                    m.Session.token_hash == digest(client.cookies["rota_session"])))
-                privileged = db.scalar(select(m.RoleBinding.id).where(
-                    m.RoleBinding.identity_id == session.identity_id,
-                    m.RoleBinding.role.in_(("operator", INSTALLATION_ADMIN_ROLE)),
-                    m.RoleBinding.revoked.is_(False)))
-                if privileged:
+            if role == INSTALLATION_ADMIN_ROLE:
+                # Platform-write fixtures model an operator who completed the required phishing-resistant step-up.
+                from apps.api.auth import digest
+                from apps.api.services.auth_assurance import PHISHING_RESISTANT
+                with transaction(self.app.state.engine, write=True) as db:
+                    session = db.scalar(select(m.Session).where(
+                        m.Session.token_hash == digest(client.cookies["rota_session"])))
                     session.auth_assurance = PHISHING_RESISTANT
                     session.auth_assurance_at = m.now()
             self.clients[role] = client
@@ -259,9 +254,6 @@ class Harness:
         summary = reply.get("validation") or (workspace or {}).get("validation")
         if response.status_code == 200 and isinstance(workspace, dict) and workspace.get("id") and isinstance(summary, dict) and "findings" not in summary:
             read = self.client("coordinator").get("/api/workspaces/" + workspace["id"])
-            # Keep the synthetic hydration GET invisible so callers still observe a cold workspace read after a command.
-            from apps.api.serialization import invalidate_workspace_json_cache
-            invalidate_workspace_json_cache(self.app.state.engine, workspace_id=workspace["id"])
             stored = (read.json()["workspace"].get("validation") if read.status_code == 200 else None) or {}
             if stored.get('scope') == 'command_changes':
                 # A detail-only current score is not part of the retained partial command check.
@@ -986,9 +978,6 @@ def _clear_postgres_process_caches():
             if identity not in cleared and callable(clear):
                 clear()
                 cleared.add(identity)
-    serialization = sys.modules.get('apps.api.serialization')
-    if serialization is not None and hasattr(serialization, 'clear_workspace_json_cache'):
-        serialization.clear_workspace_json_cache()
 
 
 def _postgres_table_names(db):

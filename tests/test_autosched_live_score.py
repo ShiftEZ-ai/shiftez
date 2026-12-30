@@ -119,6 +119,29 @@ def test_recorded_arithmetic_stops_at_cooperative_cpu_allowance(monkeypatch):
     assert score.compiled_progress_score(arithmetic_program(), [200_000, 3]) is None
 
 
+def test_recorded_arithmetic_excludes_settings_load_and_cyclic_gc_from_allowance(monkeypatch):
+    import gc
+
+    now, gc_inside = [0.0], []
+    original_settings, original_totals = score.settings_of, score._component_totals
+
+    def slow_settings(options):
+        now[0] += .5  # Cold schema import or Pydantic validation must not consume the 0.1 s arithmetic budget.
+        return original_settings(options)
+
+    def observed_totals(*args, **kwargs):
+        gc_inside.append(gc.isenabled())
+        return original_totals(*args, **kwargs)
+
+    monkeypatch.setattr(score.time, 'thread_time', lambda: now[0])
+    monkeypatch.setattr(score, 'settings_of', slow_settings)
+    monkeypatch.setattr(score, '_component_totals', observed_totals)
+    was_enabled = gc.isenabled()
+    result = score.compiled_progress_score(arithmetic_program(), [200_000, 3])
+    assert result is not None and result['total'] == 75.0
+    assert gc_inside == [False] and gc.isenabled() is was_enabled
+
+
 @pytest.mark.parametrize('assigned', [0, 1, 2])
 def test_recorded_coverage_uses_same_canonical_footer_total(assigned):
     from ortools.sat.python import cp_model

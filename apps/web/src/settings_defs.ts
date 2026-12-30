@@ -16,7 +16,7 @@ export interface SettingDef{label:string;
   /** The contract's default, in the form the control reads. Absent where there is none (a name, a route). */fallback?:unknown}
 
 const bulk=(key:keyof typeof BULK_SETTING_FIELDS,unit:string,words=''):SettingDef=>{const f=BULK_SETTING_FIELDS[key];
-  return {label:f.label,...(f.minimum===0?{line:key==='bulk_direct_max'?'0 always opens the review.':'0 means no limit.'}:{}),more:f.description,unit,words:'bulk changes '+words,group:'Bulk changes',fallback:f.default};};
+  return {label:f.label,...(f.minimum===0?{line:key==='bulk_direct_max'?'0 always opens the review.':key==='bulk_async_threshold'?'0 runs all bulk changes immediately.':'0 means no limit.'}:{}),more:f.description,unit,words:'bulk changes '+words,group:'Bulk changes',fallback:f.default};};
 
 /** A setting whose name and explanation are the contract's own, the same on the run card. */
 const run=(f:{title:string;help:string},group:string,tab:string,words:string,more:Partial<SettingDef>={}):SettingDef=>({label:f.title,more:f.help,group,tab,words,...more});
@@ -71,11 +71,17 @@ export const SETTINGS={
   changes:{
     policy_retire_approvals_required:{label:'Approvals to retire or restore a rule',unit:'approvals',group:'Rules',words:'governance safety delete remove rule sign off second person',fallback:START.policy_retire_approvals_required,line:'Safety rules always need two people.',more:SAFETY_RETIREMENT_NOTICE},
     older_problems_stop:{label:'Older problems stop a change',group:'Published rotas',words:'amendment publish safety mandatory strict existing before',fallback:PUBLISHED_CHANGE_DEFAULTS.older_problems_stop,
-      line:'When off, only new or worse problems do.',more:'Older problems of the people and sessions a change affects are named either way. They never stop an absence on its own. A change keeps the setting it was sent with.'},
+      line:'Default: No. Only new or worse stop it.',more:'Default: No — only what the change causes or makes worse stops it. Set to Yes, older problems of the affected people and sessions stop it too. Older problems are named either way, and never stop an absence alone. A change keeps the setting it was sent with.'},
+    absence_can_publish_uncovered:{label:'An absence can be published before cover',group:'Published rotas',words:'absence uncovered publish open place skill team lead supervision confirm approver',fallback:PUBLISHED_CHANGE_DEFAULTS.absence_can_publish_uncovered,
+      line:'Default: Yes. Approver confirms each open point.',more:'Default: Yes — an absence alone can be sent before somebody covers it, and the approver confirms each open point one by one (supervision first, then team lead, skill and open place). Set to No, it must be covered first. A change keeps the setting it was sent with.'},
     bulk_max_items:bulk('bulk_max_items','items','limit many records at once'),
     bulk_direct_max:bulk('bulk_direct_max','items','review panel without asking'),
     bulk_staged_days:bulk('bulk_staged_days','days','expire saved for later'),
     rate_bulk_preview_per_minute:bulk('rate_bulk_preview_per_minute','previews','rate limit'),
+    bulk_resolve_max:bulk('bulk_resolve_max','records','selection and browsing limit'),
+    bulk_page_size:bulk('bulk_page_size','rows','default page size'),
+    bulk_chunk_size:bulk('bulk_chunk_size','identifiers','database query batches'),
+    bulk_async_threshold:bulk('bulk_async_threshold','items','background processing threshold'),
   },
   reminders:{
     announcement_send_time:{label:`${TERMS.announcements} reach inboxes at`,group:TERMS.announcements,words:'notice send time morning hour deliver',fallback:START.announcement_send_time,
@@ -249,19 +255,20 @@ export function savedSettings(dept:Row,org:Row,limits:Record<string,number>|null
     swap_review_route_id:dept.swap_review_route_id?String(dept.swap_review_route_id):'',swap_auto_prepare:dept.swap_auto_prepare??START.swap_auto_prepare,swap_auto_publish:dept.swap_auto_publish??START.swap_auto_publish,
     policy_retire_approvals_required:dept.policy_retire_approvals_required??START.policy_retire_approvals_required,
     older_problems_stop:dept.older_problems_stop??PUBLISHED_CHANGE_DEFAULTS.older_problems_stop,
+    absence_can_publish_uncovered:dept.absence_can_publish_uncovered??PUBLISHED_CHANGE_DEFAULTS.absence_can_publish_uncovered,
     announcement_send_time:dept.announcement_send_time||START.announcement_send_time,announcement_auto_reminder_days:dept.announcement_auto_reminder_days??'',
     announcement_reminder_interval_hours:dept.announcement_reminder_interval_hours??START.announcement_reminder_interval_hours,
     event_horizon_days:dept.event_horizon_days,event_receipt_window_days:dept.event_receipt_window_days,
     cover_alert_lead_hours:[...(dept.cover_alert_lead_hours??START.cover_alert_lead_hours)],
     score_check_enabled:dept.score_check_enabled??START.score_check_enabled,agent_access_enabled:dept.agent_access_enabled??START.agent_access_enabled,
-    ...Object.fromEntries(Object.entries(BULK_SETTING_FIELDS).map(([k,f])=>[k,limits?limits[k]??f.default:''])),
+    ...Object.fromEntries(Object.entries(BULK_SETTING_FIELDS).map(([k,f])=>[k,limits?.[k]??f.default])),
   };
 }
 /** The department.settings payload for `now` over `was`: the same fields whichever section saves. What only some
  *  departments have (a calendar, a swap route, their own limits) is sent when changed, so saving another setting neither
  *  resets a retired route nor copies the deployment's limits. */
 export function settingsPayload(was:Values,now:Values,revision:number,reason:string):Record<string,unknown>{
-  const changed=(k:string)=>!same(was[k],now[k]),n=(k:string)=>Number(now[k]),bulkKeys=Object.keys(BULK_SETTING_FIELDS);
+  const changed=(k:string)=>!same(was[k],now[k]),n=(k:string)=>Number(now[k]),bulkKeys=Object.keys(BULK_SETTING_FIELDS).filter(k=>k in was || k in now);
   return {
     department_name:now.department_name,department_revision:revision,organisation_name:now.organisation_name,timezone:now.timezone,week_start:n('week_start'),
     weekend_days:numbers(now.weekend_days),leave_reason_display:now.leave_reason_display,
@@ -276,6 +283,7 @@ export function settingsPayload(was:Values,now:Values,revision:number,reason:str
     cover_alert_lead_hours:numbers(now.cover_alert_lead_hours),
     policy_retire_approvals_required:n('policy_retire_approvals_required'),
     ...(changed('older_problems_stop')?{older_problems_stop:now.older_problems_stop}:{}),
+    ...(changed('absence_can_publish_uncovered')?{absence_can_publish_uncovered:now.absence_can_publish_uncovered}:{}),
     ...(changed('print_min_scale')?{print_min_scale:n('print_min_scale')/100}:{}),
     ...(changed('offline_duties_ttl_hours')?{offline_duties_ttl_hours:n('offline_duties_ttl_hours')}:{}),
     ...(bulkKeys.some(changed)?{bulk_settings:Object.fromEntries(bulkKeys.map(k=>[k,n(k)]))}:{}),

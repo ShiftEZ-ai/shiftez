@@ -39,7 +39,8 @@ def test_whole_batch_safety_operations_stay_atomic(kind):
 
 
 def test_regular_catalogue_changes_are_chunk_safe():
-    assert _chunk_safe({}, [{'item_kind': 'catalogue.update', 'changes': []}])
+    # Catalogue writes can affect shared department content, so they stay on the atomic path.
+    assert not _chunk_safe({}, [{'item_kind': 'catalogue.update', 'changes': []}])
 
 
 @pytest.mark.parametrize('kind', sorted(ALWAYS_MANDATORY_KINDS))
@@ -88,12 +89,13 @@ def test_async_enqueue_deduplicates_retries_and_returns_progress_projection(monk
     monkeypatch.setattr('apps.api.services.bulk_settings.limits', lambda *_: {
         'bulk_async_threshold': 2, 'bulk_chunk_size': 2})
     first_db = FakeJobDB()
-    first = bulk_jobs.enqueue_if_needed(first_db, actor(), {}, [{}, {}, {}], object())
+    items = [{'item_kind': 'membership.create', 'payload': {}} for _ in range(3)]
+    first = bulk_jobs.enqueue_if_needed(first_db, actor(), {}, items, object())
     assert first['async_job'] is True
     assert first['job']['status'] == 'queued'
     assert first['job']['total_chunks'] == 2
     retry_db = FakeJobDB(existing=first_db.added)
-    retry = bulk_jobs.enqueue_if_needed(retry_db, actor(), {}, [{}, {}, {}], object())
+    retry = bulk_jobs.enqueue_if_needed(retry_db, actor(), {}, items, object())
     assert retry['batch_id'] == first['batch_id']
     assert retry['job']['processed_items'] == 0
 

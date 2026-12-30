@@ -131,7 +131,7 @@ import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
 import {recordUse} from './record_use.js';
 import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
 import {liveCode,CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,runStage,runTimes,runStops,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,isStaleViewError,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
-import {acceptedIn,publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
+import {acceptedIn,findingDays,publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
 import {type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
@@ -6035,7 +6035,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
           more:[{label:s.cancelled?'Reopen session':'Close session',icon:'close' as IconName,run:()=>{const d=heldDraft(draftData);return sessionsHeld(d)?notify(onlyRotaCoordinator('close'),'info'):bulkImpactDialog(ctx(),d,[s.id],s.cancelled?'reopen':'cancel',()=>{});}},
             ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),heldDraft(draftData),[s.id],'release_unavailable',()=>{})},
               {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),heldDraft(draftData),s)}])]}:undefined,
-        why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')},
+        why:{policy:id=>referencePolicy(id),open:(id:string,person?:string)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,session,finding)=>exceptionButton(rule,person,findingDays(finding||{},zone(),session),'Allow once…')},
         unfiltered:pUnfiltered,rota:pRota,personOnly:pAbout.length===1,
         linkedDay:linkedDay===period.days[0]&&!routeShift&&!shiftLink&&!routeShifts.length?'':linkedDay,
         windowOnly:false,checking:checkingDraft(w)&&draft&&!fresh&&!checkStalled(),
@@ -6419,7 +6419,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       more:[{label:s.cancelled?'Reopen session':'Close session',icon:'close' as IconName,run:()=>{const d=heldDraft(draftData);return sessionsHeld(d)?notify(onlyRotaCoordinator('close'),'info'):bulkImpactDialog(ctx(),d,[s.id],s.cancelled?'reopen':'cancel',()=>{});}},
         ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),heldDraft(draftData),[s.id],'release_unavailable',()=>{})},
           {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),heldDraft(draftData),s)}])]}:undefined,
-    why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')}}
+    why:{policy:id=>referencePolicy(id),open:(id:string,person?:string)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,session,finding)=>exceptionButton(rule,person,findingDays(finding||{},zone(),session),'Allow once…')}}
     :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:!weekView.forPrint||paperFresh,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,hidePlanningBadges:scope.hidePlanningBadges,
       create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
@@ -8193,7 +8193,7 @@ function findingActions(data:WorkspaceData,f:Row,s:Row|undefined,done:()=>void):
     a?button('Pick someone else…',()=>{done();leaveWeekPanel(()=>{queueFill(data.workspace.id,s!.id,a.id);toCalendar(s!);void renderPage();});},'secondary small',{'aria-label':`Pick someone else instead of ${who}`}):null,
     a?button('Remove from session',async()=>{done();await removeAssignment(data.workspace,s!,a.id);await refresh();},'ghost small',{'aria-label':`Remove ${who} from this session`}):null,
     s?button('Details',()=>{done();if(!openSession(s))readOnlySession(s);},'ghost small'):null,
-    draft&&blocking&&f.rule_id&&f.person_id&&(s||f.start)?exceptionButton(f.rule_id,f.person_id,s?.start||f.start):null,
+    draft&&blocking&&f.rule_id&&f.person_id&&(s||f.start)?exceptionButton(f.rule_id,f.person_id,findingDays(f,zone(),s)):null,
     // A double booking: cancel either session, here (Undo in the message).
     ...(f.detail?.overlap?cancelButtons(f.detail.overlap as Clash,async()=>{done();await refresh();}):[])];
 }
@@ -8960,10 +8960,10 @@ function runIssues(data:WorkspaceData,found:Row[],label:string,done:()=>void=()=
     // The footer's blocking list holds the draft's own check (the same problems once the draft is checked).
     total>FIRST&&data.workspace.validation?.error_count?button('Open all in the footer list',()=>{done();document.querySelector<HTMLButtonElement>('.app-footer .health-pill.err')?.click();},'link-button'):'');
 }
-/** "Allow an exception…": the ordinary exception request (approved separately), filled in with the rule, person and day. */
-function exceptionButton(ruleId:string,personId:string,iso:string,label='Allow an exception…'){
+/** "Allow an exception…": the ordinary exception request (approved separately), filled in with the rule, person and days. */
+function exceptionButton(ruleId:string,personId:string,days:{day:string;until:string}|null,label='Allow an exception…'){
   if(!permits(CAPABILITY.COORDINATOR))return null;
-  const rule=referencePolicy(ruleId),make=()=>formButton(label,()=>exceptionForm(referenceContext(),{policy_id:ruleId,person_id:personId,day:toLocal(iso,zone()).slice(0,10)}),'ghost small');
+  const rule=referencePolicy(ruleId),make=()=>formButton(label,()=>exceptionForm(referenceContext(),{policy_id:ruleId,person_id:personId,...days}),'ghost small');
   if(rule?.definition)return rule.status==='active'&&allowsException(rule)?make():null;
   const slot=make();slot.disabled=true;
   void loadRetired().then(()=>{const effective=referencePolicy(ruleId);if(effective?.status==='active'&&allowsException(effective))slot.disabled=false;else slot.remove();}).catch(()=>slot.remove());
@@ -8976,7 +8976,7 @@ function findingCard(f:Row,s:Row|undefined,actions:Issue['actions']):Issue{
   // Leave: "Dr A: On leave or away · 5–9 Oct" with its type as a pill and its note (as far as the department shows them).
   const leave=f.code==='UNAVAILABLE'?f.leave:undefined;
   return {...findingItem(f),words:(f.person_id?name('people',f.person_id)+': ':'')+(leave?`${leaveLabel()} · ${leaveDates(leave)}`:f.message),pill:leave,
-    session:s?[s.type_snapshot.name,(s.service_ids as string[]).map(x=>name('services',x)).join(' + '),formatDay(s.start,zone(),true),`${formatTime(s.start,zone())}–${formatTime(s.end,zone())}`].filter(Boolean).join(' · '):f.start?formatDate(f.start,zone()):undefined,
+    session:s?[s.type_snapshot.name,(s.service_ids as string[]).map(x=>name('services',x)).join(' + '),formatDay(s.start,zone(),true),`${formatTime(s.start,zone())}–${formatTime(s.end,zone())}`].filter(Boolean).join(' · '):f.start?f.end?spanLabel(f.start,f.end,zone()):formatDate(f.start,zone()):undefined,
     // A rule's own finding is usually worded as the rule's name: then the title already says it.
     rule:rule&&rule!==f.message?{name:rule,mandatory:f.severity==='error'}:undefined,reason:causeText(f)||undefined,cause:f.cause?.code,
     detail:leave?[leave.note,alsoShort(f)].filter(Boolean).join(' · ')||undefined:[findingNumbers(f),rule&&rule===f.message?(f.severity==='error'?'Mandatory rule':'Advisory rule'):''].filter(Boolean).join(' · ')||undefined,actions};
@@ -12452,7 +12452,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
       await assignCandidate(w,now,c,options);await refresh();},'secondary small',{'data-tip':`Applies the ${plural(changes,'change')} first, then adds ${who} to this session`});};
   // A mandatory rule stopped someone: ask for a separately approved exception for them (only rules that allow one).
   const exception=(p:Row)=>{const x=(p.people||[]).find((y:Row)=>y.rule_id&&allowsException(find('policies',y.rule_id)));
-    return o.editable&&x?exceptionButton(x.rule_id,x.person_id,p.start):null;};
+    return o.editable&&x?exceptionButton(x.rule_id,x.person_id,findingDays({},zone(),p)):null;};
   const people=(label:string,filters:Record<string,string[]>)=>allowed('people')?button(label,()=>{close();openFiltered('people',filters);navigate('people');},'secondary small'):null;
   const credentialed=permits(CAPABILITY.CREDENTIALER);
   // The rule most of them are at the limit of (people[].rule_id, the server's): opened where changes are proposed and
@@ -12640,7 +12640,7 @@ function clashHooks(data:WorkspaceData,close:()=>void,changed=false):ClashHooks{
     clinic:(id:string)=>name('services',id),
     // The existing exception flow, on the day of the cause's first session (or its first day).
     exception:(d:Row)=>{const person=String(d.person_id||(d.person_ids||[])[0]||''),first=data.shifts.find(x=>(d.session_ids||[]).includes(x.id));
-      return d.rule_id&&person&&(first||d.starts_on)?exceptionButton(String(d.rule_id),person,first?.start||`${d.starts_on}T12:00:00Z`):null;},
+      return d.rule_id&&person&&(first||d.starts_on)?exceptionButton(String(d.rule_id),person,findingDays({},zone(),first||{start:`${d.starts_on}T12:00:00Z`})):null;},
     workspace:data.workspace,done:refresh};
 }
 /** Why a run stopped or did not start (findings.ts runError words): each rule line it can't schedule opens on Rules; with

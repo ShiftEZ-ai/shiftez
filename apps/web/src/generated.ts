@@ -2865,6 +2865,7 @@ export type FindingCause = {
   "maximum"?: OpposingMaximum | null;
   "limit_blocks"?: OpenPlaceLimitBlocks | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
+  "eligible_people_breakdown"?: LeadPoolBreakdown | null;
   "sessions_found": number;
   "eligible_people": number;
   "places_available"?: number | null;
@@ -3809,6 +3810,14 @@ export type LeadDecision = {
   "rule_ids": Array<string>;
   "selected": Array<LeadSelectedPerson>;
   "skipped": Array<DecisionSkippedPerson>;
+};
+
+export type LeadPoolBreakdown = {
+  "category": number;
+  "service_eligibility": number;
+  "duty_type": number;
+  "tier": number;
+  "availability": number;
 };
 
 export type LeadSelectedPerson = {

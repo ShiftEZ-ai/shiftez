@@ -908,6 +908,7 @@ class FindingCauses:
         if code == 'LEAD_GAP' and detail.get('affected_shift_ids'):
             peers = [self.shifts[peer_id] for peer_id in detail['affected_shift_ids'] if peer_id in self.shifts] or [shift]
         eligible, population, qualified_population, places = set(), set(), set(), 0
+        lead_pool_sets = None
         unbounded = False
         definition = self.definitions.get(sid)
         if definition is None:
@@ -1038,6 +1039,34 @@ class FindingCauses:
                     candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
                 candidates = leadership.coverage_qualified_people(data, candidates, peer, a, b)
+                ordered = [requirement for requirement in leadership.requirements(data, peer, a, b)
+                           if requirement.get('selection_order')]
+                if ordered:
+                    tier_people = leadership.ordered_candidate_pool(
+                        data, peer, ordered, candidates, a, b)
+                    candidates = {pid: 1 for pid in candidates if pid in tier_people}
+                    if key not in self.qualified_pools:
+                        self.qualified_pools[key] = self.qualified_people(peer, peer_definition, a, b)
+                    if policy is not None:
+                        breakdown_scope = policy['definition']['scope']
+                        category_scopes = None
+                    else:
+                        breakdown_scope = {}
+                        category_scopes = [
+                            requirement['policy']['definition']['scope']
+                            for requirement in ordered
+                            if requirement.get('policy')
+                        ] or None
+                    peer_funnel = leadership.staffing_pool_funnel(
+                        data, data.get('people', {}).keys(), breakdown_scope, a, b,
+                        available=candidates, tier_people=tier_people,
+                        shift=peer, qualified_people=self.qualified_pools[key],
+                        category_scopes=category_scopes)
+                    if lead_pool_sets is None:
+                        lead_pool_sets = {stage: set(pids) for stage, pids in peer_funnel.items()}
+                    else:
+                        for stage, pids in peer_funnel.items():
+                            lead_pool_sets[stage].update(pids)
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,
                     {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)}
@@ -1088,6 +1117,10 @@ class FindingCauses:
                                eligible_people_basis='potential_cover_known_records')
         if cause == 'unfilled' and eligible:
             self._unfilled_coverage[id(result['cause'])] = (tuple(peers), frozenset(eligible))
+        if lead_pool_sets is not None:
+            result['cause']['eligible_people_breakdown'] = {
+                stage: len(pids) for stage, pids in lead_pool_sets.items()
+            }
         return result
 
     def annotate_open_place_limits(self, findings, *, raw_policies, active_policies, quota_report,

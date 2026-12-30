@@ -2058,6 +2058,63 @@ export type DepartmentSettingsInput = {
   "reason": string;
 };
 
+export type DeveloperApplicationInput = {
+  "name": string;
+  "kind": "api_key" | "service_token" | "oauth_client";
+  "scopes": Array<string>;
+  "redirect_uris"?: Array<string>;
+};
+
+export type DeveloperApplicationList = {
+  "applications": Array<DeveloperApplicationRow>;
+};
+
+export type DeveloperApplicationRow = {
+  "id": string;
+  "name": string;
+  "kind": "api_key" | "service_token" | "oauth_client";
+  "scopes": Array<string>;
+  "redirect_uris": Array<string>;
+  "client_id": string | null;
+  "revoked_at": string | null;
+  "created_at": string;
+  "revision": number;
+};
+
+export type DeveloperCredentialIssueInput = {
+  "expires_at"?: string | null;
+  "grace_hours"?: number;
+};
+
+export type DeveloperCredentialIssued = {
+  "application": DeveloperApplicationRow;
+  "credential_id": string;
+  "secret": string;
+  "prefix": string;
+  "expires_at": string | null;
+  "revealed_once": boolean;
+};
+
+export type DeveloperCredentialList = {
+  "credentials": Array<DeveloperCredentialRow>;
+};
+
+export type DeveloperCredentialRevoked = {
+  "id": string;
+  "revoked": boolean;
+};
+
+export type DeveloperCredentialRow = {
+  "id": string;
+  "prefix": string;
+  "expires_at": string | null;
+  "grace_until": string | null;
+  "revoked_at": string | null;
+  "last_used_at": string | null;
+  "created_at": string;
+  "revision": number;
+};
+
 export type DirectoryContact = {
   "id"?: string | null;
   "revision"?: number | null;

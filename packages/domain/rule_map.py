@@ -1286,6 +1286,17 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None, 
     return {rid: len(found) for rid, found in out.items()}
 
 
+def _split_unscoped_contexts(contexts, rule_cuts):
+    """Split any yielded context without a duty at transitive rule boundaries."""
+    for start, end, duty in contexts:
+        if duty is None:
+            cuts = [start, *(pt for pt in rule_cuts if start < pt < end), end]
+            for lo, hi in zip(cuts, cuts[1:], strict=False):
+                yield lo, hi, None
+        else:
+            yield start, end, duty
+
+
 def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     """Reached source lines, their matching branches and exact counting windows. No loaded rota: unknown counts.
 
@@ -1455,18 +1466,18 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                         continue
                     paths = set()
                     for lo, hi in spans_in(copy['department_id'], pid, first, last):
-                        if dated or pid in clinic_people:
-                            contexts = _scope_duty_contexts(
+                        raw_contexts = (
+                            _scope_duty_contexts(
                                 view, [of_person], pid, lo, hi, copy['department_id'],
                             )
-                        elif rule_cuts:
-                            cuts = [lo, *(pt for pt in rule_cuts if lo < pt < hi), hi]
-                            contexts = [
-                                (x, y, None)
-                                for x, y in zip(cuts, cuts[1:], strict=False)
-                            ]
-                        else:
-                            contexts = [(lo, hi, None)]
+                            if dated or pid in clinic_people
+                            else [(lo, hi, None)]
+                        )
+                        contexts = (
+                            _split_unscoped_contexts(raw_contexts, rule_cuts)
+                            if rule_cuts
+                            else raw_contexts
+                        )
                         for start, end, duty in contexts:
                             duty = one_session(duty)
                             # Ordinary catalogue rows can share the person-level answer across lines. A

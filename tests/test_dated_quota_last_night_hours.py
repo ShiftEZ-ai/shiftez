@@ -20,6 +20,7 @@ from packages.domain.validation import (
     index_person_rows,
 )
 from tests.rota_strategies import (
+    CLINIC,
     DEPARTMENT,
     RANK,
     policy as make_policy,
@@ -30,15 +31,26 @@ from tests.rota_strategies import (
 pytestmark = pytest.mark.unit
 
 P0 = uid('p0')
+P1 = uid('p1')
 GROUP = uid('last-night-group')
+OTHER_RANK = uid('last-night-rank')
+SKILL = uid('last-night-skill')
 WHO = {
     'person': {
         'match': 'all',
         'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [P0]}],
     },
+    'other_person': {
+        'match': 'all',
+        'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [P1]}],
+    },
     'rank': {
         'match': 'all',
         'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [RANK]}],
+    },
+    'dated_rank': {
+        'match': 'all',
+        'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [OTHER_RANK]}],
     },
     'group': {
         'match': 'all',
@@ -58,6 +70,8 @@ def _rota(
     ctx_start=None,
     ctx_end=None,
     group_dates=('2020-01-01', '2029-01-01'),
+    people=1,
+    rank_dates=None,
 ):
     if duties is None:
         # Fri 2026-10-09 20:00 -> Sat 2026-10-10 08:00 (4h Fri + 8h Sat).
@@ -65,13 +79,18 @@ def _rota(
     data = snapshot({
         'zone': zone,
         'first': starts_on,
-        'people': 1,
+        'people': people,
         'duties': duties,
         'rules': [],
         'leave': [],
         'cover': {'day': [0, None], 'night': [0, None]},
         'placed': [[i, 0] for i in range(len(duties))] if placed else [],
     })
+    if people > 1:
+        # Keep P1 out of Friday night placement so engines test P0's own limit.
+        data['eligibilities'] = [
+            row for row in data['eligibilities'] if row['person_id'] == P0
+        ]
     data['workspace']['ends_on'] = ends_on
     data['quota_context'] = {
         'complete': True,
@@ -97,6 +116,21 @@ def _rota(
         'starts_on': group_dates[0],
         'ends_on': group_dates[1],
     }]
+    if rank_dates is not None:
+        data['categories'][OTHER_RANK] = {
+            **data['categories'][RANK],
+            'id': OTHER_RANK,
+            'name': 'Synthetic dated rank',
+        }
+        data['memberships'].append({
+            'id': uid('last-night-dated-rank'),
+            'person_id': P0,
+            'department_id': DEPARTMENT,
+            'category_id': OTHER_RANK,
+            'starts_on': rank_dates[0],
+            'ends_on': rank_dates[1],
+            'active': True,
+        })
     snapshots = [shift['type_snapshot'] for shift in data['shifts']]
     for kind in (*data['types'].values(), *snapshots):
         kind['definition']['requirements'][0]['target'] = 1
@@ -578,3 +612,250 @@ def test_advisory_no_limit_never_weakens_mandatory_broad_line_on_last_night():
     empty = _rota(policies, placed=False)
     for engine in (cp_sat, basic):
         assert _placed_count(engine, empty) == 0, engine.__module__
+
+
+@pytest.mark.parametrize('attr', ['group', 'dated_rank'])
+@pytest.mark.parametrize('other_kind', ['no_limit', 'prorated', 'override'])
+def test_unrelated_person_line_never_drops_midnight_attribute_hours(attr, other_kind):
+    """P1's Mon-only line must never alter P0's 12h Fri night when P0's attr ends Sat."""
+    base = {
+        'comparison': 'maximum',
+        'metric': 'scheduled_hours',
+        'window_alignment': 'calendar_week',
+        'starts_on': '2026-10-05',
+        'ends_on': '2026-10-12',
+    }
+    if other_kind == 'override':
+        bq = {'kind': 'block_quota', **base}
+        general = make_policy(
+            'general-attr',
+            {**bq, 'amount': 8},
+            {'conditions': WHO[attr]},
+        )
+        own = {
+            **make_policy(
+                'p1-mon-override',
+                {
+                    **bq,
+                    'amount': 14,
+                    'proration_bounds': 'maximum',
+                    'proration_basis': 'department_days',
+                    'rounding': 'nearest',
+                },
+                {'conditions': WHO['other_person']},
+                overrides=[general['id']],
+            ),
+            'starts_on': '2026-10-05',
+            'ends_on': '2026-10-06',
+        }
+        policies = [general, own]
+        expected = [('QUOTA_ABOVE_MAXIMUM', None, 12.0, 8.0)]
+    else:
+        proration = (
+            {
+                'proration_bounds': 'maximum',
+                'proration_basis': 'department_days',
+                'rounding': 'nearest',
+            }
+            if other_kind == 'prorated'
+            else {}
+        )
+        policies = _catalogue_quota(
+            {**base, **proration},
+            [
+                {'max': 10 if other_kind == 'prorated' else 8, 'who': WHO[attr]},
+                {
+                    'max': None if other_kind == 'no_limit' else 14,
+                    'who': WHO['other_person'],
+                    'starts_on': '2026-10-05',
+                    'ends_on': '2026-10-06',
+                },
+            ],
+        )
+        expected = [('QUOTA_ABOVE_MAXIMUM', 0, 12.0, 8.0)]
+
+    kw = {
+        'people': 2,
+        'group_dates': ('2026-10-05', '2026-10-10') if attr == 'group' else ('2020-01-01', '2029-01-01'),
+        'rank_dates': ('2026-10-05', '2026-10-10') if attr == 'dated_rank' else None,
+    }
+    data = _rota(policies, placed=True, **kw)
+    ids = {policy['id'] for policy in policies}
+    assert _errors(data, ids) == expected, (attr, other_kind)
+    if other_kind != 'override':
+        assert _reach_counts(data, policies)[0] == [(12.0, 8.0, 'above_maximum')]
+
+    empty = _rota(policies, placed=False, **kw)
+    for engine in (cp_sat, basic):
+        assert _placed_count(engine, empty) == 0, (attr, other_kind, engine.__module__)
+
+
+@pytest.mark.parametrize('attr', ['group', 'dated_rank'])
+def test_unrelated_date_no_limit_never_drops_midnight_attribute_hours(attr):
+    """P0's Mon-only 'No limit' must never alter P0's 12h Fri night when attr ends Sat."""
+    base = {
+        'comparison': 'maximum',
+        'metric': 'scheduled_hours',
+        'window_alignment': 'calendar_week',
+        'starts_on': '2026-10-05',
+        'ends_on': '2026-10-12',
+    }
+    policies = _catalogue_quota(base, [
+        {'max': 8, 'who': WHO[attr]},
+        {
+            'max': None,
+            'who': WHO['person'],
+            'starts_on': '2026-10-05',
+            'ends_on': '2026-10-06',
+        },
+    ])
+    kw = {
+        'group_dates': ('2026-10-05', '2026-10-10') if attr == 'group' else ('2020-01-01', '2029-01-01'),
+        'rank_dates': ('2026-10-05', '2026-10-10') if attr == 'dated_rank' else None,
+    }
+    data = _rota(policies, placed=True, **kw)
+    assert _errors(data, {policies[0]['id']}) == [('QUOTA_ABOVE_MAXIMUM', 0, 12.0, 8.0)]
+    assert _reach_counts(data, policies)[0] == [(12.0, 8.0, 'above_maximum')]
+
+    empty = _rota(policies, placed=False, **kw)
+    for engine in (cp_sat, basic):
+        assert _placed_count(engine, empty) == 0, (attr, engine.__module__)
+
+
+@pytest.mark.parametrize('attr', ['group', 'dated_rank'])
+def test_replacement_on_sat_only_with_midnight_attribute_end_keeps_fri_hours(attr):
+    """When Sat-only 'No limit' fires and attr ends Sat midnight, Fri's 4h still count."""
+    base = {
+        'comparison': 'maximum',
+        'metric': 'scheduled_hours',
+        'window_alignment': 'calendar_week',
+        'starts_on': '2026-10-05',
+        'ends_on': '2026-10-12',
+    }
+    kw = {
+        'group_dates': ('2026-10-05', '2026-10-10') if attr == 'group' else ('2020-01-01', '2029-01-01'),
+        'rank_dates': ('2026-10-05', '2026-10-10') if attr == 'dated_rank' else None,
+    }
+    # Max 2h catches Fri's 4h across evaluate(), reach(), CP-SAT, and basic.
+    tight = _catalogue_quota(base, [
+        {'max': 2, 'who': WHO[attr]},
+        {'max': None, 'who': WHO['person'], 'starts_on': '2026-10-10'},
+    ])
+    data = _rota(tight, placed=True, **kw)
+    assert _errors(data, {tight[0]['id']}) == [('QUOTA_ABOVE_MAXIMUM', 0, 4.0, 2.0)]
+    assert _reach_counts(data, tight)[0] == [(4.0, 2.0, 'above_maximum')]
+    empty = _rota(tight, placed=False, **kw)
+    for engine in (cp_sat, basic):
+        assert _placed_count(engine, empty) == 0, (attr, engine.__module__)
+
+    # Max 6h allows Fri's 4h because Sat's 8h are under 'No limit'.
+    roomy = _catalogue_quota(base, [
+        {'max': 6, 'who': WHO[attr]},
+        {'max': None, 'who': WHO['person'], 'starts_on': '2026-10-10'},
+    ])
+    ok_data = _rota(roomy, placed=True, **kw)
+    assert _errors(ok_data, {roomy[0]['id']}) == []
+    assert _reach_counts(ok_data, roomy)[0] == [(4.0, 6.0, 'met')]
+    ok_empty = _rota(roomy, placed=False, **kw)
+    for engine in (cp_sat, basic):
+        assert _placed_count(engine, ok_empty) == 1, (attr, engine.__module__)
+
+
+@pytest.mark.parametrize('attr', ['group', 'dated_rank'])
+def test_replacement_on_fri_only_with_midnight_attribute_end_hands_sat_to_everyone(attr):
+    """Fri-only 'No limit' + attr ending Sat midnight: attr takes 0h, everyone takes Sat 8h."""
+    base = {
+        'comparison': 'maximum',
+        'metric': 'scheduled_hours',
+        'window_alignment': 'calendar_week',
+        'starts_on': '2026-10-05',
+        'ends_on': '2026-10-12',
+    }
+    kw = {
+        'group_dates': ('2026-10-05', '2026-10-10') if attr == 'group' else ('2020-01-01', '2029-01-01'),
+        'rank_dates': ('2026-10-05', '2026-10-10') if attr == 'dated_rank' else None,
+    }
+    policies = _catalogue_quota(base, [
+        {'max': 6},
+        {'max': 6, 'who': WHO[attr]},
+        {
+            'max': None,
+            'who': WHO['person'],
+            'starts_on': '2026-10-07',
+            'ends_on': '2026-10-10',
+        },
+    ])
+    data = _rota(policies, placed=True, **kw)
+    assert _errors(data, {policies[0]['id']}) == [('QUOTA_ABOVE_MAXIMUM', 0, 8.0, 6.0)]
+    rm = _reach_counts(data, policies)
+    assert rm[0] == [(8.0, 6.0, 'above_maximum')], (attr, rm)
+    assert rm[1] == [(0.0, 6.0, 'met')], (attr, rm)
+    empty = _rota(policies, placed=False, **kw)
+    for engine in (cp_sat, basic):
+        assert _placed_count(engine, empty) == 0, (attr, engine.__module__)
+
+
+def test_expired_clinic_grant_reach_details_matches_reach_summary():
+    """Expired clinic grant puts P0 in clinic_people; details=True must match details=False."""
+    base = {
+        'comparison': 'maximum',
+        'metric': 'scheduled_hours',
+        'window_alignment': 'calendar_week',
+        'starts_on': '2026-10-05',
+        'ends_on': '2026-10-12',
+    }
+    no_skill = {
+        'match': 'all',
+        'conditions': [{'field': 'capability_ids', 'op': 'none', 'values': [SKILL]}],
+    }
+    policies = _catalogue_quota(base, [
+        {'max': 6, 'who': no_skill},
+        {
+            'max': None,
+            'who': WHO['person'],
+            'starts_on': '2026-10-07',
+            'ends_on': '2026-10-10',
+        },
+    ])
+    data = _rota(policies, placed=True)
+    data['capabilities'] = {
+        SKILL: {
+            'id': SKILL,
+            'name': 'Synthetic clinic skill',
+            'service_ids': [CLINIC],
+            'expiry_required': False,
+            'starts_on': '2020-01-01',
+            'ends_on': None,
+            'active': True,
+        },
+    }
+    data['grants'] = [{
+        'id': uid('expired-clinic-grant'),
+        'person_id': P0,
+        'capability_id': SKILL,
+        'department_id': DEPARTMENT,
+        'service_id': CLINIC,
+        'revoked': False,
+        'starts_on': '2025-01-01',
+        'ends_on': '2025-06-01',
+    }]
+    a = datetime.fromisoformat('2026-10-05T00:00:00+00:00')
+    b = datetime.fromisoformat('2026-10-12T00:00:00+00:00')
+    pid = policies[0]['id']
+
+    # Check both loaded-rota and unloaded (rule-editor preview) modes.
+    unloaded = {k: v for k, v in data.items() if k not in {'workspace', 'shifts'}}
+    for variant_name, variant in (('loaded', data), ('unloaded', unloaded)):
+        snap = EvaluationSnapshot({**variant, '_person_rows': index_person_rows(variant)})
+        summary = reach(snap, policies, a, b, details=False)
+        detailed = reach(snap, policies, a, b, details=True)
+        assert detailed['reach'][pid] == summary[pid] == 1, (variant_name, summary, detailed)
+        line0 = next(
+            row for row in detailed['details'][pid]['lines'] if row['line'] == 0
+        )
+        assert [p['person_id'] for p in line0['people']] == [P0], (variant_name, line0)
+        if variant_name == 'loaded':
+            assert [
+                (c['actual'], c['amount'], c['status'])
+                for c in line0['people'][0]['counts']
+            ] == [(8.0, 6.0, 'above_maximum')]

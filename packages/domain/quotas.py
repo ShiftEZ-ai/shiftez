@@ -23,13 +23,13 @@ from .recurrence import active_absence_closure_policies, counts_in_workload_targ
 from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
 from .conditions import (
-    LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON, PERSON_FACTS,
-    absolute_values, active_rules, asked_of_people, asks_only,
-    beside_facts, bind_level_window, evaluate as matches_conditions,
-    freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key,
-    counting_views, flat_scope_values,
-    duty_date_possible, personal_count_bucket, personal_scope_visible,
-    numbers_beside, read_for, read_once,
+    COUNT_BUCKET, LINES, NOTHING, OUTRANKED, OVERRIDDEN, OWN_LINE, PERSON,
+    PERSON_FACTS, _bucket_descriptor, absolute_values, active_rules,
+    asked_of_people, asks_only, beside_facts, bind_level_window,
+    evaluate as matches_conditions, freeze_key, has_session_lines,
+    reported_rule_id, scope_tree, counting_key, counting_views,
+    flat_scope_values, duty_date_possible, personal_count_bucket,
+    personal_scope_visible, numbers_beside, read_for, read_once,
     quota_target_scope, replaced_people, safety_scope_inputs,
     scope_matches_throughout, scope_has_duty_witness,
     unchanged_stretch, witness_scope_key,
@@ -1678,11 +1678,51 @@ def _credit_spans(data, rule, definition, shift, presence, start, end, duty, spa
     }
 
 
+def _collect_replacement_lines(node, out):
+    if 'conditions' in node:
+        for child in node.get('conditions') or ():
+            _collect_replacement_lines(child, out)
+    elif node.get('field') == COUNT_BUCKET:
+        for value in absolute_values(node) or ():
+            _collect_replacement_lines(_bucket_descriptor(value)[0], out)
+    elif node.get('field') in _REPLACEMENT_FIELDS and node.get('op') == 'none':
+        out.append(node)
+
+
+def _replacement_guard_scope(scope, cache=None):
+    """Return a cached scope containing only replacement guards, or None."""
+    known = cache.setdefault('replacement_guard_scope', {}) if cache is not None else None
+    if known is not None:
+        hit = known.get(id(scope))
+        if hit is not None and hit[0] is scope:
+            return hit[1]
+    tree = scope_tree(scope)
+    lines = []
+    if tree:
+        _collect_replacement_lines(tree, lines)
+    if not lines:
+        result = None
+    else:
+        result = {'conditions': {'match': 'all', 'conditions': lines}}
+        if scope.get('_current_safety_scope'):
+            result['_current_safety_scope'] = True
+    if known is not None:
+        known[id(scope)] = (scope, result)
+    return result
+
+
 def _split_replaced_spans(data, policy, pid, shift, a, b, start, end):
-    """Return merged local-day intervals where a replaced maximum holds, or None."""
+    """Return merged local-day intervals where a replaced maximum holds, or None.
+
+    Only splits across local-day parts when a replacement guard (OUTRANKED /
+    OVERRIDDEN / OWN_LINE) actually rejects at least one part of
+    [count_start, count_end) for (pid, shift). Otherwise returns None so
+    standard whole-duty _scope_counts start-of-duty semantics stay untouched.
+    """
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     if (
-        policy.get('_throughout')
+        pid is None
+        or policy.get('_throughout')
         or rule.get('comparison') != 'maximum'
         or not scope
         or not _splits_at_period_boundary(rule, shift)
@@ -1696,10 +1736,24 @@ def _split_replaced_spans(data, policy, pid, shift, a, b, start, end):
     last_day = (count_end - timedelta(microseconds=1)).astimezone(tz).date()
     if first_day == last_day:
         return None
-    if not has_session_lines(scope_tree(scope), _REPLACEMENT_FIELDS):
+    repl_scope = _replacement_guard_scope(scope, data.get('_line_index_cache'))
+    if repl_scope is None:
         return None
+    parts = _parts(data, count_start, count_end)
+    repl_policy = {**policy, 'definition': {**policy['definition'], 'scope': repl_scope}}
+    rejected = False
+    allowed = []
+    for lo, hi in parts:
+        if _scope_counts(data, repl_policy, pid, shift, start, end, lo, hi):
+            allowed.append((lo, hi))
+        else:
+            rejected = True
+    if not rejected:
+        return None
+    if not allowed:
+        return []
     matched = []
-    for lo, hi in _parts(data, count_start, count_end):
+    for lo, hi in allowed:
         if _scope_counts(data, policy, pid, shift, start, end, lo, hi):
             if matched and matched[-1][1] == lo:
                 matched[-1] = (matched[-1][0], hi)

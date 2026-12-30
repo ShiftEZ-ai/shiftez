@@ -5,7 +5,7 @@ from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 from sqlalchemy import case, delete, select, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from apps.api import models as m
-from apps.api.db import request_database, sqlite_no_busy_wait
+from apps.api.db import read_side_write, request_database, sqlite_no_busy_wait
 from apps.api.settings import Settings
 from apps.api.workspace_baselines import workspace_generation_defaults
 from packages.domain.input_manifest import advice_cache_hint, digest
@@ -99,7 +99,7 @@ def _store(db, audience, kind, values, stamps, seen):
             # Releasing an outermost SAVEPOINT would commit the cache before the caller commits.
             if not raw.in_transaction:
                 connection.exec_driver_sql('BEGIN')
-            with sqlite_no_busy_wait(connection), connection.begin_nested():
+            with read_side_write(connection), sqlite_no_busy_wait(connection), connection.begin_nested():
                 connection.execute(statement)
         except OperationalError as exc:
             # The low byte is the primary result code, including for SQLITE_BUSY_SNAPSHOT.
@@ -129,7 +129,7 @@ def _store_postgres(engine, audience, kind, values, stamps, seen, *, deferred=Fa
                 # too); options set on the connection apply after it, before the store's transaction begins.
                 connection.execution_options(postgresql_readonly=False,
                                              isolation_level=engine.dialect.default_isolation_level)
-            with connection.begin():
+            with read_side_write(connection), connection.begin():
                 # Bound the only possible wait (a concurrent insert of the same new row) like a command lock wait.
                 settings = engine.get_execution_options().get('rota_write_settings') or Settings()
                 connection.execute(text("SELECT set_config('lock_timeout', :value, true)"),

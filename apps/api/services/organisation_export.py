@@ -604,9 +604,12 @@ def export_person_data(db, actor, person_id, *, metadata: MetaData | None = None
             predicates.append(table.c.id == person_id)
         if predicates:
             selected[name] = _table_rows(db, table, or_(*predicates))
+    secret_words = ("password", "token", "ciphertext", "private_key", "client_secret", "refresh_secret")
+    def safe(row):
+        return {key: _json_value(value) for key, value in row.items()
+                if not any(word in key.casefold() for word in secret_words)}
     payload = {"format": 1, "organisation_id": actor.organisation_id, "person_id": person_id,
-               "tables": {name: [{key: _json_value(value) for key, value in row.items()} for row in rows]
-                          for name, rows in sorted(selected.items())}}
+               "tables": {name: [safe(row) for row in rows] for name, rows in sorted(selected.items())}}
     payload["content_sha256"] = _digest(payload)
     return payload
 

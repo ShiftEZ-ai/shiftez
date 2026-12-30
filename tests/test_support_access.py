@@ -170,8 +170,12 @@ def test_another_operator_cannot_open_the_approval(harbour):
     identity(h, "second_operator", ["operator"])
     other = h.client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
-    # They may still end it.
-    assert other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
+    # A platform operator cannot end another operator's cross-organisation grant.
+    assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
+    ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
+    assert ended.status_code == 200, ended.text
+    shown = ended.json()["grants"][0]
+    assert all(shown[field] is None for field in ("requested_by", "reason", "decided_by"))
 
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):

@@ -171,7 +171,7 @@ SCREENS = """
   const out=input.reports.map(rows=>{
     const data={workspace:{id:'w',revision:1,status:'draft',starts_on:input.rota.starts_on,ends_on:input.rota.ends_on,validation:{findings:[],coverage:[],quota_report:{rows}}},shifts,wishes:[]};
     const row=grid.scheduleGrid(ctx,data,shifts,days,{rows:'person',columns:'day',group:'none',subgroup:'none',cells:'codes'},0,hooks).querySelector(`.pg-row[data-row-person="${person}"]`).querySelector('.pg-hours');
-    const totals=people.peopleTimeline(ctx,data,shifts,hooks,false,days).querySelectorAll('[data-total]').filter(n=>['duties','hours'].includes(n.dataset.total));
+    const totals=people.peopleTimeline(ctx,data,shifts.filter(s=>days.includes(s.start.slice(0,10))),hooks,false,days).querySelectorAll('[data-total]').filter(n=>['duties','hours'].includes(n.dataset.total));
     const load=bench.peopleBench({data,ctx,days,hooks,key:{mark(){}},dayOf:s=>s.start.slice(0,10),time:()=>'08:00',hour:()=>8,session(){},fill(){},grid:document.createElement('div')},0).querySelector('.wg-load');
     const text=n=>[...n.childNodes].map(c=>typeof c==='string'?c:c.textContent).join('').replace(/\\s+/g,' ').trim();
     return {schedule:[row.textContent.trim(),over(row)],tips:[row.dataset.tip,...totals.map(n=>n.getAttribute('title')||'')],people:totals.map(n=>[n.textContent.trim(),over(n)]),bench:[load.textContent.trim(),over(load),load.dataset.tip]};});
@@ -179,11 +179,11 @@ SCREENS = """
 """
 
 
-def screens(client_modules, policies):
+def screens(client_modules, policies, *, worked=WORKED, shown=WEEK):
     names = {'label': 'person_label', 'week': 'planner_week', 'people': 'planner_people', 'grid': 'schedule_grid', 'bench': 'wb_bench'}
     script = PRINT_DOM + ''.join(f"\nconst {name}=await import({json.dumps((client_modules / f'{module}.js').as_uri())});" for name, module in names.items())
-    given = {'days': [on(d) for d in WEEK], 'worked': [on(d) for d in WORKED], 'person': P, 'rota': {'starts_on': on(0), 'ends_on': on(28)},
-             'reports': [rows_of([policy])['rows'] for policy in policies]}
+    given = {'days': [on(d) for d in shown], 'worked': [on(d) for d in worked], 'person': P, 'rota': {'starts_on': on(0), 'ends_on': on(28)},
+             'reports': [rows_of([policy], worked)['rows'] for policy in policies]}
     done = subprocess.run(['node', '--input-type=module', '-e', script + '\nconst input=JSON.parse(process.argv[1]);' + SCREENS, json.dumps(given)],
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr[-1500:]
@@ -241,6 +241,74 @@ def test_an_accepted_number_gives_way_to_the_one_that_still_holds(client_modules
     also = "i.cases.map(c=>t.indexQuotas(c.rows,c.days,c.rota)(c.person,c.key).also)"
     assert run(client_modules, SHOW, {'cases': given}) == [[40, True, False]] * 2 + [[40, False, False]] * 2
     assert run(client_modules, also, {'cases': given}) == [[]] * 4
+
+
+def test_two_meeting_own_lines_mark_a_broken_part_without_a_whole_week_row(client_modules):
+    """Issue #5037: everyone may do 2 duties a week; a person has two own lines meeting inside the week (1 until Tue,
+    3 from Wed), so no row of the check spans the whole week. A breach in either part marks the bench, Schedule and
+    People without setting the whole count against a part's number; healthy periods and other weeks stay clean."""
+    meeting = rule(line('all', {'max': 2}, **block('duties', 'week')),
+                   line('own1', {'max': 1}, (None, 2), named(P), **block('duties', 'week')),
+                   line('own2', {'max': 3}, (2, None), named(P), **block('duties', 'week')))
+    hours_meeting = rule(line('all', {'max': 16}, **block('scheduled_hours', 'week')),
+                         line('own1', {'max': 8}, (None, 2), named(P), **block('scheduled_hours', 'week')),
+                         line('own2', {'max': 24}, (2, None), named(P), **block('scheduled_hours', 'week')))
+
+    # Exact #5037 case: 2 duties on Mon & Tue (2 of 1 -> over on first part).
+    broken_first = screens(client_modules, [meeting, hours_meeting], worked=[0, 1])
+    assert [(x['schedule'], x['people'], x['bench']) for x in broken_first] == [
+        (['2 · 16 h', True], [['2', True], ['16 h', False]],
+         ['2 · 16 h over their limit', True, '2 duties · 16 h on these days · over their limit']),
+        (['2 · 16 h', True], [['2', False], ['16 h', True]],
+         ['2 · 16 h over their limit', True, '2 duties · 16 h on these days · over their limit']),
+    ]
+    assert not any('/' in x['bench'][2] for x in broken_first)
+
+    # Breach on the second part (4 of 3 on Wed–Sat).
+    broken_second = screens(client_modules, [meeting], worked=[2, 3, 4, 5])[0]
+    assert (broken_second['schedule'], broken_second['people'], broken_second['bench']) == (
+        ['4 · 32 h', True], [['4', True], ['32 h', False]],
+        ['4 · 32 h over their limit', True, '4 duties · 32 h on these days · over their limit'])
+
+    # Healthy across both meeting parts (1 of 1 on Mon, 2 of 3 on Wed & Thu): no mark, no part number.
+    healthy = screens(client_modules, [meeting], worked=[0, 2, 3])[0]
+    assert (healthy['schedule'], healthy['people'], healthy['bench']) == (
+        ['3 · 24 h', False], [['3', False], ['24 h', False]],
+        ['3 · 24 h', False, '3 duties · 24 h on these days'])
+
+    # Breach in Week 1 does not bleed into Week 2 (exact own2=3 or healthy split Week 2).
+    week2 = range(7, 14)
+    next_week = screens(client_modules, [meeting], worked=[0, 1], shown=week2)[0]
+    assert (next_week['schedule'], next_week['people'], next_week['bench']) == (
+        ['0 / 3 · 0 h', False], [['0 / 3', False], ['—', False]],
+        ['0 / 3', False, '0 / 3 duties · 0 h on these days'])
+
+    split_both_weeks = rule(line('all', {'max': 2}, **block('duties', 'week')),
+                            line('own1', {'max': 1}, (None, 2), named(P), **block('duties', 'week')),
+                            line('own2', {'max': 3}, (2, 10), named(P), **block('duties', 'week')),
+                            line('own3', {'max': 4}, (10, None), named(P), **block('duties', 'week')))
+    split_report = rows_of([split_both_weeks], worked=[0, 1])
+    assert run(client_modules, SHOW, {'cases': [
+        case(split_report, 'duties', WEEK), case(split_report, 'duties', week2),
+    ]}) == [[None, True, False], None]
+
+    # A second healthy full-week rule never hides a broken meeting split, and shows when the split is healthy.
+    other = {**rule(line('other', {'max': 6}, **block('duties', 'week'))), 'id': 'f' * 8 + '-0000-4000-8000-' + '0' * 12, 'name': 'Another rule'}
+    for worked, want in (([0, 1], [None, True, False]), ([0, 2, 3], [6, False, False])):
+        for order in (1, -1):
+            report = rows_of([meeting, other][::order], worked=worked)
+            assert run(client_modules, SHOW, {'cases': [case(report, 'duties', rows=report['rows'][::order])]}) == [want]
+
+    # Month and whole-rota windows split by two meeting own lines behave identically.
+    for window, split in (('month', 2), ('whole rota', 10)):
+        shown = WINDOWS[window][0]
+        p = rule(line('all', {'max': 2}, **block('duties', window)),
+                 line('own1', {'max': 1}, (None, split), named(P), **block('duties', window)),
+                 line('own2', {'max': 3}, (split, None), named(P), **block('duties', window)))
+        assert run(client_modules, SHOW, {'cases': [
+            case(rows_of([p], worked=[0, 1]), 'duties', shown),
+            case(rows_of([p], worked=[0, split]), 'duties', shown),
+        ]}) == [[None, True, False], None]
 
 
 @pytest.mark.parametrize('number,over', [(5, False), (2, True)])

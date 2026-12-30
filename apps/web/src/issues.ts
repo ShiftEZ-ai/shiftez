@@ -243,7 +243,8 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     if(!canEdit||!fresh||!h.context||!f.person_id||f.severity!=='error'||n<0||!lines[n]||!(win.start||f.start))return null;
     const days=findingDays(f,zone)!;
     return personFixMenu(h.context(),{rule_id:f.rule_id,person_id:f.person_id,person_name:who(r),binding_line_id:lines[n].id,binding_line_no:n+1,
-      week_from:days.day,week_to:days.until,workspace_id:w.id,workspace_name:w.name,workspace_revision:w.revision,policy:p},{openLine:()=>h.openRule!(f.rule_id,f.person_id)});}
+      week_from:days.day,week_to:days.until,workspace_id:w.id,workspace_name:w.name,workspace_revision:w.revision,
+      finding_keys:[r.key],policy:p},{openLine:()=>h.openRule!(f.rule_id,f.person_id)});}
   const redraw=()=>{table.refresh();synced();};
   // A draft edit is checked again by the server; a change elsewhere leaves this check stale, which the page then says.
   // A redraw of the page (a refresh, a live update) that read the rota before this change was sent may have replaced it

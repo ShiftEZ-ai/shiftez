@@ -68,3 +68,51 @@ const {winnersSaid}=await mod('rules_tree.js'),lines=n=>Array.from({length:n},(_
 assert.deepEqual([0,1,2,3,4,99].map(n=>winnersSaid(lines(n))),['more specific lines','line 2','line 2 and line 3',
   'line 2 and line 3 and line 4','line 2, line 3 and 2 more','line 2, line 3 and 97 more']);
 """)
+
+
+def test_adjustment_row_effect_renders_servers_verdict_without_client_rules(client_modules):
+    """#4935: effectWords, rowEffectText, effectRows, and adjustmentEffect reflect the server's row_effect verbatim."""
+    run(client_modules, r"""
+const {effectWords,rowEffectText,adjustmentEffect}=await mod('rule_check_api.js');
+const {effectRows}=await mod('rule_catalogue.js');
+
+// 1. A number that clears the row: ok badge, no warning notice.
+const clears={workspace_id:'w1',name:'Oct week',status:'ready',clears:1,adds:0,effect:'clears',
+  row_effect:{status:'clears_row',clears_row:true,can_clear_with_number:true,message:null,next_step:null}};
+assert.deepEqual(effectWords(clears),{text:'Clears 1 problem',tone:'ok'});
+assert.equal(rowEffectText(clears.row_effect),null);
+
+// 2. A number that does not clear the row (even when observed_effect reports clears:1, adds:1 from changed limit).
+const stays={workspace_id:'w1',name:'Oct week',status:'ready',clears:1,adds:1,effect:'adds',
+  row_effect:{status:'does_not_clear_row',clears_row:false,can_clear_with_number:true,
+    message:'This number would not clear the row it was opened from.',next_step:null}};
+assert.deepEqual(effectWords(stays),{text:'Would not clear this row',tone:'warn'});
+assert.equal(rowEffectText(stays.row_effect),'This number would not clear the row it was opened from.');
+const [staysRow]=effectRows([stays]);
+assert.ok(!staysRow.textContent.includes('Clears 1 problem'),staysRow.textContent);
+assert.ok(staysRow.textContent.includes('Would not clear this row'),staysRow.textContent);
+
+// 3. A row no number can clear (e.g. work outside the rota): renders exact server message and next step.
+const noNum={workspace_id:'w1',name:'Oct week',status:'ready',clears:0,adds:0,effect:'no_change',
+  row_effect:{status:'no_number_clears_row',clears_row:false,can_clear_with_number:false,
+    message:'No number can clear the row it was opened from.',
+    next_step:'It comes from work recorded outside this rota — update or retract that external commitment under People.'}};
+assert.deepEqual(effectWords(noNum),{text:'No number clears this row',tone:'warn'});
+assert.equal(rowEffectText(noNum.row_effect),
+  'No number can clear the row it was opened from. It comes from work recorded outside this rota — update or retract that external commitment under People.');
+
+// 4. adjustmentEffect forwards cause_id and finding_keys and preserves server row_effect verbatim.
+let sentBody=null;
+const origFetch=globalThis.fetch;
+globalThis.fetch=async(_url,init)=>{sentBody=JSON.parse(init.body);
+  return new Response(JSON.stringify({revision:3,
+    effect:{status:'ready',clears:0,adds:0,effect:'no_change',summary:'No change'},
+    row_effect:noNum.row_effect}),{status:200,headers:{'content-type':'application/json'}});};
+try{
+  const [row]=await adjustmentEffect('w1','Oct week',3,{policy_id:'p1',mode:'set',line_id:'l1',number:'max',person_id:'u1'},
+    100,'Effect preview',{cause_id:'c1',finding_keys:['k1']});
+  assert.equal(sentBody.cause_id,'c1');
+  assert.deepEqual(sentBody.finding_keys,['k1']);
+  assert.deepEqual(row.row_effect,noNum.row_effect);
+}finally{globalThis.fetch=origFetch;}
+""")

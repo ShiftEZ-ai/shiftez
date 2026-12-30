@@ -185,6 +185,7 @@ export const exceptionList=rulesCode.on('exceptionList');
 export const exceptionsEditor=rulesCode.on('exceptionsEditor');
 export const ruleDetails=rulesCode.on('ruleDetails');
 export const quotaAmount=rulesCode.on('quotaAmount');
+export const overtimeCapFor=rulesCode.on('overtimeCapFor');
 export const quotaPeriod=rulesCode.on('quotaPeriod');
 export const lineSessions=rulesCode.on('lineSessions');
 export const orderedLines=rulesCode.on('orderedLines');

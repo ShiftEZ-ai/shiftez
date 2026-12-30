@@ -86,16 +86,17 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   };
   for(const row of rows){
     const exact=row.starts_on===first&&row.ends_on===until;
-    if(!exact&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
+    const part=!exact&&first<=row.starts_on&&row.starts_on<row.ends_on&&row.ends_on<=until&&quotaOver(row);
+    if(!exact&&!part&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
     const key=quotaMeasure(row);if(!key)continue;
-    const parts=others(row),over=!!parts.length&&[row,...parts].some(r=>quotaOver(r));
+    const parts=part?[]:others(row),over=part||!!parts.length&&[row,...parts].some(r=>quotaOver(r));
     if(parts.length&&!over)continue;
-    const rank=(exact?0:3)+(over||quotaOver(row)?0:row.comparison==='minimum'?2:1);
+    const rank=(exact||part?0:3)+(over||quotaOver(row)?0:row.comparison==='minimum'?2:1);
     const pid=row.person_id;
     if(!byPerson.has(pid))byPerson.set(pid,new Map());
     const measures=byPerson.get(pid)!,previous=measures.get(key);
     if(previous&&(previous.rank<rank||previous.rank===rank&&(over||!previous.row||!stricter(row,previous.row))))continue;
-    const period=exact?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
+    const period=exact||part?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
     measures.set(key,over?{period,over,rank}:{row,period,rank});
   }
   for(const measures of byPerson.values())for(const [key,m] of measures){

@@ -2,6 +2,7 @@
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 from pydantic import TypeAdapter
 
 from apps.api.services import rule_catalogue
@@ -9,6 +10,7 @@ from packages.contracts.rule_catalogue import CATALOGUE_BY_ID
 from packages.contracts.schemas import FindingCause, PublicFindingCause
 from packages.domain import leadership
 from packages.domain.finding_causes import FindingCauses
+from tests.governance_support import identity
 
 
 A = datetime(2026, 10, 5, 8, tzinfo=UTC)
@@ -431,6 +433,21 @@ def test_team_leads_check_and_catalogues_preserve_tag_uuid_display_name_contract
               proposal['id'], proposal['revision'])
     checked = h.lifecycle(draft, 'validate')['workspace']['validation']
     assert not [finding for finding in checked['findings'] if finding['code'] == 'POOL_SHORTFALL']
+
+
+@pytest.mark.parametrize('role', ['approver', 'programme_lead', 'auditor', 'credentialer'])
+def test_non_admin_catalogue_readers_receive_canonical_person_tag_ids(h, role):
+    reader = role
+    if role == 'programme_lead':
+        reader = 'programme_lead_reader'
+        identity(h, reader, ['programme_lead'])
+    tag = h.configure('tags', {'name': f'Test {role}', 'labels': ['people']})['record']
+    person = h.get('admin', '/api/catalogues')['people'][0]
+    h.configure('people', {'display_name': person['display_name'], 'tags': [tag['name']]},
+                person['id'], person['revision'])
+
+    people = {row['id']: row for row in h.get(reader, '/api/catalogues')['people']}
+    assert people[person['id']]['tag_ids'] == [tag['id']]
 
 
 def test_staffing_pool_breakdown_handles_empty_tier_people_and_privacy_safe_counts():

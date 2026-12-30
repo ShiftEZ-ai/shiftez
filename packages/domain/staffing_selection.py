@@ -45,7 +45,10 @@ def selected_tier(data, policy, shift, a, b):
     data = data.get('_staffing_selection_source', data)
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     scope_data = safety_scope_inputs(data, rule)
-    order = tuple(tag_scope(scope_data, {'conditions': tier}) for tier in (rule.get('selection_order') or ()))
+    # Each configured tier is a condition tree inside one scope. Resolve tags
+    # on that scope once, then pass the resulting scope through unchanged.
+    order = tuple(tag_scope(scope_data, {'conditions': tier})
+                  for tier in (rule.get('selection_order') or ()))
     cache = data.get('_staffing_selection_cache')
     zone = data['organisation']['timezone']
     if rule.get('selection_period', 'duty') == 'week':
@@ -75,7 +78,7 @@ def selected_tier(data, policy, shift, a, b):
                 for lo, hi in zip(points, points[1:] + [end]):
                     if (valid_dates(typ, lo, hi, zone)
                             and scope_matches_throughout(data, scope, pid, peer, lo, hi)
-                            and scope_matches_throughout(scope_data, {'conditions': conditions}, pid, peer, lo, hi)
+                            and scope_matches_throughout(scope_data, conditions, pid, peer, lo, hi)
                             and qualified(data, pid, peer, definition, lo, hi)
                             and (not paired or is_trainee(data, supervision, {
                                 'person_id': pid, 'participation': participation_for(data, pid, peer, lo, hi)}, lo, hi))

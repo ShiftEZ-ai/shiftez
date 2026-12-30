@@ -812,7 +812,9 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
         return (frozenset(), full_dates) if return_dates else (0, full_count)
 
     if eligible:
-        # Availability must never remove a day from the denominator. Qualification is dated at the duty.
+        # Availability and qualification determine the numerator, while the anonymous session set is the
+        # full reference period for the denominator. Using eligible_days here shrinks the denominator for
+        # partial rotations and turns a proportional minimum into a false capacity shortfall.
         personal = dated(full, starts_on=rule['starts_on'], ends_on=rule['ends_on'])
         scope = personal['definition']['scope']
         person_key = ('eligible_duty_days', key, pid, json.dumps(scope, sort_keys=True), rule['starts_on'],
@@ -822,9 +824,22 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
+        # Keep the complete nominal block for the denominator, clipped to every effective date bound. A
+        # full calendar block may extend beyond the rule or policy validity, and those outside duties must
+        # never establish the denominator for this obligation.
+        reference_start = max(first.isoformat(), data['workspace']['starts_on'], rule['starts_on'],
+                              policy.get('starts_on') or first.isoformat())
+        reference_end = min(last.isoformat(), data['workspace']['ends_on'], rule['ends_on'],
+                            policy.get('ends_on') or last.isoformat())
+        full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        if not eligible_days:
+            # An entirely ineligible person has no duty denominator. A person whose eligibility exists
+            # elsewhere in the reference block still contributes the nominal bound when that eligibility
+            # falls outside this clipped effective slice.
+            full_dates = frozenset()
         if not present_dates:
-            return resolve_zero(eligible_days)
-        return (present_dates, eligible_days) if return_dates else (len(present_dates), len(eligible_days))
+            return resolve_zero(full_dates)
+        return (present_dates, full_dates) if return_dates else (len(present_dates), len(full_dates))
     full_dates = frozenset(days)
     if not days or not present:
         return resolve_zero(full_dates)
@@ -2337,7 +2352,15 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 }
                 help_text = (f'. So the share of “{policy["name"]}” for {person_name} cannot be worked out. Plan the missing duties in these '
                              'dates, or choose other “Days counted for partial periods” in the rule.' if isinstance(error, ProrationUnresolvedError) else '')
-                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid, a=a, b=b, extra=detail)
+                finding_a, finding_b = a, b
+                if isinstance(error, ProrationUnresolvedError) and error.reason == 'missing_schedule_data':
+                    # Keep the detail tied to the unresolved slice while anchoring the finding to the
+                    # complete rule interval. Generation must not certify adjacent loaded duties while
+                    # an opening slice of the same rule version is absent.
+                    finding_a = local_midnight(date.fromisoformat(rule['starts_on']), report['timezone'])
+                    finding_b = local_midnight(date.fromisoformat(rule['ends_on']), report['timezone'])
+                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid,
+                           a=finding_a, b=finding_b, extra=detail)
                 continue
             # An amount set by hand for this rota is the last word; other numbers follow the person's other duties.
             adjustment = None

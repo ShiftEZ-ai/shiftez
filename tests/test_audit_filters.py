@@ -1104,12 +1104,24 @@ def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_
 
 def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_events(h):
     ids = h.seed['identities']
+    h.client('operator')
+    h.client('staff')
+    with transaction(h.app.state.engine) as db:
+        operator_session = db.scalar(select(m.Session.id).where(
+            m.Session.department_id == h.seed['department_id'], m.Session.identity_id == ids['operator']
+        ).order_by(m.Session.created_at.desc()))
+        staff_session = db.scalar(select(m.Session.id).where(
+            m.Session.department_id == h.seed['department_id'], m.Session.identity_id == ids['staff']
+        ).order_by(m.Session.created_at.desc()))
+    assert operator_session and staff_session
     actor_detail = str(uuid4())
     detail_actor = str(uuid4())
     paired = str(uuid4())
     collision = str(uuid4())
     staff_target = str(uuid4())
     mismatched_detail = str(uuid4())
+    stored_owner = str(uuid4())
+    stored_other = str(uuid4())
     unknown = str(uuid4())
     with transaction(h.app.state.engine, write=True) as db:
         rows = [
@@ -1134,6 +1146,12 @@ def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_e
             m.AuditEvent(id=mismatched_detail, department_id=h.seed['department_id'], actor_id=ids['admin'],
                          action='session.revoke', target_id=mismatched_detail, reason='Synthetic revoke',
                          detail={'identity_id': ids['staff']}, correlation_id=mismatched_detail),
+            m.AuditEvent(id=stored_owner, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=operator_session, reason='Synthetic revoke', detail={},
+                         correlation_id=stored_owner),
+            m.AuditEvent(id=stored_other, department_id=h.seed['department_id'], actor_id=ids['admin'],
+                         action='session.revoke', target_id=staff_session, reason='Synthetic revoke', detail={},
+                         correlation_id=stored_other),
             m.AuditEvent(department_id=h.seed['department_id'], actor_id=ids['operator'],
                          action='auth.session_revoke', target_id=unknown, reason='Synthetic revoke',
                          detail={'identity_id': ids['operator']}, correlation_id=paired),
@@ -1146,12 +1164,14 @@ def test_operator_account_scope_uses_actor_and_fails_closed_for_legacy_session_e
         ]
         db.add_all(rows)
     query = '/api/audit?action=session&people=false'
-    assert {row['id'] for row in h.get('operator', query)['events']} == {paired}
+    assert {row['id'] for row in h.get('operator', query)['events']} == {paired, stored_owner}
     assert h.client('operator').get('/api/audit/' + actor_detail).status_code == 404
     assert h.client('operator').get('/api/audit/' + detail_actor).status_code == 200
     assert h.client('operator').get('/api/audit/' + unknown).status_code == 404
     assert h.client('operator').get('/api/audit/' + staff_target).status_code == 404
     assert h.client('operator').get('/api/audit/' + mismatched_detail).status_code == 404
+    assert h.client('operator').get('/api/audit/' + stored_owner).status_code == 200
+    assert h.client('operator').get('/api/audit/' + stored_other).status_code == 404
 
 
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):

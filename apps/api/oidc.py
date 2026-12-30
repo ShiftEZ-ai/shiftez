@@ -257,7 +257,7 @@ def logout_url(settings, auth_method, state):
         return None
 
 
-def start_flow(db, settings, config, *, force_login=False, browser=None, remember_me=False):
+def start_flow(db, settings, config, *, organisation_id=None, force_login=False, browser=None, remember_me=False):
     # Provider discovery happens outside the institution-wide write transaction.
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
     browser = browser or secrets.token_urlsafe(32)
@@ -267,6 +267,7 @@ def start_flow(db, settings, config, *, force_login=False, browser=None, remembe
     flow = m.OIDCFlow(state_hash=digest(state), browser_hash=digest(browser), nonce=nonce,
                       verifier=verifier, force_login=force_login, expires_at=m.now() + timedelta(minutes=5))
     flow.remember_me = remember_me
+    flow.organisation_id = organisation_id
     flow.config_revision = getattr(settings, "auth_configuration_revision", None)
     db.add(flow)
     params = {"response_type": "code", "client_id": settings.oidc_client_id,
@@ -290,6 +291,7 @@ def consume_flow(db, state, browser):
     # Return only the ephemeral exchange material; committed as used before remote I/O.
     return {"id": flow.id, "nonce": flow.nonce, "verifier": flow.verifier,
             "remember_me": getattr(flow, "remember_me", False), "config_revision": getattr(flow, "config_revision", None),
+            "organisation_id": getattr(flow, "organisation_id", None),
             "reauthenticate_after": aware(flow.created_at).timestamp() if flow.force_login else None}
 
 
@@ -449,6 +451,9 @@ def pending_choice(db, settings, continuation, browser, *, lock=False):
             and flow.completed_session_id is None and aware(flow.expires_at) > m.now()
             and browser and secrets.compare_digest(flow.browser_hash, digest(browser)),
             "OIDC_STATE", "Sign-in was cancelled, completed or expired; restart sign-in", 401)
+    if flow.organisation_id:
+        from .db import bind_organisation
+        bind_organisation(db, flow.organisation_id)
     require(flow.config_revision == settings.auth_configuration_revision,
             "OIDC_CONFIGURATION_CHANGED", "Sign-in settings changed; restart sign-in", 401)
     identity = db.get(m.Identity, flow.verified_identity_id)

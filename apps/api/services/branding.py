@@ -4,7 +4,7 @@ import io
 import warnings
 from types import SimpleNamespace
 from PIL import Image
-from sqlalchemy import select, tuple_
+from sqlalchemy import false, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
@@ -14,7 +14,7 @@ from apps.api.auth import require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.schema import require_current_schema
-from .access import may_change_shared_settings, shared_settings_role
+from .access import can_edit_organisation_settings, may_change_shared_settings, shared_settings_role
 from .common import expected, history
 MAX_FILE_BYTES = s.BRANDING_IMAGE_LIMITS['file_bytes']
 MAX_IMAGE_PIXELS = s.BRANDING_IMAGE_LIMITS['image_pixels']
@@ -24,7 +24,8 @@ IMAGE_FORMATS = s.BRANDING_IMAGE_FORMATS
 
 
 def can_edit(db, actor):
-    return actor.permits(*s.PERMISSIONS['branding.configure']) and may_change_shared_settings(db, actor)
+    return (actor.permits(*s.PERMISSIONS['branding.configure']) and
+            (may_change_shared_settings(db, actor) or can_edit_organisation_settings(db, actor)))
 
 
 def require_editor(db, actor):
@@ -32,8 +33,14 @@ def require_editor(db, actor):
             f"Ask {s.ROLE_WITH_ARTICLE[shared_settings_role(db)]} to change the name and logo", 403)
 
 
-def settings(db):
-    return _settings(db.get(m.ApplicationBranding, SINGLETON))
+def settings(db, organisation_id=None):
+    row = (db.scalar(select(m.OrganisationBranding).where(
+        m.OrganisationBranding.organisation_id == organisation_id)) if organisation_id else None)
+    return _settings(row) if row else _settings(db.get(m.ApplicationBranding, SINGLETON))
+
+
+def _single_organisation(db):
+    return len(list(db.scalars(select(m.Organisation.id).limit(2)))) == 1
 
 
 def _settings(row):
@@ -44,9 +51,10 @@ def image_url(ident):
     return '/api/branding/images/' + ident
 
 
-def public(db):
-    row = db.get(m.ApplicationBranding, SINGLETON)
-    value = settings(db)
+def public(db, organisation_id=None):
+    row = (db.scalar(select(m.OrganisationBranding).where(
+        m.OrganisationBranding.organisation_id == organisation_id)) if organisation_id else None)
+    value = _settings(row) if row else _settings(db.get(m.ApplicationBranding, SINGLETON))
     urls = {}
     for kind in ('emblem', 'wordmark'):
         key = kind + '_url'
@@ -55,25 +63,30 @@ def public(db):
         urls[key] = image_url(image_id) if image_id else default and asset_url(default)
     return s.BrandingPublic(**{key: value[key] for key in (
         'short_name', 'app_name', 'institution_name', 'emblem_alt', 'wordmark_alt')},
-        **urls, revision=row.revision if row else 1).model_dump(mode='json')
+        **urls, revision=row.revision if row else (db.get(m.ApplicationBranding, SINGLETON).revision if db.get(m.ApplicationBranding, SINGLETON) else 1)).model_dump(mode='json')
 
 
 def status(db, actor):
     permitted = can_edit(db, actor)
     require_role(actor, 'admin', *s.PERMISSIONS['branding.configure'])
-    row = db.get(m.ApplicationBranding, SINGLETON)
-    return {'branding': public(db), 'settings': settings(db), 'can_edit': permitted, 'editor_role': shared_settings_role(db),
+    row = db.scalar(select(m.OrganisationBranding).where(m.OrganisationBranding.organisation_id == actor.organisation_id))
+    if row is None and _single_organisation(db):
+        row = db.get(m.ApplicationBranding, SINGLETON)
+    return {'branding': public(db, actor.organisation_id), 'settings': settings(db, actor.organisation_id), 'can_edit': permitted, 'editor_role': shared_settings_role(db),
             'can_undo': permitted and bool(row and row.previous is not None)}
 
 
 def change(db, actor, command):
     require_editor(db, actor)
-    require(command.target_id is None, 'BRANDING_TARGET', 'Branding is application-wide')
+    require(command.target_id in (None, actor.organisation_id), 'BRANDING_TARGET', 'Branding belongs to this organisation')
     # History is install-wide but stamped with each writer's department, so no history key spans departments.
     # The locked singleton revision is the guard: a waiting writer re-reads it and fails the expected revision.
-    row = db.get(m.ApplicationBranding, SINGLETON, with_for_update=True, populate_existing=True)
+    row = db.scalar(select(m.OrganisationBranding).where(
+        m.OrganisationBranding.organisation_id == actor.organisation_id).with_for_update())
+    if row is None and _single_organisation(db):
+        row = db.get(m.ApplicationBranding, SINGLETON, with_for_update=True, populate_existing=True)
     expected(row or SimpleNamespace(revision=1), command.expected_revision)
-    previous = _settings(row)  # from the locked read; a second unlocked read could see a concurrent first write
+    previous = _settings(row) if row else settings(db, actor.organisation_id)  # from the locked read or system fallback
     if command.kind == 'branding.undo':
         value = s.Decision.model_validate(command.payload)
         require(row is not None and row.previous is not None, 'NOTHING_TO_UNDO', 'No branding change to undo', 409)
@@ -86,7 +99,9 @@ def change(db, actor, command):
         require(ids == found, 'BRANDING_IMAGE_NOT_FOUND', 'Upload the selected branding images first', 404)
     if updated != previous:
         if row is None:
-            row = m.ApplicationBranding(id=SINGLETON, data=previous, revision=1)
+            row = (m.ApplicationBranding(id=SINGLETON, data=previous, revision=1)
+                   if _single_organisation(db) else m.OrganisationBranding(organisation_id=actor.organisation_id,
+                                                                            data=previous, revision=1))
             db.flush()  # earlier pending work fails on its own, outside the savepoint that guards only this row
             try:
                 # A concurrent first write waits on the singleton key, then fails here as a stale revision.
@@ -171,12 +186,16 @@ def store_image(db, actor, content, correlation_id):
     return {'image_id': row.id, 'url': image_url(row.id), 'sha256': row.sha256}
 
 
-def published_image(db, image_id, *, include_content=True):
+def published_image(db, image_id, *, include_content=True, organisation_id=None):
     # Staged uploads stay private until a branding change publishes their local reference.
-    referenced = select(m.DefinitionHistory.id).where(m.DefinitionHistory.kind == 'application_branding',
-        m.DefinitionHistory.object_id == SINGLETON,
-        (m.DefinitionHistory.snapshot['data']['emblem_image_id'].as_string() == image_id)
-        | (m.DefinitionHistory.snapshot['data']['wordmark_image_id'].as_string() == image_id)).exists()
+    system_reference = select(m.ApplicationBranding.id).where(
+        (m.ApplicationBranding.data['emblem_image_id'].as_string() == image_id)
+        | (m.ApplicationBranding.data['wordmark_image_id'].as_string() == image_id)).exists()
+    org_reference = select(m.OrganisationBranding.id).where(
+        m.OrganisationBranding.organisation_id == organisation_id,
+        (m.OrganisationBranding.data['emblem_image_id'].as_string() == image_id)
+        | (m.OrganisationBranding.data['wordmark_image_id'].as_string() == image_id)).exists() if organisation_id else false()
+    referenced = system_reference | org_reference
     query = select(m.BrandingImage).where(m.BrandingImage.id == image_id, referenced)
     row = db.scalar(query if include_content else query.options(defer(m.BrandingImage.content)))
     require(row is not None, 'NOT_FOUND', 'Branding image not found', 404)

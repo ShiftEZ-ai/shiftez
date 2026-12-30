@@ -1,7 +1,7 @@
 """Deployment-local authentication settings with write-only encrypted credentials and one-step Undo."""
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
@@ -10,14 +10,43 @@ from ..auth import current_roles, require_permission
 from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
 from ..identity_store import IdentityStoreUnavailable, store_for
-from .access import require_shared_settings
+from .access import can_edit_organisation_settings
 
 SINGLETON = "environment"
 SECRET_CONTEXT = "auth-configuration:oidc-client-secret:v1"
 
 
-def current(db, settings):
-    row = db.get(m.AuthConfiguration, SINGLETON)
+def _row(db, organisation_id=None, *, lock=False):
+    if organisation_id:
+        query = select(m.OrganisationAuthConfiguration).where(
+            m.OrganisationAuthConfiguration.organisation_id == organisation_id)
+        return db.scalar(query.with_for_update() if lock else query)
+    return db.get(m.AuthConfiguration, SINGLETON, with_for_update=lock)
+
+
+def _single_organisation(db):
+    return len(list(db.scalars(select(m.Organisation.id).limit(2)))) == 1
+
+
+def discover_organisation(db, host=None, identifier=None):
+    """Resolve one verified host or email domain without exposing the organisation catalogue."""
+    values = []
+    if isinstance(host, str):
+        values.append(host.split(':', 1)[0].strip('.').casefold())
+    if isinstance(identifier, str) and '@' in identifier:
+        values.append(identifier.rsplit('@', 1)[1].strip('.').casefold())
+    for value in dict.fromkeys(v for v in values if v):
+        matches = list(db.scalars(select(m.OrganisationAuthDomain.organisation_id).where(
+            m.OrganisationAuthDomain.hostname == value).limit(2)))
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def current(db, settings, organisation_id=None):
+    row = _row(db, organisation_id)
+    if row is None and organisation_id:
+        row = _row(db)
     return s.AuthSettings.model_validate(row.data) if row else s.AuthSettings()
 
 
@@ -86,26 +115,27 @@ def require_break_glass(db, settings, *, outage_affected=None):
             "Keep at least one active administrator with an accepted Rota password account", 409)
 
 
-def break_glass_to_protect(db, settings):
+def break_glass_to_protect(db, settings, organisation_id=None):
     """Whether a change can take away the last administrator who signs in with a password: there is one to lose now."""
-    return db.get(m.AuthConfiguration, SINGLETON) is not None and has_break_glass(db, settings)
+    return _row(db, organisation_id) is not None and has_break_glass(db, settings)
 
 
-def protect_break_glass(db, settings, *, outage_affected=None):
+def protect_break_glass(db, settings, *, outage_affected=None, organisation_id=None):
     """Call before an irreversible users-file change, after staging the access change in this transaction.
 
     Disable and role revocation pass the sign-ins they affect: while the users file cannot be read they still go
     ahead provided another active administrator with an accepted account remains. Every other caller keeps the
     strict check."""
-    if db.get(m.AuthConfiguration, SINGLETON) is not None:
+    if _row(db, organisation_id) is not None:
         db.flush()
         require_break_glass(db, settings, outage_affected=outage_affected)
 
 
 def status(db, actor, settings):
-    require_shared_settings(db, actor)
-    row = db.get(m.AuthConfiguration, SINGLETON)
-    return s.AuthConfigStatus(**current(db, settings).model_dump(), revision=row.revision if row else 0,
+    require_permission(actor, 'access.installation_admin')
+    require(can_edit_organisation_settings(db, actor), 'FORBIDDEN', 'Ask your organisation administrator to change sign-in settings', 403)
+    row = _row(db, actor.organisation_id) or (_row(db) if _single_organisation(db) else None)
+    return s.AuthConfigStatus(**current(db, settings, actor.organisation_id).model_dump(), revision=row.revision if row else 0,
                               redirect_uri=settings.public_origin + "/auth/callback",
                               client_secret_set=bool(row and row.secret_ciphertext),
                               key_configured=bool(settings.fmuc_data_key), can_undo=bool(row and row.previous)).model_dump(mode="json")
@@ -137,9 +167,11 @@ def remove_identity_bindings(db, actor, identity_ids, reason):
                            correlation_id=db.info.get("correlation_id") or "auth-configuration"))
 
 
-def effective(db, settings, *, secret=False):
-    row = db.get(m.AuthConfiguration, SINGLETON)
-    config = current(db, settings)
+def effective(db, settings, *, secret=False, organisation_id=None):
+    row = _row(db, organisation_id)
+    if row is None and organisation_id:
+        row = db.get(m.AuthConfiguration, SINGLETON)
+    config = current(db, settings, organisation_id) if row is not None and organisation_id else current(db, settings)
     client_secret = ""
     if secret and row and row.secret_ciphertext:
         try:
@@ -156,6 +188,7 @@ def effective(db, settings, *, secret=False):
         "oidc_username_claim": config.username_claim, "oidc_email_claim": config.email_claim,
         "oidc_groups_claim": config.groups_claim, "oidc_allowed_domains": config.allowed_domains,
         "oidc_allowed_hosts": ",".join(config.allowed_hosts),
+        "oidc_login_domains": config.login_domains, "oidc_login_hosts": config.login_hosts,
         "institutional_bindings": [v.model_dump() for v in config.institutional_bindings],
         "auth_configuration_revision": row.revision if row else 0,
         "auth_mode": config.mode, "institutional_enabled": config.institutional_enabled,
@@ -174,11 +207,17 @@ def _revision(row, revision):
 
 
 def change(db, actor, value, settings, *, action="update"):
-    require_shared_settings(db, actor)
-    row = db.scalar(select(m.AuthConfiguration).where(m.AuthConfiguration.id == SINGLETON).with_for_update())
+    require_permission(actor, 'access.installation_admin')
+    require(can_edit_organisation_settings(db, actor), 'FORBIDDEN', 'Ask your organisation administrator to change sign-in settings', 403)
+    organisation_id = actor.organisation_id
+    row = _row(db, organisation_id, lock=True)
+    if row is None and _single_organisation(db):
+        row = _row(db, lock=True)
     _revision(row, value.expected_revision)
-    previous = {"data": row.data if row else s.AuthSettings().model_dump(mode="json"),
-                "secret_ciphertext": row.secret_ciphertext if row else None}
+    inherited = row is None and organisation_id is not None
+    source = row or (_row(db, lock=True) if inherited else None)
+    previous = {"data": source.data if source else s.AuthSettings().model_dump(mode="json"),
+                "secret_ciphertext": source.secret_ciphertext if source else None}
     if action == "undo":
         require(row is not None and row.previous is not None, "NOTHING_TO_UNDO", "There is no authentication change to undo", 409)
         data, encrypted = s.AuthSettings.model_validate(row.previous["data"]), row.previous["secret_ciphertext"]
@@ -242,7 +281,7 @@ def change(db, actor, value, settings, *, action="update"):
         if protected:
             require_permission(actor, "access.system_roles")
     if row is None:
-        row = m.AuthConfiguration(id=SINGLETON, revision=1)
+        row = m.OrganisationAuthConfiguration(organisation_id=organisation_id, revision=1)
         db.add(row)
     else:
         row.revision += 1
@@ -253,8 +292,16 @@ def change(db, actor, value, settings, *, action="update"):
                              correlation_id=db.info.get("correlation_id"))
                 for identity_id, prior in sorted(prior_bindings.items()) if not offered or bindings.get(identity_id) != prior)
     row.data, row.secret_ciphertext, row.previous = data.model_dump(mode="json"), encrypted, previous
+    names = set(data.login_domains) | set(data.login_hosts)
+    db.execute(delete(m.OrganisationAuthDomain).where(m.OrganisationAuthDomain.organisation_id == organisation_id))
+    for name in sorted(names):
+        owner = db.scalar(select(m.OrganisationAuthDomain.organisation_id).where(
+            m.OrganisationAuthDomain.hostname == name).limit(1))
+        require(owner in (None, organisation_id), "AUTH_DISCOVERY_NAME_TAKEN",
+                "That sign-in address is already verified for another organisation", 409)
+        db.add(m.OrganisationAuthDomain(organisation_id=organisation_id, hostname=name))
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
-                       action="auth.config." + action, target_id=SINGLETON, reason=value.reason,
+                       action="auth.config." + action, target_id=organisation_id, reason=value.reason,
                        detail={"revision": row.revision, "mode": data.mode,
                                "changed_fields": sorted(k for k in row.data if previous["data"].get(k) != row.data[k]),
                                "client_secret_changed": previous["secret_ciphertext"] != encrypted, "sessions_ended": ended},
@@ -264,10 +311,11 @@ def change(db, actor, value, settings, *, action="update"):
 
 
 def prepare_test(db, actor, value, settings):
-    require_shared_settings(db, actor)
-    row = db.get(m.AuthConfiguration, SINGLETON)
+    require_permission(actor, 'access.installation_admin')
+    require(can_edit_organisation_settings(db, actor), 'FORBIDDEN', 'Ask your organisation administrator to test sign-in settings', 403)
+    row = _row(db, actor.organisation_id)
     _revision(row, value.expected_revision)
-    configured = effective(db, settings, secret=True)
+    configured = effective(db, settings, secret=True, organisation_id=actor.organisation_id)
     require(bool(configured.oidc_issuer and configured.oidc_client_id), "OIDC_UNCONFIGURED",
             "Save an issuer and client ID before testing the connection", 409)
     return configured

@@ -661,8 +661,8 @@ def queue_test(db, actor, command, settings):
     return {'status': 'queued', 'installation_id': install.id, 'outbox_id': child.id}
 
 
-def current_icons(db, *, render_missing=False):
-    value = branding.settings(db)
+def current_icons(db, *, render_missing=False, organisation_id=None):
+    value = branding.settings(db, organisation_id)
     source_id = value.get('emblem_image_id')
     uploaded = db.get(m.BrandingImage, source_id, options=[defer(m.BrandingImage.content)]) if source_id else None
     content = None
@@ -722,12 +722,12 @@ def manifest(value, artifacts):
             'sizes': f'{a.width}x{a.height}', 'purpose': a.purpose} for a in sorted(artifacts, key=lambda a: (a.purpose, a.width)) if a.purpose != 'apple']).model_dump(mode='json')
 
 
-def icon(db, artifact_id, *, include_content=True):
+def icon(db, artifact_id, *, include_content=True, organisation_id=None):
     options = () if include_content else (defer(m.BrandingIconArtifact.content),)
     row = db.get(m.BrandingIconArtifact, artifact_id, options=options)
     require(row is not None, 'NOT_FOUND', 'Icon not found', 404)
     if row.source_image_id:
-        branding.published_image(db, row.source_image_id, include_content=False)
+        branding.published_image(db, row.source_image_id, include_content=False, organisation_id=organisation_id)
     return row
 
 

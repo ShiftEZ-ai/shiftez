@@ -42850,6 +42850,22 @@
         "title": "Allowed Hosts",
         "type": "array"
       },
+      "login_domains": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 30,
+        "title": "Login Domains",
+        "type": "array"
+      },
+      "login_hosts": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 30,
+        "title": "Login Hosts",
+        "type": "array"
+      },
       "institutional_bindings": {
         "items": {
           "$ref": "#/$defs/AuthInstitutionalBinding"
@@ -42993,6 +43009,22 @@
         },
         "maxItems": 30,
         "title": "Allowed Hosts",
+        "type": "array"
+      },
+      "login_domains": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 30,
+        "title": "Login Domains",
+        "type": "array"
+      },
+      "login_hosts": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 30,
+        "title": "Login Hosts",
         "type": "array"
       },
       "institutional_bindings": {
@@ -43169,6 +43201,22 @@
         },
         "maxItems": 30,
         "title": "Allowed Hosts",
+        "type": "array"
+      },
+      "login_domains": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 30,
+        "title": "Login Domains",
+        "type": "array"
+      },
+      "login_hosts": {
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 30,
+        "title": "Login Hosts",
         "type": "array"
       },
       "institutional_bindings": {

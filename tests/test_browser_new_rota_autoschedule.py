@@ -112,7 +112,7 @@ def test_new_rota_with_auto_schedule_opens_on_its_run_and_result(browser, cp_ser
         context.close()
 
 
-def test_create_before_the_suggested_name_lands_clears_its_error_when_it_does(browser, live_server, h):
+def test_new_rota_has_a_name_before_the_overlap_answer_lands(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     overlaps = '**/api/schedule/overlaps?**'
     try:
@@ -123,17 +123,11 @@ def test_create_before_the_suggested_name_lands_clears_its_error_when_it_does(br
                 new_draft(page)
             dialog = page.get_by_role('dialog', name='New rota', exact=True)
             name = dialog.get_by_label('Rota name', exact=True)
-            expect(name).to_have_value('')
-            dialog.get_by_role('button', name='Create draft', exact=True).click()
-            expect(name).to_have_attribute('aria-invalid', 'true')
-            # The field's own error: the dialog's screen-reader live region repeats the same words for a moment.
-            error = dialog.locator('.field-error').filter(has_text=re.compile(r'^Add a rota name$'))
-            expect(error).to_be_visible()
-            # Release answers what is held, then unroutes: unrouting first already lets them through (Playwright 1.63+).
-            held.release(overlaps)
             expect(name).to_have_value(re.compile(r'^Rota '))
             expect(name).not_to_have_attribute('aria-invalid', 'true')
-            expect(error).to_be_hidden()
+            # Release answers what is held. The synchronous default remains valid after the overlap read completes.
+            held.release(overlaps)
+            expect(name).to_have_value(re.compile(r'^Rota '))
     finally:
         context.close()
 

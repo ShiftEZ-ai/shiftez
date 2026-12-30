@@ -120,8 +120,10 @@ def _reason(key: RouteKey) -> str:
     if path == "/mcp":
         return _NON_BUSINESS_REASON["transport"]
     if path == "/api/ui-preference":
-        return ("The preference only stores the browser's selected shell for this identity; it does not change tenant "
-                "business data or operational records.")
+        return (
+            "The preference stores the browser's selected shell for this identity; "
+            "it does not change tenant business data or operational records."
+        )
     return _NON_BUSINESS_REASON["preview"]
 
 

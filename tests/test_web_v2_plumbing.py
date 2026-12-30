@@ -1,4 +1,5 @@
 """Focused regression coverage for Gate 0A v2 server plumbing."""
+
 from __future__ import annotations
 
 import subprocess
@@ -15,7 +16,16 @@ from apps.api.settings import Settings
 from packages.web_assets import has_v2_bundle, v2_asset_manifest
 
 
-def test_v2_static_shell_and_assets_are_strict_and_fail_closed(h, monkeypatch, tmp_path):
+def run_local_command(
+    command: list[str], *, check: bool
+) -> subprocess.CompletedProcess:
+    """Run a fixed local test command without invoking a shell."""
+    return subprocess.run(command, check=check)  # noqa: S603
+
+
+def test_v2_static_shell_and_assets_are_strict_and_fail_closed(
+    h, monkeypatch, tmp_path
+):
     v2 = tmp_path / "v2"
     (v2 / "assets-v2").mkdir(parents=True)
     (v2 / "assets-v2" / "app.js").write_text("synthetic", encoding="utf-8")
@@ -47,7 +57,9 @@ def test_missing_v2_shell_is_a_clear_404(h, monkeypatch, tmp_path):
         assert response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
 
 
-def test_authenticated_preference_requires_csrf_and_sets_cookie(h, monkeypatch, tmp_path):
+def test_authenticated_preference_requires_csrf_and_sets_cookie(
+    h, monkeypatch, tmp_path
+):
     (tmp_path / "index.html").write_text("v2", encoding="utf-8")
     monkeypatch.setattr(main, "WEB_V2", tmp_path)
     h.app = main.create_app(h.settings, engine=h.app.state.engine)
@@ -59,10 +71,14 @@ def test_authenticated_preference_requires_csrf_and_sets_cookie(h, monkeypatch, 
     without_csrf = TestClient(h.app, base_url=h.settings.public_origin)
     without_csrf.cookies.update(client.cookies)
     without_csrf.headers["origin"] = h.settings.public_origin
-    assert without_csrf.post("/api/ui-preference", json={"ui": "auto"}).status_code == 403
+    assert (
+        without_csrf.post("/api/ui-preference", json={"ui": "auto"}).status_code == 403
+    )
 
 
-def test_production_v2_preference_cannot_bypass_organisation_rollout(h, monkeypatch, tmp_path):
+def test_production_v2_preference_cannot_bypass_organisation_rollout(
+    h, monkeypatch, tmp_path
+):
     (tmp_path / "index.html").write_text("v2", encoding="utf-8")
     legacy = tmp_path / "legacy"
     legacy.mkdir()
@@ -70,8 +86,12 @@ def test_production_v2_preference_cannot_bypass_organisation_rollout(h, monkeypa
     monkeypatch.setattr(main, "WEB_V2", tmp_path)
     monkeypatch.setattr(main, "WEB", legacy)
     monkeypatch.setattr(Settings, "check", lambda self, **kwargs: None)
-    production = replace(h.settings, environment="production", deployment="production",
-                         public_origin="https://rota.test")
+    production = replace(
+        h.settings,
+        environment="production",
+        deployment="production",
+        public_origin="https://rota.test",
+    )
     app = main.create_app(production, engine=h.app.state.engine)
 
     def shell_for(role):
@@ -84,7 +104,13 @@ def test_production_v2_preference_cannot_bypass_organisation_rollout(h, monkeypa
     for role in ("operator", "staff"):
         assert shell_for(role).text == "v1"
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.OrganisationFeatureFlag(organisation_id=h.seed["organisation_id"], flag_key="web_v2", enabled=True))
+        db.add(
+            m.OrganisationFeatureFlag(
+                organisation_id=h.seed["organisation_id"],
+                flag_key="web_v2",
+                enabled=True,
+            )
+        )
     for role in ("operator", "staff"):
         assert shell_for(role).text == "v2"
 
@@ -92,22 +118,36 @@ def test_production_v2_preference_cannot_bypass_organisation_rollout(h, monkeypa
 def test_generated_contracts_compile_with_typescript(tmp_path):
     script = Path(__file__).parents[1] / "scripts/generate_web_v2_contracts.py"
     out = tmp_path / "contracts"
-    subprocess.run([sys.executable, str(script), "--out", str(out)], check=True)
+    run_local_command([sys.executable, str(script), "--out", str(out)], check=True)
     tsc = Path(__file__).parents[1] / "node_modules" / ".bin" / "tsc"
-    subprocess.run([str(tsc), "--noEmit", "--strict", "--skipLibCheck",
-                    str(out / "types.ts"), str(out / "descriptors.ts"), str(out / "openapi.ts")], check=True)
+    run_local_command(
+        [
+            str(tsc),
+            "--noEmit",
+            "--strict",
+            "--skipLibCheck",
+            str(out / "types.ts"),
+            str(out / "descriptors.ts"),
+            str(out / "openapi.ts"),
+        ],
+        check=True,
+    )
 
 
 def test_contract_generator_is_deterministic_and_check_detects_drift(tmp_path):
     script = Path(__file__).parents[1] / "scripts/generate_web_v2_contracts.py"
     out = tmp_path / "contracts"
     command = [sys.executable, str(script), "--out", str(out)]
-    subprocess.run(command, check=True)
+    run_local_command(command, check=True)
     first = {path.name: path.read_bytes() for path in out.iterdir()}
-    subprocess.run(command + ["--check"], check=True)
-    (out / "types.ts").write_text((out / "types.ts").read_text(encoding="utf-8") + "\n", encoding="utf-8")
-    assert subprocess.run(command + ["--check"]).returncode == 1
-    subprocess.run(command, check=True)
+    run_local_command(command + ["--check"], check=True)
+    (out / "types.ts").write_text(
+        (out / "types.ts").read_text(encoding="utf-8") + "\n", encoding="utf-8"
+    )
+    assert run_local_command(command + ["--check"], check=False).returncode == 1
+    run_local_command(command, check=True)
     assert first == {path.name: path.read_bytes() for path in out.iterdir()}
     assert "ApiPaths" in (out / "openapi.ts").read_text(encoding="utf-8")
-    assert "COLLECTION_DESCRIPTORS" in (out / "descriptors.ts").read_text(encoding="utf-8")
+    assert "COLLECTION_DESCRIPTORS" in (out / "descriptors.ts").read_text(
+        encoding="utf-8"
+    )

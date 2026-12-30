@@ -192,9 +192,11 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
     with TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as client:
         for method, template, route in ordered:
             key = (method, template)
-            path = "/assets/sample.js" if isinstance(route, Mount) else template.replace(
-                "{asset_path:path}", "{asset_path}"
-            ).replace("{rest:path}", "{rest}").format_map(samples)
+            path = "/assets/sample.js" if isinstance(route, Mount) else (
+                template.replace("{asset_path:path}", "{asset_path}")
+                .replace("{rest:path}", "{rest}")
+                .format_map(samples)
+            )
             params = queries.get(template) if method == "GET" else None
             http_method = "GET" if method == "MOUNT" else method
 
@@ -232,9 +234,15 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             if kind == "asset":
                 assert response.status_code == 200 and response.content == SCRIPT, key
             elif kind == "asset_missing":
-                assert response.status_code == 404 and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT", key
+                assert (
+                    response.status_code == 404
+                    and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
+                ), key
             elif kind == "v2_missing":
-                assert response.status_code == 404 and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT", key
+                assert (
+                    response.status_code == 404
+                    and response.json()["error"]["code"] == "WEB_V2_NOT_BUILT"
+                ), key
             elif kind == "shell":
                 assert response.status_code == 200 and response.content == SHELL, key
             elif kind == "script":

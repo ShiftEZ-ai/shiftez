@@ -1027,6 +1027,69 @@ def test_staff_authentication_is_scoped_before_audit_filters_and_paging(h, monke
     assert ('x-export-truncated' in export(h, query, role).headers) == auth_visible
 
 
+@pytest.mark.parametrize('role,all_account_activity_visible', [
+    ('operator', False), ('auditor', True), ('admin', True),
+    ('admin_operator', True), ('operator_auditor', True),
+])
+def test_operator_account_activity_scope_applies_to_list_search_paging_home_and_csv(
+        h, role, all_account_activity_visible):
+    if role in ('admin_operator', 'operator_auditor'):
+        identity(h, role, role.split('_'))
+    ids = h.seed['identities']
+    target = str(uuid4())
+    stamp = datetime(2026, 10, 3, 8, tzinfo=timezone.utc)
+    actions = (
+        ('account.invite_accepted', ids['staff']),
+        ('account.password_reset', ids['staff']),
+        ('account.password_change', ids['staff']),
+        ('account.invite_accepted', ids[role]),
+        ('account.password_reset', ids[role]),
+        ('account.password_change', ids[role]),
+        # Sending the reset link is the operator's action and remains visible.
+        ('account.reset_link', ids[role]),
+        ('account.invite', ids['coordinator']),
+    )
+    made = []
+    with transaction(h.app.state.engine, write=True) as db:
+        for index, (action, actor_id) in enumerate(actions):
+            correlation_id = str(uuid4())
+            event = m.AuditEvent(
+                department_id=h.seed['department_id'], actor_id=actor_id, action=action,
+                target_id=target, reason=f'Synthetic {action}', correlation_id=correlation_id,
+                created_at=stamp + timedelta(seconds=index), detail={})
+            db.add(event)
+            db.flush()
+            made.append((event.id, action, actor_id, correlation_id))
+
+    visible = made if all_account_activity_visible else [
+        row for row in made if row[2] == ids[role] or row[1] not in {
+            'account.invite_accepted', 'account.password_reset', 'account.password_change'}]
+    query = f'target_id={target}'
+    assert [(row['id'], row['action']) for row in h.get(role, '/api/audit?' + query)['events']] == [
+        (ident, action) for ident, action, _, _ in reversed(visible)]
+
+    searched = h.get(role, '/api/audit?' + query + '&q=' + quote_plus('Synthetic account.password_reset'))['events']
+    expected_reset = [row for row in visible if row[1] == 'account.password_reset']
+    assert [(row['id'], row['action']) for row in searched] == [
+        (ident, action) for ident, action, _, _ in reversed(expected_reset)]
+
+    first = h.get(role, '/api/audit?limit=2&' + query)
+    assert [row['id'] for row in first['events']] == [ident for ident, _, _, _ in reversed(visible[-2:])]
+    assert first['has_more'] is (len(visible) > 2)
+    assert [row['id'] for row in h.get(role, '/api/audit?offset=2&' + query)['events']] == [
+        ident for ident, _, _, _ in reversed(visible[:-2])]
+
+    exported = csv_rows(export(h, query, role))
+    assert [(row[6], row[2]) for row in exported[1:]] == [
+        (correlation_id, action) for _, action, _, correlation_id in reversed(visible)]
+
+    recent_ids = {row['id'] for row in h.get(role, '/api/home')['recent_changes']}
+    assert {ident for ident, _, _, _ in visible} <= recent_ids
+    assert ({ident for ident, _, _, _ in made} - recent_ids) == (
+        set() if all_account_activity_visible else {ident for ident, _, actor_id, _ in made
+                                                     if actor_id == ids['staff']})
+
+
 def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     w = fast_shift(h, fast_workspace(h, 'CSV check'))['workspace']
     h.command('coordinator', 'workspace.submit', {'reason': '=HYPERLINK("x")'}, w['id'], w['revision'],

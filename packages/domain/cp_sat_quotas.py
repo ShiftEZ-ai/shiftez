@@ -191,7 +191,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     adjusted = ScoreModel(model).any(matching)
         excused = (limit_excuse(data, policy, QUOTA_DEVIATION_CODES['above_maximum'], data.get('_kept_overlap_pairs', ()))
                    if row['comparison'] == 'maximum' else None)
-        needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
+        needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and max(target, changed or 0) > 0
         for n, (shift, participant, _, _, x) in enumerate((*by_person.get(pid, ()), *closed_by_person.get(pid, ()))):
             check()
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
@@ -396,8 +396,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if row['comparison'] == 'minimum':
                 constraint = model.add(actual >= lower + lower_step * adjusted).with_name(name)
             else:
-                # Work that stays has room under the number it met. A new duty that lowers the number gets none.
-                moved = upper + upper_step if not isinstance(adjusted, int) else bound
+                # Work that stays has room under the number it met, also where a new duty raises it by less than that work
+                # is over. A new duty that lowers the number gets none.
+                moved = upper + upper_step if upper_step < 0 else max(bound, upper + upper_step)
                 constraint = model.add(actual <= bound + (moved - bound) * adjusted).with_name(name)
             if holds is not None:
                 constraint.only_enforce_if(holds)
@@ -407,13 +408,15 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 for covered in kept_weekends:
                     for x in {id(x): x for _, x in covered
                               if hasattr(x, 'domain') and x.domain.min() < x.domain.max()}.values():
-                        model.add(x <= (adjusted if upper_step > 0 else 0)).with_name(name)
+                        model.add(x <= (adjusted if len(kept_weekends) * scale <= upper + upper_step else 0)).with_name(name)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
                 strict_minima.add(constraint.index)
         elif not scored:
-            deviation_bound = max(0, lower) if diagnostic_minimum else max(maximum, int(target * scale)) + 1
+            # The larger of the usual number and the one another duty brings: a shortfall can be all of it.
+            high_lower, high_target = max(lower, lower + lower_step), max(target, changed or 0)
+            deviation_bound = max(0, high_lower) if diagnostic_minimum else max(maximum, int(high_target * scale)) + 1
             deviation = model.new_int_var(0, deviation_bound, 'quota_preference')
             if diagnostic_minimum:
                 diagnostic_domains[deviation.index] = deviation_bound

@@ -282,6 +282,106 @@ def test_quota_solver_agrees_with_the_check_on_every_roster(board, comparison, s
             assert sorted(values) == pytest.approx(expected, abs=1), chosen
 
 
+def least(model, choices, chosen, amounts):
+    """The smallest sum of `amounts` with every choice pinned, or None when no solution exists."""
+    pinned = model.clone()
+    for seat, choice in choices.items():
+        pinned.add(pinned.get_int_var_from_proto_index(choice.index) == int(seat in chosen))
+    pinned.minimize(sum(amounts))
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    return round(solver.objective_value) if solver.solve(pinned) == cp_model.OPTIMAL else None
+
+
+@pytest.mark.parametrize('comparison,severity', [('minimum', 'advisory'), ('target', 'advisory'), ('maximum', 'advisory'),
+                                                 ('minimum', 'mandatory')])
+@pytest.mark.parametrize('mode,by', [('offset', 5), ('offset', -1), ('zero', None), ('skip', None)])
+def test_an_unscored_shortfall_can_be_as_large_as_the_changed_number(board, comparison, severity, mode, by):
+    """Without score rows, and for the minima a diagnosis may miss, the measured miss is the check's on every roster."""
+    data = board(WEEK, quota_rule(board, mode, by, comparison), severity=severity)
+    data['_generation_editable'] = set(data['focus_ids'])
+    model, missed = cp_model.CpModel(), []
+    choices, by_person = entries(model, data)
+    diagnosis = {'diagnostic_domains': {}, 'strict_minima': set()} if severity == 'mandatory' else {}
+    assert add_quotas(model, data, by_person, lambda amount, *a, **k: missed.append(amount), **diagnosis) == []
+    assert missed
+    for chosen in rosters(data):
+        expected = sum(quota_row_deficit(row) for row in quota_rows(booked(data, chosen)))
+        assert least(model, choices, chosen, missed) == expected, chosen
+
+
+def test_a_minimum_that_only_another_duty_brings_asks_for_staff(board):
+    data = board(WEEK, quota_rule(board, 'offset', 1, 'minimum', amount=0), severity='mandatory')
+    data['_generation_editable'] = set(data['focus_ids'])
+    model, demand = cp_model.CpModel(), set()
+    _, by_person = entries(model, data)
+    assert add_quotas(model, data, by_person, None, staffing_demand=demand) == []
+    assert demand == {data['shifts'][n]['id'] for n in range(3)}  # the week of the trigger, not the week after
+
+
+@pytest.mark.parametrize('comparison', ['minimum', 'maximum', 'target'])
+@pytest.mark.parametrize('end', ['08:20', '08:40'])  # a third of an hour rounds down, two thirds round up
+def test_a_skipped_number_is_met_by_any_part_of_an_hour(board, comparison, end):
+    sessions = [('2026-10-05', ('08:00', end), 0), ('2026-10-06', AM, 0), ('2026-10-08', AM, 1)]
+    rule = quota_rule(board, 'skip', comparison=comparison, amount=1, metric='scheduled_hours')
+    data = board(sessions, rule, severity='advisory' if comparison == 'target' else 'mandatory')
+    data['_generation_editable'] = set(data['focus_ids'])
+    [pid] = data['people']
+    rota = booked(data, {(0, pid), (2, pid)})
+    [row] = [r for r in quota_rows(rota) if r['starts_on'] == '2026-10-05']
+    assert (row['status'], row['difference'], row['adjustment']['mode']) == ('met', 0, 'skip')
+    assert row['amount'] == row['actual'] == round(int(end[-2:]) / 60, 4)
+    assert [f for f in found(rota) if (f['start'] or '').startswith('2026-10-05')] == []  # the empty weeks are still short
+    if comparison != 'target':
+        model = cp_model.CpModel()
+        choices, by_person = entries(model, data)
+        assert add_quotas(model, data, by_person, None) == []
+        for chosen in rosters(data):
+            met = all(r['status'] == 'met' for r in quota_rows(booked(data, chosen)))
+            assert solve_each(model, choices, chosen)[0] == met, chosen
+
+
+def kept_quota(data, kept):
+    """The solver with the first `kept` sessions booked and outside the run: (model, open choices, the person)."""
+    [pid] = data['people']
+    data['_generation_editable'] = {s['id'] for s in data['shifts'][kept:]}
+    model, fixed = cp_model.CpModel(), {(n, pid) for n in range(kept)}
+    choices, by_person = entries(model, data, fixed)
+    assert add_quotas(model, data, by_person, None) == []
+    return model, {k: v for k, v in choices.items() if k not in fixed}, pid
+
+
+@pytest.mark.parametrize('by,more_than_kept', [(1, False), (2, False), (3, True)])
+def test_a_raised_maximum_never_refuses_work_that_stays(board, by, more_than_kept):
+    """Three kept duties are over a maximum of one. A duty that raises it is allowed, also where they stay over it."""
+    data = board([WEEK[0], WEEK[1], WEEK[2], WEEK[3], ('2026-10-09', AM, 0)], quota_rule(board, 'offset', by, amount=1),
+                 severity='mandatory')
+    model, free, pid = kept_quota(data, 3)
+    assert solve_each(model, free, set())[0]
+    assert solve_each(model, free, {(3, pid)})[0]
+    assert not solve_each(model, free, {(4, pid)})[0]
+    assert solve_each(model, free, {(3, pid), (4, pid)})[0] == more_than_kept
+
+
+def test_a_lowered_maximum_gives_kept_work_no_more_room(board):
+    data = board(WEEK, quota_rule(board, 'offset', -1, amount=2), severity='mandatory')
+    model, free, pid = kept_quota(data, 3)
+    assert solve_each(model, free, set())[0]
+    assert not solve_each(model, free, {(3, pid)})[0]
+
+
+@pytest.mark.parametrize('by,allowed', [(1, False), (2, True)])
+def test_a_second_duty_on_a_kept_weekend_needs_a_maximum_that_holds(board, by, allowed):
+    kept = [(day, AM, 0) for day in ('2026-10-10', '2026-10-17', '2026-10-24')]
+    rule = quota_rule(board, 'offset', by, amount=1, metric='weekends', window_alignment='rolling',
+                      weekend_start=5, weekend_days=2)
+    data = board([*kept, ('2026-10-08', AM, 1), ('2026-10-11', AM, 0)], rule, severity='mandatory')
+    model, free, pid = kept_quota(data, 3)
+    assert solve_each(model, free, {(3, pid)})[0]
+    assert not solve_each(model, free, {(4, pid)})[0]
+    assert solve_each(model, free, {(3, pid), (4, pid)})[0] == allowed
+
+
 # ---- 2. Same-day pairs ---------------------------------------------------------------------------------------------
 
 def pairing(board, **more):
@@ -351,6 +451,69 @@ def test_pairs_of_fixed_work_never_stop_the_search_but_no_pair_joins_them(board)
     free = {k: v for k, v in choices.items() if k not in fixed}
     assert solve_each(model, free, {(4, pid)})[0]
     assert not solve_each(model, free, {(4, pid), (5, pid)})[0]
+
+
+def agree_on_pairs(data, fixed=()):
+    """The solver refuses (or marks) exactly the rosters the check reports, with `fixed` seats always booked."""
+    mandatory = data['policies'][0]['definition']['severity'] == 'mandatory'
+    model, flags = cp_model.CpModel(), []
+    choices, by_person = entries(model, data, fixed)
+    add_day_pairing_limits(model, data, by_person, lambda flag, policy: flags.append(flag))
+    free, seen = {k: v for k, v in choices.items() if k not in fixed}, set()
+    for chosen in rosters(data):
+        if not chosen >= set(fixed):
+            continue
+        broken = bool(found(booked(data, chosen), 'DAY_PAIRING_LIMIT'))
+        feasible, values = solve_each(model, free, chosen, flags if not mandatory else ())
+        assert (not feasible if mandatory else any(values)) == broken, chosen
+        seen.add(broken)
+    assert seen == {False, True}
+
+
+@pytest.mark.parametrize('severity', ['mandatory', 'advisory'])
+@pytest.mark.parametrize('maximum', [0, 1])
+def test_no_duty_joins_the_pairs_an_earlier_rota_already_has_too_many_of(board, severity, maximum):
+    """Pairs of fixed work are plain numbers for the solver. A third duty on such a day is a new finding of this rota."""
+    sessions = [*PAIRS[:4], ('2026-10-14', ('18:00', '20:00'), 1), *PAIRS[4:]]
+    data = board(sessions, pairing(board, maximum=maximum), severity=severity, history=4)
+    [pid] = data['people']
+    fixed = {(n, pid) for n in range(4)}
+    assert found(booked(data, fixed)) == []
+    assert found(booked(data, {*fixed, (4, pid)}))
+    agree_on_pairs(data, fixed)
+
+
+def test_no_duty_joins_a_breach_of_this_rota_that_stays(board):
+    data = board([*PAIRS[:4], ('2026-10-14', ('18:00', '20:00'), 1)], pairing(board), severity='mandatory')
+    [pid] = data['people']
+    model, fixed = cp_model.CpModel(), {(n, pid) for n in range(4)}
+    choices, by_person = entries(model, data, fixed)
+    add_day_pairing_limits(model, data, by_person, None)
+    free = {k: v for k, v in choices.items() if k not in fixed}
+    assert solve_each(model, free, set())[0]
+    assert not solve_each(model, free, {(4, pid)})[0]
+
+
+CLOSE_PAIRS = [(day, slot, kind) for day in ('2026-10-06', '2026-10-07', '2026-10-14') for slot, kind in ((AM, 0), (PM, 1))]
+
+
+@pytest.mark.parametrize('severity', ['mandatory', 'advisory'])
+def test_pairs_before_the_rule_starts_count_only_beside_a_duty_under_it(board, severity):
+    data = board(CLOSE_PAIRS, pairing(board), severity=severity)
+    data['policies'][0]['starts_on'] = '2026-10-12'
+    agree_on_pairs(data)
+
+
+@pytest.mark.parametrize('severity', ['mandatory', 'advisory'])
+@pytest.mark.parametrize('dates', [[('2026-10-05', '2026-10-12')], [('2026-10-07', '2026-10-15')],
+                                   [('2026-10-05', '2026-10-08'), ('2026-10-07', '2026-10-15')], [('2026-10-07', '2026-10-08')]])
+def test_an_exception_covers_the_pairs_that_are_worked_not_the_days_that_could_be(board, severity, dates):
+    data = board(CLOSE_PAIRS, pairing(board), severity=severity)
+    [pid], [policy] = data['people'], data['policies']
+    policy['definition']['exception_allowed'] = True
+    data['exceptions'] = [{'id': uid('exception', *span), 'status': 'approved', 'policy_id': policy['id'], 'policy_revision': 1,
+                           'person_id': pid, 'starts_on': span[0], 'ends_on': span[1]} for span in dates]
+    agree_on_pairs(data)
 
 
 # ---- 3 and 4. Weekday rotation and slot fairness -------------------------------------------------------------------
@@ -431,10 +594,10 @@ ROTATION = [{'rotation_type_id': uid('rotation'), 'starts_on': '2027-01-04', 'en
 WEEKLY = ['2027-01-05', '2027-01-12', '2027-01-19', '2027-01-26']
 
 
-def cadence(h, paired, *, days=WEEKLY, **more):
+def cadence(h, paired, *, days=WEEKLY, rotations=ROTATION, **more):
     from tests.test_supervision_continuity import _uid
     data, sup1, _, trainee, _ = _continuity_data(
-        h, rotations=ROTATION, shift_days=days, severity='advisory', period_days=7, workspace_start='2027-01-04',
+        h, rotations=rotations, shift_days=days, severity='advisory', period_days=7, workspace_start='2027-01-04',
         workspace_end='2027-02-01', focus_from='2027-01-04', pre_pairs={day: _uid('sup', 1) for day in paired})
     rule = data['policies'][0]['definition']['rule']
     rule.update({'fallback_period_days': 14, **more})
@@ -482,6 +645,37 @@ def test_cadence_solver_scores_what_the_check_scores(h, days, percent):
     check = evaluate(draft)
     costs = [f['detail']['penalty_percent'] for f in check['findings'] if f['code'] == 'SUPERVISION_CONTINUITY']
     assert costs == ([percent] if percent else [])
+    scored = schedule_score(draft, check, data['generation_options'])
+    assert result['compiled_component_values']['rules'] == pytest.approx(scored['components']['rules']['value'], abs=1e-4)
+
+
+def rotation(ends_on):
+    return [{**ROTATION[0], 'ends_on': ends_on}]
+
+
+@pytest.mark.parametrize('ends_on,days,paired,costs', [
+    ('2027-01-11', WEEKLY[:1], WEEKLY[:1], []),  # one week, met: there is no second week to ask for the second pairing
+    ('2027-01-17', WEEKLY[:1], WEEKLY[:1], []),  # 13 days, still one usual window
+    ('2027-01-11', WEEKLY[:1], [], [(50, False)]),
+    ('2027-01-18', WEEKLY[:2], WEEKLY[:2], []),  # a whole fallback window counts again
+    ('2027-01-18', WEEKLY[:2], WEEKLY[:1], [(100, True)]),
+])
+def test_a_rotation_shorter_than_the_fallback_has_only_its_usual_windows(h, ends_on, days, paired, costs):
+    data = cadence(h, paired, days=days, rotations=rotation(ends_on), fallback_minimum_pairings=2)
+    assert [(f['detail']['penalty_percent'], f['detail']['fallback_missed']) for f in continuity(data)] == costs
+
+
+@pytest.mark.parametrize('ends_on,days,percent', [('2027-01-11', WEEKLY[:1], 0), ('2027-01-17', WEEKLY[:1], 0),
+                                                  ('2027-01-11', [], 50), ('2027-01-18', WEEKLY[:1], 100)])
+def test_short_rotation_solver_scores_what_the_check_scores(h, ends_on, days, percent):
+    # The last week lies after the rotation, so a rota without a usable session still has one to fill.
+    data = cadence(h, [], days=[*days, WEEKLY[3]], rotations=rotation(ends_on), fallback_minimum_pairings=2)
+    result = generate(data, 15, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    draft = apply(data, result)
+    check = evaluate(draft)
+    assert [f['detail']['penalty_percent'] for f in check['findings'] if f['code'] == 'SUPERVISION_CONTINUITY'] == (
+        [percent] if percent else [])
     scored = schedule_score(draft, check, data['generation_options'])
     assert result['compiled_component_values']['rules'] == pytest.approx(scored['components']['rules']['value'], abs=1e-4)
 

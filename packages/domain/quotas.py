@@ -2359,8 +2359,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 deferred_rows += 1
                 continue
             actual = _measured(metric, duties, weekends, session_units, credits, intervals)
-            if amount is None:
-                amount = round(actual, 4)  # The number does not apply: whatever is worked is what is asked for.
+            shown_amount = amount
+            if amount is None:  # The number does not apply: exactly what is worked is what is asked for; only the report rounds.
+                amount, shown_amount = actual, round(actual, 4)
             if proration and proration.get('status') is not None:
                 # Outside the planning population only the cap applies.
                 if comparison == 'maximum' and planning_people is not None and pid not in planning_people:
@@ -2394,7 +2395,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             row = {"policy_id": policy_id, "policy_revision": policy["revision"], "policy_name": policy["name"],
                    "person_id": pid, "display_name": person_name,
                    "starts_on": rule["starts_on"], "ends_on": rule["ends_on"], "metric": metric,
-                   "comparison": comparison, "amount": amount, "actual": round(actual, 4),
+                   "comparison": comparison, "amount": shown_amount, "actual": round(actual, 4),
                    "difference": round(delta, 4), "status": "excepted" if exc else state,
                    "severity": policy["definition"]["severity"], "strength": policy["definition"].get("strength", "medium"),
                    "balance_between_people": policy["definition"].get("balance_between_people", True),
@@ -2415,7 +2416,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             if include_evaluation_policy:
                 row['_evaluation_policy'] = counted
             report["rows"].append(row)
-            row['display'] = f"{row['actual']:g} of {amount:g}"
+            row['display'] = f"{row['actual']:g} of {shown_amount:g}"
             if proration and proration.get('status') is not None:
                 row['proration'] = proration
                 row['display'] = explicit_display(row['actual'], proration, metric)

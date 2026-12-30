@@ -64,11 +64,16 @@ def evaluate_day_pairing(data, policy, pid, entries, focus, add):
 
 
 def add_day_pairing_limits(model, data, by_person, penalise):
-    """Count exactly the pairs the check counts. Pairs that fixed work already makes never stop the search."""
+    """Count exactly the pairs the check counts. Pairs that fixed work already makes never stop the search, but no duty
+    the run places may join them.
+
+    The check reports a run of weeks when it has too many pairs, one of them holds a duty of this rota under the rule
+    (`here`), and no exception covers every pair (`open_`). A window of the solver has all days that could be a pair, so
+    both depend on the choices."""
     from .conditions import counting_views, read_for
     from .cp_sat_score import ScoreModel
     from .solver_provenance import policy_name
-    from .validation import exception_for, named_people
+    from .validation import approved_exceptions, named_people, valid_dates
 
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
     check, math = data.get('_check_budget', lambda: None), ScoreModel(model)
@@ -97,24 +102,44 @@ def add_day_pairing_limits(model, data, by_person, penalise):
                     parts.append(math.positive(sum(x for *_, x in chosen) - 1))
                 paired[day] = math.minimum(parts, 1)
                 focal[day] = math.any([x for _, _, inside, x in chosen if inside])
+            exceptions = [{day for day in days if valid_dates(
+                exc, local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone), zone)}
+                for exc in approved_exceptions(data, policy, pid)]
             for held in week_windows(data, rule, days):
                 check()
                 if not any(row[2] for day in held for row in days[day]):
                     continue
-                pairs = [paired[day] for day in held]
-                if all(isinstance(pair, int) for pair in pairs) and sum(pairs) <= rule['maximum']:
+                pairs, maximum = [paired[day] for day in held], rule['maximum']
+                fixed = sum(pair for pair in pairs if isinstance(pair, int))
+                if fixed <= maximum and all(isinstance(pair, int) for pair in pairs):
                     continue
-                a, b = local_midnight(held[0], zone), local_midnight(held[-1] + timedelta(days=1), zone)
-                if exception_for(data, policy, pid, a, b):
-                    continue
-                if policy['definition']['severity'] == 'mandatory':
-                    if all(isinstance(pair, int) for pair in pairs):
-                        continue  # nothing here can change; the check reports it
-                    bound = max(rule['maximum'], sum(pair for pair in pairs if isinstance(pair, int)))
-                    model.add(sum(pairs) <= bound).with_name(policy_name(
-                        policy, data=data, person_ids=[pid],
-                        session_ids=[row[3][0]['id'] for day in held for row in days[day] if row[2]]))
-                    continue
-                over = math.positive(sum(pairs) - rule['maximum'])
+                # For each exception: a pair outside it.
+                open_ = math.minimum([math.any([paired[day] for day in held if day not in covered])
+                                      for covered in exceptions], 1) if exceptions else 1
                 here = math.any([math.minimum([paired[day], focal[day]], 1) for day in held])
-                penalise(math.minimum([over, here], 1), {**policy, '_score_person': pid})
+                reported = math.minimum([here, open_], 1)
+                if isinstance(reported, int) and not reported:
+                    continue
+                if policy['definition']['severity'] != 'mandatory':
+                    over = math.positive(sum(pairs) - maximum)
+                    penalise(math.minimum([over, reported], 1), {**policy, '_score_person': pid})
+                    continue
+                name = policy_name(policy, data=data, person_ids=[pid],
+                                   session_ids=[row[3][0]['id'] for day in held for row in days[day] if row[2]])
+                if fixed > maximum and not isinstance(reported, int):
+                    model.add(reported == 0).with_name(name)  # nobody reports this breach yet: no duty may join it
+                    continue
+                if fixed > maximum:
+                    # Kept work is over the limit whatever the run decides: no pair more, and no duty more on its pairs.
+                    if any(not isinstance(pair, int) for pair in pairs):
+                        model.add(sum(pairs) <= fixed).with_name(name)
+                    for choice in {row[3][4].index: row[3][4] for day in held if isinstance(paired[day], int) and paired[day]
+                                   for row in days[day] if row[2] and not isinstance(literal(row[3][4]), int)}.values():
+                        model.add(choice == 0).with_name(name)
+                    continue
+                if all(row[2] or isinstance(literal(row[3][4]), int) for day in held
+                       if not isinstance(paired[day], int) for row in days[day]):
+                    reported = open_  # one pair too many has a duty this run places, which is `here`
+                limit = model.add(sum(pairs) <= maximum).with_name(name)
+                if not isinstance(reported, int):
+                    limit.only_enforce_if(math.var(reported))

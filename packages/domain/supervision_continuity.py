@@ -128,7 +128,8 @@ def cadence_steps(rule):
     """``(period_days, minimum_pairings, cost percent)`` of each window length, the usual one first.
 
     With a fallback window, a missed usual window costs its share and a missed fallback the rest. The fallback is a
-    whole number of usual windows and asks for no more pairings, so whoever misses it has missed a usual one too."""
+    whole number of usual windows and asks for no more pairings, so whoever misses it has missed a usual one too. That
+    needs a whole fallback window: a shorter span has only its usual windows (`checked_continuity_spans`)."""
     usual = int(rule.get('period_days', 28)), int(rule.get('minimum_pairings', 1))
     if not rule.get('fallback_period_days'):
         return [(*usual, 100)]
@@ -162,9 +163,12 @@ def _effective_span_clip(policy, span_start, span_end):
 
 
 def checked_continuity_spans(data, policy, pid, rota_start, rota_end, period_days=None):
-    """Yield ``(span_start, span_end, completed_windows)`` checked for ``pid`` against this rota."""
+    """Yield ``(span_start, span_end, completed_windows)`` checked for ``pid`` against this rota.
+
+    The usual window also judges a span shorter than itself. A longer one (the fallback) needs its whole length."""
     rule = policy['definition']['rule']
-    period_days = period_days or int(rule.get('period_days', 28))
+    usual_days = int(rule.get('period_days', 28))
+    period_days = period_days or usual_days
     chain = bool(rule.get('chain_rotations', True))
     spans = continuing_rotation_spans(data, pid, chain_rotations=chain, fallback_span=(rota_start, rota_end))
     for span_start, span_end in spans:
@@ -176,6 +180,8 @@ def checked_continuity_spans(data, policy, pid, rota_start, rota_end, period_day
         if clipped is None:
             continue
         c_start, c_end = clipped
+        if period_days > usual_days and (c_end - c_start).days < period_days:
+            continue
         windows = continuity_windows(c_start, c_end, period_days)
         # Only enforce windows whose deadline has been reached by the end of the evaluated rota, and whose sessions
         # a snapshot of this rota loads (history_needs).

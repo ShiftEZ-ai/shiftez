@@ -2443,13 +2443,19 @@ def rotation_leave_findings(data, *, people=None):
     return materialize_finding_keys(findings)
 
 
-def exception_for(data, policy, person_id, a, b):
+def approved_exceptions(data, policy, person_id):
+    """The approved exceptions of one person to this revision of a rule, whatever their dates."""
     if safety_rule(policy['definition']) or not policy["definition"].get("exception_allowed"):
-        return None
+        return
     for exc in data["exceptions"]:
         if (exc["status"] == "approved" and exc["policy_id"] == policy["id"]
-                and exc["policy_revision"] == policy["revision"] and exc["person_id"] == person_id
-                and valid_dates(exc, a, b, data["organisation"]["timezone"])):
+                and exc["policy_revision"] == policy["revision"] and exc["person_id"] == person_id):
+            yield exc
+
+
+def exception_for(data, policy, person_id, a, b):
+    for exc in approved_exceptions(data, policy, person_id):
+        if valid_dates(exc, a, b, data["organisation"]["timezone"]):
             return exc
     return None
 

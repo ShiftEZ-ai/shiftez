@@ -155,6 +155,13 @@ AUDIT_ACTION_CATALOGUE = {
         'verb': 'started' if head == 'job' and action == 'create' else _VERBS[action.split('.')[-1]]}
     for head, (noun, plural, group, colour, actions) in _KINDS.items() for action in actions.split()
 }
+for _action, _noun, _verb in (
+    ('developer.application.create', 'developer application', 'created'),
+    ('developer.application.revoke', 'developer application', 'revoked'),
+    ('developer.credential.issue', 'developer credential', 'issued'),
+    ('developer.credential.revoke', 'developer credential', 'revoked'),
+):
+    AUDIT_ACTION_CATALOGUE[_action] = {'noun': _noun, 'plural': _noun + 's', 'group': 'access', 'colour': 'neutral', 'verb': _verb}
 AUDIT_ACTION_CATALOGUE['department.score_check_refused'] = {
     'noun': 'score-check enablement', 'plural': 'score-check enablement',
     'group': 'access', 'colour': 'err', 'verb': 'was refused',

@@ -183,6 +183,8 @@ def queue_for_event(db, event: m.Outbox):
     subscriptions = list(db.scalars(select(m.WebhookSubscription).join(m.WebhookEndpoint,
         m.WebhookEndpoint.id == m.WebhookSubscription.endpoint_id).where(
         m.WebhookSubscription.department_id == event.department_id, m.WebhookSubscription.state == "active",
+        m.WebhookEndpoint.department_id == event.department_id, m.WebhookEndpoint.organisation_id ==
+        db.scalar(select(m.Department.organisation_id).where(m.Department.id == event.department_id)),
         m.WebhookEndpoint.state == "active", m.WebhookSubscription.event_type.in_((event.kind, "*")))))
     if not subscriptions:
         return 0
@@ -209,7 +211,8 @@ def sign_payload(secret: str, timestamp: int, payload: dict) -> str:
 
 def post_delivery(db, delivery: m.WebhookDelivery, settings):
     endpoint = db.get(m.WebhookEndpoint, delivery.endpoint_id)
-    require(endpoint is not None and endpoint.department_id == delivery.department_id and endpoint.state == "active",
+    require(endpoint is not None and endpoint.department_id == delivery.department_id
+            and endpoint.organisation_id == delivery.organisation_id and endpoint.state == "active",
             "WEBHOOK_DISABLED", "Webhook endpoint is disabled", 409)
     parsed = oidc._parse_public_endpoint(endpoint.url, hostname_only=False)
     addresses = oidc._resolve_public(parsed)

@@ -3541,7 +3541,8 @@ function dnd(node:HTMLElement,p:Row,who:string){
 const dragNode=(e:Event)=>(e.target instanceof Element?e.target.closest<HTMLElement>('.draggable[data-assignment]'):null);
 const moveTargetNode=(e:Event)=>(e.target instanceof Element?e.target.closest<HTMLElement>('[data-move-target][data-shift]'):null);
 /** A session's cell in the week or month grid: its free space takes a drop too. */
-const dropCell=(e:Event)=>(e.target instanceof Element?e.target.closest<HTMLElement>('.wk-grid .wk-row .wk-cell:not(.wk-sum)'):null);
+const dropCell=(e:Event)=>(e.target instanceof Element?e.target.closest<HTMLElement>('.wk-grid .wk-row .wk-cell:not(.wk-sum),.wl-month .wl-day[data-drop-sessions]'):null);
+const cellSessions=(node:HTMLElement)=>(node.dataset.session||node.dataset.dropSessions||'').split(' ').filter(Boolean);
 const dropTargetNode=(e:Event):{kind:'swap'|'move'|'cell';node:HTMLElement}|null=>{
   const swap=dragNode(e);if(swap)return {kind:'swap',node:swap};
   const move=moveTargetNode(e);if(move)return {kind:'move',node:move};
@@ -3558,7 +3559,7 @@ let cellSeen:{node:HTMLElement;assignment:string;data:WorkspaceData;open:string[
 function cellOpen(node:HTMLElement,assignment:string):string[]{
   const data=heldDraft(dragWorkspace!);
   if(cellSeen?.node!==node||cellSeen.assignment!==assignment||cellSeen.data!==data)
-    cellSeen={node,assignment,data,open:(node.dataset.session||'').split(' ').filter(id=>id&&canDropMoveTarget(data,assignment,id))};
+    cellSeen={node,assignment,data,open:cellSessions(node).filter(id=>canDropMoveTarget(data,assignment,id))};
   return cellSeen.open;
 }
 document.addEventListener('dragover',e=>{if(!e.dataTransfer?.types.includes('application/x-rota-assignment'))return;
@@ -3574,7 +3575,7 @@ document.addEventListener('drop',e=>{const hit=dropTargetNode(e);if(!hit)return;
   if(hit.kind==='swap'){e.preventDefault();if(first!==hit.node.dataset.assignment)swapDialog(heldDraft(dragWorkspace),first,hit.node.dataset.assignment!);return;}
   if(hit.kind==='cell'){e.preventDefault();const data=heldDraft(dragWorkspace),open=cellOpen(hit.node,first);cellSeen=null;
     if(open.length){moveAssignmentDialog(ctx(),data,first,open[0]);return;}
-    const why=dropWords(data,first,(hit.node.dataset.session||'').split(' ').filter(Boolean));if(why)notify(why,'info');return;}
+    const why=dropWords(data,first,cellSessions(hit.node));if(why)notify(why,'info');return;}
   const targetShift=hit.node.dataset.shift||'',live=heldDraft(dragWorkspace);
   if(!canDropMoveTarget(live,first,targetShift))return;
   e.preventDefault();moveAssignmentDialog(ctx(),live,first,targetShift);});
@@ -9339,7 +9340,7 @@ function swapDialog(data:WorkspaceData,firstId='',secondId=''){
   const day=(s:Row)=>toLocal(s.start,zone()).slice(0,10),js=((me!.organisation.week_start??6)+1)%7;
   const from=data.shifts.find(s=>s.participants.some(p=>p.id===firstId));
   const weekOf=(d:string)=>{const x=new Date(d+'T12:00:00Z');x.setUTCDate(x.getUTCDate()-(x.getUTCDay()-js+7)%7);return x.toISOString().slice(0,10);};
-  const options=(near:boolean)=>data.shifts.filter(s=>!s.context&&!isClosed(s)&&!s.locked&&(!near||!from||s.id!==from.id&&weekOf(day(s))===weekOf(day(from))))
+  const options=(near:boolean)=>data.shifts.filter(s=>!s.context&&!isClosed(s)&&!s.locked&&(!near||!from||s.id!==from.id&&(weekOf(day(s))===weekOf(day(from))||!!secondId&&s.participants.some(p=>p.id===secondId))))
     .sort((a,b)=>String(a.start).localeCompare(String(b.start))).flatMap(s=>s.participants.map(p=>({value:p.id,label:`${name('people',p.person_id)} · ${formatDay(s.start,zone())} · ${s.type_snapshot.name} ${formatTime(s.start,zone())}`,group:formatDay(s.start,zone())})));
   // OD-17: an optional note. The impact is worked out as soon as both sides are chosen (SI-23): one Save, no second step.
   formDialog('Exchange two assignments','',form=>{

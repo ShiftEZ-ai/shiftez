@@ -4981,7 +4981,14 @@ def read_stamp_holds(db, workspace, stamp):
 
 def _publication_approval(db, workspace, data):
     """Check the recorded approval after the final publication validation."""
-    require(reviews.inputs_match(workspace, data), 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE, 409)
+    from apps.api.version import release_evidence
+
+    def approval_require(condition, code, message):
+        require(condition, code, message, 409, {
+            'stage': 'publication_approval', 'reason_code': code, 'release': release_evidence(),
+        })
+
+    approval_require(reviews.inputs_match(workspace, data), 'STALE_INPUTS', reviews.STALE_APPROVAL_MESSAGE)
     if workspace.review_snapshot:
         reviews.require_complete(db, workspace)
         return
@@ -4990,11 +4997,11 @@ def _publication_approval(db, workspace, data):
         m.Approval.content_revision == workspace.content_revision,
         m.Approval.fingerprint == workspace.submitted_fingerprint,
     ).order_by(m.Approval.created_at.desc(), m.Approval.seq.desc()))
-    require(approval is not None, 'STALE_APPROVAL', reviews.STALE_APPROVAL_MESSAGE, 409)
+    approval_require(approval is not None, 'STALE_APPROVAL', reviews.STALE_APPROVAL_MESSAGE)
     approver_identity = db.get(m.Identity, approval.approved_by)
-    require(not approver_identity.disabled and 'approver' in current_roles(
+    approval_require(approver_identity is not None and not approver_identity.disabled and 'approver' in current_roles(
         db, approval.approved_by, workspace.department_id),
-        'APPROVER_REVOKED', 'The approving authority is no longer active; obtain a new review', 409)
+        'APPROVER_REVOKED', 'The approving authority is no longer active; obtain a new review')
 
 
 def require_verified_rounds(data, result):
@@ -5287,8 +5294,11 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             from .published_changes import out_of_date
             approval_error.message = out_of_date(db, workspace, workspace.validation, checked) or approval_error.message
             raise approval_error
+        from . import approved_rules
         from .approved_rules import compare, recorded, used_rules
-        rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
+        comparison = compare(db, workspace, checked=used_rules(acquired['policies']))
+        rule_changes = recorded(comparison)
+        rule_evidence = approved_rules.evidence(db, workspace, comparison)
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
         from .carried_changes import waiting
@@ -5390,6 +5400,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 'review_items': acknowledged_gaps.review_items(workspace),
                 'review_item_decisions': result.get('review_item_decisions', []),
                 'rule_changes': rule_changes,
+                'rule_evidence': rule_evidence,
                 "message": "Publication committed. Notifications are queued, not acknowledged."}
     workspace.revision += 1
     if workspace.status != 'draft':

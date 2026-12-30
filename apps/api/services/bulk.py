@@ -3221,6 +3221,10 @@ def apply(db, actor, command, settings):
     only = set(value["only"]) if value.get("only") is not None else None
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
     from . import bulk_jobs
+    # Establish command authorization before an asynchronous job can be persisted. This keeps read-only
+    # identities on the synchronous 403 path and prevents a durable job or audit event for a rejected request.
+    for item in items:
+        _authorize_item(actor, item, value)
     if async_reply := bulk_jobs.enqueue_if_needed(db, actor, value, items, settings):
         return async_reply
     write = partial(_apply_prepared, db, actor, value, items, settings, only=only, undo_source=undo_source,

@@ -20,7 +20,7 @@ def upgrade():
         sa.Column('organisation_id', sa.String(36), nullable=False),
         sa.Column('department_id', sa.String(36), nullable=False),
         sa.Column('requested_by', sa.String(36), sa.ForeignKey('identities.id'), nullable=False),
-        sa.Column('idempotency_key', sa.String(120), nullable=False),
+        sa.Column('idempotency_key', sa.String(128), nullable=False),
         sa.Column('status', sa.String(16), nullable=False, server_default='queued'),
         sa.Column('total_items', sa.Integer(), nullable=False),
         sa.Column('processed_items', sa.Integer(), nullable=False, server_default='0'),

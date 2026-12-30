@@ -1860,7 +1860,7 @@ class BulkJob(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "bulk_jobs"
     organisation_id: Mapped[str] = mapped_column(String(36), nullable=False)
     requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
-    idempotency_key: Mapped[str] = mapped_column(String(120))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(16), default="queued", server_default="queued")
     total_items: Mapped[int] = mapped_column(Integer)
     processed_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

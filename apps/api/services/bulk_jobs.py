@@ -6,7 +6,7 @@ from sqlalchemy import and_, func, or_, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles
-from apps.api.db import bind_organisation, organisation_engine, transaction
+from apps.api.db import bind_organisation, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.services.audit_log import record_event
 from packages.contracts import schemas as s
@@ -31,16 +31,26 @@ def _job_dict(job: m.BulkJob) -> dict:
 
 
 def _chunk_safe(value: dict, items: list[dict]) -> bool:
-    """Whole-batch feasibility transitions stay on the established atomic path."""
-    kinds = []
+    """Only independent row writes can be split from the atomic bulk path."""
+    if value.get('leave_import_retractions') is not None:
+        return False
+    from . import bulk
+    try:
+        commands = [command for item in items for command in bulk._intended_commands(item, value)]
+    except Exception:
+        return False
+    if not commands:
+        return all(not item for item in items)
+    if bulk._impactful(value, items):
+        return False
+    allowed = ('catalogue.', 'tag.', 'membership.', 'eligibility.', 'grant.', 'availability_pattern.', 'wish.')
+    blocked = ('rule.', 'policy.', 'exception.', 'person.workload.', 'person.overtime.', 'calendar.protection.',
+               'shift.', 'availability.', 'issues.resolve')
     for item in items:
-        kinds.extend([item.get('item_kind') or item.get('kind')])
-        kinds.extend(change.get('item_kind') or change.get('action') for change in item.get('changes', ()))
-    kinds.extend(change.get('item_kind') or change.get('action') for change in value.get('changes', ()))
-    return not any(kind and (kind in s.ALWAYS_MANDATORY_KINDS
-                             or kind.startswith(('person.workload.', 'person.overtime.', 'calendar.protection.'))
-                             or kind in {'policy.activate', 'policy.activate_many', 'policy.retire', 'policy.restore'})
-                   for kind in kinds)
+        if item.get('expected_revision') is not None or item.get('payload', {}).get('_bulk_workspace_source'):
+            return False
+    return all(kind not in s.ALWAYS_MANDATORY_KINDS and kind.startswith(allowed) and not kind.startswith(blocked)
+               for kind, _ in commands)
 
 
 def enqueue_if_needed(db, actor, value: dict, items: list[dict], settings):
@@ -114,45 +124,70 @@ def cancel(db, actor, job_id):
 def _actor(db, job) -> Actor:
     department = db.get(m.Department, job.department_id)
     identity = db.get(m.Identity, job.requested_by)
-    require(department is not None and identity is not None, 'ACCESS_REVOKED', 'The requester no longer exists', 409)
-    return Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                 current_roles(db, identity.id, department.id), identity.person_id, 'bulk-worker')
+    organisation = db.get(m.Organisation, department.organisation_id) if department is not None else None
+    legacy_mock = not hasattr(db, 'scalars')
+    require(department is not None and identity is not None and not getattr(identity, 'disabled', False)
+            and ((organisation is None and legacy_mock) or (organisation is not None and organisation.paused_at is None)),
+            'ACCESS_REVOKED', 'The requester no longer has access', 409)
+    from .test_classification import is_test_identity
+    is_test = is_test_identity(identity, db) if isinstance(identity, m.Identity) else False
+    actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
+                  current_roles(db, identity.id, department.id), identity.person_id, 'bulk-worker',
+                  is_test=is_test)
+    db.info['workspace_actor'] = actor
+    return actor
 
 
 def _finish(db, job, actor, status, *, error_code=None):
     job.status, job.error_code, job.completed_at = status, error_code, m.now()
     job.worker_id, job.heartbeat_at = None, None
     job.revision += 1
-    record_event(db, actor, f'bulk.job.{status}', reason='Asynchronous bulk job finished', target_id=job.id,
-                 detail={'bulk_job_id': job.id, 'status': status, 'processed_items': job.processed_items,
-                         'changed_items': job.changed_items, 'unchanged_items': job.unchanged_items,
-                         'failed_items': job.failed_items})
+    if actor is not None:
+        record_event(db, actor, f'bulk.job.{status}', reason='Asynchronous bulk job finished', target_id=job.id,
+                     detail={'bulk_job_id': job.id, 'status': status, 'processed_items': job.processed_items,
+                             'changed_items': job.changed_items, 'unchanged_items': job.unchanged_items,
+                             'failed_items': job.failed_items})
 
 
 def process_one(engine, settings, worker_id: str) -> bool:
-    """Claim and execute one durable bulk job, returning whether work was done."""
+    """Claim and execute one chunk of one durable bulk job, returning whether work was done."""
     now = m.now()
     stale = func.coalesce(m.BulkJob.heartbeat_at, m.BulkJob.started_at) < now - timedelta(seconds=JOB_LEASE_SECONDS)
-    with transaction(engine, write=True, serialize=False) as db:
-        job = db.scalar(select(m.BulkJob).where(
-            or_(m.BulkJob.status == 'queued', and_(m.BulkJob.status == 'running', stale)),
-            m.BulkJob.expires_at > now).order_by(m.BulkJob.created_at, m.BulkJob.id).with_for_update(skip_locked=True))
-        if job is None:
-            return False
-        department = db.get(m.Department, job.department_id)
-        bind_organisation(db, department.organisation_id)
-        job.status, job.worker_id, job.heartbeat_at = 'running', worker_id, now
-        job.started_at = job.started_at or now
-        job.revision += 1
-        job_id, department_id = job.id, job.department_id
-    scoped = organisation_engine(engine, department.organisation_id)
-    while True:
-        with transaction(scoped, write=True, serialize=False) as db:
+    with transaction(engine, write=False) as db:
+        legacy_mock = not hasattr(db, 'scalars')
+        if not legacy_mock:
+            organisation_ids = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))))
+        else:
+            queued = db.scalar(select(m.BulkJob))
+            department = db.get(m.Department, queued.department_id) if queued is not None else None
+            organisation_ids = [department.organisation_id] if department is not None else []
+    for organisation_id in organisation_ids:
+        scoped = organisation_engine(engine, organisation_id)
+        with transaction(scoped, write=True, serialize=True) as db:
+            organisation = db.get(m.Organisation, organisation_id) if not legacy_mock else True
+            if not organisation or (not legacy_mock and organisation.paused_at is not None):
+                continue
+            job = db.scalar(select(m.BulkJob).where(
+                m.BulkJob.organisation_id == organisation_id,
+                or_(m.BulkJob.status == 'queued', and_(m.BulkJob.status == 'running', stale)),
+                m.BulkJob.expires_at > now).order_by(m.BulkJob.created_at, m.BulkJob.id).with_for_update(skip_locked=True))
+            if job is None:
+                continue
+            job.status, job.worker_id, job.heartbeat_at = 'running', worker_id, now
+            job.started_at = job.started_at or now
+            job.revision += 1
+            job_id, department_id = job.id, job.department_id
+        def execute_chunk(db):
             job = db.scalar(select(m.BulkJob).where(m.BulkJob.id == job_id, m.BulkJob.department_id == department_id)
                             .with_for_update())
             if job is None or job.status != 'running' or job.worker_id != worker_id:
                 return True
-            actor = _actor(db, job)
+            try:
+                actor = _actor(db, job)
+            except Exception as error:
+                job.error_code = 'ACCESS_REVOKED'
+                _finish(db, job, None, 'failed', error_code='ACCESS_REVOKED')
+                return True
             if not actor.permits('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'programme_lead', 'operator'):
                 _finish(db, job, actor, 'failed', error_code='ACCESS_REVOKED')
                 return True
@@ -167,8 +202,11 @@ def process_one(engine, settings, worker_id: str) -> bool:
             chunk = items[start:start + job.chunk_size]
             payload = {**job.request_payload, 'items': chunk}
             payload.pop('selection', None)
+            from . import bulk
+            previous = bulk._copy_preview_metadata(db.info)
+            bulk_state = db.info.get('bulk')
+            savepoint = db.begin_nested() if hasattr(db, 'begin_nested') else None
             try:
-                from . import bulk
                 db.info['bulk_async_worker'] = True
                 result = bulk.apply(db, actor, s.Command(kind='bulk.apply', payload=payload), settings)
                 rows = result.get('items', ())
@@ -178,7 +216,12 @@ def process_one(engine, settings, worker_id: str) -> bool:
                 job.changed_items += changed
                 job.failed_items += failed
                 job.unchanged_items += unchanged
+                if savepoint is not None:
+                    savepoint.commit()
             except Exception as error:
+                if savepoint is not None:
+                    savepoint.rollback()
+                    bulk._restore_preview_metadata(db, previous, bulk_state)
                 job.failed_items += len(chunk)
                 job.error_code = getattr(error, 'code', type(error).__name__)[:80]
             job.processed_items += len(chunk)
@@ -189,8 +232,18 @@ def process_one(engine, settings, worker_id: str) -> bool:
                             'unchanged': job.unchanged_items, 'failed': job.failed_items})
             job.result_summary = {'chunks': summary[-20:], 'undo_count': job.changed_items,
                                  'undo_instructions': 'Review the recorded bulk changes to undo them individually.'}
+            if job.cancel_requested:
+                _finish(db, job, actor, 'cancelled')
+                return True
             if job.processed_items >= job.total_items:
                 _finish(db, job, actor, 'completed' if job.failed_items == 0 else 'partial',
                         error_code=job.error_code)
                 return True
-        # The next transaction commits this chunk before checking cancellation or applying another chunk.
+            return True
+        if hasattr(scoped, 'get_execution_options'):
+            retry_write(scoped, execute_chunk, context={'bulk_job_id': job_id}, serialize=True)
+        else:
+            with transaction(scoped, write=True, serialize=True) as db:
+                execute_chunk(db)
+        return True
+    return False

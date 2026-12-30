@@ -869,7 +869,7 @@
   },
   "0191_bulk_jobs": {
     "class": "destructive",
-    "sha256": "1a353199074effe4fb3ffafae05a75469d43e5ae3bd929a6ab2b7b2ebad4c95d",
+    "sha256": "ab04d55dd4bdf609c3418544238ca289f6294fda9cb237807dbbbe998c8190b7",
     "review": "Creates one empty organisation/department-owned durable bulk job table with a composite department FK, its indexes, insertion-order trigger and RLS policy. No existing table, column, row or retained evidence changes."
   }
 }

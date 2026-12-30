@@ -4807,11 +4807,16 @@ def main():
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
                     from apps.api.services import bulk_jobs
-                    worked = bulk_jobs.process_one(engine, settings, WORKER_ID)
-                    if not worked:
-                        worked = process_one(engine, solver_workers=solver_workers, settings=settings, recover_owned=recover_owned,
-                                             recovered=recovered, stop=stop)
-                recover_owned = False
+                    # Startup recovery owns the first pass.  It must finish and start short lanes before any
+                    # bulk claim can consume the worker's turn.
+                    if recover_owned:
+                        worked = process_one(engine, solver_workers=solver_workers, settings=settings,
+                                             recover_owned=True, recovered=recovered, stop=stop)
+                    else:
+                        worked = bulk_jobs.process_one(engine, settings, WORKER_ID)
+                        if not worked:
+                            worked = process_one(engine, solver_workers=solver_workers, settings=settings,
+                                                 recover_owned=False, recovered=recovered, stop=stop)
             except DatabaseWriteDeferred:
                 queued = {'job_id': None, 'queued_seconds': 0}
                 if not args.push_only:

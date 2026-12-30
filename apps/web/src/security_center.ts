@@ -82,8 +82,11 @@ function organisationSection(state:SecurityState,refresh:()=>Promise<void>){
   const org=state.organisation||{},policy=state.session_policy||{},body=el('div',{class:'security-card-body'});
   const sso=check('Enable organisation SSO',!!org.sso_enabled),issuer=field('OIDC issuer','url',safeText(org.issuer),{required:false,autocomplete:'url'}),client=field('OIDC client ID','text',safeText(org.client_id),{required:false,autocomplete:'off'});
   const idle=field('Idle timeout (minutes)','number',policy.idle_minutes==null?'':String(policy.idle_minutes),{min:1,max:10080}),hours=field('Maximum session (hours)','number',policy.max_hours==null?'':String(policy.max_hours),{min:1,max:720}),idleUnlimited=check('No idle timeout',!!policy.idle_unlimited),hoursUnlimited=check('No maximum session',!!policy.max_unlimited);
-  const save=button('Save organisation security',async()=>{if(!sso.input.checked&&issuer.input.value.trim())return;await endpoint(['/api/security/organisation','/api/organisation/security'],patch({sso_enabled:sso.input.checked,issuer:issuer.input.value.trim(),client_id:client.input.value.trim(),session_policy:{idle_minutes:idleUnlimited.input.checked?null:Number(idle.input.value)||null,max_hours:hoursUnlimited.input.checked?null:Number(hours.input.value)||null,idle_unlimited:idleUnlimited.input.checked,max_unlimited:hoursUnlimited.input.checked}}));notify('Organisation security saved.');await refresh();},'primary');
-  body.append(el('form',{class:'settings-rows',novalidate:true},sso.wrap,issuer.wrap,client.wrap,idle.wrap,idleUnlimited.wrap,hours.wrap,hoursUnlimited.wrap,save));
+  const form=el('form',{class:'settings-rows',novalidate:true},sso.wrap,issuer.wrap,client.wrap,idle.wrap,idleUnlimited.wrap,hours.wrap,hoursUnlimited.wrap);
+  const sync=()=>{issuer.input.required=client.input.required=sso.input.checked;};
+  sso.input.addEventListener('change',sync);sync();
+  const save=button('Save organisation security',async()=>{if(!form.reportValidity())return;await endpoint(['/api/security/organisation','/api/organisation/security'],patch({sso_enabled:sso.input.checked,issuer:issuer.input.value.trim(),client_id:client.input.value.trim(),session_policy:{idle_minutes:idleUnlimited.input.checked?null:Number(idle.input.value)||null,max_hours:hoursUnlimited.input.checked?null:Number(hours.input.value)||null,idle_unlimited:idleUnlimited.input.checked,max_unlimited:hoursUnlimited.input.checked}}));notify('Organisation security saved.');await refresh();},'primary');
+  form.append(save);body.append(form);
   return el('section',{class:'panel security-card'},sectionHead('Organisation security','SSO and session limits apply to the next sign-in.'),body);
 }
 

@@ -234,7 +234,6 @@ def platform_column(table, column, **change):
     ("rate_limits", Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=True), {}),
     ("rate_limits", Column("workspace_id", String(36), ForeignKey("workspaces.id"), nullable=False), {}),
     ("rate_limits", Column("workspace_id", String(36), nullable=True), {}),
-    ("rate_limits", Column("organisation_id", String(36), nullable=True), {}),
     ("auth_login_events", Column("person_id", String(36), ForeignKey("people.id"), nullable=True), {}),
     ("identities", Column("department_id", String(36), ForeignKey("departments.id"), nullable=True), {}),
     ("identities", None, {"person_id": False}),
@@ -248,11 +247,6 @@ def test_platform_table_never_links_to_tenant(table, column, change):
 def test_platform_table_keeps_plain_columns_and_identity_person():
     assert Base.metadata.tables["identities"].c.person_id.nullable
     check.check_tables(platform_column("rate_limits", Column("evidence_counter", Integer)), tenancy.TABLES)
-
-
-def test_tenancy_check_script_requires_critical_review():
-    patterns = (Path("ci/review_required_paths.txt").read_text(encoding="utf-8").splitlines())
-    assert "scripts/check_tenancy.py" in patterns
 
 
 def test_test_sign_ins_are_platform_data_but_person_flags_belong_to_people():

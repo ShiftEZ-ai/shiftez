@@ -26,6 +26,7 @@ from .organisations import provision
 PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
 PAYMENT = 'organisation.payment.record'
+ADJUSTMENT = 'organisation.payment.adjustment'
 EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
 
 
@@ -210,6 +211,16 @@ def billing_account(engine, authorise, organisation_id):
         return invoices.account_of(db, _found(db, organisation_id))
 
 
+def billing_reconciliation(engine, authorise, organisation_id):
+    """Read one organisation's reconciliation with the organisation transaction bound first."""
+    with transaction(engine) as db:
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
+        _found(db, organisation_id)
+    with transaction(organisation_engine(engine, organisation_id)) as db:
+        return invoices.reconciliation(db, _acting_in(actor, _first_department(db, organisation_id)))
+
+
 def record_payment(engine, authorise, organisation_id, value, correlation_id):
     """Record money the organisation paid outside the app."""
     def operation(db, actor):
@@ -217,6 +228,23 @@ def record_payment(engine, authorise, organisation_id, value, correlation_id):
         invoices.record_payment(db, _acting_in(actor, department), organisation, value)
         # Its own administrators read this event, so it names no amount and no bank reference.
         _audit(db, actor.identity_id, department, PAYMENT, value.reason, correlation_id, target_label=organisation.name)
+        db.flush()
+        return invoices.account_of(db, organisation)
+    return _write(engine, authorise, organisation_id, operation, correlation_id)
+
+
+def record_adjustment(engine, authorise, organisation_id, value, correlation_id):
+    """Record one idempotent credit note or adjustment in the organisation's append-only ledger."""
+    def operation(db, actor):
+        organisation, department = _found(db, organisation_id), _first_department(db, organisation_id)
+        account = invoices.account_of(db, organisation)
+        currency = account['currency']
+        require(currency is not None, 'NO_BILLING_CURRENCY', 'The organisation has no billing currency yet', 409)
+        row, new = invoices.add_adjustment(db, organisation.id, value, currency)
+        require(new, 'BILLING_ADJUSTMENT_RECORDED',
+                f"An adjustment with the reference {row.reference} is already recorded", 409)
+        _audit(db, actor.identity_id, department, ADJUSTMENT, value.reason, correlation_id,
+               target_label=organisation.name)
         db.flush()
         return invoices.account_of(db, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)

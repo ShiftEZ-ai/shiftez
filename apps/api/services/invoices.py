@@ -20,7 +20,7 @@ from apps.api.auth import require_permission
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from packages.contracts import schemas as s
-from .billing import _count, _subscription, period
+from .billing import _count, _subscription, _view, period
 from .common import history
 
 PARTY = tuple(s.InvoiceParty.model_fields)
@@ -114,7 +114,9 @@ def _issue(db, row, settings, starts, ends, day, lines):
         subtotal_minor=subtotal, tax_name=settings.tax_name, taxes=taxes, tax_minor=tax,
         total_minor=subtotal + tax, seller=_values(settings, s.InvoiceParty),
         buyer=_values(buyer, s.InvoiceParty) if buyer is not None else
-              {'name': db.get(m.Organisation, row.organisation_id).name, 'address': '', 'tax_number': ''})
+              {'name': db.get(m.Organisation, row.organisation_id).name, 'address': '', 'tax_number': ''},
+        billing_address=buyer.address if buyer is not None else '',
+        vat_tax_id=buyer.tax_number if buyer is not None else '')
     settings.next_number += 1
     db.add(invoice)
     db.flush()
@@ -206,16 +208,69 @@ def settled(invoices, payments, day):
         left -= paid
         status = ('credit' if row.total_minor <= 0 else 'paid' if paid == row.total_minor
                   else 'overdue' if day > row.due_on else 'open')
-        rows.append({**{key: getattr(row, key) for key in s.Invoice.model_fields if key not in {'paid_minor', 'status'}},
+        rows.append({**{key: getattr(row, key) if getattr(row, key, None) is not None else (
+                          row.buyer.get('address', '') if key == 'billing_address' else row.buyer.get('tax_number', '')
+                      ) for key in s.Invoice.model_fields if key not in {'paid_minor', 'status'}},
                      'paid_minor': paid, 'status': status})
     return rows
 
 
 def balance(db, organisation_id):
-    billed, paid = (db.scalar(select(func.coalesce(func.sum(amount), 0)).where(owner == organisation_id)) for amount, owner in (
+    billed, paid, adjusted = (db.scalar(select(func.coalesce(func.sum(amount), 0)).where(owner == organisation_id)) for amount, owner in (
         (m.BillingInvoice.total_minor, m.BillingInvoice.organisation_id),
-        (m.BillingPayment.amount_minor, m.BillingPayment.organisation_id)))
-    return int(billed - paid)
+        (m.BillingPayment.amount_minor, m.BillingPayment.organisation_id),
+        (m.BillingAdjustment.amount_minor, m.BillingAdjustment.organisation_id)))
+    return int(billed - paid + adjusted)
+
+
+def _adjustments(db, organisation_id):
+    return list(db.scalars(select(m.BillingAdjustment).where(
+        m.BillingAdjustment.organisation_id == organisation_id).order_by(
+            m.BillingAdjustment.issued_on.desc(), m.BillingAdjustment.created_at.desc(), m.BillingAdjustment.id)))
+
+
+def _adjustment_view(row):
+    return {key: getattr(row, key) for key in s.BillingAdjustment.model_fields}
+
+
+def add_adjustment(db, organisation_id, value, currency):
+    """Insert one idempotent, append-only adjustment for an organisation."""
+    reference = value.reference.strip()
+    row = db.scalar(select(m.BillingAdjustment).where(
+        m.BillingAdjustment.organisation_id == organisation_id,
+        m.BillingAdjustment.kind == value.kind,
+        m.BillingAdjustment.reference == reference))
+    if row is not None:
+        return row, False
+    row = m.BillingAdjustment(organisation_id=organisation_id, kind=value.kind,
+                              issued_on=value.issued_on, amount_minor=value.amount_minor,
+                              currency=currency, reference=reference, reason=value.reason)
+    db.add(row)
+    db.flush()
+    return row, True
+
+
+def reconciliation(db, actor):
+    require_permission(actor, 'billing.manage')
+    organisation = db.get(m.Organisation, actor.organisation_id)
+    today = _day(organisation)
+    invoices = _invoices(db, organisation.id)
+    payments = list(db.scalars(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation.id)))
+    adjustments = _adjustments(db, organisation.id)
+    subscription = _subscription(db, organisation.id)
+    currency = invoices[-1].currency if invoices else subscription.terms['currency'] if subscription is not None else None
+    invoice_total = sum(row.total_minor for row in invoices)
+    payment_total = sum(row.amount_minor for row in payments)
+    adjustment_total = sum(row.amount_minor for row in adjustments)
+    return s.BillingReconciliation(
+        organisation_name=organisation.name, today=today, currency=currency,
+        subscription=None if subscription is None else _view(subscription, today),
+        invoices={'count': len(invoices), 'amount_minor': invoice_total},
+        payments={'count': len(payments), 'amount_minor': payment_total},
+        adjustments={'count': len(adjustments), 'amount_minor': adjustment_total},
+        # No verified cost source exists in this slice. Keep the unknown explicit.
+        costs_minor=None, balance_minor=invoice_total - payment_total + adjustment_total,
+        reconciled=(invoice_total - payment_total + adjustment_total) == balance(db, organisation.id))
 
 
 def account(db, actor):
@@ -231,6 +286,7 @@ def account_of(db, organisation):
     payments = list(db.scalars(select(m.BillingPayment).where(m.BillingPayment.organisation_id == organisation_id).order_by(
         m.BillingPayment.received_on.desc(), m.BillingPayment.created_at.desc(), m.BillingPayment.id)))
     row, owed, provider = _subscription(db, organisation_id), balance(db, organisation_id), provider_view(db)
+    adjustments = _adjustments(db, organisation_id)
     return {'organisation_name': organisation.name, 'today': day,
             'currency': invoices[-1].currency if invoices else row.terms['currency'] if row is not None else None,
             'balance_minor': owed, 'pay_online': None if owed <= 0 or provider is None or not provider['enabled']
@@ -238,7 +294,8 @@ def account_of(db, organisation):
             'checkout_open': bool(open_checkouts(db, organisation_id)),
             'details': _values(details, s.BillingDetails) if details is not None else None,
             'invoices': settled(invoices, payments, day)[::-1],
-            'payments': [_values(row, s.Payment) for row in payments]}
+            'payments': [_values(row, s.Payment) for row in payments],
+            'adjustments': [_adjustment_view(row) for row in adjustments]}
 
 
 def settings_view(db, actor, settings):

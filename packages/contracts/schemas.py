@@ -42,6 +42,7 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/about"),
     ("GET", "/api/billing"),
     ("GET", "/api/billing/account"),
+    ("GET", "/api/billing/reconciliation"),
     ("GET", "/api/conditions/catalogue"),
     ("GET", "/api/contracts"),
     ("GET", "/api/me"),
@@ -5263,6 +5264,9 @@ class Invoice(Schema):
     total_minor: int
     seller: InvoiceParty
     buyer: InvoiceParty
+    # Immutable legal identity snapshots captured when this invoice is issued.
+    billing_address: str = Field(default='', max_length=INVOICE_LIMITS['address'])
+    vat_tax_id: str = Field(default='', max_length=INVOICE_LIMITS['tax_number'])
     # Payments and credits settle the oldest invoice first.
     paid_minor: int
     status: InvoiceStatus
@@ -5292,6 +5296,57 @@ class Payment(Schema):
     reference: str
 
 
+class BillingAdjustmentInput(Schema):
+    """An append-only credit note or accounting adjustment recorded by the platform."""
+    kind: Literal['credit_note', 'adjustment']
+    amount_minor: Money
+    issued_on: date
+    reference: str = Field(min_length=1, max_length=INVOICE_LIMITS['reference'])
+    reason: Reason
+
+    @field_validator('amount_minor')
+    @classmethod
+    def _non_zero_amount(cls, value):
+        if value == 0:
+            raise ValueError('Enter an amount')
+        return value
+
+    @model_validator(mode='after')
+    def credit_note_is_negative(self):
+        if self.kind == 'credit_note' and self.amount_minor >= 0:
+            raise ValueError('A credit note amount must be negative')
+        return self
+
+
+class BillingAdjustment(Schema):
+    id: ID
+    kind: Literal['credit_note', 'adjustment']
+    issued_on: date
+    amount_minor: int
+    currency: str
+    reference: str
+    reason: str
+
+
+class BillingReconciliationTotals(Schema):
+    count: int = Field(ge=0)
+    amount_minor: int
+
+
+class BillingReconciliation(Schema):
+    """Authoritative, tenant-scoped billing reconciliation as of the organisation's local day."""
+    organisation_name: str
+    today: date
+    currency: str | None
+    subscription: Subscription | None
+    invoices: BillingReconciliationTotals
+    payments: BillingReconciliationTotals
+    adjustments: BillingReconciliationTotals
+    costs_minor: int | None
+    balance_minor: int
+    reconciled: bool
+
+
 class BillingAccount(Schema):
     organisation_name: str
     today: date
@@ -5301,6 +5356,7 @@ class BillingAccount(Schema):
     details: BillingDetails | None
     invoices: list[Invoice]
     payments: list[Payment]
+    adjustments: list[BillingAdjustment]
     # How the balance can be paid online, null when it cannot.
     pay_online: Literal['live', 'test'] | None
     # A payment page was opened and has not reported back yet.

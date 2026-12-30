@@ -299,6 +299,9 @@ class BillingInvoice(Record, Base):
     total_minor: Mapped[int] = mapped_column(BigInteger)
     seller: Mapped[dict] = mapped_column(JSON)
     buyer: Mapped[dict] = mapped_column(JSON)
+    # Explicit legal identity snapshots remain stable after billing details change.
+    billing_address: Mapped[str | None] = mapped_column(String(500))
+    vat_tax_id: Mapped[str | None] = mapped_column(String(40))
     # A period is invoiced once, however often issuing runs.
     __table_args__ = (UniqueConstraint("organisation_id", "agreement", "period_starts_on",
                                        name="uq_billing_invoices_organisation_id_agreement_period_starts_on"),)
@@ -345,6 +348,24 @@ class BillingPayment(Record, Base):
     __table_args__ = (UniqueConstraint("organisation_id", "source", "reference",
                                        name="uq_billing_payments_organisation_id_source_reference"),
                       CheckConstraint("amount_minor <> 0", name="ck_billing_payments_amount"))
+
+
+class BillingAdjustment(Record, Base):
+    """An immutable credit note or correction outside the invoice and payment streams."""
+    __tablename__ = "billing_adjustments"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    kind: Mapped[str] = mapped_column(String(16))
+    issued_on: Mapped[date] = mapped_column(Date)
+    amount_minor: Mapped[int] = mapped_column(BigInteger)
+    currency: Mapped[str] = mapped_column(String(3))
+    reference: Mapped[str] = mapped_column(String(120))
+    reason: Mapped[str] = mapped_column(String(1000))
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "kind", "reference",
+                         name="uq_billing_adjustments_organisation_kind_reference"),
+        CheckConstraint("kind IN ('credit_note', 'adjustment')", name="ck_billing_adjustments_kind"),
+        CheckConstraint("amount_minor <> 0", name="ck_billing_adjustments_amount"),
+    )
 
 
 class Department(Record, Base):

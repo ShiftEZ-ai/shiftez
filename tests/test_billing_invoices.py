@@ -368,3 +368,47 @@ def test_the_worker_invoices_each_organisation_on_its_own_account(tenants):  # n
             if bound:
                 bind_organisation(db, bound)
             assert set(db.scalars(select(m.BillingInvoice.organisation_id))) == visible
+
+
+def test_finalized_invoice_keeps_explicit_billing_identity_snapshots(h):
+    set_up(h)
+    details = h.command("billing", "billing.details.save", {
+        "name": "Synthetic buyer", "address": "Synthetic billing address", "tax_number": "VAT-SYN-001",
+        "reason": REASON})
+    choose(h, save_plan(h, person_price_minor=0))
+    before = account(h)["invoices"][0]
+    assert (before["billing_address"], before["vat_tax_id"]) == ("Synthetic billing address", "VAT-SYN-001")
+
+    h.command("billing", "billing.details.save", {
+        "name": "Changed synthetic buyer", "address": "Changed address", "tax_number": "VAT-SYN-002",
+        "reason": REASON}, revision=details["record"]["revision"])
+    after = account(h)["invoices"][0]
+    assert (after["billing_address"], after["vat_tax_id"]) == ("Synthetic billing address", "VAT-SYN-001")
+
+
+def test_credit_note_adjustment_is_idempotent_and_reconciles(h):
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, person_price_minor=0))
+    invoice_total = account(h)["invoices"][0]["total_minor"]
+    payload = {"kind": "credit_note", "amount_minor": -1000, "issued_on": account(h)["today"],
+               "reference": "SYNTHETIC-CREDIT-1", "reason": REASON}
+    response = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=payload)
+    assert response.status_code == 200, response.text
+    seen = response.json()
+    assert seen["adjustments"] == [{"kind": "credit_note", "issued_on": payload["issued_on"],
+                                    "amount_minor": -1000, "currency": "SAR",
+                                    "reference": payload["reference"], "reason": REASON,
+                                    "id": seen["adjustments"][0]["id"]}]
+    assert seen["balance_minor"] == invoice_total - 1000
+    duplicate = h.client("operator").post(platform_path(h) + "/billing/adjustments", json=payload)
+    assert duplicate.status_code == 409 and duplicate.json()["error"]["code"] == "BILLING_ADJUSTMENT_RECORDED"
+
+    summary = h.get("billing", "/api/billing/reconciliation")
+    assert summary["invoices"] == {"count": 1, "amount_minor": invoice_total}
+    assert summary["payments"] == {"count": 0, "amount_minor": 0}
+    assert summary["adjustments"] == {"count": 1, "amount_minor": -1000}
+    assert summary["costs_minor"] is None and summary["balance_minor"] == invoice_total - 1000
+    assert summary["reconciled"] is True
+    for statement in ("UPDATE billing_adjustments SET amount_minor = 1", "DELETE FROM billing_adjustments"):
+        with pytest.raises(DBAPIError, match="immutable billing_adjustments"), transaction(h.app.state.engine, write=True) as db:
+            db.execute(text(statement))

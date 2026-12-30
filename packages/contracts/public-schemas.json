@@ -129928,6 +129928,18 @@
       "buyer": {
         "$ref": "#/$defs/InvoiceParty"
       },
+      "billing_address": {
+        "default": "",
+        "maxLength": 500,
+        "title": "Billing Address",
+        "type": "string"
+      },
+      "vat_tax_id": {
+        "default": "",
+        "maxLength": 40,
+        "title": "Vat Tax Id",
+        "type": "string"
+      },
       "paid_minor": {
         "title": "Paid Minor",
         "type": "integer"
@@ -129967,6 +129979,56 @@
   },
   "BillingAccount": {
     "$defs": {
+      "BillingAdjustment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "credit_note",
+              "adjustment"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "issued_on": {
+            "format": "date",
+            "title": "Issued On",
+            "type": "string"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "reference": {
+            "title": "Reference",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "issued_on",
+          "amount_minor",
+          "currency",
+          "reference",
+          "reason"
+        ],
+        "title": "BillingAdjustment",
+        "type": "object"
+      },
       "BillingDetails": {
         "additionalProperties": false,
         "properties": {
@@ -130078,6 +130140,18 @@
           },
           "buyer": {
             "$ref": "#/$defs/InvoiceParty"
+          },
+          "billing_address": {
+            "default": "",
+            "maxLength": 500,
+            "title": "Billing Address",
+            "type": "string"
+          },
+          "vat_tax_id": {
+            "default": "",
+            "maxLength": 40,
+            "title": "Vat Tax Id",
+            "type": "string"
           },
           "paid_minor": {
             "title": "Paid Minor",
@@ -130285,6 +130359,13 @@
         "title": "Payments",
         "type": "array"
       },
+      "adjustments": {
+        "items": {
+          "$ref": "#/$defs/BillingAdjustment"
+        },
+        "title": "Adjustments",
+        "type": "array"
+      },
       "pay_online": {
         "anyOf": [
           {
@@ -130313,10 +130394,393 @@
       "details",
       "invoices",
       "payments",
+      "adjustments",
       "pay_online",
       "checkout_open"
     ],
     "title": "BillingAccount",
+    "type": "object"
+  },
+  "BillingAdjustmentInput": {
+    "additionalProperties": false,
+    "description": "An append-only credit note or accounting adjustment recorded by the platform.",
+    "properties": {
+      "kind": {
+        "enum": [
+          "credit_note",
+          "adjustment"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "amount_minor": {
+        "maximum": 2147483647,
+        "minimum": -2147483647,
+        "title": "Amount Minor",
+        "type": "integer"
+      },
+      "issued_on": {
+        "format": "date",
+        "title": "Issued On",
+        "type": "string"
+      },
+      "reference": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Reference",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "amount_minor",
+      "issued_on",
+      "reference",
+      "reason"
+    ],
+    "title": "BillingAdjustmentInput",
+    "type": "object"
+  },
+  "BillingAdjustment": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "credit_note",
+          "adjustment"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "issued_on": {
+        "format": "date",
+        "title": "Issued On",
+        "type": "string"
+      },
+      "amount_minor": {
+        "title": "Amount Minor",
+        "type": "integer"
+      },
+      "currency": {
+        "title": "Currency",
+        "type": "string"
+      },
+      "reference": {
+        "title": "Reference",
+        "type": "string"
+      },
+      "reason": {
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "kind",
+      "issued_on",
+      "amount_minor",
+      "currency",
+      "reference",
+      "reason"
+    ],
+    "title": "BillingAdjustment",
+    "type": "object"
+  },
+  "BillingReconciliation": {
+    "$defs": {
+      "BillingReconciliationTotals": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "amount_minor"
+        ],
+        "title": "BillingReconciliationTotals",
+        "type": "object"
+      },
+      "PlanLimitValues": {
+        "additionalProperties": false,
+        "description": "The most of each that a plan allows; null is no limit.",
+        "properties": {
+          "people": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "People"
+          },
+          "departments": {
+            "anyOf": [
+              {
+                "maximum": 2147483647,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Departments"
+          }
+        },
+        "title": "PlanLimitValues",
+        "type": "object"
+      },
+      "PlanTerms": {
+        "additionalProperties": false,
+        "description": "What an organisation agrees to. A subscription keeps its own copy, so a later edit of the plan never changes it.\nMoney is in the currency's smallest unit.",
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Description",
+            "type": "string"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              "month",
+              "year"
+            ],
+            "title": "Interval",
+            "type": "string"
+          },
+          "price_minor": {
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Price Minor",
+            "type": "integer"
+          },
+          "person_price_minor": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Person Price Minor",
+            "type": "integer"
+          },
+          "trial_days": {
+            "default": 0,
+            "maximum": 365,
+            "minimum": 0,
+            "title": "Trial Days",
+            "type": "integer"
+          },
+          "limits": {
+            "$ref": "#/$defs/PlanLimitValues"
+          }
+        },
+        "required": [
+          "name",
+          "currency",
+          "interval",
+          "price_minor"
+        ],
+        "title": "PlanTerms",
+        "type": "object"
+      },
+      "Subscription": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "plan_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "terms": {
+            "$ref": "#/$defs/PlanTerms"
+          },
+          "started_on": {
+            "format": "date",
+            "title": "Started On",
+            "type": "string"
+          },
+          "trial_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Ends On"
+          },
+          "period_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Starts On"
+          },
+          "period_ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Period Ends On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "plan_id",
+          "terms",
+          "started_on",
+          "trial_ends_on",
+          "period_starts_on",
+          "period_ends_on",
+          "ends_on"
+        ],
+        "title": "Subscription",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "Authoritative, tenant-scoped billing reconciliation as of the organisation's local day.",
+    "properties": {
+      "organisation_name": {
+        "title": "Organisation Name",
+        "type": "string"
+      },
+      "today": {
+        "format": "date",
+        "title": "Today",
+        "type": "string"
+      },
+      "currency": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Currency"
+      },
+      "subscription": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Subscription"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "invoices": {
+        "$ref": "#/$defs/BillingReconciliationTotals"
+      },
+      "payments": {
+        "$ref": "#/$defs/BillingReconciliationTotals"
+      },
+      "adjustments": {
+        "$ref": "#/$defs/BillingReconciliationTotals"
+      },
+      "costs_minor": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Costs Minor"
+      },
+      "balance_minor": {
+        "title": "Balance Minor",
+        "type": "integer"
+      },
+      "reconciled": {
+        "title": "Reconciled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "organisation_name",
+      "today",
+      "currency",
+      "subscription",
+      "invoices",
+      "payments",
+      "adjustments",
+      "costs_minor",
+      "balance_minor",
+      "reconciled"
+    ],
+    "title": "BillingReconciliation",
     "type": "object"
   },
   "PaymentProviderInput": {

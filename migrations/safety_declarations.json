@@ -867,4 +867,9 @@
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
   }
+  ,"0191_billing_tax_reconciliation": {
+    "class": "destructive",
+    "sha256": "54318ed225cbeee32494c2c82b72f71eec9995160d81f02b6b97e46ae0c8dad7",
+    "review": "Adds nullable legal identity snapshots and a tenant-scoped append-only adjustment ledger. Existing invoice and payment rows remain readable and unchanged."
+  }
 }

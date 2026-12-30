@@ -75,6 +75,7 @@ export function PeopleBench({
   workspaceId,
   session,
   revision,
+  canWrite,
   onAssign,
   onError,
 }: {
@@ -82,6 +83,7 @@ export function PeopleBench({
   workspaceId?: string;
   session?: ScheduleSession;
   revision?: number;
+  canWrite?: boolean;
   onAssign?: (person: SchedulePerson) => void;
   onError?: (error: unknown) => void;
 }) {
@@ -125,8 +127,12 @@ export function PeopleBench({
             </span>
             <Button
               variant="secondary"
-              disabled={!option.available}
-              disabledWhy={option.reason ?? "This person is unavailable."}
+              disabled={!option.available || canWrite === false}
+              disabledWhy={
+                canWrite === false
+                  ? "You need shift.update permission to assign people."
+                  : (option.reason ?? "This person is unavailable.")
+              }
               onClick={() => assign(option.person)}
             >
               Assign
@@ -137,8 +143,14 @@ export function PeopleBench({
       <Button
         variant="secondary"
         className="mt-2"
-        disabled={!options.some((option) => option.available)}
-        disabledWhy="No available people."
+        disabled={
+          !options.some((option) => option.available) || canWrite === false
+        }
+        disabledWhy={
+          canWrite === false
+            ? "You need shift.update permission to cover sessions."
+            : "No available people."
+        }
         onClick={() =>
           options
             .filter((option) => option.available)

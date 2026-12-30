@@ -72,6 +72,10 @@ export default function ScheduleWorkbench({
       );
   };
   const writeAllowed = can(data.session, "planning.draft");
+  const readAllowed = can(data.session, "schedule.read_team");
+  const shiftCreateAllowed = can(data.session, "shift.create");
+  const shiftUpdateAllowed = can(data.session, "shift.update");
+  const shiftActionAllowed = can(data.session, "shift.action");
   const publishAllowed = can(data.session, "workspace.publish");
   const archiveAllowed = can(data.session, "workspace.archive");
   const workspaceId = data.workspaces[0]?.id ?? rota;
@@ -127,13 +131,15 @@ export default function ScheduleWorkbench({
   };
   const content = useMemo(() => {
     if (data.isLoading) return <p role="status">Loading schedule…</p>;
-    if (data.error)
+    if (data.error || (data.session && !readAllowed))
       return (
         <div
           role="alert"
           className="rounded-panel border border-line bg-surface p-3"
         >
-          Could not load the schedule. Try again after checking your connection.
+          {data.session && !readAllowed
+            ? "You do not have schedule.read_team permission."
+            : "Could not load the schedule. Try again after checking your connection."}
         </div>
       );
     if (!data.snapshot)
@@ -281,6 +287,7 @@ export default function ScheduleWorkbench({
                 workspaceId={workspaceId}
                 session={snapshot.sessions[0]}
                 revision={snapshot.revision}
+                canWrite={shiftUpdateAllowed}
                 onAssign={mutate}
                 onError={onError}
               />
@@ -301,7 +308,7 @@ export default function ScheduleWorkbench({
         {solverStatus ? <SolverReceipt status={solverStatus} /> : null}
         <div
           className="sr-only"
-          aria-label={`Permissions ${writeAllowed ? "planning.draft" : ""} ${archiveAllowed ? "workspace.archive" : ""}`}
+          aria-label={`Permissions ${readAllowed ? "schedule.read_team" : ""} ${writeAllowed ? "planning.draft" : ""} ${shiftCreateAllowed ? "shift.create" : ""} ${shiftUpdateAllowed ? "shift.update" : ""} ${shiftActionAllowed ? "shift.action" : ""} ${publishAllowed ? "workspace.publish" : ""} ${archiveAllowed ? "workspace.archive" : ""}`}
         >
           {archiveAllowed ? "Archive enabled" : "Archive unavailable"}
         </div>

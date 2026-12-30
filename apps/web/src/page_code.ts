@@ -161,6 +161,7 @@ export const planningOf=plannerCode.on('planningOf');
 
 export const rulesCode=lazy(()=>import('./rules_pages.js'));
 export const mountOrganisationFloors=rulesCode.here('mountOrganisationFloors');
+export const organisationFloors=rulesCode.here('organisationFloors');
 export const ruleCataloguePage=rulesCode.here('ruleCataloguePage');
 export const readRuleCatalogue=rulesCode.here('readRuleCatalogue');
 export const relaxForPerson=rulesCode.here('relaxForPerson');

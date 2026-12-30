@@ -39,7 +39,7 @@ def test_department_reader_gets_only_active_org_floors_and_no_foreign_tenant(h):
         foreign = m.Organisation(name="Synthetic foreign floor organisation", timezone="UTC")
         db.add(foreign)
         db.flush()
-        today = date.today()
+        today = m.now().date()
         rows = [
             _floor(organisation_id=h.seed["organisation_id"], status="active", name="Synthetic active floor", floor_id="active-floor", proposer=proposer, approver=approver),
             _floor(organisation_id=h.seed["organisation_id"], status="proposed", name="Synthetic proposed floor", floor_id="proposed-floor", proposer=proposer, approver=approver),

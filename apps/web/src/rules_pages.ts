@@ -1,6 +1,6 @@
 /** The Rules page and what opens from a rule. Loaded whole, on the first visit: page_code.ts. */
 export {ruleCataloguePage,readRuleCatalogue,readRulesAhead,relaxForPerson,promoteAdjustment} from './rule_catalogue.js';
-export {mountOrganisationFloors} from './org_floors_view.js';
+export {mountOrganisationFloors,organisationFloors} from './org_floors_view.js';
 export {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 export {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 export {dutyStaffingReviews} from './duty_staffing.js';

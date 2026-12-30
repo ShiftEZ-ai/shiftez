@@ -1,6 +1,6 @@
 /** Read-only organisation compliance floors shown above department Rules. */
 import {badge,byLabel,departmentToday,el,formatDate,helpButton,icon} from './dom.js';
-import {get,sessionChanged} from './api.js';
+import {get,keptRead,sessionChanged,type KeptReadOptions} from './api.js';
 import {lastIncludedDate} from './date_picker.js';
 import {namer} from './rule_words.js';
 import {ruleSentence} from './rule_view.js';
@@ -8,7 +8,11 @@ import type {Context} from './forms.js';
 import type {Row} from './types.js';
 
 type OrganisationFloor=Row&{name?:string;status?:string;starts_on?:string;ends_on?:string|null;definition?:Row;kind?:string};
-type FloorResponse={floors?:OrganisationFloor[];can_manage?:boolean};
+export type FloorResponse={floors?:OrganisationFloor[];can_manage?:boolean};
+
+const ORG_FLOORS:KeptReadOptions={scopes:['rules','settings','access'],cap:2,pastDraftEdits:true};
+export const organisationFloors=(read:typeof get=get)=>
+  keptRead('/api/organisation/compliance-floors',()=>read<FloorResponse>('/api/organisation/compliance-floors'),ORG_FLOORS).p;
 
 const FLOOR_HELP='Mandatory across every department in this organisation. Local department rules and exceptions cannot relax these floors.';
 const mountGeneration=new WeakMap<HTMLElement,number>();
@@ -31,11 +35,11 @@ const floorRow=(ctx:Context,floor:OrganisationFloor)=>el('li',{class:'org-floor-
   el('p',{class:'org-floor-summary'},summary(ctx,floor)),
   badge(dateWords(floor),'neutral','org-floor-date'));
 
-export async function mountOrganisationFloors(ctx:Context,host:HTMLElement){
+export async function mountOrganisationFloors(ctx:Context,host:HTMLElement,floorsRead?:Promise<FloorResponse>){
   const generation=(mountGeneration.get(host)||0)+1;
   mountGeneration.set(host,generation);
   try{
-    const response=await get<FloorResponse>('/api/organisation/compliance-floors');
+    const response=await (floorsRead||organisationFloors());
     if(mountGeneration.get(host)!==generation)return;
     const today=departmentToday();
     const floors=(response.floors||[]).filter(floor=>floor.status==='active' && !!floor.starts_on && floor.starts_on<=today && (!floor.ends_on || floor.ends_on>today)).map(floor=>({label:String(floor.name||floor.id),floor})).sort(byLabel).map(item=>item.floor);

@@ -422,6 +422,46 @@ def _(h, _kind):
                             'reason': REASON}, organisation)
 
 
+@case('organisation.export')
+def _(h, _kind):
+    object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
+    return Change('admin', {'reason': REASON})
+
+
+@case('organisation.restore')
+def _(h, _kind):
+    artifact = h.command('admin', 'organisation.export', {'reason': REASON})['artifact']
+    return Change('admin', {'artifact': artifact, 'reason': REASON}, str(uuid.uuid4()))
+
+
+@case('person.dsar.export')
+def _(h, _kind):
+    person_id = h.get('staff', '/api/me')['person']['id']
+    return Change('staff', {}, {'id': person_id})
+
+
+def inactive_person(h):
+    person_id = h.seed['people'][0]
+    with transaction(h.app.state.engine) as db:
+        revision = db.get(m.Person, person_id).revision
+    row = h.configure('people', {'display_name': 'Synthetic leaver', 'active': False},
+                      person_id, revision, role='coordinator')['record']
+    return row
+
+
+@case('person.dsar.verify')
+def _(h, _kind):
+    row = inactive_person(h)
+    h.command('admin', 'person.anonymise', {'reason': REASON}, row['id'], row['revision'])
+    return Change('admin', {}, {'id': row['id']})
+
+
+@case('person.dsar.erase')
+def _(h, _kind):
+    row = inactive_person(h)
+    return Change('admin', {'reason': REASON}, row)
+
+
 @case('branding.update', 'branding.undo')
 def _(h, kind):
     names = {'app_name': 'Synthetic rota', 'institution_name': 'Synthetic institution', 'reason': REASON}

@@ -42,6 +42,9 @@ def neighbours(answer, **more):
 
 # What a case answers where that is not the usual refusal (see Expected).
 EXPECTED = {
+    **dict.fromkeys(('person.dsar.export', 'person.dsar.verify'), {'reads': True}),
+    'person.dsar.erase': {'neighbours': {'organisation': (409, 'LEGAL_HOLD_UNAVAILABLE'), 'sibling': (409, 'LEGAL_HOLD')},
+                          'stale': (409, 'LEGAL_HOLD')},
     **dict.fromkeys(('absence_report.settings', 'catalogue.create', 'catalogue.create:people', 'event_types.import_defaults',
                      'email.microsoft.connect', 'email.microsoft.disconnect',
                      'policy.create', 'rule.propose', 'rule.unacknowledge', 'review_route.create',

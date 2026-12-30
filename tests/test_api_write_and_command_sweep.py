@@ -76,6 +76,10 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
         "score.settings", "score.settings.rollback", "self_approval.grant",
         "self_approval.restore", "self_approval.revoke", "series.occurrence.cancel",
     ), ADMIN),
+    **dict.fromkeys(("organisation.export", "organisation.restore"), roles("admin", "operator")),
+    "person.dsar.export": roles("staff", "admin", "operator"),
+    "person.dsar.verify": roles("admin", "operator"),
+    "person.dsar.erase": ADMIN,
     **dict.fromkeys((
         "agent_grant.revoke",
         "calendar_feed.create", "calendar_feed.revoke", "calendar_feed.settings",

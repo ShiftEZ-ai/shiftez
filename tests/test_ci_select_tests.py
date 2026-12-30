@@ -1740,10 +1740,12 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
                 if step.get("if") == "matrix.needs_web"] == [
             "actions/setup-node", "actions/cache/restore", "actions/download-artifact", "Check the shared web client"]
-    # The issue line is only for a pull request. Everything else in this job always runs.
+    # The issue line and changed-file lint are only for a pull request.
+    # Everything else in this job always runs.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == [
         "github.event_name == 'pull_request'",
         "github.ref == 'refs/heads/main' && steps.uv_static_cache.outputs.cache-hit != 'true'",
+        "github.event_name == 'pull_request'",
     ]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
         "${{ github.event_name == 'pull_request' && (github.event.pull_request.draft"

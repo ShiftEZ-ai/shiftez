@@ -95,6 +95,9 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Pytest tests must use plain functions/classes with assert (CI shard splitting
+# forbids unittest.TestCase).
+"tests/**/*.py" = ["S101"]
 # This test intentionally invokes the local Ruff executable to prove the gate
 # rejects a real violation. The subprocess is fixed and local by construction.
 "tests/test_ruff_config.py" = ["S603"]

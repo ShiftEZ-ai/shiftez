@@ -31,7 +31,7 @@ type Load={duties:number;hours:number};
 
 // Kept while the page is open: the place chosen, whether the panel is folded, and its height (share of the space).
 /** The last save made here: said, with the rota's new totals, until something else is chosen. */
-let done:{workspace:string;shift:string;person:string;said:string;issues:number|null;revision:number}|null=null;
+let done:{workspace:string;shift:string;person:string;who:string;replaced?:string;duty?:string;issues:number|null;revision:number}|null=null;
 let place:Place|null=null,cover:{workspace:string;person:string}|null=null;
 const media=(q:string)=>typeof matchMedia==='function'&&matchMedia(q).matches,touch=()=>media('(pointer:coarse)');
 /** Too narrow for the session panel beside the grid (a tablet): it stands under the grid and lists the people itself. */
@@ -235,7 +235,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     const s=sessionNow(done.shift);if(!s||!s.participants.some(p=>p.person_id===done!.person)){done=null;return null;}
     const now=live().workspace,v=now.validation,read=Number(now.revision)>=done.revision&&!serverChecking(v),checked=read&&hooks.fresh,c=coverOf(live()).get(s.id);
     const count=checked?v?.error_count:read?undefined:done.issues,full=checked&&!!c&&!c.open&&!place&&!cover;
-    return el('div',{class:'wg-done',role:'status'},wbIcon('check'),el('span',{class:'truncate'},done.said+(full?' Every place is filled.':'')+(count===undefined?'':count===null?' Checking the rest of the rota…':rotaWords(count))),
+    return el('div',{class:'wg-done',role:'status'},wbIcon('check'),el('span',{class:'truncate'},bidi(done.who),done.replaced?' replaces ':' added to ',bidi(done.replaced||done.duty||''),'.',full?' Every place is filled.':'',count===undefined?'':count===null?' Checking the rest of the rota…':rotaWords(count)),
       full&&!isClosed(s)&&!s.locked?button('Add another person anyway',()=>another(s.id),'ghost small'):null);}
 
   /** The plan for everything someone away still holds: each person who would take a duty, on the grid's days. */
@@ -287,7 +287,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
         busy=`${w.id}:${shift.id}`;grid.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),'Saving…');
         void ask.assign(c,result).then(saved=>{
           // The next open place of the same session, or everyone again: never a place that is filled now.
-          if(saved)done={workspace:w.id,shift:shift.id,person:c.person_id,said:leaving?`${isolate(name)} replaces ${isolate(fullNameOf(people.get(leaving.person_id)))}.`:`${isolate(name)} added to ${isolate(shift.type_snapshot.name)}.`,issues:saved.issues,revision:saved.revision};
+          if(saved)done={workspace:w.id,shift:shift.id,person:c.person_id,who:name,replaced:leaving?fullNameOf(people.get(leaving.person_id)):undefined,duty:leaving?undefined:shift.type_snapshot.name,issues:saved.issues,revision:saved.revision};
           if(saved&&place?.shift===shift.id&&(place.replace||place.more||c.fills===true&&openPlaces(coverOf(h.data).get(shift.id))<=1)){place=null;find='';}
           // Drawn again at once, so the same place is never offered twice; a list still on the page asks afresh.
           busy='';grid.removeAttribute('aria-busy');redraw();kept();}).catch(e=>{busy='';reportError(e);});});

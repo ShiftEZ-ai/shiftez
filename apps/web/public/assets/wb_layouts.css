@@ -69,6 +69,8 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-line{display:flex;align-items:center;gap:var(--space-1-5);width:100%;min-width:0;min-height:var(--space-5);padding:0 var(--space-1);border:0;border-radius:var(--r-xs);background:transparent;color:var(--ink-2);text-align:start;font-size:var(--text-xs)}
 .wl-line:hover{background:var(--hover)}
 .wl-line b{flex:0 1 auto;min-width:0;font-weight:500}
+.wl-line b>bdi:only-child{display:block}
+.wl-line b.truncate>bdi{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .wl-line .wl-ico{width:var(--space-4);height:var(--space-4);border-radius:var(--r-xs);background:transparent;color:var(--muted)}
 .wl-ico:has(>.wl-code){width:auto;min-width:var(--space-5);padding-inline:var(--space-0-5)}
 .wl-line .wl-ico:has(>.wl-code){min-width:var(--space-6);justify-items:start;padding:0}
@@ -282,7 +284,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-paper .wl-line{align-items:flex-start;min-height:0;height:auto}
 .wl-paper .wl-line:has(>.wl-at){flex-wrap:wrap}
 .wl-paper .wl-at+.wl-more.truncate{flex:1 0 100%}
-.wl-paper .wl-line :is(b,.wl-more){overflow:visible;white-space:normal;overflow-wrap:anywhere}
+.wl-paper .wl-line :is(b,.wl-more,bdi){overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .wl-paper .wl-year{grid-template-columns:repeat(auto-fit,minmax(11.5rem,1fr))}
 .wl-paper .wl-yc{white-space:nowrap}
 .wl-paper .wl-rh b{flex:1 1 45%;min-width:min-content;display:block;overflow:visible}

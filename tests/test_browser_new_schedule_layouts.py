@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, draft_chip, live_server, sign_in  # noqa: F401
 from .browser_acceptance_support import shot
 
 pytestmark = pytest.mark.browser
@@ -647,13 +647,13 @@ def test_search_enter_filters_and_move_dialog_populates_targets(
             'Search: Nadia Qasim',
         )
         expect(
-            page.locator(f'#schedule-view .wk-cell .pchip[data-person="{person}"]'),
+            page.locator(f'#schedule-view .wk-cell {draft_chip(person)}'),
         ).to_be_visible()
         page.get_by_role('button', name='Show all').click()
         expect(page.locator('.wb-strip')).to_be_hidden()
 
         chip = page.locator(
-            f'#schedule-view .wk-cell .pchip[data-person="{person}"]',
+            f'#schedule-view .wk-cell {draft_chip(person)}',
         ).first
         chip.click(button='right')
         page.get_by_role('menuitem', name='Move to…').click()

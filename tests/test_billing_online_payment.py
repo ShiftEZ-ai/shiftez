@@ -2,6 +2,8 @@
 import hashlib
 import hmac
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
 
 import httpx
 import pytest
@@ -10,7 +12,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import checkouts, payment_providers
+from apps.api.services import checkouts, invoices, payment_providers, payment_webhooks
 from apps.api.services.payment_providers import AuthoritativeStatus
 from apps.worker import main as worker
 
@@ -309,7 +311,8 @@ def test_failed_webhook_retries_and_succeeded_delivery_stays_idempotent(h, provi
 
     monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status', reconcile)
     payload = {'id': 'event-retry', 'type': 'payment_paid', 'data': {'id': 'payment-retry'}}
-    assert webhook(h, organisation_id, payload).status_code == 204
+    first = webhook(h, organisation_id, payload)
+    assert first.status_code == 503 and first.headers['x-payment-webhook'] == 'retry'
     with transaction(h.app.state.engine) as db:
         event = db.scalar(select(m.PaymentWebhookEvent))
         assert event.processing_status == 'failed' and event.processing_error == 'PAYMENT_PROVIDER_UNAVAILABLE'
@@ -366,7 +369,7 @@ def test_webhook_partial_refunds_use_cumulative_delta_and_stable_id(h, provider,
     capture_payload = {'id': 'event-capture-evt-2', 'type': 'payment_captured', 'data': {'id': 'payment-evt-2'}}
     refund_700_payload = {'id': 'event-refund-evt-2-700', 'type': 'payment_refunded',
                           'data': {'id': 'payment-evt-2'}}
-    assert webhook(h, organisation_id, refund_300_payload).status_code == 204
+    assert webhook(h, organisation_id, refund_300_payload).status_code == 503
     with transaction(h.app.state.engine) as db:
         event = db.scalar(select(m.PaymentWebhookEvent).where(
             m.PaymentWebhookEvent.provider_event_id == 'event-refund-evt-2-300'))
@@ -389,6 +392,62 @@ def test_webhook_partial_refunds_use_cumulative_delta_and_stable_id(h, provider,
             ('moyasar', 'payment-evt-2', gross)]
 
 
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_concurrent_cumulative_refunds_lock_before_delta(h, monkeypatch):
+    owing(h)
+    organisation_id = h.seed['organisation_id']
+    reference = 'payment-concurrent-refund'
+    gross = 23097
+    with transaction(h.app.state.engine, write=True) as db:
+        invoices.add_payment(db, organisation_id, 'moyasar', reference, gross, m.now().date())
+
+    refund_300 = AuthoritativeStatus(reference, 'refunded', gross, 'SAR', organisation_id=organisation_id,
+                                     refunded_minor=300)
+    refund_700 = AuthoritativeStatus(reference, 'refunded', gross, 'SAR', organisation_id=organisation_id,
+                                     refunded_minor=700)
+    original_total = payment_webhooks._refunded_total
+    first_read, second_read, release = Event(), Event(), Event()
+    calls, calls_lock = 0, Lock()
+
+    def delayed_total(db, tenant, payment_reference):
+        nonlocal calls
+        total = original_total(db, tenant, payment_reference)
+        with calls_lock:
+            calls += 1
+            ordinal = calls
+        if ordinal == 1:
+            first_read.set()
+            assert release.wait(10)
+        else:
+            second_read.set()
+        return total
+
+    monkeypatch.setattr(payment_webhooks, '_refunded_total', delayed_total)
+
+    def apply(state, started):
+        started.set()
+        with transaction(h.app.state.engine, write=True, serialize=False) as db:
+            return payment_webhooks._apply_payment(db, organisation_id, state, None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(apply, refund_300, Event())
+        assert first_read.wait(10)
+        second_started = Event()
+        second = pool.submit(apply, refund_700, second_started)
+        assert second_started.wait(10)
+        second_read.wait(1)  # It is set on the base implementation before the captured-row lock.
+        release.set()
+        assert first.result(timeout=10) is True
+        assert second.result(timeout=10) is True
+
+    with transaction(h.app.state.engine) as db:
+        refunds = db.scalars(select(m.BillingPayment).where(
+            m.BillingPayment.organisation_id == organisation_id,
+            m.BillingPayment.source == 'moyasar_refund').order_by(m.BillingPayment.amount_minor)).all()
+        assert [(refund.reference, refund.amount_minor) for refund in refunds] == [
+            (f'{reference}:refund:700', -400), (f'{reference}:refund:300', -300)]
+
+
 def test_webhook_event_cannot_cross_organisation_boundary(tenants, monkeypatch):  # noqa: F811
     h, owner, other, _ = tenants
     object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)
@@ -400,7 +459,7 @@ def test_webhook_event_cannot_cross_organisation_boundary(tenants, monkeypatch):
     payload = {'id': 'event-cross', 'type': 'payment_paid', 'organisation_id': other['organisation_id'],
                'data': {'id': 'payment-cross'}}
     response = webhook(h, other['organisation_id'], payload)
-    assert response.status_code == 204
+    assert response.status_code == 503
     with transaction(owner) as db:
         event = db.scalar(select(m.PaymentWebhookEvent).where(
             m.PaymentWebhookEvent.organisation_id == other['organisation_id']))

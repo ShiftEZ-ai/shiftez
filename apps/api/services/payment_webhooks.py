@@ -148,11 +148,13 @@ def _apply_payment(db, organisation_id, state: AuthoritativeStatus, event):
             cumulative = state.amount_minor
         require(isinstance(cumulative, int) and 0 < cumulative <= state.amount_minor,
                 'PAYMENT_AMOUNT', 'The provider reported an invalid cumulative refund', 409)
+        # Serialize cumulative refund reads on the captured payment. The lock in
+        # invoices.add_payment() happens after the delta has already been read.
         captured = db.scalar(select(m.BillingPayment).where(
             m.BillingPayment.organisation_id == organisation_id,
             m.BillingPayment.source == 'moyasar',
             m.BillingPayment.reference == state.reference,
-            m.BillingPayment.amount_minor > 0))
+            m.BillingPayment.amount_minor > 0).with_for_update())
         require(captured is not None, 'PAYMENT_REFUND_ORDER',
                 'The captured payment has not been recorded yet; retry the refund', 409)
         already_refunded = _refunded_total(db, organisation_id, state.reference)
@@ -238,8 +240,8 @@ def receive(engine, organisation_id, raw, headers, settings):
             # durable evidence. Only terminal successes stay idempotently untouched.
             existing.signature_result = 'valid'
             existing.processing_status = 'received'
-            process_event(db, existing, settings)
-            return 'duplicate'
+            status = process_event(db, existing, settings)
+            return 'retry' if status == 'failed' else 'duplicate'
         event = m.PaymentWebhookEvent(organisation_id=organisation_id, provider='moyasar',
             provider_event_id=event_id, event_type=event_type, payload_hash=digest, payload=payload,
             signature_result=signature, processing_status='received')
@@ -250,9 +252,10 @@ def receive(engine, organisation_id, raw, headers, settings):
             db.flush()
             rejection = signature
         else:
-            process_event(db, event, settings)
+            status = process_event(db, event, settings)
+            result = 'retry' if status == 'failed' else 'accepted'
     if rejection == 'unconfigured':
         raise Problem(503, 'PAYMENT_WEBHOOK_SECRET', 'The payment webhook secret is not configured')
     if rejection is not None:
         raise Problem(401, 'PAYMENT_WEBHOOK_SIGNATURE', 'The webhook signature is invalid')
-    return 'accepted'
+    return result

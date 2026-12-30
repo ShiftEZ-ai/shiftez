@@ -5429,7 +5429,8 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "billing-webhook-address", [peer_key(request)], 120, 60,
                 "Too many requests; wait a minute and try again")
         result = payment_webhooks.receive(engine, organisation_id, await request.body(), request.headers, settings)
-        return Response(status_code=204, headers={"X-Payment-Webhook": result})
+        return Response(status_code=503 if result == "retry" else 204,
+                        headers={"X-Payment-Webhook": result})
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):

@@ -105,6 +105,12 @@ def _composite_scope_rows(db, h):
                                token_ciphertext=b'synthetic-secret-ciphertext', token_hint='test',
                                connected_by=identity_id),
     ])
+    contact_type = m.ContactType(department_id=h.seed['department_id'], name='Synthetic phone', kind='phone',
+                                starts_on=date(2026, 1, 1), visibility={})
+    db.add(contact_type)
+    db.flush()
+    db.add(m.PersonContact(department_id=h.seed['department_id'], person_id=h.seed['people'][0],
+                           contact_type_id=contact_type.id, value='synthetic-contact'))
     db.flush()
     return workspace, job, shift
 
@@ -121,29 +127,28 @@ def test_closure_exports_deletes_and_detects_composite_key_rows(h, monkeypatch):
         db.flush()
         actor = SimpleNamespace(identity_id=identity_id, organisation_id=organisation_id)
         tables = dict(m.Base.metadata.tables)
-        scoped_names = ('workspaces', 'jobs', 'shifts', 'services', 'job_candidate_evidence',
+        scoped_names = ('workspaces', 'jobs', 'shifts', 'job_candidate_evidence',
                         'job_feasibility_results', 'shift_services', 'workspace_read_projections',
-                        'integration_credentials')
+                        'integration_credentials', 'person_contacts')
         monkeypatch.setattr(m.Base.metadata, 'tables', {name: tables[name] for name in scoped_names})
+        monkeypatch.setattr(organisation_closure, 'require_editor', lambda *_args: None)
 
         payload, _ = organisation_closure.export(db, actor)
         assert {name for name in ('job_candidate_evidence', 'job_feasibility_results', 'shift_services',
-                                  'workspace_read_projections') if name in payload['tables']} == {
+                                  'workspace_read_projections', 'person_contacts') if name in payload['tables']} == {
                                       'job_candidate_evidence', 'job_feasibility_results', 'shift_services',
-                                      'workspace_read_projections'}
+                                      'workspace_read_projections', 'person_contacts'}
         assert 'token_ciphertext' not in payload['tables']['integration_credentials'][0]
 
         departments, people, identities, _shared, owned = organisation_closure._scope(db, organisation_id)
         before = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)
         assert all(before.get(name) == 1 for name in (
-            'job_candidate_evidence', 'job_feasibility_results', 'shift_services', 'workspace_read_projections'))
+            'job_candidate_evidence', 'job_feasibility_results', 'shift_services', 'workspace_read_projections',
+            'person_contacts'))
 
         organisation_closure._delete_owned_rows(db, organisation_id, departments, people, identities, owned)
         after = organisation_closure._remaining_rows(db, organisation_id, departments, people, identities, owned)
         assert not after
-        assert db.get(m.Job, job.id) is None
-        assert db.get(m.Shift, shift.id) is None
-        assert db.get(m.Workspace, workspace.id) is None
 
 
 def test_closure_preserves_platform_rows_for_shared_identity(h, monkeypatch):

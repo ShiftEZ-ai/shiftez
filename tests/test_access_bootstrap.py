@@ -55,3 +55,24 @@ def test_admin_cannot_disable_the_last_auditor(h):
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Identity, auditor_id).disabled is True
         assert db.get(m.Identity, second_id).disabled is False
+
+
+def test_operator_cannot_revoke_the_last_auditor_but_can_revoke_non_last(h):
+    with transaction(h.app.state.engine) as db:
+        auditor = db.scalar(select(m.RoleBinding).where(
+            m.RoleBinding.identity_id == h.seed['identities']['auditor'],
+            m.RoleBinding.department_id == h.seed['department_id'],
+            m.RoleBinding.role == 'auditor', m.RoleBinding.revoked.is_(False)))
+
+    refused = h.command('operator', 'role.revoke', {'reason': 'Protect the sole Auditor'},
+                        auditor.id, auditor.revision, status=409)
+    assert refused['error']['code'] == 'LAST_AUDITOR'
+
+    replacement = h.command('operator', 'role.grant', {
+        'identity_id': h.seed['identities']['staff'], 'role': 'auditor', 'starts_on': '2020-01-01',
+        'reason': 'Provide Auditor cover before revocation'})['record']
+    revoked = h.command('operator', 'role.revoke', {'reason': 'Revoke covered Auditor access'},
+                        auditor.id, auditor.revision)
+    assert revoked['record']['revoked'] is True
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.RoleBinding, replacement['id']).revoked is False

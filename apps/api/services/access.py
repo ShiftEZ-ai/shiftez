@@ -658,6 +658,8 @@ def access_command(db, actor, command, settings):
                     "Keep at least one admin: give someone else the Admin role first", 409)
         if row.role == s.INSTALLATION_ADMIN_ROLE:
             keep_installation_admin(db, actor, binding_id=row.id)
+        if row.role == "auditor":
+            keep_auditor(db, {row.identity_id}, actor.department_id)
         if row.role in s.SYSTEM_ROLES:
             from .independence import today as local_today
             if live_role_holder(db, row, local_today(db, actor.department_id)):

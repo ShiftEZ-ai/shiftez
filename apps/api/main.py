@@ -6383,6 +6383,15 @@ def create_app(settings: Settings | None = None, engine=None):
             return response
         return await index()
 
+    # Public self-serve pages use the same strict, CSP-bearing shell as sign-in. Keeping these
+    # routes explicit prevents an unbuilt or authenticated app page from handling a public link.
+    @app.get("/signup")
+    @app.get("/verify-email")
+    @app.get("/verify-email/{token}")
+    @app.get("/onboarding")
+    async def public_self_serve_page():
+        return await index()
+
     agent_transport.register(app)
 
     @app.get("/n/{token}")

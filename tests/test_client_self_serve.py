@@ -11,8 +11,8 @@ def test_public_self_serve_routes_and_endpoint_gap_contract_are_explicit():
     source = (WEB / "self_serve.ts").read_text(encoding="utf-8")
     assert "SELF_SERVE_ENDPOINTS" in source
     for endpoint in (
-        "/auth/signup",
-        "/auth/verify-email",
+        "/api/signup",
+        "/api/signup/verify",
         "/auth/onboarding/complete",
         "/api/context",
         "/api/context/switch",
@@ -21,6 +21,21 @@ def test_public_self_serve_routes_and_endpoint_gap_contract_are_explicit():
     assert "endpointGap" in source
     assert "publicSelfServePage" in source
     assert "clearSessionState()" in source
+    assert "request<unknown>(SELF_SERVE_ENDPOINTS.signup" in source
+    assert "request<unknown>(SELF_SERVE_ENDPOINTS.verify" in source
+    assert "parseSignupAccepted" in source
+    assert "parseSignupVerification" in source
+    assert "admin_name" not in source.split("const payload:SignupPayload", 1)[1].split("const result", 1)[0]
+    assert "password" not in source.split("function signupPage", 1)[1].split("function tokenPage", 1)[0]
+
+
+def test_signup_shell_routes_are_explicit_and_share_the_csp_shell():
+    main = (ROOT / "apps/api/main.py").read_text(encoding="utf-8")
+    assert '@app.get("/signup")' in main
+    assert '@app.get("/verify-email")' in main
+    assert '@app.get("/verify-email/{token}")' in main
+    assert '@app.get("/onboarding")' in main
+    assert "return await index()" in main
 
 
 def test_public_routes_bypass_authenticated_app_and_context_switcher_is_lazy():

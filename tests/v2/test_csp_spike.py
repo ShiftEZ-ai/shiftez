@@ -7,8 +7,6 @@ import subprocess
 import threading
 from pathlib import Path
 import pytest
-
-log = logging.getLogger(__name__)
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
@@ -39,8 +37,10 @@ def test_csp_spike_all_browsers():
                 browser_type = getattr(pw, name)
                 try:
                     browser = browser_type.launch()
-                except Exception:
-                    log.debug("csp_spike_browser_unavailable", exc_info=True, extra={"browser": name})
+                except Exception as exc:
+                    logging.getLogger(__name__).debug(
+                        'Skipping unavailable browser %s: %s', name, exc
+                    )
                     continue
                 try:
                     page = browser.new_page()

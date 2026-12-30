@@ -56,12 +56,12 @@ export const quotaMeasure=(r:QuotaRow)=>{const ids=r.assignment_type_ids||[];
 const ANY='*';
 const takenBy=(t:ScopeTree|null|undefined):string[]=>!t?[]:t.conditions?t.conditions.flatMap(takenBy)
   :t.field==='outranked_by'?(t.values||[]).map(v=>String(v).split('#')[0].split(':').at(-1)!):t.field==='own_line_of'?[ANY]:[];
-/** What a total is set against. No `row`: two lines of one rule share the period (a person's own line begins or ends
- *  inside it), so no one number stands against the whole count; `over`: the check says one of them is broken. */
+/** What a total is set against. No `row`: lines share the period or a broken limit holds on only a part of it, so no
+ *  one number stands against the whole count; `over`: the check says one of them is broken. */
 export interface QuotaMatch{row?:QuotaRow;period:string;over?:boolean}
 /** Prefer the view's own quota, then the whole rota's if it contains the view. Within either window prefer a
  *  maximum or target to a minimum. Keep the server's count paired with its amount, even for scoped quotas. A broken
- *  number of a shared period comes before any other, so that it is never hidden. */
+ *  number on all or part of the view comes before any other, so that it is never hidden. */
 export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota:Row){
   const byPerson=new Map<string,Map<string,QuotaMatch&{rank:number}>>();
   const lookup=(pid:string,key:string):QuotaMatch|undefined=>byPerson.get(pid)?.get(key);
@@ -81,16 +81,17 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   };
   for(const row of rows){
     const exact=row.starts_on===first&&row.ends_on===until;
-    if(!exact&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
+    const part=!exact&&first<=row.starts_on&&row.starts_on<row.ends_on&&row.ends_on<=until&&quotaOver(row);
+    if(!exact&&!part&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
     const key=quotaMeasure(row);if(!key)continue;
-    const parts=others(row),over=!!parts.length&&[row,...parts].some(r=>quotaOver(r));
+    const parts=part?[]:others(row),over=part||!!parts.length&&[row,...parts].some(r=>quotaOver(r));
     if(parts.length&&!over)continue;
-    const rank=(exact?0:3)+(over?0:row.comparison==='minimum'?2:1);
+    const rank=(exact||part?0:3)+(over?0:row.comparison==='minimum'?2:1);
     const pid=row.person_id;
     if(!byPerson.has(pid))byPerson.set(pid,new Map());
     const measures=byPerson.get(pid)!,previous=measures.get(key);
     if(previous&&previous.rank<=rank)continue;
-    const period=exact?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
+    const period=exact||part?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
     measures.set(key,over?{period,over,rank}:{row,period,rank});
   }
   return lookup;

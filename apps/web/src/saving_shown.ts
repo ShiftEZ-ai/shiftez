@@ -16,15 +16,23 @@ import type {Row,WorkspaceData} from './types.js';
  *  rota is closed to this person nothing that waits is sent. What is not sent is kept as typed (`held`) until the person
  *  opens it again: its message has no other way to close, and leaving the page asks. */
 type Saving={rota:string;shift:string;payload:Row;sent:Row;/** The session with only this change's people and details. */fields:Partial<Row>;label:string;
-  state:'saving'|'unconfirmed';form:HTMLFormElement;parked:Parked;/** The changes its form was opened on top of. */on:readonly Saving[];
+  state:'saving'|'unconfirmed';form:HTMLFormElement|null;parked:Parked;/** The changes its form was opened on top of. */on:readonly Saving[];
   outcome?:'saved'|'refused';why:string;/** Its refusal holds for every session of the rota. */closes:boolean;/** The session as the server then had it. */stored?:Row;
   /** The rota's version it was made on, and, without an answer but found in the rota, the one it led to. */from?:number;led?:number;
   /** It has an answer, or is known to have none yet (not confirmed). */answered:Promise<void>;answer:()=>void;
   /** Saved or refused for certain. */ended:Promise<void>;end:()=>void;
   draw:(ids:string[])=>boolean;show:()=>Promise<unknown>;now:(id:string)=>Row|undefined;fresh?:(id:string)=>Promise<Row|undefined>;close?:()=>void};
 type Held={covers:readonly Saving[];parked:Parked;close:()=>void};
+const NOOP_PARKED:Parked={back:()=>{},end:()=>{}};
+const NOOP_DRAW=()=>false,NOOP_SHOW=()=>Promise.resolve(),NOOP_NOW=()=>undefined;
 let open:Saving[]=[],held:Held[]=[],version=0;
-const set=(next:Saving[])=>{open=next;version++;};
+let drawn=new WeakMap<WorkspaceData,{version:number;data:WorkspaceData}>();
+const set=(next:Saving[])=>{open=next;version++;drawn=new WeakMap();};
+/** Detach and release DOM/closure retainers on a settled saving entry so old snapshots never pin closed forms. */
+function releaseParked(o:Saving){
+  const p=o.parked;o.parked=NOOP_PARKED;p.end();
+  o.form=null;o.draw=NOOP_DRAW;o.show=NOOP_SHOW;o.now=NOOP_NOW;o.fresh=undefined;o.close=undefined;
+}
 /** What may differ for a change to be shown before its answer: the session stays where the grid has it. */
 const SHOWN=new Set(['participants','attributes']);
 /** On a session drawn with open changes: the session without them, and the changes. A copy of the row keeps it. */
@@ -32,7 +40,6 @@ const UNDER=Symbol('under');
 type Under={row:Row;on:readonly Saving[]};
 const under=(s:Row)=>(s as unknown as {[UNDER]?:Under})[UNDER];
 
-const drawn=new WeakMap<WorkspaceData,{version:number;data:WorkspaceData}>();
 /** The rota as held with the changes still being saved on top, in the order they were made. */
 export function withSaving(data:WorkspaceData):WorkspaceData{
   const mine=open.filter(o=>o.rota===String(data.workspace.id));if(!mine.length)return data;
@@ -115,7 +122,7 @@ export function showSaving(o:{form:HTMLFormElement;rota:string;shift:Row;sent:Ro
   mine.parked=parked;
   // This sending ends once: the form can be brought back and saved again.
   const ends=new AbortController(),{signal}=ends;
-  o.form.addEventListener('rota-form-saved',()=>{ends.abort();if(open.includes(mine)){settle(mine,'saved');o.draw([id]);}mine.parked.end();},{signal});
+  o.form.addEventListener('rota-form-saved',()=>{ends.abort();if(open.includes(mine)){settle(mine,'saved');o.draw([id]);}releaseParked(mine);},{signal});
   o.form.addEventListener('rota-form-refused',e=>{ends.abort();
     if(!open.includes(mine))return;  // held back with an earlier one: that message covers it
     const {error,said}=(e as CustomEvent<{error:unknown;said:string}>).detail;
@@ -161,7 +168,7 @@ function settle(o:Saving,outcome:'saved'|'refused'){
 function confirmed(o:Saving,now?:Row){
   // Known late, the session may hold somebody else's change by now: that is never taken for this one's.
   const late=o.state==='unconfirmed';o.stored=late&&now&&changedFields(o.sent,now).length?undefined:now;settle(o,'saved');
-  if(late){o.close?.();o.parked.end();}
+  if(late){o.close?.();releaseParked(o);}
 }
 /** `first` was refused: its change goes, and with it what was made on top of it, or everything that waits when the rota
  *  is closed to this person. One lasting message for each session, with everything typed for it. */
@@ -172,7 +179,7 @@ function refuse(first:Saving,why:string){
   first.draw([...new Set(gone.map(o=>o.shift))]);
   // A later form of a session holds the changes it was opened on top of: it alone is offered again.
   const kept=gone.filter(o=>!gone.some(x=>x.on.includes(o)));
-  for(const o of gone)if(!kept.includes(o))o.parked.end();
+  for(const o of gone)if(!kept.includes(o))releaseParked(o);
   for(const o of kept){
     const covers=[...gone.filter(x=>o.on.includes(x)),o],sent=covers.includes(first);
     keep(o,covers,`${o.label} was not ${sent?'saved':'sent'}: ${why}${sent&&covers.length>1?' Your later change of this session was not sent either.':''}`);
@@ -199,4 +206,4 @@ if(typeof window!=='undefined')window.addEventListener('rota-save-failed',e=>{
   const o=open.find(o=>o.shift===String(payload?.shift_id)&&o.state==='saving');if(o)o.closes=true;});
 const oneLine=(text:string)=>{const line=text.replace(/\s+/g,' ').trim(),end=/[.!?](?=\s|$)/.exec(line);return end?line.slice(0,end.index+1):line?`${line}.`:'The server refused it.';};
 // Another account never sees, nor brings back, what this one typed.
-onSessionReset(()=>{const all=open,kept=held;held=[];set([]);for(const o of all){o.answer();o.end();o.close?.();o.parked.end();}for(const h of kept){h.close();h.parked.end();}});
+onSessionReset(()=>{const all=open,kept=held;held=[];set([]);for(const o of all){o.answer();o.end();o.close?.();releaseParked(o);}for(const h of kept){h.close();h.parked.end();for(const o of h.covers)releaseParked(o);}});

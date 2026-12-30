@@ -3,7 +3,7 @@ import json
 import re
 from unicodedata import category, normalize
 
-from sqlalchemy import Boolean, String, false, func, literal, or_, select, true
+from sqlalchemy import Boolean, String, false, func, literal, or_, select, true, union_all
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
 from apps.api import models as m
@@ -202,13 +202,20 @@ def register_sqlite(connection):
         _reference_overlap(json.loads(doc or '{}'), field, json.loads(values)), deterministic=True)
 
 
-def _models():
+def _build_models():
     from .bulk_selection import MODELS
     return {**MODELS, 'workspaces': m.Workspace, 'audit': m.AuditEvent, 'operations': m.Outbox,
             'notifications': m.Notification, 'timeline': m.Person}
 
 
-def _text_fields(cls):
+_SEARCH_MODELS = _build_models()
+
+
+def _models():
+    return _SEARCH_MODELS
+
+
+def _build_text_fields(cls):
     from .bulk_selection import PRIVATE
     return tuple(column.key for column in cls.__table__.columns
         if isinstance(column.type, String) and not column.foreign_keys and column.key not in {
@@ -217,13 +224,13 @@ def _text_fields(cls):
             'event_key'})
 
 
-def _direct(cls):
-    targets = {model.__table__.name: kind for kind, model in _models().items() if kind in s.SEARCH_ENTITY_KINDS}
+def _build_direct(cls):
+    targets = {model.__table__.name: kind for kind, model in _SEARCH_MODELS.items() if kind in s.SEARCH_ENTITY_KINDS}
     return {column.key: targets[fk.column.table.name] for column in cls.__table__.columns for fk in column.foreign_keys
             if fk.column.table.name in targets}
 
 
-def _json_fields(cls):
+def _build_json_fields(cls):
     fields = {field['key']: field['kind'] for field in s.CONDITION_FIELD_DEFINITIONS if field['kind'] in s.SEARCH_ENTITY_KINDS}
     fields['tags'] = 'tags'
     if cls in {m.Policy, m.RecurringSeries, m.DepartmentContent, m.Event}:
@@ -231,7 +238,24 @@ def _json_fields(cls):
     return {}
 
 
-def registry():
+_SEARCH_TEXT_FIELDS = {cls: _build_text_fields(cls) for cls in set(_SEARCH_MODELS.values())}
+_SEARCH_DIRECT = {cls: _build_direct(cls) for cls in set(_SEARCH_MODELS.values())}
+_SEARCH_JSON_FIELDS = {cls: _build_json_fields(cls) for cls in set(_SEARCH_MODELS.values())}
+
+
+def _text_fields(cls):
+    return _SEARCH_TEXT_FIELDS[cls]
+
+
+def _direct(cls):
+    return _SEARCH_DIRECT[cls]
+
+
+def _json_fields(cls):
+    return _SEARCH_JSON_FIELDS[cls]
+
+
+def _build_registry():
     result = {}
     for collection, cls in _models().items():
         kinds = set(_direct(cls).values()) | set(_json_fields(cls).values())
@@ -259,6 +283,13 @@ def registry():
     return result
 
 
+_SEARCH_REGISTRY = _build_registry()
+
+
+def registry():
+    return _SEARCH_REGISTRY
+
+
 def _active(cls, day):
     clauses = []
     if hasattr(cls, 'starts_on'):
@@ -281,7 +312,7 @@ def _entities(db, actor, kind):
 
 
 def matching_entities(db, actor, kinds, q, options):
-    """At most the existing collection candidate ceiling, batched by kind, never per record."""
+    """At most the existing collection candidate ceiling, batched in one projected SQL round-trip."""
     from .bulk_selection import MAX_CANDIDATES
     selected = options.reference
     if not (q or '').strip() and not selected:
@@ -289,52 +320,74 @@ def matching_entities(db, actor, kinds, q, options):
     if selected:
         require(selected.kind in kinds, 'SEARCH_REFERENCE', 'This collection does not support that reference kind', 422)
         kinds = (selected.kind,)
-    found = {}
+    models = _models()
+    found, parts = {}, []
     for kind in kinds:
-        cls = _models().get(kind)
+        cls = models.get(kind)
         query = _entities(db, actor, kind)
         if cls is None or query is None:
             continue
+        found[kind] = set()
+        if kind == 'tags':
+            found['_tag_names'] = set()
         query = query.where(cls.id == selected.id) if selected else query.where(text_predicate(
             [getattr(cls, key) for key in _text_fields(cls)], q, options))
-        rows = list(db.scalars(query.order_by(cls.id).limit(MAX_CANDIDATES + 1)))
-        require(len(rows) <= MAX_CANDIDATES, 'SEARCH_LIMIT', 'Narrow the related-record search', 422)
-        found[kind] = {row.id for row in rows}
-        if kind == 'tags':
-            found['_tag_names'] = {row.name for row in rows}
+        name_col = cls.name.label('name') if kind == 'tags' else literal(None, String).label('name')
+        sub = query.with_only_columns(cls.id.label('id'), name_col).order_by(cls.id).limit(MAX_CANDIDATES + 1).subquery()
+        parts.append(select(literal(kind, String).label('kind'), sub.c.id, sub.c.name).select_from(sub))
+    if not parts:
+        return found
+    statement = parts[0] if len(parts) == 1 else union_all(*parts)
+    counts = dict.fromkeys(found, 0)
+    for kind, ident, name in db.execute(statement):
+        counts[kind] += 1
+        require(counts[kind] <= MAX_CANDIDATES, 'SEARCH_LIMIT', 'Narrow the related-record search', 422)
+        found[kind].add(ident)
+        if kind == 'tags' and name is not None:
+            found['_tag_names'].add(name)
     return found
 
 
 def _related(cls, collection, actor, found, day):
     clauses = []
     for field, kind in _direct(cls).items():
-        clauses.append(getattr(cls, field).in_(found.get(kind, set())))
-    for column in cls.__table__.columns:
-        if any(fk.column.table.name == 'identities' for fk in column.foreign_keys) and found.get('people'):
-            clauses.append(getattr(cls, column.key).in_(select(m.Identity.id).where(
-                m.Identity.person_id.in_(found['people']))))
+        if values := found.get(kind):
+            clauses.append(getattr(cls, field).in_(values))
+    if people_found := found.get('people'):
+        identity_ids = select(m.Identity.id).where(m.Identity.person_id.in_(people_found))
+        for column in cls.__table__.columns:
+            if any(fk.column.table.name == 'identities' for fk in column.foreign_keys):
+                clauses.append(getattr(cls, column.key).in_(identity_ids))
     if collection in s.TAG_KINDS or collection == 'policy_lines':
         kind = 'policies' if collection == 'policy_lines' else collection
-        clauses.append(cls.id.in_(select(m.TagMember.member_id).where(m.TagMember.department_id == actor.department_id,
-            m.TagMember.kind == kind, m.TagMember.tag_id.in_(found.get('tags', set())))))
+        if tag_ids := found.get('tags'):
+            clauses.append(cls.id.in_(select(m.TagMember.member_id).where(m.TagMember.department_id == actor.department_id,
+                m.TagMember.kind == kind, m.TagMember.tag_id.in_(tag_ids))))
         if hasattr(cls, 'tags'):
-            clauses.append(json_reference(cls.tags, 'tags', found.get('_tag_names', set()) | found.get('tags', set())))
+            tag_values = found.get('_tag_names', set()) | found.get('tags', set())
+            if tag_values:
+                clauses.append(json_reference(cls.tags, 'tags', tag_values))
     if cls is m.Tag:
         for kind in set(s.TAG_KINDS) & found.keys():
-            clauses.append(cls.id.in_(select(m.TagMember.tag_id).where(m.TagMember.department_id == actor.department_id,
-                m.TagMember.kind == kind, m.TagMember.member_id.in_(found[kind]))))
+            if values := found[kind]:
+                clauses.append(cls.id.in_(select(m.TagMember.tag_id).where(m.TagMember.department_id == actor.department_id,
+                    m.TagMember.kind == kind, m.TagMember.member_id.in_(values))))
     if cls is m.Person:
         for model, field, kind in ((m.ProgrammeMembership, 'programme_id', 'programmes'), (m.Membership, 'category_id', 'categories'),
                 (m.Eligibility, 'service_id', 'services'), (m.CapabilityGrant, 'capability_id', 'capabilities')):
-            clauses.append(cls.id.in_(select(model.person_id).where(model.department_id == actor.department_id,
-                getattr(model, field).in_(found.get(kind, set())), *_active(model, day))))
+            if values := found.get(kind):
+                clauses.append(cls.id.in_(select(model.person_id).where(model.department_id == actor.department_id,
+                    getattr(model, field).in_(values), *_active(model, day))))
     if cls is m.Programme:
-        clauses.append(cls.id.in_(select(m.ProgrammeMembership.programme_id).where(
-            m.ProgrammeMembership.department_id == actor.department_id, m.ProgrammeMembership.person_id.in_(found.get('people', set())),
-            *_active(m.ProgrammeMembership, day))))
+        if people_found:
+            clauses.append(cls.id.in_(select(m.ProgrammeMembership.programme_id).where(
+                m.ProgrammeMembership.department_id == actor.department_id, m.ProgrammeMembership.person_id.in_(people_found),
+                *_active(m.ProgrammeMembership, day))))
     if cls is m.Shift:
-        clauses.append(cls.id.in_(select(m.Assignment.shift_id).where(m.Assignment.person_id.in_(found.get('people', set())))))
-        clauses.append(cls.id.in_(select(m.ShiftService.shift_id).where(m.ShiftService.service_id.in_(found.get('services', set())))))
+        if people_found:
+            clauses.append(cls.id.in_(select(m.Assignment.shift_id).where(m.Assignment.person_id.in_(people_found))))
+        if services_found := found.get('services'):
+            clauses.append(cls.id.in_(select(m.ShiftService.shift_id).where(m.ShiftService.service_id.in_(services_found))))
     if hasattr(cls, 'definition'):
         for field, kind in _json_fields(cls).items():
             values = found.get(kind, set()) | (found.get('_tag_names', set()) if kind == 'tags' else set())
@@ -352,13 +405,19 @@ def predicate(db, actor, collection, q, options, *, as_of=None, columns=None, pe
     cls = _models()[collection]
     meta = registry()[collection]
     require(options.scope in meta['scopes'], 'SEARCH_SCOPE', 'This collection does not support that search scope', 422)
-    from .independence import today
-    day = as_of or today(db, actor.department_id)
     kinds = set(meta['reference_kinds']) | ({collection} if collection in s.SEARCH_ENTITY_KINDS else set())
     found = matching_entities(db, actor, kinds, q, options) if found is None and (options.scope != 'self' or options.reference) else (found or {})
-    from .bulk_selection import _read_column
-    own = cls.id.in_(found.get(collection, set())) if options.reference else text_predicate(
-        columns if columns is not None else [_read_column(db, cls, key, actor) for key in meta['text_fields']], q, options)
+    own = None
+    if options.scope != 'related':
+        from .bulk_selection import _read_column
+        own = cls.id.in_(found.get(collection, set())) if options.reference else text_predicate(
+            columns if columns is not None else [_read_column(db, cls, key, actor) for key in meta['text_fields']], q, options)
+        if options.scope == 'self':
+            return own
+    day = as_of
+    if day is None and cls in {m.Person, m.Programme}:
+        from .independence import today
+        day = today(db, actor.department_id)
     related = _related(cls, collection, actor, found, day)
     if people:
         from .bulk_selection import _people_query
@@ -370,7 +429,7 @@ def predicate(db, actor, collection, q, options, *, as_of=None, columns=None, pe
         else:
             named = named.where(text_predicate([m.Person.display_name], q, options))
         related = or_(related, *(column.in_(named) for column in people))
-    return own if options.scope == 'self' else related if options.scope == 'related' else or_(own, related)
+    return related if options.scope == 'related' else or_(own, related)
 
 
 def suggestions(db, actor, collection, kind, q, limit):

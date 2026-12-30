@@ -13,7 +13,7 @@ import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import {factsOf,ownAway,placesQuiet,placesWords,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
-import {diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
+import {deepEqual,diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
 import type {Row} from './types.js';
 
@@ -201,15 +201,54 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     for(const [c,at] of [[near,-1],[card,0]] as const)for(const n of c?.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark')||[])n.tabIndex=at;near=card;});
   for(const n of root.querySelectorAll<HTMLElement>('.wl-day :is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
   host.replaceChildren(root);
+  type PreparedMonthPatch={
+    expectedB:LayoutBoard;baseB:LayoutBoard;no:MonthOptions;nb:LayoutBoard;
+    nextFacts:ReturnType<typeof factsOf>;nextByDay:Map<string,Row[]>;nextGroupsAll:Shown[];
+    affectedDays:Set<string>;affectedWeeks:number[];savingOnly:boolean;
+  };
+  const applyMonthPlan=(plan:PreparedMonthPatch):boolean=>{
+    if(!root.isConnected||b!==plan.expectedB)return false;
+    // Commit state with the existing live legend so newly added marks update it in place.
+    rawB=plan.baseB;b={...plan.nb,legend:key};o=plan.no;facts=plan.nextFacts;byDay=plan.nextByDay;shows=b.shows||(()=>true);groupsAll=plan.nextGroupsAll;
+    for(const d of plan.affectedDays){
+      const oldCard=dayCards.get(d)!,oldHead=buttons.get(d),tab=oldHead?.tabIndex??-1,wasNear=near===oldCard;
+      const newCard=buildDayCard(d),newHead=buttons.get(d);
+      if(newHead)newHead.tabIndex=tab;
+      if(wasNear){
+        near=newCard;
+        for(const n of newCard.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark'))n.tabIndex=0;
+      }else{
+        for(const n of newCard.querySelectorAll<HTMLElement>(':is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
+      }
+      keepFocus(oldCard,()=>oldCard.replaceWith(newCard));
+    }
+    if(!plan.savingOnly)for(const idx of plan.affectedWeeks){
+      const entry=weekHeads[idx],oldWh=entry.node,newWh=weekHead(entry.row);
+      entry.node=newWh;
+      keepFocus(oldWh,()=>oldWh.replaceWith(newWh));
+    }
+    return true;
+  };
+  let preparedMonth:PreparedMonthPatch|null=null;
   if(!o.whole)registerSchedulePatcher(host,(raw)=>{
-    const next=raw as {savingOnly?:boolean;board?:LayoutBoard;options?:MonthOptions;dryRun?:boolean}|null|undefined;
+    const next=raw as {savingOnly?:boolean;board?:LayoutBoard;options?:MonthOptions;dryRun?:boolean;planOut?:{commit?:()=>boolean}}|null|undefined;
     if(!next||!root.isConnected||o.whole||next.options?.whole)return false;
     const baseB=next.savingOnly?rawB:next.board!,no=next.savingOnly?o:next.options!;
     const nb:LayoutBoard={...baseB,data:withSaving(baseB.data),sessions:rowsWithSaving(baseB.sessions,String(baseB.data.workspace.id))};
+    if(!next.dryRun&&!next.savingOnly&&preparedMonth
+      &&preparedMonth.expectedB===b&&preparedMonth.baseB===baseB&&preparedMonth.no===no
+      &&preparedMonth.nb.data===nb.data
+      &&preparedMonth.nb.sessions.length===nb.sessions.length
+      &&preparedMonth.nb.sessions.every((s,i)=>s===nb.sessions[i])){
+      const p=preparedMonth;
+      preparedMonth=null;
+      return applyMonthPlan(p);
+    }
+    preparedMonth=null;
     if(b.density!==nb.density||b.shadeWeekends!==nb.shadeWeekends||b.weekStart!==nb.weekStart||b.today!==nb.today||b.zone!==nb.zone||b.groupLabel!==nb.groupLabel)return false;
     if(o.show!==no.show||o.cells!==no.cells||!!b.hooks!==!!nb.hooks||b.hooks?.proposal!==nb.hooks?.proposal)return false;
     if(b.days.length!==nb.days.length||b.days.some((d,i)=>d!==nb.days[i]))return false;
-    if(JSON.stringify(b.heads)!==JSON.stringify(nb.heads)||JSON.stringify(o.props||null)!==JSON.stringify(no.props||null))return false;
+    if(!deepEqual(b.heads,nb.heads)||!deepEqual(o.props||null,no.props||null))return false;
     if(!nb.sessions.length)return false;
     const diff=diffScheduleData(b.data,nb.data,b.days,b.zone);
     if(diff.structural)return false;
@@ -239,26 +278,19 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
       }
     }
     for(const d of affectedDays)if(!dayCards.get(d)?.isConnected)return false;
-    if(next.dryRun)return true;
-    // Commit state with the existing live legend so newly added marks update it in place.
-    rawB=baseB;b={...nb,legend:key};o=no;facts=nextFacts;byDay=nextByDay;shows=b.shows||(()=>true);groupsAll=nextGroupsAll;
-    for(const d of affectedDays){
-      const oldCard=dayCards.get(d)!,oldHead=buttons.get(d),tab=oldHead?.tabIndex??-1,wasNear=near===oldCard;
-      const newCard=buildDayCard(d),newHead=buttons.get(d);
-      if(newHead)newHead.tabIndex=tab;
-      if(wasNear){
-        near=newCard;
-        for(const n of newCard.querySelectorAll<HTMLElement>('.wl-line,.wl-mark,.iss-mark:is(button),.clash-mark'))n.tabIndex=0;
+    const plan:PreparedMonthPatch={expectedB:b,baseB,no,nb,nextFacts,nextByDay,nextGroupsAll,affectedDays,affectedWeeks,savingOnly:!!next.savingOnly};
+    if(next.dryRun){
+      if(next.planOut){
+        let pending:PreparedMonthPatch|null=plan;
+        next.planOut.commit=()=>{
+          const p=pending;pending=null;
+          return p?applyMonthPlan(p):false;
+        };
       }else{
-        for(const n of newCard.querySelectorAll<HTMLElement>(':is(button.iss-mark,.clash-mark)'))n.tabIndex=-1;
+        preparedMonth=plan;
       }
-      keepFocus(oldCard,()=>oldCard.replaceWith(newCard));
+      return true;
     }
-    if(!next.savingOnly)for(const idx of affectedWeeks){
-      const entry=weekHeads[idx],oldWh=entry.node,newWh=weekHead(entry.row);
-      entry.node=newWh;
-      keepFocus(oldWh,()=>oldWh.replaceWith(newWh));
-    }
-    return true;
+    return applyMonthPlan(plan);
   });
 }

@@ -566,25 +566,31 @@ def create_app(settings: Settings | None = None, engine=None):
                 dependencies["database"] = {"status": "ready"}
                 dependencies["migrations"] = {"status": "ready" if schema_ok else "unavailable",
                                                "reason": None if schema_ok else "SCHEMA_NOT_CURRENT"}
-                from .services.operations import worker_state
-                worker = worker_state(db, m.now())
-                dependencies["worker"] = {"status": "ready" if worker["worker_liveness"] == "running" else "unavailable",
-                                           "reason": worker.get("worker_health_reason"),
-                                           "fresh": worker["worker_liveness"] == "running"}
-                departments = list(db.scalars(select(m.Department.email_settings).limit(1000)))
-                mail_configured = any(isinstance(value, dict) and (value.get("smtp_enabled") or value.get("m365_enabled"))
-                                      for value in departments)
-                dependencies["mail"] = {"status": "ready" if mail_configured else "degraded",
-                                         "reason": None if mail_configured else "NOT_CONFIGURED", "optional": True}
-                payment = db.scalar(select(m.PaymentProviderSettings).where(m.PaymentProviderSettings.enabled.is_(True)))
-                dependencies["payment"] = {"status": "ready" if payment else "degraded",
-                                            "reason": None if payment else "NOT_CONFIGURED", "optional": True}
-                dependencies["queue"] = dependencies["worker"].copy()
+                if not schema_ok:
+                    for name in ("worker", "queue", "mail", "payment"):
+                        dependencies[name] = {"status": "not_checked", "reason": "SCHEMA_NOT_CURRENT", "optional": True}
+                else:
+                    from .services.operations import worker_state
+                    if service:
+                        worker = worker_state(db, m.now())
+                        dependencies["worker"] = {
+                            "status": "ready" if worker["worker_liveness"] == "running" else "unavailable",
+                            "reason": worker.get("worker_health_reason"),
+                            "fresh": worker["worker_liveness"] == "running",
+                        }
+                        dependencies["queue"] = dependencies["worker"].copy()
+                    else:
+                        dependencies["worker"] = {"status": "not_required", "optional": True}
+                        dependencies["queue"] = {"status": "not_checked", "optional": True}
+                    # Tenant mail and payment settings are intentionally not scanned by a public probe.
+                    # Their detailed readiness belongs to authenticated operator diagnostics.
+                    dependencies["mail"] = {"status": "not_checked", "reason": "TENANT_SCOPED", "optional": True}
+                    dependencies["payment"] = {"status": "not_checked", "reason": "TENANT_SCOPED", "optional": True}
         except SQLAlchemyError:
             return answer({"status": "unavailable", "dependencies": {"database": {"status": "unavailable",
                                                                                          "reason": "DATABASE_UNAVAILABLE"}}}, 503)
         blocked = any(item["status"] == "unavailable" for name, item in dependencies.items()
-                      if name in {"database", "migrations", "worker"})
+                      if name in ({"database", "migrations", "worker"} if service else {"database", "migrations"}))
         body = {"status": "unavailable" if blocked else "ready", "dependencies": dependencies}
         if app.state.process_warmed == "failed":
             body["warm"] = "failed"

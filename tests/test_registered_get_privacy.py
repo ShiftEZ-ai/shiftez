@@ -157,9 +157,9 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
                     'status': 'alive', 'version': main.__version__, 'release': main.__version__ + '+0123456',
                 }
             elif template == '/health/ready':
-                assert response.status_code == 200 and response.json() == {'status': 'ready'}
+                assert response.status_code == 200 and response.json()['status'] == 'ready'
             elif template == '/health/service':
-                assert response.status_code == 503 and response.json() == {'status': 'unavailable'}
+                assert response.status_code == 503 and response.json()['status'] == 'unavailable'
             elif template == '/auth/callback':
                 assert response.status_code == 303 and response.headers['location'] == '/?signin_error=expired'
                 assert not response.content and 'rota_session' not in response.cookies

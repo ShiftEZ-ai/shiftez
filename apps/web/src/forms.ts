@@ -1597,6 +1597,14 @@ const EXTRA_COLS:LineCol[]=['ranks','days','hours','clinics','types'];
 const settingChoices=(options:Record<string,string>)=>Object.entries(options).map(([value,label])=>({value,label}));
 const gapLimits=(mode:unknown)=>({min:SPREAD_GAP_LIMITS.bounds[0],step:1,
   max:mode==='levelled'||mode==='round_robin'?SPREAD_GAP_LIMITS.levelled:SPREAD_GAP_LIMITS.bounds[1]});
+/** Keep optional spread settings absent when they carry no information, matching the API's canonical defaults. */
+function cleanSpreadSettings(settings:Record<string,unknown>){
+  const conditions=settings.supervisor_conditions;
+  const conditionList=conditions&&typeof conditions==='object' ? (conditions as {conditions?:unknown}).conditions : null;
+  if(!Array.isArray(conditionList)||!conditionList.length)delete settings.supervisor_conditions;
+  if(!settings.tie_breaker||settings.tie_breaker==='person_id')delete settings.tie_breaker;
+  return settings;
+}
 /** The same catalogue settings and numeric limits for a new rota rule and a reviewed amendment. */
 export function spreadFields(given:Record<string,unknown>={},ctx?:Context){
   const defaults=spread.default_settings[spread.id];
@@ -1613,7 +1621,7 @@ export function spreadFields(given:Record<string,unknown>={},ctx?:Context){
     {required:true,...gapLimits(mode.value)});
   mode.addEventListener('change',()=>{gap.input.max=String(gapLimits(mode.value).max);if(mode.value==='round_robin')gap.input.value='1';});
   return {wrap:el('div',{class:'span-2 form-grid'},...fields.map(([,f])=>f.wrap),gap.wrap,note(spread.setting_help!.maximum_gap)),
-    read:()=>({...Object.fromEntries(fields.map(([k,f])=>[k,k==='supervisor_conditions'?f.read():f.input.value])),maximum_gap:Number(gap.input.value)})};
+    read:()=>cleanSpreadSettings({...Object.fromEntries(fields.map(([k,f])=>[k,k==='supervisor_conditions'?f.read():f.input.value])),maximum_gap:Number(gap.input.value)})};
 }
 /** An allocation order's numbers from the lines' positions: 50, 40 … 10 for five lines (under 100 for long orders). */
 export const orderAmounts=(n:number)=>{const step=Math.max(1,Math.min(10,Math.floor(100/n)));return Array.from({length:n},(_,i)=>(n-i)*step);};
@@ -1778,8 +1786,8 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
     if(r.person_id)o.person_id=r.person_id;if(on()&&r.programme_id)o.programme_id=r.programme_id;if(numberField&&(order||num()&&lineHasNumber(ruleNow(),r))&&r.amount!=null&&!Number.isNaN(r.amount))o.amount=r.amount;
     if(!goal){if(r.starts_on)o.starts_on=r.starts_on;if(r.ends_on)o.ends_on=r.ends_on;}
     if(on()){if(r.category_ids?.length)o.category_ids=r.category_ids;if(r.weekdays?.length)o.weekdays=r.weekdays;if(r.start_time&&r.end_time){o.start_time=r.start_time;o.end_time=r.end_time;}if(r.service_ids?.length)o.service_ids=r.service_ids;if(r.assignment_type_ids?.length)o.assignment_type_ids=r.assignment_type_ids;}
-    if(readOnlySpread&&r.settings)o.settings={...r.settings};
-    if(on()||anyLine){const own=Object.fromEntries(settingKeys.filter(k=>setIn(r,k)&&cols().some(c=>c[0]===k)).map(k=>[k,(r.settings as Record<string,unknown>)[k]]));if(Object.keys(own).length)o.settings=own as LineSettings;}
+    if(readOnlySpread&&r.settings)o.settings=kind===spread.id?cleanSpreadSettings({...r.settings}):{...r.settings};
+    if(on()||anyLine){const own=Object.fromEntries(settingKeys.filter(k=>setIn(r,k)&&cols().some(c=>c[0]===k)).map(k=>[k,(r.settings as Record<string,unknown>)[k]]));if(Object.keys(own).length)o.settings=(kind===spread.id?cleanSpreadSettings(own):own) as LineSettings;}
     return o as PersonAmount;};
   // A spread line can set a gap or dates for every supervisor. Leave wholly empty rows out.
   const read=()=>{const out=rows.map(clean).filter(r=>Object.keys(r).some(k=>kind===spread.id||!['amount','starts_on','ends_on'].includes(k)));

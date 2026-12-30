@@ -911,9 +911,17 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
             kind = rule['kind']
             directions = SAFETY_STRICTNESS.get(kind, {})
             if kind == 'spread_evenly':
-                # Both spread modes enforce the same gap bound.
-                rule = {**rule, 'maximum_gap': spread_gap(copy)}
-                directions = {'maximum_gap': 'min'}
+                # Levelled and maximum-gap one have identical obligations. Round-robin
+                # remains a distinct, stricter obligation because it constrains the
+                # assignment order as well as the final load gap.
+                mode = rule.get('mode', 'levelled')
+                rule = {key: value for key, value in rule.items() if key != 'mode'}
+                rule['maximum_gap'] = spread_gap(copy)
+                # Treat round-robin's extra assignment-order guarantee as a
+                # comparable strictness dimension. It stays out of the shape
+                # so levelled can be replaced by round-robin safely.
+                rule['_round_robin'] = int(mode == 'round_robin')
+                directions = {'maximum_gap': 'min', '_round_robin': 'min'}
             first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:

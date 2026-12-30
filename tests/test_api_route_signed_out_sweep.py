@@ -77,6 +77,14 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/system/monitor-events"): "monitor_webhook",
     # A payment provider's notice: its unguessable address is not found, and what was paid is asked of the provider.
     ("POST", "/api/billing/notices/{organisation_id}/{token}"): "public_404",
+    # Versioned public API discovery and branding contract.
+    ("GET", "/api/v1"): "public_api_info",
+    ("GET", "/api/v1/health"): "public_api_health",
+    ("GET", "/api/v1/branding"): "public_api_branding",
+    ("GET", "/api/v1/branding/images/{image_id}"): "public_api_404",
+    ("GET", "/api/v1/openapi.json"): "public_api_openapi",
+    ("GET", "/api/v1/schemas.json"): "public_api_schemas",
+    ("POST", "/api/v1/commands"): "public_api_command",
 }
 
 QUERY_SAMPLES: dict[str, dict[str, str]] = {
@@ -245,6 +253,20 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
             elif kind == "branding":
                 assert response.status_code == 200
                 s.BrandingPublic.model_validate(response.json())
+            elif kind == "public_api_info":
+                assert response.status_code == 200 and response.json()["version"] == "v1", key
+            elif kind == "public_api_health":
+                assert response.status_code == 200 and response.json()["status"] == "ok", key
+            elif kind == "public_api_branding":
+                assert response.status_code == 200, key
+            elif kind == "public_api_404":
+                assert response.status_code == 404, key
+            elif kind == "public_api_openapi":
+                assert response.status_code == 200 and response.json()["openapi"] == "3.1.0", key
+            elif kind == "public_api_schemas":
+                assert response.status_code == 200 and "Command" in response.json()["schemas"], key
+            elif kind == "public_api_command":
+                assert response.status_code in {401, 422, 428}, key
             elif kind == "public_404":
                 assert response.status_code == 404, key
             elif kind == "oidc_unconfigured":

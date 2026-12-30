@@ -6,9 +6,9 @@ does not make it public.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import Request
@@ -16,13 +16,14 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 
 from packages.contracts import schemas as s
-from .auth import authenticate, digest
-from .commands import authorize_receipt, execute
+
+from . import models as m
+from .auth import authenticate
+from .commands import authorize_receipt, execute, idempotency_hash_input, snapshot_hash
 from .db import transaction
 from .errors import Problem, require
 from .rate_limit import enforce_with_metadata
 from .version import __version__
-
 
 PREFIX = "/api/v1"
 PUBLIC_COMMAND_KINDS = frozenset({
@@ -41,20 +42,16 @@ class Quota:
 
 
 def _application_name(request: Request) -> str:
-    value = request.headers.get("x-application", "default").strip()
+    # Caller-controlled X-Application must never select a deployment tier.
+    value = getattr(request.state, "public_application", "default")
     return value if 1 <= len(value) <= 64 and value.isascii() else "default"
 
 
-def _application_subject(request: Request) -> str:
-    api_key = request.headers.get("x-api-key")
-    if api_key and 1 <= len(api_key) <= 512 and api_key.isascii() and api_key.isprintable():
-        return "key:" + digest(api_key)
-    cookie_name = "__Host-rota" if request.app.state.settings.environment == "production" else "rota_session"
-    token = request.cookies.get(cookie_name)
-    if token:
-        return "session:" + digest(token)
-    peer = request.client.host if request.client else "unknown"
-    return "peer:" + digest(peer)
+def _application_subject(request: Request, actor=None) -> str:
+    # Caller-controlled X-API-Key is ignored.  Authentication attaches the
+    # verified identity or application grant to the request state instead.
+    actor = actor or getattr(request.state, "public_actor", None)
+    return "application:" + (actor.agent_grant_id or actor.identity_id) if actor else "deployment"
 
 
 def _tiers(settings) -> dict[str, int]:
@@ -103,13 +100,13 @@ def quota_headers(request: Request) -> dict[str, str]:
     }
 
 
-def admit(request: Request, *, organisation_id: str | None = None) -> None:
+def admit(request: Request, *, organisation_id: str | None = None, actor=None) -> None:
     """Count a public request by application and, when authenticated, tenant."""
     settings = request.app.state.settings
     tiers = _tiers(settings)
     application = _application_name(request)
     limit = tiers.get(application, tiers["default"])
-    subjects = [("application", _application_subject(request))]
+    subjects = [("application", _application_subject(request, actor))]
     if organisation_id:
         subjects.append(("tenant", organisation_id))
     quotas = []
@@ -163,13 +160,18 @@ def _openapi() -> dict[str, Any]:
             "/api/v1/branding": {"get": {"operationId": "publicBranding", "responses": {"200": {"description": "Public branding"}}}},
             "/api/v1/branding/images/{image_id}": {"get": {"operationId": "publicBrandingImage", "responses": {"200": {"description": "Published branding image"}}}},
             "/api/v1/commands": {"post": {"operationId": "publicCommand", "security": [{"session": []}],
-                "parameters": [{"in": "header", "name": "Idempotency-Key", "required": True, "schema": {"type": "string", "minLength": 16, "maxLength": 128}}],
+                "parameters": [
+                    {"in": "header", "name": "Idempotency-Key", "required": True, "schema": {"type": "string", "minLength": 16, "maxLength": 128}},
+                    {"in": "header", "name": "X-CSRF-Token", "required": True, "schema": {"type": "string"}},
+                ],
                 "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Command"}}}},
                 "responses": {"200": {"description": "Committed or replayed command"}, "409": {"description": "Idempotency conflict"}}}},
             "/api/v1/openapi.json": {"get": {"operationId": "publicOpenApi", "responses": {"200": {"description": "Public OpenAPI"}}}},
             "/api/v1/schemas.json": {"get": {"operationId": "publicSchemas", "responses": {"200": {"description": "Public JSON Schema"}}}},
         },
-        "components": {"schemas": {"Command": command_schema}, "securitySchemes": {"session": {"type": "apiKey", "in": "cookie", "name": "rota_session"}}},
+        "components": {"schemas": {"Command": command_schema}, "securitySchemes": {
+            "session": {"type": "apiKey", "in": "cookie", "name": "__Host-rota"},
+        }},
     }
 
 
@@ -233,10 +235,11 @@ def register(app) -> None:
             actor = authenticate(db, token, csrf, write=True, settings=settings,
                                  expected_session_id=request.headers.get("x-session-id"))
             organisation_id, identity_id, department_id = actor.organisation_id, actor.identity_id, actor.department_id
+        request.state.public_actor = actor
         # Quota counters use a separate short transaction.  In particular, do
         # not hold the authentication read transaction while taking the counter
         # upsert lock on SQLite or PostgreSQL.
-        admit(request, organisation_id=organisation_id)
+        admit(request, organisation_id=organisation_id, actor=actor)
         with transaction(engine) as db:
             existing = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.actor_id == identity_id,
                 m.CommandReceipt.department_id == department_id, m.CommandReceipt.key == public_key))
@@ -247,6 +250,8 @@ def register(app) -> None:
                                              expected_session_id=request.headers.get("x-session-id"))
                 require((current_actor.identity_id, current_actor.department_id) == (identity_id, department_id),
                         "AUTH_CONTEXT_CHANGED", "The signed-in context changed; retry the operation", 409)
+                require(existing.payload_hash == snapshot_hash(idempotency_hash_input(command)),
+                        "IDEMPOTENCY_CONFLICT", "This operation key was already used with different content or scope", 409)
                 authorize_receipt(db, current_actor, existing)
                 replayed = True
         result = execute(engine, settings, token, csrf, public_key, command, request.state.correlation_id)

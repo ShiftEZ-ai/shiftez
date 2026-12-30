@@ -1098,6 +1098,7 @@ export type BulkPreviewItem = {
   "before"?: Record<string, unknown>;
   "after"?: Record<string, unknown>;
   "issues"?: Array<BulkIssue>;
+  "leavers"?: RuleLeavers | null;
   "record"?: Record<string, unknown>;
   "results"?: Array<Record<string, unknown>>;
   "undoable"?: boolean;

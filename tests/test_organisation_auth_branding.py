@@ -56,3 +56,19 @@ def test_discovery_and_branding_never_cross_organisation():
         assert auth_configuration.discover_organisation(db, "unknown.example") is None
         assert branding.settings(db, first.id)["app_name"] == "First"
         assert branding.settings(db, second.id)["app_name"] == "System"
+
+
+def test_auth_config_api_selects_verified_organisation_host(h):
+    from fastapi.testclient import TestClient
+    from apps.api.db import transaction
+
+    second_id = m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.Organisation(id=second_id, name="Second"))
+        db.add(m.OrganisationAuthDomain(organisation_id=second_id, hostname="second.example"))
+        db.add(m.OrganisationAuthConfiguration(organisation_id=second_id, data=AuthSettings(
+            issuer="https://second.example", institutional_enabled=True, mode="institutional_only",
+            client_id="second", allowed_hosts=["second.example"]).model_dump()))
+    response = TestClient(h.app, base_url="https://second.example").get("/auth/config")
+    assert response.status_code == 200
+    assert response.json()["institutional_login"] is True

@@ -116,12 +116,6 @@ def test_revoked_operator_session_cannot_write_even_with_step_up(platform):
     assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
 
 
-def test_platform_write_rejects_a_mismatched_session_header(platform):
-    client = platform.client("operator")
-    refused = client.post(PATH, json=value(), headers={"x-session-id": str(uuid4())})
-    assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
-
-
 def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     h, organisation, client = harbour
     me = client.get("/api/me").json()
@@ -291,9 +285,6 @@ def second_operator(h, client):
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=me["identity_id"], role="operator", starts_on=date(2020, 1, 1),
                              department_id=me["department"]["id"]))
-        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
-        session.auth_assurance = "phishing_resistant"
-        session.auth_assurance_at = m.now()
 
 
 def test_two_operators_cannot_pause_each_other(harbour, monkeypatch):

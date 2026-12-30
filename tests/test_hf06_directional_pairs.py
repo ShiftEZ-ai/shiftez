@@ -97,3 +97,48 @@ def test_directional_hidden_gap_does_not_let_intermediate_duty_hide_rest(monkeyp
     gaps = list(workload_gaps(policy_data, rule, [a, c, b], {'a'}, lambda row: True,
                               policy=policy_obj, pid='p'))
     assert [(gap['previous']['id'], gap['current']['id']) for gap in gaps] == [('a', 'b')]
+
+
+def test_directional_external_commitment_cp_sat_matches_validator(h, monkeypatch):
+    import copy
+
+    from packages.domain.cp_sat import generate
+
+    person = h.seed['people'][0]
+    duty_type = h.configure('assignment_types', {'name': 'HF06 directional source', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']
+    start, end = '2026-10-04T08:00:00+00:00', '2026-10-04T16:00:00+00:00'
+    workspace = h.shift(h.workspace(), start=start, end=end, people=[person], typ=duty_type['id'])['workspace']
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'external_commitment',
+        'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T16:00:00+00:00',
+        'private_reason': 'Synthetic external duty',
+    })
+    h.policy({
+        'kind': 'forbidden_transition', 'from_type_ids': [duty_type['id']], 'to_type_ids': [duty_type['id']],
+        'from_where': {'match': 'all', 'conditions': [
+            {'field': 'service_ids', 'op': 'any', 'values': [h.seed['services'][0]]}]},
+    })
+    data = h.snapshot(workspace)
+    witness = copy.deepcopy(data)
+    shift = witness['shifts'][0]
+    shift['participants'] = [{
+        'id': 'synthetic-participation', 'person_id': person, 'shift_id': shift['id'],
+        'start': shift['start'], 'end': shift['end'], 'participation': 'regular',
+        'overtime': False, 'revision': 1,
+    }]
+    findings = {finding['code'] for finding in validation.evaluate(witness)['findings']}
+    assert 'EXTERNAL_CLASSIFICATION_UNKNOWN' in findings
+
+    import packages.domain.cp_sat as cp_sat
+    external_pairs = []
+    original_pair_matches = cp_sat.pair_matches
+
+    def track_pair_matches(pair_data, pair_policy, pair_pid, previous, current):
+        if previous[0].get('id', '').startswith('external:') or current[0].get('id', '').startswith('external:'):
+            external_pairs.append((previous[0]['id'], current[0]['id']))
+        return original_pair_matches(pair_data, pair_policy, pair_pid, previous, current)
+
+    monkeypatch.setattr(cp_sat, 'pair_matches', track_pair_matches)
+    generate(data, 5, feasibility_only=True)
+    assert (shift['id'], 'external:' + next(row['id'] for row in data['availability'])) in external_pairs

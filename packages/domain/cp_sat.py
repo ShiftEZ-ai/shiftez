@@ -1896,6 +1896,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     for right in relevant[left_index + 1:]:
                         if pair_matches(data, policy, pid, left, right):
                             focal.update((left[0]['id'], right[0]['id']))
+                # External commitments are checked after focal selection below. Include a focused duty when it
+                # matches the directional side adjacent to an external commitment, even though the commitment is
+                # not an institutional duty and therefore cannot participate in the sweep above.
+                external_rows = [({'id': 'external:' + r['id']}, {}, aware(r['start']), aware(r['end']), model.new_constant(1))
+                                 for r in person_rows(data, 'availability', pid) if r['person_id'] == pid
+                                 and r['kind'] == 'external_commitment']
+                if external_rows:
+                    # Keep focused duties available for the external-commitment pass. That pass applies the
+                    # directional pair predicate and type/day checks before adding a constraint.
+                    focal.update(row[0]['id'] for row in relevant if row[0]['id'] in focus)
                 focal_of[id(policy), pid] = focal
             else:
                 names = pair_scope(data, policy, pid)

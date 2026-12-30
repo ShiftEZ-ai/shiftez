@@ -13,6 +13,7 @@ pytestmark = pytest.mark.invariant
 
 def test_repository_ownership():
     check.check_repository()
+    assert tenancy.CACHES["session:_staffing_stamp_meta"] == tenancy.scoped("workspaces")
 
 
 def test_test_sign_ins_are_platform_data_but_person_flags_belong_to_people():

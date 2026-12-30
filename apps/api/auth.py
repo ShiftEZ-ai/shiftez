@@ -85,6 +85,7 @@ class Actor:
     # narrow, application-owned scope set. They have no browser session or CSRF
     # token, so route code can distinguish them without weakening session rules.
     developer_credential_id: str | None = None
+    developer_application_id: str | None = None
     developer_scopes: frozenset[str] = frozenset()
 
     def permits(self, *roles: str) -> bool:
@@ -143,6 +144,7 @@ def developer_actor(db, raw: str) -> Actor:
     actor = Actor(identity.id, department.id, department.organisation_id,
                   identity.display_name, roles, identity.person_id, "",
                   developer_credential_id=credential.id,
+                  developer_application_id=application.id,
                   developer_scopes=frozenset(application.scopes))
     from .services import workspace_access  # register the shared graph visibility policy
     bind_organisation(db, actor.organisation_id)

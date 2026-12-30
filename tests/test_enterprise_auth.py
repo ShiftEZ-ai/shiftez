@@ -1,7 +1,13 @@
 """Focused MFA, session self-service, and context boundary coverage."""
 import base64
+import hashlib
+import json
+from types import SimpleNamespace
 
-from apps.api.services.enterprise_auth import _totp
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+from apps.api.services.enterprise_auth import _b64encode, _totp, verify_webauthn
 
 
 def test_totp_is_rfc6238_deterministic():
@@ -10,16 +16,52 @@ def test_totp_is_rfc6238_deterministic():
     assert _totp(secret, 1111111109) == "081804"
 
 
+def _cbor_map(values):
+    def integer(value):
+        if 0 <= value < 24:
+            return bytes([value])
+        if -24 < value < 0:
+            return bytes([0x20 + (-1 - value)])
+        raise AssertionError(value)
+    out = bytes([0xa0 | len(values)])
+    for key, value in values.items():
+        out += bytes([key if key >= 0 else 0x20 + (-1 - key)])
+        if isinstance(value, int):
+            out += integer(value)
+        else:
+            out += (bytes([0x40 | len(value)]) if len(value) < 24 else bytes([0x58, len(value)])) + value
+    return out
+
+
+def test_webauthn_assertion_verifies_origin_rp_signature_and_replay():
+    private = ec.generate_private_key(ec.SECP256R1())
+    public = private.public_key().public_numbers()
+    cose = _cbor_map({1: 2, 3: -7, -1: 1, -2: public.x.to_bytes(32, "big"), -3: public.y.to_bytes(32, "big")})
+    credential = "credential-1"
+    client_data = json.dumps({"type": "webauthn.get", "origin": "http://127.0.0.1:8000",
+                              "challenge": "challenge"}, separators=(",", ":")).encode()
+    auth_data = hashlib.sha256(b"127.0.0.1").digest() + b"\x01" + (1).to_bytes(4, "big")
+    signature = private.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+    assertion = {"type": "public-key", "id": credential, "response": {
+        "clientDataJSON": _b64encode(client_data), "authenticatorData": _b64encode(auth_data),
+        "signature": _b64encode(signature)}}
+    factor = SimpleNamespace(id="factor", kind="webauthn", organisation_id="org", identity_id="identity",
+                             credential_id=credential, public_key=_b64encode(cose), origin=None, rp_id=None,
+                             sign_count=0, last_assertion_hash=None, last_used_at=None, revision=1, revoked_at=None)
+    db = SimpleNamespace(scalar=lambda _query: factor, add=lambda _row: None, info={})
+    actor = SimpleNamespace(organisation_id="org", identity_id="identity", department_id="department")
+    settings = SimpleNamespace(public_origin="http://127.0.0.1:8000")
+    assert verify_webauthn(db, actor, factor.id, assertion, settings=settings, challenge="challenge")["verified"]
+    try:
+        verify_webauthn(db, actor, factor.id, assertion, settings=settings, challenge="challenge")
+    except Exception as error:
+        assert getattr(error, "code", None) == "MFA_REPLAY"
+    else:
+        raise AssertionError("a passkey assertion was accepted twice")
+
+
 def test_mfa_passkey_and_recovery_codes_are_self_service(h):
     client = h.client("staff")
-    enrolled = client.post("/api/me/mfa/webauthn/enroll", json={
-        "credential_id": "synthetic-credential", "public_key": "synthetic-public-key", "label": "Laptop"})
-    assert enrolled.status_code == 200, enrolled.text
-    factor_id = enrolled.json()["id"]
-    assert client.post("/api/me/mfa/webauthn/verify", json={
-        "factor_id": factor_id, "assertion": "synthetic-assertion", "sign_count": 1}).status_code == 200
-    assert client.post("/api/me/mfa/webauthn/verify", json={
-        "factor_id": factor_id, "assertion": "synthetic-assertion", "sign_count": 1}).status_code == 401
     issued = client.post("/api/me/mfa/recovery-codes")
     assert issued.status_code == 200 and len(issued.json()["codes"]) == 10
     code = issued.json()["codes"][0]

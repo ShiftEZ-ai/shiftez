@@ -1132,14 +1132,15 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
         from .services import enterprise_auth
         return retry_write(engine, lambda db: enterprise_auth.enroll_webauthn(
-            db, actor_for(request, db, write=True), data.credential_id, data.public_key, data.label))
+            db, actor_for(request, db, write=True), data.credential_id, data.public_key, data.label, settings))
 
     @app.post('/api/me/mfa/webauthn/verify')
     def mfa_webauthn_verify(data: s.WebAuthnVerificationInput, request: Request):
         request.state.database.write_intent = True
         from .services import enterprise_auth
         return retry_write(engine, lambda db: enterprise_auth.verify_webauthn(
-            db, actor_for(request, db, write=True), data.factor_id, data.assertion, data.sign_count))
+            db, actor_for(request, db, write=True), data.factor_id, data.assertion, data.sign_count, settings,
+            data.challenge))
 
     @app.post('/api/me/mfa/recovery-codes')
     def mfa_recovery_codes(request: Request):

@@ -3974,6 +3974,10 @@ export type LoginInput = {
   "username": string;
   "password": string;
   "department_id"?: string | null;
+  "mfa_factor_id"?: string | null;
+  "mfa_code"?: string | null;
+  "mfa_challenge"?: string | null;
+  "mfa_assertion"?: Record<string, unknown> | string | null;
   "remember_me"?: boolean;
 };
 

@@ -9790,8 +9790,9 @@ class WebAuthnEnrollmentInput(Schema):
 
 class WebAuthnVerificationInput(Schema):
     factor_id: ID
-    assertion: str = Field(min_length=1, max_length=10000)
-    sign_count: int = Field(ge=1, strict=True)
+    assertion: dict | str
+    sign_count: int | None = Field(default=None, ge=0, strict=True)
+    challenge: str | None = Field(default=None, min_length=1, max_length=512)
 
 
 class RecoveryCodeInput(Schema):
@@ -12392,6 +12393,10 @@ class LoginInput(Schema):
     username: str = Field(min_length=1, max_length=255)
     password: Annotated[str, StringConstraints(min_length=1, max_length=500, strip_whitespace=False)]
     department_id: ID | None = None
+    mfa_factor_id: ID | None = None
+    mfa_code: str | None = Field(default=None, min_length=6, max_length=32)
+    mfa_challenge: str | None = Field(default=None, min_length=1, max_length=512)
+    mfa_assertion: dict | str | None = None
     remember_me: bool = False
 
 

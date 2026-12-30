@@ -678,6 +678,10 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None, aske
                 child.state = ("available_in_app" if error.code in {"STALE_EMAIL_SOURCE", "EMAIL_ACCESS_ENDED",
                     "EMAIL_NO_LONGER_PENDING", "EMAIL_DISABLED", "EMAIL_DISABLED_AT_ENQUEUE"} else "failed")
                 delivery.state = "draft" if error.draft else "failed"
+                if child.state == "failed":
+                    child.first_failed_at = child.first_failed_at or m.now()
+                    child.dead_lettered_at = m.now()
+                    child.dead_letter_reason = error.code
             child.last_error = delivery.error_code = (TIMED_DUTY_UNCONFIRMED[child.payload['event_id']]
                 if error.retry and not retry else error.code)
             log.warning("email_delivery_failed", extra={"outbox_id": child.id, "error_code": error.code,

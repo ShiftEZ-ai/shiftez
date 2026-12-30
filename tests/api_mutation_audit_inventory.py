@@ -73,8 +73,10 @@ _COMMAND_RECEIPT = (
            "/api/commands", "/api/account-onboarding/apply"),
 )
 
-# POST is also used for reads and ephemeral preparation.  These are explicitly documented
-# because they may update rate limits, caches, or protocol state but do not change business data.
+# POST is also used for reads and ephemeral preparation.  The live event stream is a GET
+# because it follows SSE conventions, but it acquires, renews, and releases protocol state.
+# These routes are explicitly documented because they may update rate limits, caches, or
+# protocol state but do not change business data.
 _NON_BUSINESS = (
     *_keys("POST", "/auth/identify", "/api/admin/auth-config/test-connection", "/auth/login",
            "/api/time/resolve", "/api/schedule/export", "/api/people/properties",
@@ -93,6 +95,7 @@ _NON_BUSINESS = (
            "/api/bulk/resolve", "/api/bulk/leave-file", "/api/bulk/leave-file/check",
            "/api/conditions/resolve-operand", "/api/conditions/resolve-operands",
            "/api/conditions/parse-date", "/api/bulk/rows", "/mcp"),
+    *_keys("GET", "/api/events"),
     *_keys("DELETE", "/mcp"),
 )
 
@@ -110,6 +113,9 @@ def _reason(key: RouteKey) -> str:
         return _NON_BUSINESS_REASON["auth"]
     if path == "/api/system/monitor-events":
         return _NON_BUSINESS_REASON["monitor"]
+    if path == "/api/events":
+        return ("The SSE stream acquires, renews, and releases per-identity protocol "
+                "leases; it does not mutate tenant business data.")
     if path == "/mcp":
         return _NON_BUSINESS_REASON["transport"]
     return _NON_BUSINESS_REASON["preview"]

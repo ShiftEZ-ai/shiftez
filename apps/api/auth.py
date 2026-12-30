@@ -81,6 +81,11 @@ class Actor:
     agent_grant_id: str | None = None
     is_test: bool = False
     support_grant_id: str | None = None
+    # API credentials carry the issuer's current department authority and a
+    # narrow, application-owned scope set. They have no browser session or CSRF
+    # token, so route code can distinguish them without weakening session rules.
+    developer_credential_id: str | None = None
+    developer_scopes: frozenset[str] = frozenset()
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -101,6 +106,34 @@ def require_catalogue_read(actor: Actor, kind: str | None = None) -> None:
 
 def require_permission(actor: Actor, name: str) -> None:
     require_role(actor, *PERMISSIONS[name])
+
+
+def developer_scope_for(request) -> str | None:
+    """Return the capability required by a developer credential for one route.
+
+    Credentials are admitted only to an explicit, small API surface. A new
+    route therefore fails closed until its scope is assigned.
+    """
+    route = request.scope.get("route")
+    path = getattr(route, "path", request.url.path)
+    method = request.method.upper()
+    if path == "/api/calendar" or path.startswith("/api/schedule/"):
+        return "schedule.read" if method in {"GET", "HEAD"} else "schedule.write"
+    if path.startswith("/api/people") or path in {"/api/people-picker", "/api/contact-types"}:
+        return "people.read" if method in {"GET", "HEAD", "POST"} else None
+    if path.startswith(("/api/requests", "/api/swaps")):
+        return "requests.read" if method in {"GET", "HEAD"} else "schedule.write"
+    if path == "/api/commands" or path.startswith("/api/workspaces/"):
+        return "schedule.write" if method not in {"GET", "HEAD"} else "schedule.read"
+    return None
+
+
+def require_developer_scope(actor: Actor, request) -> None:
+    if actor.developer_credential_id is None:
+        return
+    scope = developer_scope_for(request)
+    require(scope is not None and scope in actor.developer_scopes,
+            "INSUFFICIENT_SCOPE", "The developer credential lacks the required scope", 403)
 
 
 def can_read_rules(actor: Actor) -> bool:

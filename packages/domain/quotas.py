@@ -789,17 +789,20 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
-        if policy.get('_quota_full_window'):
-            # Fixed/calendar windows retain the complete reference period even when the current draft is only
-            # a planned fragment. Rolling windows use the effective slice so an outside nominal duty cannot
-            # establish a denominator for a clipped rule.
-            full_dates = frozenset(days)
-        else:
-            reference_start = max(rule['starts_on'], data['workspace']['starts_on'],
-                                  policy.get('starts_on') or rule['starts_on'])
-            reference_end = min(rule['ends_on'], data['workspace']['ends_on'],
-                                policy.get('ends_on') or rule['ends_on'])
-            full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        # The denominator is the full reference block for a partial rotation. Rule and policy effective
+        # bounds still clip that block, so a nominal duty outside either bound cannot establish an effective
+        # zero. This keeps fixed/calendar blocks at their full working-day denominator while preserving the
+        # effective-date contract for clipped rules.
+        reference_start = max(rule['starts_on'], data['workspace']['starts_on'],
+                              policy.get('starts_on') or rule['starts_on'])
+        reference_end = min(rule['ends_on'], data['workspace']['ends_on'],
+                            policy.get('ends_on') or rule['ends_on'])
+        full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        if not eligible_days:
+            # An entirely ineligible person has no duty denominator. A person whose eligibility exists
+            # elsewhere in the reference block still contributes the nominal bound when that eligibility
+            # falls outside this clipped effective slice.
+            full_dates = frozenset()
         if not present_dates:
             return resolve_zero(full_dates)
         return (present_dates, full_dates) if return_dates else (len(present_dates), len(full_dates))
@@ -2247,7 +2250,15 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                 }
                 help_text = (f'. So the share of “{policy["name"]}” for {person_name} cannot be worked out. Plan the missing duties in these '
                              'dates, or choose other “Days counted for partial periods” in the rule.' if isinstance(error, ProrationUnresolvedError) else '')
-                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid, a=a, b=b, extra=detail)
+                finding_a, finding_b = a, b
+                if isinstance(error, ProrationUnresolvedError) and error.reason == 'missing_schedule_data':
+                    # Keep the detail tied to the unresolved slice while anchoring the finding to the
+                    # complete rule interval. Generation must not certify adjacent loaded duties while
+                    # an opening slice of the same rule version is absent.
+                    finding_a = local_midnight(date.fromisoformat(rule['starts_on']), report['timezone'])
+                    finding_b = local_midnight(date.fromisoformat(rule['ends_on']), report['timezone'])
+                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid,
+                           a=finding_a, b=finding_b, extra=detail)
                 continue
             counted = policy
             if comparison == 'maximum' and proration and proration.get('status') == 'zero':

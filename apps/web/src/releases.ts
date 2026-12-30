@@ -18,7 +18,7 @@ export async function releasesPage(target:HTMLElement,h:ReleasesHost){
   if(latest)h.onSeen?.(latest);
   const notes=el('div',{class:'rel-notes'},...page.releases.map(r=>noteCard(r,page.version,manage,h)));
   if(!page.releases.length)notes.append(empty('No release notes yet','',null,'sparkle'));
-  target.append(sectionHead('Release notes','',badge(`Running ${page.version}`,'neutral'),
+  target.append(sectionHead('Release notes','',badge(`Running v${page.version}`,'neutral'),
     manage?formButton('Write notes',()=>noteDialog(null,page,h),'primary'):null),notes);
   await Promise.all([
     h.readsFeatures?section(target,'Optional features',async box=>{

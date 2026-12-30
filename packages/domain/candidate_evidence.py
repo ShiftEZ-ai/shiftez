@@ -122,8 +122,9 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
     else:
         allowed_pop = population_filter
     cap_for = capabilities_reader or (lambda pid, shift, a, b: capabilities_for(data, pid, shift, a, b))
-    trainee_fn = trainee_checker or (lambda supervision, pid, a, b: is_trainee(
-        data, supervision, {'person_id': pid, 'participation': 'staff'}, a, b))
+    trainee_fn = trainee_checker or (lambda supervision, pid, a, b, shift: is_trainee(
+        data, supervision,
+        {'person_id': pid, 'participation': 'staff', '_shift': shift}, a, b, shift))
     boundary_inputs = None
     for shift in data['shifts']:
         if check is not None:
@@ -173,7 +174,9 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
                 available = [c for c in candidates if not c['exclusions'] or c['person_id'] in covering]
         # A pool containing only whole-duty trainees cannot supervise itself.
         # Keep this necessary condition conservative when ranks change mid-duty.
-        if supervision and available and all(trainee_fn(supervision, c['person_id'], start, end) for c in available):
+        if supervision and available and all(
+                trainee_fn(supervision, c['person_id'], start, end, shift)
+                for c in available):
             sup_reason = {'code': 'SUPERVISION_UNAVAILABLE',
                           'capability_id': supervision['capability_id'],
                           'assignment_type_id': shift['assignment_type_id'], 'type_revision': shift['type_revision']}

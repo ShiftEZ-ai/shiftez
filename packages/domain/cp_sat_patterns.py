@@ -14,7 +14,7 @@ from fractions import Fraction
 from .patterns import (SHAPE_KINDS, day_of, duty_alternation_context, effective_gap_focus, gap_touches_focus,
                        shape_focus_days, weekend_of, wish_days, wish_shape)
 from .allocation_score import rotation_leeway
-from .validation import counting_policy, policy_applies
+from .validation import counting_policy, pair_matches, policy_applies
 from .cp_sat_score import ScoreModel
 
 ONE = timedelta(days=1)
@@ -116,7 +116,8 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         terms.append((cost, [v]))
         worst[0] += cost
 
-    def shape(rule, by_day, by_type, cost, *, combine=False, person=None, focal=None, gap_focus=()):
+    def shape(rule, by_day, by_type, cost, *, combine=False, person=None, focal=None, gap_focus=(), directional_rows=None,
+              policy=None):
         if not by_day:
             return
         rows = []
@@ -197,6 +198,49 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                          span=(span[0], span[-1]))
         elif kind == 'shift_succession':
             mode, first = rule['mode'], rule['from_type_ids']
+            if directional_rows is not None:
+                if mode == 'forward':
+                    order = rule['type_order']
+                    for day in sorted({row[0] for row in directional_rows}):
+                        emit(*[([T([order[i]], day), T([order[j]], day + ONE)], [], 1)
+                               for i in range(len(order)) for j in range(i)], span=(day, day + ONE))
+                elif mode == 'avoid':
+                    for day, source, source_participant, source_start, source_end, source_x in directional_rows:
+                        if source['assignment_type_id'] not in rule['from_type_ids']:
+                            continue
+                        for target_day, target, target_participant, target_start, target_end, target_x in directional_rows:
+                            if (target['assignment_type_id'] in rule['to_type_ids']
+                                    and 1 <= (target_day - day).days <= rule['within_days']
+                                    and pair_matches(data, policy, person,
+                                                     (source, source_participant, source_start, source_end),
+                                                     (target, target_participant, target_start, target_end))):
+                                emit(([source_x, target_x], [], 1), span=(day, target_day))
+                elif mode == 'rest_after_series':
+                    n, rest_days = rule['series_length'], rule['rest_days']
+                    by_date = defaultdict(list)
+                    for row in directional_rows:
+                        by_date[row[0]].append(row)
+                    for day in sorted(by_date):
+                        if not all(by_date.get(day - i * ONE) for i in range(n)):
+                            continue
+                        source = next((row for row in by_date[day]
+                                       if row[1]['assignment_type_id'] in rule['from_type_ids']), None)
+                        if source is None or any(row[1]['assignment_type_id'] in rule['from_type_ids']
+                                                for row in by_date.get(day + ONE, ())):
+                            continue
+                        for offset in range(1, rest_days + 1):
+                            for target in by_date.get(day + offset * ONE, ()):
+                                if pair_matches(data, policy, person, source[1:], target[1:]):
+                                    continuations = [row[5] for row in by_date.get(day + ONE, ())]
+                                    emit(([row[5] for i in range(n) for row in by_date[day - i * ONE]
+                                           if row[1]['assignment_type_id'] in rule['from_type_ids']] + [target[5]],
+                                          continuations, n),
+                                         span=(day - (n - 1) * ONE, day + rest_days * ONE))
+                                    break
+                            else:
+                                continue
+                            break
+                return
             for d in days:
                 if mode == 'forward':
                     order = rule['type_order']
@@ -383,7 +427,11 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
             all_focal = (set(focal) == set(by_day)
                          and all({literal_key(x) for x in focal[day]} == {literal_key(x) for x in xs}
                                  for day, xs in by_day.items()))
-            shape(rule, by_day, by_type, cost, person=pid, focal=None if all_focal else focal, gap_focus=gap_focus)
+            directional_rows = None
+            if rule['kind'] == 'shift_succession' and ('from_where' in rule or 'to_where' in rule):
+                directional_rows = [(day_of(a, zone), s, p, a, b, x) for s, p, a, b, x in by_person.get(pid, [])]
+            shape(rule, by_day, by_type, cost, person=pid, focal=None if all_focal else focal, gap_focus=gap_focus,
+                  directional_rows=directional_rows, policy=policy)
 
     # Staff wishes: any duty counts, whatever the rules' scopes.
     if shape_breaches is not None:

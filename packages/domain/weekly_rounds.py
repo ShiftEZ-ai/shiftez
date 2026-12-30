@@ -444,6 +444,8 @@ def launch_proof_snapshot(data, snapshot, launch, protected):
 
 def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, breaches=frozenset(),
                  retained=None, selection=None):
+    if not rules:
+        return None
     from .candidate_evidence import candidate_eligible
     from .generation_scope import population_allows
     from .participation import presence_intervals
@@ -452,9 +454,6 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
     from .time import aware
     from .validation import (attached_to, coverage_eligible, effective_type_definition, participation_for,
                              qualified_supervisor, supervision_limit_policies, supervision_opportunity, trainee_intervals)
-
-    if not rules:
-        return None
     from packages.contracts.schemas import GenerationOptions
     options = GenerationOptions.model_validate(data.get('generation_options') or {})
     deadline = data.get('_round_deadline', monotonic() + options.diagnostic_seconds)

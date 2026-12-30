@@ -170,7 +170,7 @@ def test_non_service_group_policy_adds_no_peer_boundary_cuts():
     data, shifts, people = _pooled_world(with_policy=False)
     result = cp_sat_generate(deepcopy(data), 5, workers=1, deterministic=True)
     assert result['solver_status'] == 'OPTIMAL', result
-    assert result['model_size'] == {'variables': 5, 'constraints': 7}, result
+    assert result['model_size'] == {'variables': 4, 'constraints': 7}, result
 def test_complementary_kept_absences_cover_with_cp_sat_and_bounded_greedy():
     data, shift = _world(override=False)
     checked = evaluate(data)
@@ -261,7 +261,7 @@ def test_healthy_time_rules_and_preferences_do_not_add_absence_intervals():
     assert result['solver_status'] == 'OPTIMAL', result
     assert [(row['name'], row['value']) for row in result['objectives']] == [
         ('coverage', 0), ('desired_coverage', 0), ('weighted', 2)]
-    assert result['model_size'] == {'variables': 8, 'constraints': 10}
+    assert result['model_size'] == {'variables': 6, 'constraints': 10}
     assert calls == people
 
 

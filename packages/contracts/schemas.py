@@ -694,6 +694,7 @@ class Me(Schema):
     production_qualified: bool
     version: str
     release: str
+    latest_release_version: str | None = None
     bulk_staged_count: int = Field(ge=0, strict=True,
         description="Active staged changes owned by this identity in the current department that have not expired.")
     bulk_review_count: int = Field(ge=0, strict=True,
@@ -4998,6 +4999,34 @@ class ReleaseList(Schema):
     releases: list[ReleaseNoteEntry]
 
 
+class BundledReleaseNote(Schema):
+    """One version entry stored in packages/contracts/release_notes.json."""
+    version: ReleaseVersion
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['title'])]
+    summary: Annotated[str, StringConstraints(strip_whitespace=True, max_length=RELEASE_LIMITS['summary'])] = ''
+    published_at: AwareDatetime
+    items: list[ReleaseItem] = Field(default_factory=list, max_length=RELEASE_LIMITS['items'])
+
+    @model_validator(mode='after')
+    def bundled_notes_say_something(self):
+        if not (self.items or self.summary):
+            raise ValueError('Add a summary or one change for each bundled release')
+        return self
+
+
+class ReleaseNotesBundle(Schema):
+    releases: list[BundledReleaseNote]
+
+    @model_validator(mode='after')
+    def unique_versions(self):
+        seen: set[str] = set()
+        for entry in self.releases:
+            if entry.version in seen:
+                raise ValueError(f'Duplicate release version in bundle: {entry.version}')
+            seen.add(entry.version)
+        return self
+
+
 class FeatureRolloutInput(Schema):
     expected_revision: int | None = Field(default=None, ge=1)
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=RELEASE_LIMITS['feature_name'])]
@@ -5659,6 +5688,133 @@ class OrganisationComplianceFloorInput(Schema):
         return self
 
 
+BLUEPRINT_DRIFT_STATUSES = (
+    'in_sync',
+    'update_available',
+    'locally_modified',
+    'update_available_and_locally_modified',
+    'blueprint_archived',
+)
+BlueprintDriftStatus = Literal[
+    'in_sync',
+    'update_available',
+    'locally_modified',
+    'update_available_and_locally_modified',
+    'blueprint_archived',
+]
+_BLUEPRINT_DISALLOWED_SCOPE_FIELDS = frozenset({
+    'person_id', 'person_ids', 'category_id', 'category_ids', 'service_id', 'service_ids',
+    'location_id', 'programme_id', 'rotation_type_id', 'assignment_type_id', 'capability_ids',
+})
+_BLUEPRINT_DISALLOWED_CONDITION_FIELDS = frozenset({
+    'person_ids', 'usual_assignee_ids', 'category_ids', 'capability_ids', 'programme_ids',
+    'rotation_type_ids', 'cohort_ids', 'service_ids', 'eligible_service_ids', 'location_ids',
+    'assignment_type_ids', 'date_set_ids',
+})
+_BLUEPRINT_DISALLOWED_RULE_ID_FIELDS = frozenset({
+    'supervisor_ids', 'when_person_ids', 'person_ids', 'person_amounts', 'required_policy_ids',
+    'overflow_category_ids', 'trainee_category_ids', 'assignment_type_ids', 'service_ids',
+    'from_type_ids', 'to_type_ids', 'type_order', 'service_id', 'from_type_id', 'to_type_id',
+    'from_location_id', 'to_location_id',
+})
+
+
+def _check_blueprint_conditions(tree, label: str) -> None:
+    if tree is None:
+        return
+    stack = list(tree.conditions)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Conditions):
+            stack.extend(node.conditions)
+        elif node.field in _BLUEPRINT_DISALLOWED_CONDITION_FIELDS:
+            raise ValueError(f'Organisation policy blueprints cannot bind department-local {label} field {node.field!r}')
+
+
+def validate_blueprint_definition(rule_kind: str, definition_json: dict) -> dict:
+    """Validate and canonicalize an organisation policy blueprint definition."""
+    if not isinstance(definition_json, dict):
+        raise ValueError('A policy blueprint definition must be an object')
+    raw = dict(definition_json)
+    if 'rule' not in raw:
+        raise ValueError('A policy blueprint definition must include a rule object')
+    parsed = PolicyDefinition.model_validate(raw)
+    if parsed.rule.kind != rule_kind:
+        raise ValueError(f'rule_kind {rule_kind!r} must match definition_json.rule.kind {parsed.rule.kind!r}')
+    if rule_kind in {'handover_overlap', 'team_lead_requirement'}:
+        raise ValueError(f'Policy blueprints do not support legacy {rule_kind!r} rules; use a catalogue rule instead')
+    if (parsed.workspace_id or parsed.replaces_id or parsed.merged_ids or parsed.seeded_line_ids is not None
+            or parsed.calendar_entry_id or parsed.overrides or parsed.legacy_lead_conversion is not None):
+        raise ValueError('Organisation policy blueprints cannot contain department-local rule links or overrides')
+    if parsed.per_person:
+        raise ValueError('Organisation policy blueprints cannot bind department-local per-person lines')
+    if duty_relative_dates(parsed):
+        raise ValueError(DUTY_RELATIVE_REASON)
+    for field in _BLUEPRINT_DISALLOWED_SCOPE_FIELDS:
+        if getattr(parsed.scope, field, None):
+            raise ValueError(f'Organisation policy blueprints cannot use department-local scope field {field!r}')
+    _check_blueprint_conditions(parsed.scope.conditions, 'scope')
+    rule = parsed.rule
+    for field in _BLUEPRINT_DISALLOWED_RULE_ID_FIELDS:
+        value = getattr(rule, field, None)
+        if value:
+            raise ValueError(f'Organisation policy blueprints cannot bind department-local rule field {field!r}')
+    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within'):
+        _check_blueprint_conditions(getattr(rule, attr, None), attr)
+    for attr in ('selection_order', 'groups', 'priority_groups', 'tiers'):
+        for item in getattr(rule, attr, None) or ():
+            _check_blueprint_conditions(item, attr)
+    if isinstance(rule, CatalogueRule):
+        for line in rule.lines:
+            _check_blueprint_conditions(line.who, 'line who')
+            _check_blueprint_conditions(line.where, 'line where')
+    return parsed.model_dump(mode='json')
+
+
+class OrganisationPolicyBlueprintInput(Schema):
+    name: Name
+    description: str = Field(default='', max_length=500)
+    rule_kind: str
+    definition_json: dict
+    reason: Reason = ''
+
+    @model_validator(mode='after')
+    def validate_blueprint(self):
+        self.description = self.description.strip()
+        self.definition_json = validate_blueprint_definition(self.rule_kind, self.definition_json)
+        return self
+
+
+class OrganisationPolicyBlueprintUpdateInput(OrganisationPolicyBlueprintInput):
+    expected_revision: int | None = Field(default=None, ge=1)
+
+
+class OrganisationPolicyBlueprintAdoptInput(Schema):
+    starts_on: date | None = None
+    ends_on: date | None = None
+    name: Name | None = None
+    owner: Name | None = None
+    reason: Reason = ''
+
+    @model_validator(mode='after')
+    def check_dates(self):
+        if self.starts_on is not None and self.ends_on is not None and self.ends_on <= self.starts_on:
+            raise ValueError('The end date must be after the start date')
+        return self
+
+
+class OrganisationPolicyBlueprintDrift(Schema):
+    status: BlueprintDriftStatus
+    blueprint_id: ID
+    blueprint_name: str | None = None
+    blueprint_status: Literal['draft', 'published', 'archived']
+    adopted_revision: int | None = None
+    latest_revision: int | None = None
+    adopted_content_hash: str | None = None
+    current_content_hash: str | None = None
+    latest_content_hash: str | None = None
+
+
 class ExceptionInput(Schema):
     policy_id: ID
     person_id: ID
@@ -5855,10 +6011,21 @@ class RuleAdjustmentInput(Schema):
         return self
 
 
+class AdjustmentRowEffect(Schema):
+    """Server verdict on whether a rota adjustment clears the row it was opened from."""
+    status: Literal['clears_row', 'does_not_clear_row', 'no_number_clears_row', 'unresolved']
+    clears_row: bool
+    can_clear_with_number: bool
+    message: str | None = None
+    next_step: str | None = None
+
+
 class AdjustmentEffectInput(Schema):
     expected_revision: int = Field(ge=1)
     adjustment: RuleAdjustmentInput
     fit_person_ids: list[ID] = Field(default_factory=list, max_length=500)
+    cause_id: str | None = Field(default=None, max_length=128)
+    finding_keys: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(default_factory=list, max_length=200)
 
     @model_validator(mode='after')
     def unique_people(self):

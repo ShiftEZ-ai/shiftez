@@ -2348,3 +2348,157 @@ def test_only_failed_main_shards_upload_their_failed_tests(job):
     assert upload["with"]["path"] == "${{ runner.temp }}/failed-nodeids-${{ github.job }}-${{ matrix.shard }}.txt"
     assert note["run"] == 'touch "$RUNNER_TEMP/failed-nodeids-$GITHUB_JOB-$SHARD.txt"'
     assert upload["with"]["retention-days"] == 3
+
+
+def test_perf_counter_guards_exist_are_non_browser_and_have_non_timing_tests(repository):
+    import ast
+    from scripts import ci_shard_tests
+
+    guards = ci_select_tests.PERF_COUNTER_GUARDS
+    assert guards
+    for path, prefixes in guards.items():
+        assert path in repository.tests, f"Missing promoted perf-counter test: {path}"
+        assert not ci_shard_tests.is_browser(path), f"Browser test must not be in PERF_COUNTER_GUARDS: {path}"
+        assert invariant_guards(repository.text[path]) is None, f"Already marked invariant: {path}"
+        assert isinstance(prefixes, tuple) and prefixes, f"Empty guard prefixes for {path}"
+        for prefix in prefixes:
+            assert prefix and not prefix.startswith("/"), f"Invalid prefix {prefix!r} for {path}"
+            assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing ({path})"
+        tree = ast.parse(repository.text[path])
+        # Reject files whose pytestmark marks the entire module as cpu_budget or wall_benchmark.
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "pytestmark" for target in node.targets
+            ):
+                mark_src = ast.unparse(node.value)
+                assert "cpu_budget" not in mark_src and "wall_benchmark" not in mark_src, path
+        core_tests = [
+            node.name for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith("test_")
+            and not any(
+                "cpu_budget" in ast.unparse(dec) or "wall_benchmark" in ast.unparse(dec)
+                for dec in node.decorator_list
+            )
+        ]
+        assert core_tests, f"{path} has no non-timing core tests"
+
+
+WEB_PERF_COUNTERS = {
+    "tests/test_client_cold_render_perf.py",
+    "tests/test_client_schedule_patch.py",
+    "tests/test_client_drawings_let_go.py",
+    "tests/test_client_observe_size.py",
+    "tests/test_client_event_stream_unwatch.py",
+    "tests/test_client_planner_bounds_and_coverage_index.py",
+    "tests/test_client_rules_workbench_perf.py",
+}
+
+
+@pytest.mark.parametrize("changed,expected_present,expected_absent", [
+    (
+        "apps/api/services/home.py",
+        {"tests/test_read_latency_guards.py", "tests/test_be_wave4_hotpaths.py", "tests/test_memory_lifetime.py"},
+        WEB_PERF_COUNTERS | {"tests/test_worker_idle_polls.py"},
+    ),
+    (
+        "apps/api/services/workspace_detail.py",
+        {"tests/test_draft_open_reads_304_bounds.py", "tests/test_read_latency_guards.py",
+         "tests/test_be_wave4_hotpaths.py", "tests/test_memory_lifetime.py"},
+        WEB_PERF_COUNTERS,
+    ),
+    (
+        "apps/api/services/fairness.py",
+        {"tests/test_perf_audit_fairness_catalogue_leave_sql.py", "tests/test_be_wave4_hotpaths.py"},
+        WEB_PERF_COUNTERS | {"tests/test_exports_inbox_notifications_sql_speed.py"},
+    ),
+    (
+        "apps/api/services/notifications.py",
+        {"tests/test_exports_inbox_notifications_sql_speed.py", "tests/test_perf_worker_write_audit.py"},
+        WEB_PERF_COUNTERS,
+    ),
+    (
+        "apps/api/services/audit_log.py",
+        {"tests/test_audit_bounded_readers.py", "tests/test_perf_audit_fairness_catalogue_leave_sql.py"},
+        WEB_PERF_COUNTERS,
+    ),
+    (
+        "apps/api/services/read_projections.py",
+        {"tests/test_read_projection_cache.py", "tests/test_read_latency_guards.py"},
+        WEB_PERF_COUNTERS,
+    ),
+    (
+        "apps/api/services/planning.py",
+        {"tests/test_planning_revalidation_queries.py", "tests/test_read_latency_guards.py"},
+        WEB_PERF_COUNTERS,
+    ),
+    (
+        "packages/domain/rule_lines.py",
+        {"tests/test_rule_reads_bounded.py", "tests/test_read_latency_guards.py", "tests/test_memory_lifetime.py"},
+        WEB_PERF_COUNTERS | {"tests/test_be_wave4_hotpaths.py"},
+    ),
+    (
+        "apps/worker/main.py",
+        {"tests/test_worker_idle_polls.py", "tests/test_be_wave4_worker_performance.py",
+         "tests/test_perf_worker_write_audit.py", "tests/test_memory_lifetime.py"},
+        WEB_PERF_COUNTERS,
+    ),
+    (
+        "apps/web/src/home.ts",
+        WEB_TREE | WEB_PERF_COUNTERS,
+        {"tests/test_read_latency_guards.py", "tests/test_be_wave4_hotpaths.py", "tests/test_memory_lifetime.py"},
+    ),
+    (
+        "apps/web/public/assets/app.css",
+        WEB_TREE | WEB_PERF_COUNTERS,
+        {"tests/test_read_latency_guards.py", "tests/test_be_wave4_hotpaths.py", "tests/test_memory_lifetime.py"},
+    ),
+    (
+        "README.md",
+        set(),
+        set(ci_select_tests.PERF_COUNTER_GUARDS),
+    ),
+])
+def test_perf_counter_guards_are_selected_for_relevant_diffs_and_skip_unrelated_changes(
+        repository, seed, changed, expected_present, expected_absent):
+    # budget=0 proves promoted deterministic perf-counter guards are guaranteed regardless of remaining budget.
+    chosen = select([changed], repository, seed, budget=0)
+    for path in expected_present:
+        assert chosen.get(path) == "full", f"Expected {path} in full for {changed}, got {chosen.get(path)!r}"
+    for path in expected_absent:
+        assert path not in chosen, f"Did not expect {path} to be selected for {changed}"
+
+
+def test_perf_counter_shards_still_exclude_cpu_budget_and_wall_benchmark_timing_tests(repository, seed):
+    from scripts import ci_shard_tests
+
+    # Pure timing / heavy benchmark suites must stay out of PERF_COUNTER_GUARDS and unselected at budget=0.
+    timing_suites = {
+        "tests/test_backend_scale.py",
+        "tests/test_solver_wall_budget.py",
+        "tests/test_browser_frontend_budget.py",
+        "tests/test_browser_new_look_budget.py",
+        "tests/test_scheduler_performance.py",
+    }
+    assert timing_suites.isdisjoint(ci_select_tests.PERF_COUNTER_GUARDS)
+
+    chosen = select(["apps/api/services/home.py"], repository, seed, budget=0)
+    assert chosen["tests/test_be_wave4_hotpaths.py"] == "full"
+    assert timing_suites.isdisjoint(chosen)
+
+    # Even when a promoted file (test_be_wave4_hotpaths.py) also holds a @pytest.mark.cpu_budget timing test,
+    # shard execution keeps cpu_budget and wall_benchmark strictly excluded.
+    planned = plan_shards(chosen, seed, repository.needs(seed), max_workers=4, target=60, cores=4)
+    hotpath_shards = [
+        shard for shard in planned["tests"]
+        if any(arg.partition("::")[0] == "tests/test_be_wave4_hotpaths.py" for arg in shard["full"])
+    ]
+    assert hotpath_shards
+    for shard in hotpath_shards:
+        runs = ci_shard_tests.commands(shard, "tests")
+        assert runs
+        for arguments, _, _ in runs:
+            assert arguments[:2] == ["-m", "pytest"]
+            mark_index = arguments.index("-m", 2)
+            assert "cpu_budget" in arguments[mark_index + 1] and "wall_benchmark" in arguments[mark_index + 1]
+            assert "not (browser or cpu_budget or wall_benchmark)" in arguments[mark_index + 1]

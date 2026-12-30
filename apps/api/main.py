@@ -266,6 +266,12 @@ def create_app(settings: Settings | None = None, engine=None):
             except Exception as exc:
                 app.state.process_warmed = "failed"
                 log.error("api_process_warmup_failed", exc_info=exc, extra={"error_code": type(exc).__name__})
+            if app.state.sync_release_notes and app.state.process_warmed != "failed":
+                try:
+                    from .services import releases
+                    await background_io(releases.sync_bundled_notes_for_engine, engine)
+                except Exception as exc:
+                    log.warning("release_notes_sync_failed", exc_info=exc, extra={"error_code": type(exc).__name__})
             if app.state.serves_process:
                 settle_collections()  # before the first request
             yield
@@ -279,6 +285,7 @@ def create_app(settings: Settings | None = None, engine=None):
     app.state.engine, app.state.settings = engine, settings
     app.state.process_warmed = None
     app.state.serves_process = False  # set below for the app a server process imports; any other shares its process
+    app.state.sync_release_notes = False  # set below for serving processes; read-only test harnesses stay pristine
     from .memory import MemoryReclamationMiddleware
     app.add_middleware(MemoryReclamationMiddleware, threshold_mb=settings.memory_reclaim_threshold_mb)
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
@@ -1060,17 +1067,18 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, feature_flags, organisation_settings, support_access, training
+        from .services import access, bulk_staged, feature_flags, organisation_settings, releases, support_access, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
+            features, published_releases = feature_flags.enabled_features_and_releases(db, actor.organisation_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
                     "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
-                    "features": feature_flags.enabled_features(db, actor.organisation_id),
+                    "features": features,
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
                     "catalogue_version": department_version(db, actor.department_id),
@@ -1094,7 +1102,8 @@ def create_app(settings: Settings | None = None, engine=None):
                         .where(m.AssignmentType.department_id == actor.department_id))],
                     "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
-                    "version": __version__, "release": build()["release"]}  # the web client compares its own build at start
+                    "version": __version__, "release": build()["release"],
+                    "latest_release_version": releases.latest_published_version_from(published_releases)}  # the web client compares its own build at start
 
     @app.get("/api/about")
     def about(request: Request):
@@ -3563,6 +3572,9 @@ def create_app(settings: Settings | None = None, engine=None):
             data["wishes"] = ([{k: v for k, v in row.items() if k != 'outcome_reasons'} for row in wishes]
                               if workspace.status == 'draft' else wishes)
             data["shifts"] = project_draft_type_labels(db, workspace, projected)
+            if workspace.status in ('published', 'superseded') and not actor.permits(*s.PERMISSIONS['publications.read_team']):
+                from .services.leadership import qualified_lead_marks
+                data['shifts'] = qualified_lead_marks(db, actor.department_id, data['shifts'], workspace_id=workspace.id)
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone,
                                         issued=workspace.status in ('published', 'superseded'))
@@ -3615,7 +3627,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
                                       "has_quota_report": labels[p.id][1], "archived": archived} for p, archived in rows]}
 
-    def public_projection(actor, publication, db):
+    def public_projection(actor, publication, db, *, qualify_leads=False):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)
         if owner_workspace is not None and owner_workspace.archived_at is not None:
             require(actor.permits(*s.PERMISSIONS['publications.read_team']), 'NOT_FOUND', 'Publication not found', 404)
@@ -3663,6 +3675,10 @@ def create_app(settings: Settings | None = None, engine=None):
             data['workspace'].pop('accepted_issues', None)
             data["shifts"] = [sh for sh in data["shifts"] if any(p["person_id"] == actor.person_id for p in sh["participants"])]
             require(bool(data["shifts"]), "NOT_FOUND", "Publication not found", 404)
+            if qualify_leads:
+                from .services.leadership import qualified_lead_marks
+                data['shifts'] = qualified_lead_marks(db, actor.department_id, data['shifts'],
+                                                      publications=[publication], workspace_id=publication.workspace_id)
             from apps.api.services.schedule_view import staff_shift
             data['shifts'] = [staff_shift(shift, actor.person_id) for shift in data['shifts']]
             shown = {p["person_id"] for sh in data["shifts"] for p in sh["participants"]}
@@ -3671,6 +3687,10 @@ def create_app(settings: Settings | None = None, engine=None):
             visible_services = {sid for sh in data["shifts"] for sid in sh["service_ids"]}
             data["locations"] = {key: row for key, row in data["locations"].items() if key in visible_locations}
             data["services"] = {key: row for key, row in data["services"].items() if key in visible_services}
+        elif qualify_leads:
+            from .services.leadership import qualified_lead_marks
+            data['shifts'] = qualified_lead_marks(db, actor.department_id, data['shifts'],
+                                                  publications=[publication], workspace_id=publication.workspace_id)
         from .services.people import duty_ranks
         data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], data['timezone'], issued=True,
                                     roles=actor.permits(*s.PERMISSIONS['publications.read_team']))
@@ -3691,7 +3711,7 @@ def create_app(settings: Settings | None = None, engine=None):
             can_read_team = actor.permits(*s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor,
                          options=() if can_read_team else (defer(m.Publication.validation),))
-            data = public_projection(actor, pub, db)
+            data = public_projection(actor, pub, db, qualify_leads=not can_read_team)
             from .services.schedule_view import publication_session_flags
             organisation = db.get(m.Organisation, actor.organisation_id)
             zone = data.get('timezone') or organisation.timezone
@@ -3893,7 +3913,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "staff", *s.PERMISSIONS['publications.read_team'])
             pub = scoped(db, m.Publication, publication_id, actor, options=(defer(m.Publication.validation),))
-            projection = public_projection(actor, pub, db)
+            projection = public_projection(actor, pub, db, qualify_leads=format in {'print', 'assignments', 'ics'})
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
             if own_only:
                 require(person_id in {None, actor.person_id}, "FORBIDDEN", "Personal exports are limited to your identity binding", 403)
@@ -5436,6 +5456,65 @@ def create_app(settings: Settings | None = None, engine=None):
     def restore_organisation_compliance_floor(floor_id: s.ID, request: Request):
         return change_organisation_compliance_floor(floor_id, request, 'restore')
 
+    @app.get("/api/organisation/policy-blueprints")
+    def organisation_policy_blueprints(request: Request,
+                                       status: str | None = Query(None, pattern="^(draft|published|archived)$")):
+        from .services import org_blueprints
+        with transaction(engine) as db:
+            return org_blueprints.list_blueprints(db, actor_for(request, db), status=status)
+
+    @app.post("/api/organisation/policy-blueprints")
+    def create_organisation_policy_blueprint(value: s.OrganisationPolicyBlueprintInput, request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.create_blueprint(db, actor_for(request, db, write=True), value)
+
+    @app.put("/api/organisation/policy-blueprints/{blueprint_id}")
+    def update_organisation_policy_blueprint(blueprint_id: s.ID, value: s.OrganisationPolicyBlueprintUpdateInput,
+                                             request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.update_blueprint(db, actor_for(request, db, write=True), blueprint_id, value)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/publish")
+    def publish_organisation_policy_blueprint(blueprint_id: s.ID, request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.publish_blueprint(db, actor_for(request, db, write=True), blueprint_id)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/archive")
+    def archive_organisation_policy_blueprint(blueprint_id: s.ID, request: Request):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.archive_blueprint(db, actor_for(request, db, write=True), blueprint_id)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/preview-adopt")
+    def preview_adopt_organisation_policy_blueprint(blueprint_id: s.ID, request: Request,
+                                                    value: s.OrganisationPolicyBlueprintAdoptInput | None = None):
+        from .services import org_blueprints
+        with transaction(engine) as db:
+            return org_blueprints.preview_adopt(db, actor_for(request, db), blueprint_id, value)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/adopt")
+    def adopt_organisation_policy_blueprint(blueprint_id: s.ID, request: Request,
+                                            value: s.OrganisationPolicyBlueprintAdoptInput | None = None):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.adopt_blueprint(db, actor_for(request, db, write=True), blueprint_id, value)
+
+    @app.post("/api/organisation/policy-blueprints/{blueprint_id}/resync")
+    def resync_organisation_policy_blueprint(blueprint_id: s.ID, request: Request,
+                                             value: s.OrganisationPolicyBlueprintAdoptInput | None = None):
+        from .services import org_blueprints
+        request.state.database.write_intent = True
+        with transaction(engine) as db:
+            return org_blueprints.resync_blueprint(db, actor_for(request, db, write=True), blueprint_id, value)
+
     @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
     def organisation_feature_flags(request: Request):
         from .services import feature_flags
@@ -6325,3 +6404,4 @@ else:
     configure_logging()
     app = create_app()
     app.state.serves_process = True  # uvicorn serves this one (apps.api.main:app), each of its processes its own
+    app.state.sync_release_notes = True

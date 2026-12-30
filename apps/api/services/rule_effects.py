@@ -129,6 +129,7 @@ def ranked_adjustment_fit(base, before_validation, policy, workspace, value, ide
 
 
 def adjustment_effect(db, actor, workspace_id, value):
+    from packages.domain.rule_effects import evaluate_adjustment_row_effect
     from .planning import draft, rule_adjustment_rows
     from .policies import effective_source
     workspace = draft(db, actor, workspace_id, value.expected_revision)
@@ -149,9 +150,35 @@ def adjustment_effect(db, actor, workspace_id, value):
     before = adjustment_snapshot(base, policy, workspace.rule_adjustments)
     after = adjustment_snapshot(base, policy, rows)
     previous, proposed = evaluate(before, _skip_rounds=True), evaluate(after, _skip_rounds=True)
+    projected = effect_projection(before, previous, after, proposed)
+
+    def try_amount(candidate, *, need_fix_list=False):
+        from apps.api.errors import Problem
+        trial_input = value.adjustment.model_copy(update={'amount': candidate})
+        try:
+            trial_rows = rule_adjustment_rows(workspace, policy, trial_input, actor.identity_id)
+        except Problem:
+            return None
+        trial_after = adjustment_snapshot(base, policy, trial_rows)
+        trial_validation = evaluate(trial_after, _skip_rounds=True)
+        trial_fix_list = None
+        if need_fix_list:
+            from packages.domain.rota_summary import fix_list_context, rota_summary
+            focus = set(trial_after['focus_ids'])
+            check = {**trial_validation, 'fix_list_context': fix_list_context(trial_after)}
+            trial_fix_list = rota_summary(check, [r for r in trial_after['shifts'] if r['id'] in focus],
+                                          (trial_after.get('workspace') or {}).get('accepted_issues') or [])['fix_list']
+        return trial_validation, trial_fix_list
+
+    effective_adjustment = rows[-1] if value.adjustment.mode != 'clear' and rows else value.adjustment
+    row_effect = evaluate_adjustment_row_effect(
+        previous, projected['before'].get('fix_list'), proposed, projected['after'].get('fix_list'),
+        effect_status=projected['effect']['status'], cause_id=value.cause_id, finding_keys=value.finding_keys,
+        policy=policy, adjustment=effective_adjustment, try_amount=try_amount,
+        timezone=(base.get('organisation') or {}).get('timezone'))
     result = {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': base['fingerprint'],
         'preview': True, 'committed': False, 'adjustment': value.adjustment.model_dump(mode='json'),
-        **effect_projection(before, previous, after, proposed)}
+        **projected, 'row_effect': row_effect}
     if value.fit_person_ids:
         result['ranked_fit'] = ranked_adjustment_fit(base, previous, policy, workspace, value, actor.identity_id)
     return result

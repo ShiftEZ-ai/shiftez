@@ -1,6 +1,6 @@
 """Custom Auto-schedule search budget and stopping settings survive worker recovery (issue #4638)."""
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -14,6 +14,7 @@ from apps.worker import main as worker
 from packages.domain import cp_sat, solver_control
 from packages.domain.solver_control import SolverControl, StopGraceExpired
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
+from tests.clock_support import freeze_clock
 from tests.test_staff_wishes import department_settings
 from tests.unit_seed import SqliteScenarioPool, _apply_cookies, _snapshot_cookies
 from fastapi.testclient import TestClient
@@ -165,11 +166,11 @@ def test_worker_recovery_passes_extended_budget_to_repair_minima(h, monkeypatch)
 def test_worker_recovery_preserves_stop_by_deadline_across_midnight(h, monkeypatch):
     """A run accepted before midnight with stop_by must still honour that day's cutoff after recovering past midnight."""
     org_tz = ZoneInfo(h.get('admin', '/api/me')['organisation']['timezone'])
-    before_midnight = datetime(2026, 11, 7, 23, 50, tzinfo=org_tz).astimezone(timezone.utc)
-    after_midnight = datetime(2026, 11, 8, 0, 1, tzinfo=org_tz).astimezone(timezone.utc)
+    before_midnight = datetime(2026, 11, 7, 23, 50, tzinfo=org_tz).astimezone(UTC)
+    after_midnight = datetime(2026, 11, 8, 0, 1, tzinfo=org_tz).astimezone(UTC)
     current_time = [before_midnight]
 
-    monkeypatch.setattr(m, 'now', lambda: current_time[0])
+    freeze_clock(monkeypatch, lambda: current_time[0])
     monkeypatch.setattr(solver_control, 'utc_now', lambda: current_time[0])
 
     workspace = _create_draft_with_shift(h)

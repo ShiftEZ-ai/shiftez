@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
 from apps.api.errors import require
+from packages.domain.time import aware
 
 from .common import expected
 
@@ -165,6 +166,7 @@ def enqueue_due(db, organisation_id: str, *, now=None):
         m.SubscriptionTransition.to_state == "past_due",
         m.SubscriptionTransition.from_state != "past_due").order_by(
             m.SubscriptionTransition.sequence.desc()).limit(1)) or row.lifecycle_changed_at or row.created_at
+    entered = aware(entered)
     schedules = db.scalars(select(m.SubscriptionDunningSchedule).where(
         m.SubscriptionDunningSchedule.organisation_id == organisation_id,
         m.SubscriptionDunningSchedule.enabled.is_(True)).order_by(

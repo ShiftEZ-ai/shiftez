@@ -95,8 +95,8 @@ function signupPage(){
     try{
       const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
       const payload:SignupPayload={organisation_name:organisation.control.value.trim(),department_name:department.control.value.trim(),display_name:admin.control.value.trim(),email:email.control.value.trim(),timezone,week_start:6,terms_version:'terms-v1',privacy_version:'privacy-v1'};
-      const result=parseSignupAccepted(await request<unknown>(SELF_SERVE_ENDPOINTS.signup,{method:'POST',body:JSON.stringify(payload)}));
-      status.replaceChildren(note(`Signup request accepted. Check your email to verify the address. (${result.status})`,'success'));
+      parseSignupAccepted(await request<unknown>(SELF_SERVE_ENDPOINTS.signup,{method:'POST',body:JSON.stringify(payload)}));
+      status.replaceChildren(note('Signup request accepted. Check your email to verify the address.','success'));
     }catch(error){status.replaceChildren(failure(SELF_SERVE_ENDPOINTS.signup,error));}finally{submitState(submit,false);}
   });
   return card('Create your organisation',el('p',{},'Set up a secure workspace and become its first administrator.'),form);

@@ -153,6 +153,12 @@ def _webauthn_sha256(value):
     return digest.finalize()
 
 
+def _assertion_replay_hashes(client_data, authenticator_data, signature):
+    """Return current and legacy internal replay digests for migration-safe matching."""
+    value = client_data + authenticator_data + signature
+    return (hashlib.blake2b(value, digest_size=32).hexdigest(), _webauthn_sha256(value).hex())
+
+
 def _policy(db, organisation_id):
     return db.scalar(select(m.OrganisationAuthPolicy).where(m.OrganisationAuthPolicy.organisation_id == organisation_id))
 
@@ -396,10 +402,15 @@ def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=N
         else:
             require(observed_count > factor.sign_count,
                     "MFA_REPLAY", "The passkey assertion has already been used", 401)
-    # Internal replay key, not a WebAuthn protocol digest. BLAKE2b avoids treating
-    # this replay barrier as password hashing while retaining the 64-char model field.
-    assertion_hash = hashlib.blake2b(client_data + authenticator_data + signature, digest_size=32).hexdigest()
-    require(assertion_hash != factor.last_assertion_hash, "MFA_REPLAY", "The passkey assertion has already been used", 401)
+    # Internal replay key, not a WebAuthn protocol digest. Keep accepting the
+    # previous SHA-256 format so credentials stored before the BLAKE2b switch
+    # retain their replay barrier. New assertions are always written as BLAKE2b.
+    assertion_hash, legacy_assertion_hash = _assertion_replay_hashes(client_data, authenticator_data, signature)
+    stored_assertion_hash = factor.last_assertion_hash
+    require(not (stored_assertion_hash and (
+        hmac.compare_digest(assertion_hash, stored_assertion_hash)
+        or hmac.compare_digest(legacy_assertion_hash, stored_assertion_hash)
+    )), "MFA_REPLAY", "The passkey assertion has already been used", 401)
     key = _public_key(factor.public_key)
     # WebAuthn signs authenticatorData || SHA-256(clientDataJSON). This digest is
     # required by the W3C protocol and intentionally remains SHA-256.

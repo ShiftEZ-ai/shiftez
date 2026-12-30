@@ -649,6 +649,12 @@ _V2_ENTRIES['duty_spacing'] = _entry(
            'apply': [_slot('forbidden_transition'), _slot('shift_succession', advisory=True, mode='avoid')]})
 _V2_ENTRIES['duty_spacing'].update(default_line=_line('min', 11),
     modes=['elapsed_rest', 'next_day_combination', 'avoid_within_days'])
+_V2_ENTRIES['duty_spacing']['setting_labels'] = {
+    'from_where': 'After duty in', 'to_where': 'Block duty in',
+}
+_V2_ENTRIES['duty_spacing']['setting_help'] = {
+    'to_where': 'Leave blank for any service.',
+}
 
 # These labels are the shared questions used by the Rules page, the explainer and future "why" views.
 # Keep them here with the catalogue; a frontend must never copy this list.

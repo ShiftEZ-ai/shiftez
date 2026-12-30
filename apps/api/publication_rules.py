@@ -65,7 +65,7 @@ DEFINITION = frozenset('''
     to_type_id to_type_ids token tolerance_percent tolerance_units trainee_category_ids trainee_place turn_period
     type_id type_order type_revision unit value values volunteer_required weekdays weekend_days weekend_start weight
     when_conditions when_person_ids where who window window_alignment window_anchor_on window_days within within_days
-    workload_mode workspace_id'''.split())
+    workload_mode workspace_id from_where to_where'''.split())
 KEPT = ROW | MARKS | NUMBERS | KINDS | DEFINITION
 # Names and free text, each read from its present row instead. An entry of a date set is kept by its place (entry_refs).
 LEFT_OUT = frozenset({'name', 'owner', 'source', 'reason', 'note', 'entry_names', 'approval_transition'})

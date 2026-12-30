@@ -2960,13 +2960,32 @@ def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, wo
                       ends_on=None, previous_ids=None, strengths=None, active_rows=None):
     """All check warnings for a catalogue rule: shared between POST /check and saved-rule catalogue reads."""
     from packages.domain.rule_conflicts import cannot_be_met
-    from packages.domain.rule_lines import contradictions, ending_facts, weaker_lines
+    from packages.domain.rule_lines import _quota_block, contradictions, ending_facts, weaker_lines
     from packages.domain.rule_no_effect import covered_words, without_effect
+    from packages.domain.quotas import session_unit_bound_warning
     catalogue_id = entry['id']
     rule = row['definition']['rule']
     lines = untagged_rule['lines']
     warnings = []
     warnings.extend(_pool_shortfall_warnings(entry, rule, lines, would, data=data, a=a, b=b))
+    for n, line in enumerate(lines):
+        block = _quota_block(rule, line)
+        numbers = line.get('numbers') or {}
+        minimum = (numbers.get('min') or {}).get('value')
+        maximum = (numbers.get('max') or {}).get('value')
+        detail = session_unit_bound_warning(data, block, minimum, maximum)
+        if detail is not None:
+            quantum = detail['quantum']
+            warnings.append({
+                'kind': 'unsatisfiable_quota_bound',
+                'line': n,
+                'line_id': line['id'],
+                'minimum': minimum,
+                'maximum': maximum,
+                'quantum': quantum,
+                'message': (f"Line {n + 1} requires between {minimum:g} and {maximum:g} session units, "
+                            f"but configured duty types advance in increments of {quantum:g}; choose a realizable bound."),
+            })
     if catalogue_id == 'companion_cover':
         warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
     if catalogue_id == 'allocation_order':

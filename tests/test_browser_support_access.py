@@ -4,8 +4,17 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from packages.contracts.schemas import SUPPORT_LIMITS
+
 from .test_accounts import PASSWORD, anonymous, token_of
-from .test_browser import browser, expect_loaded, live_server, navigate, new_context, sign_in  # noqa: F401
+from .test_browser import (  # noqa: F401
+    browser,
+    expect_loaded,
+    live_server,
+    navigate,
+    new_context,
+    sign_in,
+)
 from .test_browser_accounts import users_file  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_platform_organisations import PATH, REASON, value
@@ -49,7 +58,11 @@ def test_support_reads_only_what_the_organisation_approved(harbour, browser, liv
 
         support = panel()
         support.get_by_role("button", name="Request access", exact=True).click()
-        expect(page.get_by_role("dialog").get_by_label("For", exact=True)).to_have_value("4")
+        # The request form defaults to the canonical bounded support ceiling. Keep this
+        # assertion tied to the contract so the UI cannot drift from server validation.
+        expect(page.get_by_role("dialog").get_by_label("For", exact=True)).to_have_value(
+            str(SUPPORT_LIMITS["minutes"])
+        )
         shot(page, "support-request")
         confirm(page, "Send request")
         expect(support).to_contain_text("Waiting for an answer")

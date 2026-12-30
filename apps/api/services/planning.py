@@ -4143,12 +4143,15 @@ def replace_participants(db, actor, workspace, before, replacements, supervisors
 def never_allowed_text(data, findings, people):
     """What no reason can allow, by the rule's name where a rule says it."""
     from .staffing import BLOCKER_TEXT
+    from packages.domain.validation import not_eligible_message
     names = {key: policy['name'] for policy in data['policies'] if policy.get('name')
              for key in (policy.get('id'), policy.get('_source_policy_id')) if key}
     first = next((f for f in findings if f.get('severity') == 'error'), findings[0])
     # The fill panel's short words where it has them; its words for a limit speak of a limit of 0 only.
     short = {**BLOCKER_TEXT, 'NOT_ELIGIBLE': 'Not eligible for this duty.'}.get(first['code'])
-    message = first.get('message') if first['code'] in ZERO_LIMIT_FINDING_CODES else short or first.get('message')
+    specific_not_eligible = not_eligible_message(first.get('detail')) if first['code'] == 'NOT_ELIGIBLE' else None
+    message = (first.get('message') if first['code'] in ZERO_LIMIT_FINDING_CODES
+               else specific_not_eligible or short or first.get('message'))
     said, name = str(message or '').rstrip('.'), names.get(first.get('rule_id'))
     return ' '.join(filter(None, [
         said and said != name and said + '.',

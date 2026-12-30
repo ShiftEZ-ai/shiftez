@@ -15,7 +15,7 @@ from apps.api.services.auth_assurance import (
 from apps.api.settings import Settings
 
 NOW = datetime(2026, 10, 3, 7, tzinfo=UTC)
-SETTINGS = Settings(environment="test", privileged_step_up_required=True, privileged_step_up_grace_seconds=300)
+SETTINGS = Settings(environment="test", privileged_step_up_grace_seconds=300)
 
 
 def actor(**changes):
@@ -54,7 +54,7 @@ def test_composite_roles_do_not_weaken_the_assurance_requirement(roles):
 
 def test_kill_switch_stops_privileged_writes_without_affecting_read_policy():
     error = refused(actor(auth_assurance=PHISHING_RESISTANT, auth_assurance_at=NOW),
-                    Settings(environment="test", privileged_step_up_required=True, privileged_writes_kill_switch=True))
+                    Settings(environment="test", privileged_writes_kill_switch=True))
     assert (error.code, error.status) == (PRIVILEGED_WRITES_DISABLED, 503)
 
 

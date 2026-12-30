@@ -19,7 +19,7 @@ from .duty_runs import CODES as DUTY_RUN_CODES
 from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
-from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
+from .validation import OVER_MAXIMUM, chosen_role, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
 from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
 from .assignment_override import has_override_reason
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
@@ -69,7 +69,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 92: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
 # 93: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 95: both duties of an overlap count against limit excuses (#5283).
-ALGORITHM_VERSION = "bounded-greedy-95"
+# 102: preserve planner-chosen roles during rebalance and plan supervision by them (#5585).
+ALGORITHM_VERSION = "bounded-greedy-102"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -843,6 +844,12 @@ def _overtime_paused(data, policy, shift, pid):
                for adj in policy.get('_overtime_pauses', ()))
 
 
+def _chosen_roles(snapshot):
+    """Planner-chosen roles on duties in `snapshot`, JSON-plain for preparation and determinism keys."""
+    return {s['id']: roles for s in snapshot['shifts']
+            if (roles := {p['person_id']: role for p in s['participants'] if (role := chosen_role(p))})}
+
+
 def _covers_overtime(data, cap, shift, pid, participant, *, check_pause=True):
     from .quotas import quota_contribution
 
@@ -867,7 +874,9 @@ def _covers_overtime(data, cap, shift, pid, participant, *, check_pause=True):
         rule = {'participation': [], 'assignment_type_ids': [], 'metric': 'duties', 'overtime': 'include', **rule}
         cap = {**cap, 'definition': {**cap['definition'], 'rule': rule}}
     if participant is None:
-        participant = {'participation': participation_for(data, pid, shift, a, b),
+        chosen = ((data.get('_chosen_roles') or {}).get(shift['id']) or {}).get(pid)
+        participant = {'participation': chosen or participation_for(data, pid, shift, a, b),
+                       'source': 'manual' if chosen else 'auto_schedule',
                        'team_lead': rule['metric'] == 'lead_turns' and leadership.coverage_qualified(data, pid, shift, a, b)}
     candidate = {'person_id': pid, 'start': shift['start'], 'end': shift['end'], **participant, 'overtime': True}
     try:
@@ -1312,7 +1321,7 @@ def overflow_rows(data, rule, pid, a, b):
                         if r['category_id'] in ranks and within_dates(r, a, b, zone)))
 
 
-def combination_profile(data, rules, limits, shift, pid, a, b):
+def combination_profile(data, rules, limits, shift, pid, a, b, *, chosen=None):
     """What a candidate gives one session's staffing combinations: where each preference credits them, where they
     match each of its groups, where each participant limit counts them (person-dated changes inside the session split
     the segments) and which of its overflow places they may use, and how they take part. Two candidates with the same
@@ -1327,7 +1336,7 @@ def combination_profile(data, rules, limits, shift, pid, a, b):
         profile.append((credited, grouped))
     if not useful:
         return None
-    return (participation_for(data, pid, shift, a, b), tuple(profile),
+    return (chosen or participation_for(data, pid, shift, a, b), tuple(profile),
             tuple((tuple(scope_segments(data, scope, pid, shift, a, b)),
                    overflow_rows(data, rule, pid, a, b) if rule.get('overflow_maximum', 0) else ())
                   for scope, rule in limits))
@@ -1368,6 +1377,9 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
             (sid, pid) not in incumbent for sid in editable for pid in short_people):
         return result
     candidate = overlay(snapshot, result, range(len(result['additions'])), range(len(result['removals'])), transient=True)
+    chosen_roles = _chosen_roles(snapshot)
+    if chosen_roles:
+        candidate['_chosen_roles'] = chosen_roles
     # Retain the complete incumbent, including its leads, supervision and overtime.
     for shift in candidate['shifts']:
         for participant in shift['participants']:
@@ -1927,6 +1939,15 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     data['_person_dates_cache'] = {}
     data['_line_index_cache'] = {}
     data['_workload_normalization_cache'] = {}
+    original_chosen = _chosen_roles(snapshot)
+    if original_chosen:
+        data['_chosen_roles'] = original_chosen
+
+    def candidate_role(shift, pid, a, b):
+        chosen = (original_chosen.get(shift['id']) or {}).get(pid)
+        if chosen:
+            return chosen, 'manual'
+        return participation_for(data, pid, shift, a, b), 'auto_schedule'
     order_rules = allocation_order_rules(data['policies'])
     if any(p['definition']['severity'] == 'mandatory' for p in order_rules):
         data['_order_kept_assignments'] = kept_order_assignments(data)
@@ -2583,9 +2604,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 for pid in pool:
                     if pid in current_ids:
                         continue
+                    role, source = candidate_role(shift, pid, a, b)
                     intervals = trainee_intervals(data, shift, {
                         'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-                        'participation': participation_for(data, pid, shift, a, b),
+                        'participation': role, 'source': source,
                     })
                     if not intervals:
                         continue
@@ -2617,9 +2639,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 for x in pool:
                     if x in current_ids:
                         continue
+                    role, source = candidate_role(shift, x, a, b)
                     if (trainee_intervals(data, shift, {
                             'person_id': x, 'start': shift['start'], 'end': shift['end'],
-                            'participation': participation_for(data, x, shift, a, b)})
+                            'participation': role, 'source': source})
                             and any(can_fill_cover(f, shift, x) for f in companion_gaps)):
                         companion_trainees.add(x)
             ordered = sorted(pool, key=lambda x: (
@@ -2671,7 +2694,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 if combination_needed:
                     if pid not in profiles:
                         profiles[pid] = combination_profile(recheck.prepared, shift_combinations, shift_limits,
-                                                            shift, pid, a, b)
+                                                            shift, pid, a, b,
+                                                            chosen=(original_chosen.get(shift['id']) or {}).get(pid))
                     profile = profiles[pid]
                     # Once a trial improves, only a candidate who could meet this session's combinations differently
                     # can beat it. While the chosen trial leaves a first place open, any other candidate is tried only
@@ -2698,10 +2722,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         or any(s['locked'] or s['id'] not in focus & selected or keep_assignment(data, s, p) for s, p in displaced)):
                     continue
                 supervision = definition.get("supervision")
-                participation = participation_for(data, pid, shift, a, b)
+                participation, source = candidate_role(shift, pid, a, b)
                 participant = {"id": str(uuid.uuid5(uuid.NAMESPACE_URL, data["fingerprint"] + shift["id"] + pid)),
                                "person_id": pid, "shift_id": shift["id"], "start": shift["start"], "end": shift["end"],
-                               "participation": participation, "overtime": overtime, "revision": 1}
+                               "participation": participation, "source": source, "overtime": overtime, "revision": 1}
                 lead = leadership.summary(data, shift)
                 pairings = [None]
                 open_pairs = set()
@@ -2883,7 +2907,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     if not timed_out:
         name_leads()
         pair_attached(data, shifts, added, removals, period)
-    for cache in ('_scope_interval_cache', '_policy_applies_cache', '_policy_applies_people', '_allocation_match_cache', '_person_rows', '_person_dates_cache', '_line_index_cache', '_bucket_keys_cache', '_workload_matches_cache', '_quota_cache', '_counted_policies', '_workload_normalization_cache', '_cover_trigger_cache'):
+    for cache in ('_scope_interval_cache', '_policy_applies_cache', '_policy_applies_people', '_allocation_match_cache', '_person_rows', '_person_dates_cache', '_line_index_cache', '_bucket_keys_cache', '_workload_matches_cache', '_quota_cache', '_counted_policies', '_workload_normalization_cache', '_cover_trigger_cache', '_chosen_roles'):
         data.pop(cache, None)
     if hasattr(data, '_fair_share_measurement_cache'):
         del data._fair_share_measurement_cache

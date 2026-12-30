@@ -23,7 +23,8 @@ from ortools.sat.python import cp_model
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (answers_for_rest, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope, role_on_duty,
+from .validation import (answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs,
+                         is_open_extra_cover, pair_scope, role_on_duty, said_role,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
@@ -1233,14 +1234,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 report = reports[pid]
                 if not report['eligible_and_available']:
                     continue
-                role = 'staff' if not effective_definition.get('supervision') else participation_for(data, pid, shift, a, b)
+                prior = original.get(pid)
+                chosen = chosen_role(prior) if prior is not None else ((snapshot.get('_chosen_roles') or {}).get(sid) or {}).get(pid)
+                role = chosen or ('staff' if not effective_definition.get('supervision') else participation_for(data, pid, shift, a, b))
                 participant = {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, snapshot['fingerprint'] + sid + pid)),
                     'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
-                    'participation': role, 'overtime': definition.get('extra_cover', False), 'revision': 1,
-                    'team_lead': bool(original.get(pid, {}).get('team_lead'))}
-                if original.get(pid, {}).get('segments'):
+                    'participation': role, 'source': 'manual' if chosen else 'auto_schedule',
+                    'overtime': definition.get('extra_cover', False), 'revision': 1,
+                    'team_lead': bool(prior.get('team_lead')) if prior else False}
+                if prior and prior.get('segments'):
                     # Rebalance may move people; it does not edit an existing person's booked breaks.
-                    participant.update({k: original[pid][k] for k in ('start', 'end', 'segments')})
+                    participant.update({k: prior[k] for k in ('start', 'end', 'segments')})
                 if _round_check and not (trainee_intervals(data, shift, participant)
                                          and matching_groups(data, round_rules, shift, pid)):
                     continue
@@ -3250,7 +3254,8 @@ def _translate_participants(data, shift, people, participants, pairs, overtime, 
         if key in leads:
             participant['team_lead'] = bool(leads[key])
         same = original and all(original.get(k) == participant.get(k) for k in
-            ('start', 'end', 'participation', 'overtime', 'supervisor_person_id')) and (
+            ('start', 'end', 'overtime', 'supervisor_person_id')) and (
+            said_role(original) == said_role(participant)) and (
             bool(original.get('team_lead')) == bool(participant.get('team_lead')))
         same = same and (original.get('segments') or []) == (participant.get('segments') or [])
         if same:

@@ -1,12 +1,16 @@
-"""Auto-schedule names a supervisor or a lead for somebody already on a duty: a role that a planner chose for them stays chosen (#5418)."""
+"""Auto-schedule keeps a role a planner chose against rank and plans supervision by it (#5418, #5585)."""
 from functools import partial
 
 import pytest
 
+from apps.api import models as m
+from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.domain.cp_sat import generate
+from packages.domain.supervision_teams import shown_role
 from packages.domain.validation import chosen_role
 from .test_role_on_duty import both, by_hand, check, ends, places, staffed, use_cp_sat
+from .test_todays_lists_stored import WEEKS
 from .test_rule_catalogue_api import approve, line, propose
 from .test_rule_catalogue_api import person as somebody
 
@@ -30,18 +34,30 @@ def on_duty(h, named, **seat):
     return rota, person, member
 
 
-def run(h, rota, mode, *, part=False, **options):
-    """Auto-schedule, and its changes applied: all of them, or those of the first duty only."""
+def generate_job(h, rota, mode, *, way='basic', **options):
+    """Run Auto-schedule to completion and return the job record."""
+    if way == 'full' and 'scheduler' not in options:
+        options = {**options, 'scheduler': partial(generate, time_budget_seconds=5)}
     job = h.command('coordinator', 'job.create', {'workspace_id': rota['id'], 'kind': 'generation', 'generation_options': {'mode': mode}},
                     revision=h.detail(rota)['workspace']['revision'])['job']
     while h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] in ('queued', 'running'):
         assert process_one(h.app.state.engine, settings=h.settings, **options)
-    result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
+    return h.get('coordinator', '/api/jobs/' + job['id'])['job']
+
+
+def apply_job(h, rota, job, *, part=False):
+    result = job['result']
     one = min(result['additions'], key=lambda row: row['participant']['start'])['shift_id']
     chosen = {f'{key[:-1]}_indexes': [i for i, row in enumerate(result[key]) if row['shift_id'] == one] for key in ('additions', 'removals')} if part else {}
-    h.command('coordinator', 'generation.apply', {'workspace_id': rota['id'], 'job_id': job['id'], 'reason': 'Apply the reviewed run', **chosen},
-              revision=h.detail(rota)['workspace']['revision'])
-    return result
+    return h.command('coordinator', 'generation.apply', {'workspace_id': rota['id'], 'job_id': job['id'], 'reason': 'Apply the reviewed run', **chosen},
+                     revision=h.detail(rota)['workspace']['revision'])
+
+
+def run(h, rota, mode, *, part=False, way='basic', **options):
+    """Auto-schedule, and its changes applied: all of them, or those of the first duty only."""
+    job = generate_job(h, rota, mode, way=way, **options)
+    apply_job(h, rota, job, part=part)
+    return job['result']
 
 
 def alone(h, rota, shift, person):
@@ -52,6 +68,77 @@ def alone(h, rota, shift, person):
         **{key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}},
         revision=h.detail(rota)['workspace']['revision'], status=422)
     return {finding['code'] for finding in refused['error']['details']['findings']}
+
+
+def create_duty(h, rota, start, end, *, duty, service_id, people):
+    return h.command('coordinator', 'shift.create', {
+        'workspace_id': rota['id'], 'assignment_type_id': duty, 'location_id': h.seed['locations'][0],
+        'service_ids': [service_id], 'start': start, 'end': end, 'participants': people, 'attributes': {},
+        'override_reason': 'Synthetic assignment for independent validation',
+    }, revision=h.detail(rota)['workspace']['revision'])['workspace']
+
+
+def isolated_draft(h, *, way='basic', named=None, **seat):
+    """Two duties on an isolated clinic where only this person and one supervisor are eligible, so rebalance keeps both."""
+    if way == 'full':
+        use_cp_sat(h)
+    clinic = h.configure('services', {'name': 'Synthetic isolated clinic', 'starts_on': '2020-01-01'})['record']['id']
+    supervisor = h.seed['people'][1]
+    person = h.configure('people', {'display_name': 'Synthetic trainee'})['record']['id']
+    for who in (person, supervisor):
+        h.command('credentialer', 'eligibility.create', {'person_id': who, 'service_id': clinic, 'starts_on': '2020-01-01'})
+    h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    rank = h.configure('categories', {'name': 'Synthetic trainee rank', 'starts_on': '2020-01-01'})['record']['id']
+    member = h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': rank, 'starts_on': '2020-01-01'})['record']
+    duty = h.configure('assignment_types', {'name': 'Synthetic supervised duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 2, 'maximum': 2}], 'maximum_duration_minutes': 960, 'supervision': {
+            'trainee_category_ids': [rank], 'require_pairing': True, 'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': None}}})['record']['id']
+    rota = h.workspace('Synthetic isolated rebalance', '2026-10-04', '2026-10-18')
+    for start, end in WEEKS:
+        people = [
+            {'person_id': supervisor, 'start': start, 'end': end},
+            {'person_id': person, 'start': start, 'end': end, 'supervisor_person_id': supervisor, **seat},
+        ]
+        rota = create_duty(h, rota, start, end, duty=duty, service_id=clinic, people=people)
+    if named == 'lead':
+        one = {'value': 1, 'level': 'mandatory'}
+        approve(h, propose(h, 'team_leads', [line(where=its_duties(h, rota), who=somebody(person), numbers={'min': one, 'max': one})])['record'])
+    elif named == 'supervisor':
+        h.configure('mentorships', {'person_id': person, 'mentor_id': supervisor, 'starts_on': '2020-01-01',
+                                    'strength': 'required'}, role='coordinator')
+    return h.detail(rota)['workspace'], person, member
+
+
+def unsupervised_draft(h, *, way, has_supervisor):
+    """A chosen trainee whose original supervisor goes on leave; a replacement supervisor is available only if requested."""
+    if way == 'full':
+        use_cp_sat(h)
+    clinic = h.configure('services', {'name': 'Synthetic isolated clinic', 'starts_on': '2020-01-01'})['record']['id']
+    leaving_supervisor, replacement = h.seed['people'][0], h.seed['people'][1]
+    trainee = h.configure('people', {'display_name': 'Synthetic chosen trainee'})['record']['id']
+    other = h.configure('people', {'display_name': 'Synthetic colleague'})['record']['id']
+    rank = h.configure('categories', {'name': 'Synthetic trainee rank', 'starts_on': '2020-01-01'})['record']['id']
+    eligible_people = [leaving_supervisor, trainee, replacement if has_supervisor else other]
+    for person in eligible_people:
+        h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': clinic, 'starts_on': '2020-01-01'})
+        if person in (trainee, other):
+            h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': h.seed['category'], 'starts_on': '2020-01-01'})
+    duty = h.configure('assignment_types', {'name': 'Synthetic supervised duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 2, 'maximum': 2}], 'maximum_duration_minutes': 960, 'supervision': {
+            'trainee_category_ids': [rank], 'require_pairing': True, 'capability_id': h.seed['supervisor_capability'],
+            'trainees_per_supervisor': None}}})['record']['id']
+    start, end = '2026-10-05T08:00:00+02:00', '2026-10-05T16:00:00+02:00'
+    rota = h.workspace('Synthetic unsupervised chosen trainee', '2026-10-04', '2026-10-11')
+    rota = create_duty(h, rota, start, end, duty=duty, service_id=clinic, people=[
+        {'person_id': leaving_supervisor, 'start': start, 'end': end},
+        {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': leaving_supervisor},
+    ])
+    h.command('coordinator', 'availability.record', {
+        'person_id': leaving_supervisor, 'kind': 'recorded_leave', 'start': start, 'end': end,
+        'private_reason': 'Synthetic leave leaving chosen trainee unsupervised',
+    })
+    return h.detail(rota)['workspace'], trainee, replacement
 
 
 @both
@@ -81,10 +168,134 @@ def test_a_role_by_rank_stays_by_rank_when_the_run_names_the_supervisor(h):
     assert [p.get('role_on_duty') for _, p in places(h, rota, person)] == [None, None]
 
 
-def test_a_rebalance_that_places_somebody_anew_reads_them_by_rank_as_before(h):
-    """It proposes another role than the chosen one, so that is what it writes."""
-    use_cp_sat(h)
-    rota, person, member = staffed(h, 'hand', participation='trainee')
+@both
+@pytest.mark.parametrize('way', ['basic', 'full'])
+@pytest.mark.parametrize('role', ['trainee', 'supervisor'])
+def test_rebalance_does_not_list_unchanged_chosen_role_as_a_change(h, way, role):
+    rota, person, member = isolated_draft(
+        h, way=way, participation=role, **({'supervisor_person_id': None} if role == 'supervisor' else {}))
     ends(h, member)
-    run(h, rota, 'rebalance', scheduler=partial(generate, time_budget_seconds=5))
-    assert {(p['participation'], p['source']) for _, p in places(h, rota, person)} == {('staff', 'auto_schedule')}
+    assert len(by_hand(check(h, rota))) == 1
+    # Nothing needs changing: no additions and no removals.
+    job = generate_job(h, rota, 'rebalance', way=way)
+    assert job['status'] == 'succeeded' and job['result']['additions'] == [] and job['result']['removals'] == []
+    # Adding an unrelated open shift fills only that shift; the two unchanged duties with the chosen role stay untouched.
+    kept_ids = {shift['id'] for shift in h.detail(rota)['shifts']}
+    duty_id = h.detail(rota)['shifts'][0]['assignment_type_id']
+    start, end = '2026-10-15T08:00:00+02:00', '2026-10-15T16:00:00+02:00'
+    rota = h.shift(h.detail(rota)['workspace'], start, end, typ=duty_id, service=1, people=[])['workspace']
+    result = run(h, rota, 'rebalance', way=way)
+    assert result['additions'] and all(row['shift_id'] not in kept_ids for row in result['additions'])
+    assert all(row['shift_id'] not in kept_ids for row in result['removals'])
+    kept_places = [(shift, p) for shift, p in places(h, rota, person) if shift['id'] in kept_ids]
+    assert [(chosen_role(p), p['source']) for _, p in kept_places] == [(role, 'manual')] * 2
+    assert len(by_hand(check(h, rota))) == 1
+    if role == 'trainee':
+        assert 'SUPERVISION_PAIRING' in alone(h, rota, kept_places[0][0], person)
+
+
+@both
+@pytest.mark.parametrize('way', ['basic', 'full'])
+@pytest.mark.parametrize('part', [False, True], ids=['whole', 'part'])
+@pytest.mark.parametrize('role', ['trainee', 'supervisor'])
+def test_rebalance_keeps_chosen_role_applied_whole_and_in_part(h, way, role, part):
+    named = 'supervisor' if role == 'trainee' else 'lead'
+    rota, person, member = isolated_draft(h, way=way, named=named, participation=role, supervisor_person_id=None)
+    ends(h, member)  # neither trainee by rank nor supervisor by skill
+    assert len(by_hand(check(h, rota))) == 1
+    result = run(h, rota, 'rebalance', part=part, way=way)
+    assert {row['participant']['person_id'] for row in result['additions']} == {person} and len(result['additions']) == 2
+    assert {row['person_id'] for row in result['removals']} == {person} and len(result['removals']) == 2
+    after = places(h, rota, person)
+    assert [bool(p['team_lead'] if named == 'lead' else p['supervisor_person_id']) for _, p in after] == [True, not part]
+    assert [(chosen_role(p), p['source']) for _, p in after] == [(role, 'manual')] * 2
+    assert len(by_hand(check(h, rota))) == 1
+    if role == 'trainee':
+        assert 'SUPERVISION_PAIRING' in alone(h, rota, after[0][0], person)
+
+
+@pytest.mark.parametrize('way', ['basic', 'full'])
+@pytest.mark.parametrize('has_supervisor', [True, False], ids=['with-supervisor', 'without-supervisor'])
+def test_rebalance_adds_supervisor_for_chosen_trainee_or_says_why_not(h, way, has_supervisor):
+    rota, trainee, supervisor = unsupervised_draft(h, way=way, has_supervisor=has_supervisor)
+    job = generate_job(h, rota, 'rebalance', way=way)
+    result = job['result']
+    if has_supervisor:
+        assert job['status'] == 'succeeded' and result['status'] == 'candidate_feasible'
+        apply_job(h, rota, job)
+        [(shift, seat)] = places(h, rota, trainee)
+        assert (chosen_role(seat), seat['source'], seat['supervisor_person_id']) == ('trainee', 'manual', supervisor)
+        assert any(p['person_id'] == supervisor for p in shift['participants'])
+        assert 'SUPERVISION_PAIRING' in alone(h, rota, shift, trainee)
+    elif way == 'full':
+        assert result['status'] == 'requirements_conflict'
+        assert result['additions'] == [] and result['removals'] == []
+        assert result['conflict']['message']
+    else:
+        assert result['status'] == 'candidate_with_gaps'
+        assert any(r['person_id'] == trainee and 'supervisor' in r['reason'].lower() for r in result['removals'])
+        assert all(a['participant']['person_id'] != trainee for a in result['additions'])
+        assert any(u['code'] == 'COVERAGE_GAP' for u in result['unmet_requirements'])
+
+
+@pytest.mark.parametrize('way', ['basic', 'full'])
+@pytest.mark.parametrize('part', [False, True], ids=['whole', 'part'])
+def test_rebalance_keeps_role_by_rank_as_by_rank(h, way, part):
+    rota, person, member = isolated_draft(h, way=way, named='supervisor', supervisor_person_id=None)
+    run(h, rota, 'rebalance', part=part, way=way)
+    after = places(h, rota, person)
+    assert [(chosen_role(p), shown_role(p), bool(p['supervisor_person_id'])) for _, p in after] == [
+        (None, 'trainee', True), (None, 'trainee', not part)]
+    assert after[0][1]['source'] == 'auto_schedule'
+    ends(h, member)
+    assert [shown_role(p) for _, p in places(h, rota, person)] == ['staff', 'staff']
+    assert not by_hand(check(h, rota))
+
+
+@pytest.mark.parametrize('part', [False, True], ids=['whole', 'part'])
+@pytest.mark.parametrize('role', ['trainee', 'supervisor'])
+def test_apply_keeps_chosen_role_whatever_role_the_proposal_brings(h, role, part):
+    rota, person, member = isolated_draft(
+        h, way='basic', named='lead', participation=role, **({'supervisor_person_id': None} if role == 'supervisor' else {}))
+    ends(h, member)
+    job = generate_job(h, rota, 'rebalance', way='basic')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job['id'])
+        # Simulate a proposal carrying a different role ('staff') for the same person on the same duty.
+        row.result = {**row.result, 'additions': [
+            {**addition, 'participant': {**addition['participant'], 'participation': 'staff'}}
+            if addition['participant']['person_id'] == person else addition
+            for addition in row.result['additions']]}
+    job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
+    apply_job(h, rota, job, part=part)
+    after = places(h, rota, person)
+    assert [(chosen_role(p), p['participation'], p['source']) for _, p in after] == [(role, role, 'manual')] * 2
+    assert len(by_hand(check(h, rota))) == 1
+    if role == 'trainee':
+        assert 'SUPERVISION_PAIRING' in alone(h, rota, after[0][0], person)
+
+
+def test_chosen_roles_preparation_key_and_determinism_hash_are_json_safe():
+    from packages.contracts.schemas import GenerationOptions
+    from packages.domain.cp_sat_determinism import deterministic_input_hash
+    from packages.domain.generation import _chosen_roles
+    from packages.domain.solver_resume import in_memory_preparation_key
+
+    opts = GenerationOptions()
+    snapshot = {
+        'fingerprint': 'synthetic-chosen-roles',
+        'organisation': {'id': 'org-1'}, 'department': {'id': 'dept-1'}, 'workspace': {'id': 'ws-1'},
+        'shifts': [{'id': 'shift-1', 'participants': [
+            {'person_id': 'person-1', 'participation': 'trainee', 'source': 'manual'},
+            {'person_id': 'person-2', 'participation': 'trainee', 'source': 'auto_schedule'},
+        ]}],
+        'people': {}, 'policies': [], 'generation_options': opts.model_dump(mode='json'),
+    }
+    roles = _chosen_roles(snapshot)
+    assert roles == {'shift-1': {'person-1': 'trainee'}}
+    first = {**snapshot, '_chosen_roles': roles}
+    second = {**snapshot, '_chosen_roles': {'shift-1': {'person-1': 'supervisor'}}}
+    assert in_memory_preparation_key(first, opts, False, False) is not None
+    assert in_memory_preparation_key(first, opts, False, False) != in_memory_preparation_key(second, opts, False, False)
+    assert deterministic_input_hash(first, opts) is not None
+    assert deterministic_input_hash(first, opts) != deterministic_input_hash(second, opts)

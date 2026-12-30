@@ -22,7 +22,7 @@ JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 # Private keys are transient unless they carry rule semantics or approved source provenance.
 SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
-    '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_current_place_capacity',
+    '_catalogue_source_id', '_captured_locations', '_chosen_roles', '_current_locations', '_current_openings', '_current_place_capacity',
     '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
     '_scoped_cover_key', '_series_write_types', '_todays_lists',

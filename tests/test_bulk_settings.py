@@ -44,10 +44,13 @@ def test_bulk_settings_are_exposed_validated_audited_and_undoable(h):
     initial = h.get("admin", "/api/bulk/settings")
     assert initial["settings"] == s.BulkSettings().model_dump()
     payload = {"bulk_max_items": 100, "bulk_direct_max": 10, "bulk_staged_days": 7,
-               "rate_bulk_preview_per_minute": 2, "reason": "Bound the department bulk workload"}
+               "rate_bulk_preview_per_minute": 2, "bulk_resolve_max": 500, "bulk_page_size": 100,
+               "bulk_chunk_size": 100, "bulk_async_threshold": 75,
+               "reason": "Bound the department bulk workload"}
     changed = h.command("admin", "department.bulk_settings", payload, h.seed["department_id"],
                         initial["department_revision"])
     assert changed["settings"] == {k: v for k, v in payload.items() if k != "reason"}
+    assert h.get("admin", "/api/bulk/settings")["limits"]["resolve_candidates"] == 500
     h.command("coordinator", "department.bulk_settings", payload, h.seed["department_id"],
               changed["department"]["revision"], status=403)
     h.command("admin", "department.bulk_settings", {**payload, "bulk_max_items": 5},
@@ -96,9 +99,17 @@ def test_bulk_deployment_defaults_parse_and_validate(monkeypatch):
     monkeypatch.setenv("ROTA_BULK_DIRECT_MAX", "25")
     monkeypatch.setenv("ROTA_BULK_STAGED_DAYS", "21")
     monkeypatch.setenv("ROTA_RATE_BULK_PREVIEW_PER_MINUTE", "60")
+    monkeypatch.setenv("ROTA_BULK_RESOLVE_MAX", "60000")
+    monkeypatch.setenv("ROTA_BULK_PAGE_SIZE", "300")
+    monkeypatch.setenv("ROTA_BULK_CHUNK_SIZE", "500")
+    monkeypatch.setenv("ROTA_BULK_ASYNC_THRESHOLD", "5000")
     value = Settings.from_env()
     assert {key: getattr(value, key) for key in bulk_settings.FIELDS} == {
         "bulk_max_items": 350, "bulk_direct_max": 25, "bulk_staged_days": 21, "rate_bulk_preview_per_minute": 60}
+    assert {key: getattr(value, key) for key in bulk_settings.ALL_FIELDS} == {
+        "bulk_max_items": 350, "bulk_direct_max": 25, "bulk_staged_days": 21,
+        "rate_bulk_preview_per_minute": 60, "bulk_resolve_max": 60000,
+        "bulk_page_size": 300, "bulk_chunk_size": 500, "bulk_async_threshold": 5000}
     value.check()
 
 

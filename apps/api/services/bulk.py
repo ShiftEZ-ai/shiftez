@@ -743,7 +743,7 @@ def _preload(db, actor, items, value):
         if model is m.Person:
             reference_ids[m.Person].update(targets)
             continue
-        for batch in chunked_ids(targets, db=db):
+        for batch in chunked_ids(targets, size=5000, db=db):
             query = select(model).where(model.id.in_(batch))
             if model is m.Shift:
                 query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)
@@ -755,7 +755,7 @@ def _preload(db, actor, items, value):
         references = reference_ids[cls] | {getattr(row, field) for row in loaded if getattr(row, field, None)}
         if references:
             people = []
-            for batch in chunked_ids(references, db=db):
+            for batch in chunked_ids(references, size=5000, db=db):
                 query = select(cls).where(cls.id.in_(batch))
                 if cls is m.Person:
                     from .test_classification import preload as preload_classification
@@ -3414,9 +3414,9 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     named = {ref["id"] for item in undo for ref in _policy_version_refs(item.get("item_kind") or item.get("kind"),
                                                                          item.get("payload"))}
     versions = {}
-    for batch in chunked_ids(named, db=db):
+    for version_batch in chunked_ids(named, db=db):
         versions.update({row.id: row for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id, m.Policy.id.in_(batch)))})
+            m.Policy.department_id == actor.department_id, m.Policy.id.in_(version_batch)))})
     for item in undo:
         kind = item.get("item_kind") or item.get("kind")
         cls = _model(kind, item.get("payload", {}))

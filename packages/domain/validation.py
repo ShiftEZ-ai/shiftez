@@ -1171,12 +1171,7 @@ def qualification_failures(data, person_id, shift, definition, a, b):
                          "department_id": dept})
     allowed = definition.get("allowed_category_ids", [])
     if allowed and not any(m["category_id"] in allowed for m in memberships):
-        from .role_equivalence import categories_for_requirement
-        if not (set(allowed) & categories_for(data, person_id, a, b)
-                or categories_for_requirement(
-                    data, person_id, shift, allowed, a, b,
-                    equivalence_policy=None)):
-            findings.append({"code": "RANK_NOT_ALLOWED", "person_id": person_id,
+        findings.append({"code": "RANK_NOT_ALLOWED", "person_id": person_id,
                          "allowed_category_ids": list(allowed)})
     for service_id in shift["service_ids"]:
         if not any(e["service_id"] == service_id
@@ -5940,7 +5935,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         p_scope = policy['definition']['scope']
         p_req_people = _required_committed_people(p_scope) if policy_setups is not None else None
 
-        def check_person(pid, entries, add, *, policy=policy, kind=kind, rule=rule, p_include_ot=p_include_ot):
+        def check_person(pid, entries, add, *, policy=policy, kind=kind, rule=rule,
+                         p_include_ot=p_include_ot, policy_setups=policy_setups,
+                         severity=severity, defer_limit=defer_limit):
             if kind in DUTY_RUN_CODES:
                 evaluate_duty_run(data, policy, pid, entries, focus, add)
                 return

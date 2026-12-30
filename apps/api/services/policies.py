@@ -550,8 +550,6 @@ def people_data(db, actor, day, *, last=None, whole=None):
     data["date_sets"] = date_set_data(db, [actor.department_id])  # without them no day is inside a line's date set
     from apps.api.snapshots import scheduling_inputs
     data.update(scheduling_inputs(db, [actor.department_id]))
-    from apps.api.snapshots import scheduling_rule_inputs
-    data['policies'] = scheduling_rule_inputs(db, [actor.department_id])['policies']
     return with_tags(data), local_midnight(day, zone), local_midnight(last, zone)
 
 
@@ -943,7 +941,9 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             query = query.where(m.Policy.status.in_(('active', 'proposed')))
         policies = seeded_rows(db, [record(p) for p in db.scalars(query)])
         data['policies'] = [p for p in policies if not p['definition'].get('workspace_id')]
-        policies = [p for p in with_tags(data)['policies'] if p['status'] in ('active', 'proposed')]
+        retained = reads_retired_policies(data)
+        policies = [p for p in with_tags(data)['policies']
+                    if p['status'] in ('active', 'proposed') or retained]
     require(a < b, 'REACH_PERIOD', 'The end date must be after the start date', 422)
     selected = [p for p in policies if policy_id is None or p['id'] == policy_id]
     validation_selected = selected

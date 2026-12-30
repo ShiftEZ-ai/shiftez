@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_organisation_auth_branding": {
+    "class": "destructive",
+    "sha256": "245c1f58261546f36337d03ee9f191a41416c2c52ccfb26009fb2875013f79c9",
+    "review": "Creates empty organisation-owned authentication and branding override tables, a platform discovery index with tenant foreign keys, and a nullable OIDC flow tenant key. Existing singleton rows remain unchanged. PostgreSQL RLS is forced on tenant-owned override tables."
   }
 }

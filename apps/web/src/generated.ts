@@ -368,6 +368,8 @@ export type AuthConfigInput = {
   "groups_claim"?: string;
   "allowed_domains"?: Array<string>;
   "allowed_hosts"?: Array<string>;
+  "login_domains"?: Array<string>;
+  "login_hosts"?: Array<string>;
   "institutional_bindings"?: Array<AuthInstitutionalBinding>;
   "client_secret"?: string | null;
 };
@@ -385,6 +387,8 @@ export type AuthConfigStatus = {
   "groups_claim"?: string;
   "allowed_domains"?: Array<string>;
   "allowed_hosts"?: Array<string>;
+  "login_domains"?: Array<string>;
+  "login_hosts"?: Array<string>;
   "institutional_bindings"?: Array<AuthInstitutionalBinding>;
   "revision": number;
   "redirect_uri": string;
@@ -437,6 +441,8 @@ export type AuthSettings = {
   "groups_claim"?: string;
   "allowed_domains"?: Array<string>;
   "allowed_hosts"?: Array<string>;
+  "login_domains"?: Array<string>;
+  "login_hosts"?: Array<string>;
   "institutional_bindings"?: Array<AuthInstitutionalBinding>;
 };
 

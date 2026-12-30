@@ -12245,13 +12245,15 @@ class AuthSettings(Schema):
     groups_claim: str = Field(default="groups", pattern=r"^[A-Za-z0-9_:.\-]{1,100}$")
     allowed_domains: list[str] = Field(default_factory=list, max_length=100)
     allowed_hosts: list[str] = Field(default_factory=list, max_length=30)
+    login_domains: list[str] = Field(default_factory=list, max_length=30)
+    login_hosts: list[str] = Field(default_factory=list, max_length=30)
     institutional_bindings: list[AuthInstitutionalBinding] = Field(default_factory=list, max_length=10000)
 
-    @field_validator("allowed_domains", "allowed_hosts")
+    @field_validator("allowed_domains", "allowed_hosts", "login_domains", "login_hosts")
     @classmethod
     def host_names(cls, values, info: ValidationInfo):
         normalized = dns_names(values)
-        if info.field_name == "allowed_hosts" and any(not valid_oidc_host(value) for value in normalized):
+        if info.field_name in {"allowed_hosts", "login_hosts"} and any(not valid_oidc_host(value) for value in normalized):
             raise ValueError("Identity provider hosts must use fully qualified public DNS names, without IP literals")
         return normalized
 

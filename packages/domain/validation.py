@@ -1301,6 +1301,32 @@ def active_programme_memberships(data, person_id, dept, a, b, *, allowed_program
     return matched
 
 
+def eligibility_mode(shift, definition=None):
+    """Return the authorization mode for one duty using the canonical duty shape."""
+    return 'overtime' if shift.get('overtime') or (definition or {}).get('extra_cover') else 'regular'
+
+
+def active_eligibilities_for_shift(data, person_id, shift, definition, a, b):
+    zone = data["organisation"]["timezone"]
+    mode = eligibility_mode(shift, definition)
+    services = tuple(dict.fromkeys(shift.get('service_ids') or ()))
+    wanted = frozenset(services)
+    rows = [row for row in person_rows(data, 'eligibilities', person_id)
+            if valid_dates(row, a, b, zone)
+            and (row.get('duty_mode', 'any') in {'any', mode})]
+    composite = [row for row in rows if len(wanted) > 1
+                 and frozenset(row.get('scope_service_ids') or ()) == wanted]
+    legacy = {row['service_id']: row for row in rows if not row.get('scope_service_ids')}
+    return rows, composite, legacy
+
+
+def has_eligibility_for_shift(data, person_id, shift, definition, a, b):
+    """Canonical fail-closed eligibility predicate shared by validation and solver helpers."""
+    services = tuple(dict.fromkeys(shift.get('service_ids') or ()))
+    rows, composite, legacy = active_eligibilities_for_shift(data, person_id, shift, definition, a, b)
+    return bool(not services or composite or all(service_id in legacy for service_id in services))
+
+
 def qualification_failures(data, person_id, shift, definition, a, b):
     """Canonical eligibility decisions, with references suitable for explanations.
 
@@ -1351,7 +1377,15 @@ def qualification_failures(data, person_id, shift, definition, a, b):
             if row.get("id"):
                 excluded_rotations.setdefault(excluded_id, []).append(row["id"])
     included_union = set().union(*included_scopes) if included_scopes else None
-    for service_id in shift["service_ids"]:
+    _, active_composites, active_legacy = active_eligibilities_for_shift(
+        data, person_id, shift, definition, a, b)
+    # Keep references to recorded grants even when their dates or duty mode do not
+    # cover this duty.  The active lists above decide eligibility, while these IDs
+    # explain which existing record needs correction or extension.
+    recorded_eligibilities = person_rows(data, "eligibilities", person_id)
+    service_ids = tuple(dict.fromkeys(shift["service_ids"]))
+    composite_grant = bool(active_composites)
+    for service_id in service_ids:
         scope_reason = "excluded" if service_id in excluded_scope else None
         scope_records = excluded_rotations.get(service_id, [])
         if scope_reason is None and included_union is not None and service_id not in included_union:
@@ -1362,11 +1396,10 @@ def qualification_failures(data, person_id, shift, definition, a, b):
                              "service_id": service_id, "existing_record_ids": list(scope_records),
                              "rotation_scope": scope_reason})
             continue
-        if not any(e["service_id"] == service_id
-                   and valid_dates(e, a, b, zone) for e in person_rows(data, "eligibilities", person_id)):
+        if not composite_grant and service_id not in active_legacy:
             findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                              "service_id": service_id,
-                             "existing_record_ids": [e["id"] for e in person_rows(data, "eligibilities", person_id)
+                             "existing_record_ids": [e["id"] for e in recorded_eligibilities
                                  if e["service_id"] == service_id]})
     programme_required, required_programmes = _required_programme_spec(data, definition, shift, memberships)
     if programme_required and not active_programme_memberships(
@@ -1470,7 +1503,7 @@ def _qualification_key(data, person_id, shift, definition, a, b):
     return (person_id, type_department(data, shift),
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
-            *_programme_key(definition, shift), a, b)
+            *_programme_key(definition, shift), bool(shift.get('overtime')), a, b)
 
 
 def _completeness_peers(data, shifts):
@@ -1683,6 +1716,7 @@ def _qualification_setup(data, shift, definition):
             shift.get('assignment_type_id'), shift.get('location_id'),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
             *_programme_key(definition, shift),
+            bool(shift.get('overtime')),
             id(duty_cats) if duty_cats is not None else None,
             id(duty_progs) if duty_progs is not None else None)
 
@@ -1730,6 +1764,7 @@ class QualifiedPeople:
         self.inactive = [pid for pid, person in data['people'].items() if not person.get('active', True)]
         self.points = sorted({point for pid in self.active for point in _qualification_points(data, pid, dates_cache)})
         active_by_service = defaultdict(list)
+        active_by_scope = defaultdict(list)
         for pid in self.active:
             seen_s = set()
             for row in person_rows(data, 'eligibilities', pid):
@@ -1737,7 +1772,11 @@ class QualifiedPeople:
                 if sid is not None and sid not in seen_s:
                     seen_s.add(sid)
                     active_by_service[sid].append(pid)
+                scope = tuple(sorted(row.get('scope_service_ids') or ()))
+                if len(scope) > 1:
+                    active_by_scope[scope].append(pid)
         inactive_by_service = defaultdict(list)
+        inactive_by_scope = defaultdict(list)
         for pid in self.inactive:
             seen_s = set()
             for row in person_rows(data, 'eligibilities', pid):
@@ -1745,8 +1784,13 @@ class QualifiedPeople:
                 if sid is not None and sid not in seen_s:
                     seen_s.add(sid)
                     inactive_by_service[sid].append(pid)
+                scope = tuple(sorted(row.get('scope_service_ids') or ()))
+                if len(scope) > 1:
+                    inactive_by_scope[scope].append(pid)
         self.active_by_service = dict(active_by_service)
+        self.active_by_scope = dict(active_by_scope)
         self.inactive_by_service = dict(inactive_by_service)
+        self.inactive_by_scope = dict(inactive_by_scope)
 
     def _service_pool(self, by_service, full, service_ids):
         if not service_ids:
@@ -1764,22 +1808,41 @@ class QualifiedPeople:
 
     def __call__(self, shift, definition, a, b):
         def asked(people):
-            return {pid for pid in people if qualified(self.data, pid, shift, definition, a, b)}
+            # Candidate pools must retain grants for either authorized mode.
+            # The solver and validation then apply the actual participant mode.
+            overtime_shift = {**shift, 'overtime': True}
+            found = set()
+            for pid in people:
+                if qualified(self.data, pid, shift, definition, a, b):
+                    found.add(pid)
+                    continue
+                # A person with no active interval cannot qualify under either
+                # duty mode. Avoid a redundant second canonical lookup while
+                # retaining the overtime fallback for dated inactive records.
+                if not person_active_for_interval(self.data, pid, a, b):
+                    continue
+                if qualified(self.data, pid, overtime_shift, definition, a, b):
+                    found.add(pid)
+            return found
         sids = shift['service_ids']
         position = bisect_right(self.points, a)
         if a >= b or position != bisect_left(self.points, b):
             if not sids:
                 return asked(self.data['people'])
-            return (asked(self._service_pool(self.active_by_service, self.active, sids))
-                    | asked(self._service_pool(self.inactive_by_service, self.inactive, sids)))
+            scope = tuple(sorted(sids))
+            active = set(self._service_pool(self.active_by_service, self.active, sids)) | set(self.active_by_scope.get(scope, ()))
+            inactive = set(self._service_pool(self.inactive_by_service, self.inactive, sids)) | set(self.inactive_by_scope.get(scope, ()))
+            return asked(active) | asked(inactive)
         duty_cats, duty_progs = self.data.get('_duty_categories'), self.data.get('_duty_programmes')
         key = _qualification_setup(self.data, shift, definition), position
         entry = self.found.get(key)
         if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
             # Keep duty lookup maps alive beside their address-keyed setup so a later map cannot reuse an address.
-            entry = self.found[key] = (duty_cats, duty_progs,
-                                       asked(self._service_pool(self.active_by_service, self.active, sids)))
-        inact = self._service_pool(self.inactive_by_service, self.inactive, sids)
+            scope = tuple(sorted(sids))
+            active = set(self._service_pool(self.active_by_service, self.active, sids)) | set(self.active_by_scope.get(scope, ()))
+            entry = self.found[key] = (duty_cats, duty_progs, asked(active))
+        scope = tuple(sorted(sids))
+        inact = set(self._service_pool(self.inactive_by_service, self.inactive, sids)) | set(self.inactive_by_scope.get(scope, ()))
         return entry[2] | asked(inact) if inact else entry[2]
 
 
@@ -5702,6 +5765,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             shift_restrictions = ()
         for participant in shift_participants:
             pid, a, b = participant["person_id"], aware(participant["start"]), aware(participant["end"])
+            duty_mode_shift = {**shift, 'overtime': bool(participant.get('overtime'))}
             if extra_cover:
                 if not participant['overtime']:
                     add('EXTRA_COVER_NOT_OVERTIME', 'This extra-cover duty is intended for overtime; this person is assigned as regular work',
@@ -5728,7 +5792,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                     rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
             had_blocker = False
-            for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
+            for code, message, lo, hi in attendance_blockers(data, duty_mode_shift, definition, pid, a, b):
                 had_blocker = True
                 overridden = (
                     code in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}
@@ -5738,7 +5802,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 )
                 extra, evidence_state, explanation = {'override_applied': True} if overridden else None, None, None
                 if code == 'NOT_ELIGIBLE':
-                    q_failures = _cached_qualification_failures(data, pid, shift, definition, lo, hi)
+                    q_failures = _cached_qualification_failures(data, pid, duty_mode_shift, definition, lo, hi)
                     if q_failures:
                         extra = {**(extra or {}), 'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures))}
                         prog_failure = next((f for f in q_failures if f['code'] == 'PROGRAMME_MISSING'), None)

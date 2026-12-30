@@ -933,7 +933,7 @@ def staffing_pool_funnel(data, candidates, scope, a, b, *, available=(), tier_pe
                          shift=None, qualified_people=None, category_scopes=None):
     """Return the per-stage candidate sets for a lead pool explanation."""
     from .rule_map import person_side_scope
-    from .validation import effective_type_definition, person_rows, qualified, valid_dates
+    from .validation import effective_type_definition, has_eligibility_for_shift, person_rows, qualified, valid_dates
 
     zone = data['organisation']['timezone']
     a, b = aware(a), aware(b)
@@ -960,9 +960,7 @@ def staffing_pool_funnel(data, candidates, scope, a, b, *, available=(), tier_pe
         if shift_services:
             service_people = {
                 pid for pid in category_people
-                if all(any(row.get('service_id') == sid and valid_dates(row, a, b, zone)
-                           for row in person_rows(data, 'eligibilities', pid))
-                       for sid in shift_services)
+                if has_eligibility_for_shift(data, pid, shift, effective_type_definition(data, shift), a, b)
             }
         else:
             service_people = set(category_people)

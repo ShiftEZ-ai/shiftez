@@ -1787,8 +1787,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if _for_reconciliation and pid not in reports:
                     continue
                 report = reports[pid]
-                if not report['eligible_and_available']:
-                    continue
                 if not has_supervision:
                     role = 'staff'
                 elif role_index is not None:
@@ -1805,6 +1803,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if orig_p and orig_p.get('segments'):
                     # Rebalance may move people; it does not edit an existing person's booked breaks.
                     participant.update({k: orig_p[k] for k in ('start', 'end', 'segments')})
+
+                # Candidate evidence is evaluated against a regular duty shape. A
+                # normal duty may also be assigned through its overtime literal,
+                # so retain a candidate when either canonical mode authorizes it.
+                qualified_modes = {
+                    is_overtime: qualified(data, pid, {**shift, 'overtime': is_overtime},
+                                          effective_definition, a, b)
+                    for is_overtime in (False, True)
+                }
+                if not report['eligible_and_available']:
+                    non_eligibility_exclusions = [
+                        reason for reason in report['exclusions']
+                        if reason.get('code') != 'ELIGIBILITY_MISSING'
+                    ]
+                    if not any(qualified_modes.values()) or non_eligibility_exclusions:
+                        continue
+                    report = {**report, 'eligible_and_available': True,
+                              'exclusions': non_eligibility_exclusions}
+                if not any(qualified_modes.values()):
+                    continue
                 if _round_check and not (trainee_intervals(data, shift, participant)
                                          and matching_groups(data, round_rules, shift, pid)):
                     continue
@@ -1857,8 +1875,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     model.add(overtime <= lead_terms[sid, pid])
                 overtime_choices[sid, pid] = overtime
                 for is_overtime, choice in ((False, regular), (True, overtime)):
-                    by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, a, b, choice))
+                    if qualified_modes[is_overtime]:
+                        by_person[pid].append((shift, {**participant, 'overtime': is_overtime}, a, b, choice))
+                    else:
+                        model.add(choice == 0)
             else:
+                if not fixed and not qualified_modes[bool(participant.get('overtime'))]:
+                    model.add(x == 0)
                 by_person[pid].append((shift, participant, part_start, part_end, x))
             by_shift[sid].append(pid)
 

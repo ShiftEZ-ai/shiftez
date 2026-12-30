@@ -25,7 +25,7 @@ FIELDS = {
     'people': ('id', 'active', 'inactive_from', 'tags'),
     'tags': ('id', 'name', 'labels', 'members'),
     'memberships': ('id', 'department_id', 'person_id', 'category_id', 'starts_on', 'ends_on'),
-    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'starts_on', 'ends_on'),
+    'eligibilities': ('id', 'department_id', 'person_id', 'service_id', 'scope_service_ids', 'duty_mode', 'starts_on', 'ends_on'),
     'grants': ('id', 'department_id', 'person_id', 'capability_id', 'service_id', 'starts_on', 'ends_on', 'revoked'),
     'rotations': ('id', 'department_id', 'person_id', 'rotation_type_id', 'cohort_id', 'service_id',  # noqa: E501
                   'include_service_ids', 'exclude_service_ids', 'mentor_id',

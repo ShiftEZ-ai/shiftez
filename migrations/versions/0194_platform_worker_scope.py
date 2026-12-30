@@ -7,7 +7,7 @@ bound to its organisation before its job or delivery payload is loaded.
 """
 from alembic import op
 
-revision = '0194_scoped_platform_and_worker_reads'
+revision = '0194_platform_worker_scope'
 down_revision = '0193_preauth_tenant_discovery'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'

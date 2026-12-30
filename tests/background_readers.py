@@ -17,7 +17,7 @@ from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-scoped_reads = importlib.import_module('migrations.versions.0194_scoped_platform_and_worker_reads')
+scoped_reads = importlib.import_module('migrations.versions.0194_platform_worker_scope')
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = ROOT / 'apps/worker'

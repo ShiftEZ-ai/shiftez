@@ -813,9 +813,9 @@ def continue_generation(db, actor, command, settings):
             kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
             resume_state=prepared, resume_checkpoint=checkpoint, search_control=search_control,
             created_at=generation_created_at(db, workspace.id), supersedes=[])
-        db.add(job)
         if not snapshot.get('_generation_authority_pending'):
             clear_generation_resume(db, workspace_id=workspace.id)
+        db.add(job)
     db.flush()
     if baseline is not None:
         job.input_snapshot = {**snapshot, 'generation_manifest': generation_manifest(baseline, snapshot, job=job)}

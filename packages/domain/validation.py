@@ -4819,8 +4819,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     # Assignment-only candidate trials need the finding outcome, while their aggregate lead
     # rejection explanation is discarded by staffing. Avoid rebuilding diagnostic boundaries
     # for every candidate trial. The complete rota check still emits the diagnostics.
-    skip_lead_diagnostics = bool(data.get('_skip_lead_diagnostics')
-                                 or (data.get('_partial') or {}).get('assignment_only'))
+    skip_lead_diagnostics = bool(data.get('_skip_lead_diagnostics'))
 
     def tightening_caused(shift_id, code, detail, a, b):
         if shift_id not in shifts_by_id:

@@ -88,8 +88,12 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     {key:'feedback',label:'Feedback',roles:[CAPABILITY.FEEDBACK_READ_ALL]},
   ],
   // The platform operator's pages about every organisation on this deployment (platform_organisations.ts).
+  // Redacted deployment health and control metadata, for the platform operator alone.
   console:[
+    {key:'overview',label:'Releases & Health',roles:[CAPABILITY.OPERATOR]},
     {key:'organisations',label:'Organisations',roles:[CAPABILITY.OPERATOR]},
+    {key:'jobs',label:'Jobs & Trace',roles:[CAPABILITY.OPERATOR]},
+    {key:'incidents',label:'Incidents & Revisions',roles:[CAPABILITY.OPERATOR]},
   ],
 });
 

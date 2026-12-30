@@ -40,6 +40,11 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.AuthLoginDayBucket, s.AuthLoginSummary, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
            s.EventReceiptList, s.CalendarFeedChangeInput, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
+CLASSES += [s.ConsoleBuild, s.ConsoleWorker, s.ConsoleWorkerState, s.ConsoleSlotLimits, s.ConsoleUsage,
+            s.ConsoleEntitlement, s.ConsoleFaults, s.ConsoleDelivery, s.ConsoleOrganisation, s.ConsoleIncidentCounts,
+            s.ConsoleRateLimitSpike, s.ConsoleOverview, s.ConsoleJobAttempt, s.ConsoleJob, s.ConsolePage,
+            s.ConsoleJobPage, s.ConsoleTraceRevision, s.ConsoleRevision, s.ConsoleRevisionPage, s.ConsoleJobTrace,
+            s.ConsoleIncident, s.ConsoleSignInOutcomes, s.ConsoleIncidentPage, s.ConsoleMaintenanceNotice]
 CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
             s.BulkApply, s.BulkApplyResult, s.BulkItem, s.BulkChange, s.BulkSelection, s.BulkResolved, s.BulkCollections,
             s.BulkPreview, s.BulkRowsInput, s.BulkRows, s.BulkStageInput, s.BulkStagedRow, s.BulkStagedList]
@@ -227,6 +232,10 @@ def render():
     content += "export const LIVE_RECHECK_BASIS = " + json.dumps(s.LIVE_RECHECK_BASIS) + " as const;\n"
     content += "export const DRAFT_CONFIG_DEFAULTS = " + json.dumps(s.DRAFT_CONFIG_DEFAULTS) + " as const;\n"
     content += "export const DRAFT_CONFIG_LIMITS = " + json.dumps(s.DRAFT_CONFIG_LIMITS) + " as const;\n"
+    content += "export const CONSOLE_LIMITS = " + json.dumps(s.CONSOLE_LIMITS) + " as const;\n"
+    content += "export const CONSOLE_JOB_KINDS = " + json.dumps(list(s.CONSOLE_JOB_KINDS)) + " as const;\n"
+    content += "export const CONSOLE_JOB_STATES = " + json.dumps(list(s.CONSOLE_JOB_STATES)) + " as const;\n"
+    content += "export const CONSOLE_OUTBOX_STATES = " + json.dumps(list(s.CONSOLE_OUTBOX_STATES)) + " as const;\n"
     content += "export const ABSENCE_CATEGORIES = " + json.dumps(list(s.ABSENCE_CATEGORIES)) + " as const;\n"
     content += "export const ABSENCE_REPORT_LABEL = " + json.dumps(s.ABSENCE_REPORT_LABEL) + ";\n"
     content += "export const ABSENCE_REPORTER_CATEGORIES = " + json.dumps(list(s.ABSENCE_REPORTER_CATEGORIES)) + " as const;\n"

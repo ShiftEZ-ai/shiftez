@@ -15,7 +15,7 @@ from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
 from packages.domain.time import DEFAULT_TIME_ZONE
-from packages.domain.worker_contract import OUTBOX_STATES
+from packages.domain.worker_contract import JOB_STATES, OUTBOX_STATES
 
 ID = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{64}$')]
@@ -808,6 +808,203 @@ class WorkerSlotUsage(Schema):
     interactive_limit: int
     long_solve_limit: int
     cpu_cap: int
+
+
+# Platform operators receive deployment health metadata only. These contracts intentionally omit
+# organisation names, people, content, reasons, payloads and hashes.
+CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 10_000, "organisations": 200,
+                  "recent_hours": 24, "sign_in_days": 7, "workers": 50, "jobs": 50,
+                  "trace_hours": 24, "trace_revisions": 50, "revision_days": 30, "max_revision_days": 90}
+CONSOLE_JOB_KINDS = ("catalogue_proof", "feasibility", "fill_options", "generation", "generation_sequence",
+                     "merge_apply", "merge_preview", "planner_preview", "swap_audience", "validation")
+CONSOLE_JOB_STATES = JOB_STATES
+CONSOLE_OUTBOX_STATES = OUTBOX_STATES
+ConsoleRevisionKind = Literal["catalogue", "department", "policy", "rule", "planning", "score", "feature_flag"]
+CONSOLE_REVISION_KINDS: tuple[str, ...] = get_args(ConsoleRevisionKind)
+
+
+class ConsoleBuild(Schema):
+    version: str
+    commit: str | None
+    build_date: str | None
+    image_digest: str | None
+    release: str
+
+
+class ConsoleWorker(Schema):
+    worker_id: str
+    release: str
+    started_at: AwareDatetime
+    last_seen_at: AwareDatetime
+    passes: int
+    fresh: bool
+
+
+class ConsoleWorkerState(Schema):
+    worker_liveness: WorkerLiveness
+    worker_health: Literal["healthy", "unknown"]
+    worker_health_reason: Literal["never_seen", "stale", "unreported_version"] | None
+    worker_last_seen_age_seconds: int | None
+    workers_running: int
+
+
+class ConsoleSlotLimits(Schema):
+    interactive_limit: int
+    long_solve_limit: int
+    cpu_cap: int
+
+
+class ConsoleUsage(Schema):
+    used: int
+    limit: int | None
+
+
+class ConsoleEntitlement(Schema):
+    plan_id: ID | None
+    status: Literal['none', 'trial', 'trial_ended', 'active', 'ended']
+    usage: dict[str, ConsoleUsage]
+
+
+class ConsoleFaults(Schema):
+    failed_jobs_24h: int
+    monitor_down_24h: int
+
+
+class ConsoleDelivery(Schema):
+    due: int
+    failed: int
+    retries: int
+    lag_seconds: int | None
+
+
+class ConsoleOrganisation(Schema):
+    id: ID
+    timezone: str
+    department_count: int
+    active_jobs: int
+    failed_jobs_24h: int
+    outbox_due: int
+    outbox_failed: int
+    worker_slot_limits: ConsoleSlotLimits
+    faults: ConsoleFaults
+    delivery: ConsoleDelivery
+    plan_id: ID | None
+    status: Literal['none', 'trial', 'trial_ended', 'active', 'ended']
+    usage: dict[str, ConsoleUsage]
+
+
+class ConsoleIncidentCounts(Schema):
+    up: int
+    down: int
+
+
+class ConsoleRateLimitSpike(Schema):
+    hits: int
+    expires_in_seconds: int
+
+
+class ConsoleOverview(Schema):
+    observed_at: AwareDatetime
+    build: ConsoleBuild
+    environment: str
+    database_backend: str
+    operational_faults: dict[str, int]
+    worker_state: ConsoleWorkerState
+    workers: list[ConsoleWorker]
+    organisations: list[ConsoleOrganisation]
+    organisations_truncated: bool
+    job_states: dict[str, int]
+    outbox_states: dict[str, int]
+    incidents_24h: ConsoleIncidentCounts
+    rate_limit_spikes: list[ConsoleRateLimitSpike]
+    maintenance_notice: bool
+
+
+class ConsoleJobAttempt(Schema):
+    attempt: int
+    worker_id: str
+    release: str
+    started_at: AwareDatetime | None
+    completed_at: AwareDatetime | None
+    status: str
+    error_code: str | None
+
+
+class ConsoleJob(Schema):
+    id: ID
+    organisation_id: ID
+    department_id: ID
+    kind: str
+    status: str
+    error_code: str | None
+    attempts: int
+    worker_id: str
+    release: str
+    created_at: AwareDatetime
+    started_at: AwareDatetime | None
+    completed_at: AwareDatetime | None
+    queue_delay_ms: int | None
+    run_duration_ms: int | None
+    attempt_history: list[ConsoleJobAttempt]
+
+
+class ConsolePage(Schema):
+    offset: int
+    limit: int
+    has_more: bool
+    organisations_truncated: bool
+
+
+class ConsoleJobPage(ConsolePage):
+    jobs: list[ConsoleJob]
+
+
+class ConsoleTraceRevision(Schema):
+    id: ID
+    action: str
+    kind: ConsoleRevisionKind
+    created_at: AwareDatetime
+    correlation_id: str
+
+
+class ConsoleRevision(ConsoleTraceRevision):
+    organisation_id: ID
+    department_id: ID
+
+
+class ConsoleRevisionPage(ConsolePage):
+    revisions: list[ConsoleRevision]
+    window_days: int
+
+
+class ConsoleJobTrace(Schema):
+    job: ConsoleJob
+    preceding_revisions: list[ConsoleTraceRevision]
+    revisions_truncated: bool
+    window_hours: int
+
+
+class ConsoleIncident(Schema):
+    id: ID
+    organisation_id: ID
+    department_id: ID
+    source: str
+    state: Literal["up", "down"]
+    received_at: AwareDatetime
+
+
+class ConsoleSignInOutcomes(Schema):
+    last_24h: dict[str, int]
+    last_7d: dict[str, int]
+
+
+class ConsoleIncidentPage(ConsolePage):
+    incidents: list[ConsoleIncident]
+    sign_in_outcomes: ConsoleSignInOutcomes
+
+
+class ConsoleMaintenanceNotice(Schema):
+    enabled: bool = Field(strict=True)
 
 
 FeedbackKind = Literal["problem", "suggestion", "confusing", "question"]

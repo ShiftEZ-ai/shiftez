@@ -77,7 +77,7 @@ from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
-from .services import table_views, availability_patterns, independence, monitors
+from .services import table_views, availability_patterns, independence, monitors, operator_console
 from .services import collection_filters
 from .services import auth_configuration
 from .services import home as home_service, read_projection_warming, workspace_detail
@@ -5711,6 +5711,53 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
                                               collection_filter=collection_filter)
+
+    def console(request, organisation_id: s.ID | None = None, *, every=False):
+        """Admit the operator in the authenticated transaction before any tenant read."""
+        with transaction(engine) as db:
+            return operator_console.admit(db, actor_for(request, db), engine, organisation_id, every=every)
+
+    @app.get("/api/console/overview", response_model=s.ConsoleOverview)
+    def console_overview(request: Request):
+        return operator_console.overview(console(request), settings)
+
+    @app.get("/api/console/jobs", response_model=s.ConsoleJobPage)
+    def console_jobs(request: Request, organisation_id: s.ID | None = None, department_id: s.ID | None = None,
+                     status: str | None = Query(None, max_length=200),
+                     kind: str | None = Query(None, max_length=400),
+                     offset: int = Query(0, ge=0, le=s.CONSOLE_LIMITS["max_offset"]),
+                     limit: int = Query(s.CONSOLE_LIMITS["page_size"], ge=1, le=s.CONSOLE_LIMITS["max_page_size"])):
+        return operator_console.jobs(console(request, organisation_id), department_id=department_id, status=status,
+                                     kind=kind, offset=offset, limit=limit)
+
+    @app.get("/api/console/jobs/{job_id}/trace", response_model=s.ConsoleJobTrace)
+    def console_job_trace(job_id: s.ID, request: Request, organisation_id: s.ID | None = None):
+        return operator_console.job_trace(console(request, organisation_id, every=True), job_id)
+
+    @app.get("/api/console/config-revisions", response_model=s.ConsoleRevisionPage)
+    def console_config_revisions(request: Request, organisation_id: s.ID | None = None, department_id: s.ID | None = None,
+                                 days: int = Query(s.CONSOLE_LIMITS["revision_days"], ge=1,
+                                                   le=s.CONSOLE_LIMITS["max_revision_days"]),
+                                 offset: int = Query(0, ge=0, le=s.CONSOLE_LIMITS["max_offset"]),
+                                 limit: int = Query(s.CONSOLE_LIMITS["page_size"], ge=1,
+                                                    le=s.CONSOLE_LIMITS["max_page_size"])):
+        return operator_console.config_revisions(console(request, organisation_id), department_id=department_id, days=days,
+                                                 offset=offset, limit=limit)
+
+    @app.get("/api/console/incidents", response_model=s.ConsoleIncidentPage)
+    def console_incidents(request: Request, organisation_id: s.ID | None = None, state: str | None = Query(None, max_length=20),
+                          offset: int = Query(0, ge=0, le=s.CONSOLE_LIMITS["max_offset"]),
+                          limit: int = Query(s.CONSOLE_LIMITS["page_size"], ge=1, le=s.CONSOLE_LIMITS["max_page_size"])):
+        return operator_console.incidents(console(request, organisation_id), state=state, offset=offset, limit=limit)
+
+    @app.put("/api/console/maintenance-notice", response_model=s.ConsoleMaintenanceNotice)
+    def console_maintenance_notice(data: s.ConsoleMaintenanceNotice, request: Request):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return operator_console.set_maintenance(engine, lambda db: actor_for(request, db, write=True), data.enabled,
+                                                request.state.correlation_id)
 
     @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):

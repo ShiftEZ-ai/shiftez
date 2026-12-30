@@ -1699,6 +1699,207 @@ export type ConsecutiveWeekends = {
   "overtime_only"?: boolean;
 };
 
+export type ConsoleBuild = {
+  "version": string;
+  "commit": string | null;
+  "build_date": string | null;
+  "image_digest": string | null;
+  "release": string;
+};
+
+export type ConsoleDelivery = {
+  "due": number;
+  "failed": number;
+  "retries": number;
+  "lag_seconds": number | null;
+};
+
+export type ConsoleEntitlement = {
+  "plan_id": string | null;
+  "status": "none" | "trial" | "trial_ended" | "active" | "ended";
+  "usage": Record<string, ConsoleUsage>;
+};
+
+export type ConsoleFaults = {
+  "failed_jobs_24h": number;
+  "monitor_down_24h": number;
+};
+
+export type ConsoleIncident = {
+  "id": string;
+  "organisation_id": string;
+  "department_id": string;
+  "source": string;
+  "state": "up" | "down";
+  "received_at": string;
+};
+
+export type ConsoleIncidentCounts = {
+  "up": number;
+  "down": number;
+};
+
+export type ConsoleIncidentPage = {
+  "offset": number;
+  "limit": number;
+  "has_more": boolean;
+  "organisations_truncated": boolean;
+  "incidents": Array<ConsoleIncident>;
+  "sign_in_outcomes": ConsoleSignInOutcomes;
+};
+
+export type ConsoleJob = {
+  "id": string;
+  "organisation_id": string;
+  "department_id": string;
+  "kind": string;
+  "status": string;
+  "error_code": string | null;
+  "attempts": number;
+  "worker_id": string;
+  "release": string;
+  "created_at": string;
+  "started_at": string | null;
+  "completed_at": string | null;
+  "queue_delay_ms": number | null;
+  "run_duration_ms": number | null;
+  "attempt_history": Array<ConsoleJobAttempt>;
+};
+
+export type ConsoleJobAttempt = {
+  "attempt": number;
+  "worker_id": string;
+  "release": string;
+  "started_at": string | null;
+  "completed_at": string | null;
+  "status": string;
+  "error_code": string | null;
+};
+
+export type ConsoleJobPage = {
+  "offset": number;
+  "limit": number;
+  "has_more": boolean;
+  "organisations_truncated": boolean;
+  "jobs": Array<ConsoleJob>;
+};
+
+export type ConsoleJobTrace = {
+  "job": ConsoleJob;
+  "preceding_revisions": Array<ConsoleTraceRevision>;
+  "revisions_truncated": boolean;
+  "window_hours": number;
+};
+
+export type ConsoleMaintenanceNotice = {
+  "enabled": boolean;
+};
+
+export type ConsoleOrganisation = {
+  "id": string;
+  "timezone": string;
+  "department_count": number;
+  "active_jobs": number;
+  "failed_jobs_24h": number;
+  "outbox_due": number;
+  "outbox_failed": number;
+  "worker_slot_limits": ConsoleSlotLimits;
+  "faults": ConsoleFaults;
+  "delivery": ConsoleDelivery;
+  "plan_id": string | null;
+  "status": "none" | "trial" | "trial_ended" | "active" | "ended";
+  "usage": Record<string, ConsoleUsage>;
+};
+
+export type ConsoleOverview = {
+  "observed_at": string;
+  "build": ConsoleBuild;
+  "environment": string;
+  "database_backend": string;
+  "operational_faults": Record<string, number>;
+  "worker_state": ConsoleWorkerState;
+  "workers": Array<ConsoleWorker>;
+  "organisations": Array<ConsoleOrganisation>;
+  "organisations_truncated": boolean;
+  "job_states": Record<string, number>;
+  "outbox_states": Record<string, number>;
+  "incidents_24h": ConsoleIncidentCounts;
+  "rate_limit_spikes": Array<ConsoleRateLimitSpike>;
+  "maintenance_notice": boolean;
+};
+
+export type ConsolePage = {
+  "offset": number;
+  "limit": number;
+  "has_more": boolean;
+  "organisations_truncated": boolean;
+};
+
+export type ConsoleRateLimitSpike = {
+  "hits": number;
+  "expires_in_seconds": number;
+};
+
+export type ConsoleRevision = {
+  "id": string;
+  "action": string;
+  "kind": "catalogue" | "department" | "policy" | "rule" | "planning" | "score" | "feature_flag";
+  "created_at": string;
+  "correlation_id": string;
+  "organisation_id": string;
+  "department_id": string;
+};
+
+export type ConsoleRevisionPage = {
+  "offset": number;
+  "limit": number;
+  "has_more": boolean;
+  "organisations_truncated": boolean;
+  "revisions": Array<ConsoleRevision>;
+  "window_days": number;
+};
+
+export type ConsoleSignInOutcomes = {
+  "last_24h": Record<string, number>;
+  "last_7d": Record<string, number>;
+};
+
+export type ConsoleSlotLimits = {
+  "interactive_limit": number;
+  "long_solve_limit": number;
+  "cpu_cap": number;
+};
+
+export type ConsoleTraceRevision = {
+  "id": string;
+  "action": string;
+  "kind": "catalogue" | "department" | "policy" | "rule" | "planning" | "score" | "feature_flag";
+  "created_at": string;
+  "correlation_id": string;
+};
+
+export type ConsoleUsage = {
+  "used": number;
+  "limit": number | null;
+};
+
+export type ConsoleWorker = {
+  "worker_id": string;
+  "release": string;
+  "started_at": string;
+  "last_seen_at": string;
+  "passes": number;
+  "fresh": boolean;
+};
+
+export type ConsoleWorkerState = {
+  "worker_liveness": "running" | "not_responding" | "never_seen";
+  "worker_health": "healthy" | "unknown";
+  "worker_health_reason": "never_seen" | "stale" | "unreported_version" | null;
+  "worker_last_seen_age_seconds": number | null;
+  "workers_running": number;
+};
+
 export type ContactDial = {
   "line"?: string;
   "join"?: "wait" | "pause";
@@ -9468,6 +9669,10 @@ export const RULES_NOT_KNOWN = "Some rules this rota was checked with are not kn
 export const LIVE_RECHECK_BASIS = "today's availability and safety rules" as const;
 export const DRAFT_CONFIG_DEFAULTS = {"safety_change": "stricter_only", "safety_use_default": "allowed", "editors": "department_roles", "non_safety_approval": "free", "rules_source": "own_snapshot", "duties_source": "own_snapshot", "score_source": "own_snapshot", "auto_source": "own_snapshot", "display_source": "own_snapshot", "default_change": "notify", "reason_required": "safety_only"} as const;
 export const DRAFT_CONFIG_LIMITS = {"items": 200, "entries": 2000} as const;
+export const CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 10000, "organisations": 200, "recent_hours": 24, "sign_in_days": 7, "workers": 50, "jobs": 50, "trace_hours": 24, "trace_revisions": 50, "revision_days": 30, "max_revision_days": 90} as const;
+export const CONSOLE_JOB_KINDS = ["catalogue_proof", "feasibility", "fill_options", "generation", "generation_sequence", "merge_apply", "merge_preview", "planner_preview", "swap_audience", "validation"] as const;
+export const CONSOLE_JOB_STATES = ["queued", "running", "succeeded", "failed", "cancelled", "applied"] as const;
+export const CONSOLE_OUTBOX_STATES = ["queued", "retry", "failed", "available_in_app", "superseded", "sent"] as const;
 export const ABSENCE_CATEGORIES = ["sick", "leave", "emergency", "other"] as const;
 export const ABSENCE_REPORT_LABEL = "Can\u2019t make it";
 export const ABSENCE_REPORTER_CATEGORIES = ["sick", "emergency", "other"] as const;

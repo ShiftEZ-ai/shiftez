@@ -148,10 +148,19 @@ def publication_calendars(db, pubs, person_id, zone):
         group = grouped.setdefault(publication_id, [])
         if shift is not None:
             group.append(shift)
+    per_pub = [in_force_shifts(pub, grouped[pub.id], metadata[pub.id].get('timezone') or zone) for pub in pubs]
+    flat = [{**shift, 'workspace_id': shift.get('workspace_id') or pub.workspace_id}
+            for pub, pub_shifts in zip(pubs, per_pub) for shift in pub_shifts]
+    if flat:
+        from .leadership import qualified_lead_marks
+        flat = qualified_lead_marks(db, pubs[0].department_id, flat, publications=pubs)
+    offset = 0
     result = []
-    for pub in pubs:
+    for pub, pub_shifts in zip(pubs, per_pub):
         snapshot = metadata[pub.id]
-        snapshot['shifts'] = in_force_shifts(pub, grouped[pub.id], snapshot.get('timezone') or zone)
+        count = len(pub_shifts)
+        snapshot['shifts'] = flat[offset:offset + count]
+        offset += count
         if pub.calendar_lineage:
             history, seen = [], set()
             current_id = pub.id

@@ -346,15 +346,20 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   // When fixing: out of the way until a place or somebody to cover is chosen.
   root.hidden=options.on==='auto'&&!place&&!cover;
   // The same columns as the grid above, and they scroll sideways together.
-  const main=h.grid,follow=()=>{const at=main.parentElement;if(!at||!alive(scroller))return;
-    const cols=getComputedStyle(main).gridTemplateColumns;if(cols&&cols!=='none')grid.style.setProperty('--wg-cols',cols);
-    grid.style.setProperty('--wg-width',main.offsetWidth+'px');};
+  const main=h.grid;let lastCols='',lastWidth='';
+  const follow=(measuredWidth?:number)=>{const at=main.parentElement;if(!at||!alive(scroller))return;
+    const cols=getComputedStyle(main).gridTemplateColumns;
+    if(cols&&cols!=='none'&&cols!==lastCols){lastCols=cols;grid.style.setProperty('--wg-cols',cols);}
+    const w=(measuredWidth??main.offsetWidth)+'px';
+    if(w!==lastWidth){lastWidth=w;grid.style.setProperty('--wg-width',w);}};
   // First laid out: the grid is on the page, so the people can follow. A grid drawn and never shown draws none.
   const start=()=>{const run=fillBody;fillBody=null;run?.();};
-  const gone=new AbortController(),unsize=observeSize(main,()=>{follow();if(fillBody)setTimeout(start);});
+  let scrollY=top||0;
+  const gone=new AbortController(),unsize=observeSize(main,(_el,sz)=>{follow(sz.width);if(fillBody)setTimeout(start);});
+  scroller.addEventListener('scroll',()=>{scrollY=scroller.scrollTop;},{passive:true,signal:gone.signal});
   queueMicrotask(()=>{const at=main.parentElement;if(!at||gone.signal.aborted)return;let from:HTMLElement|null=null;
     const join=(a:HTMLElement,b:HTMLElement)=>a.addEventListener('scroll',()=>{if(from===a){from=null;return;}if(b.scrollLeft!==a.scrollLeft){from=b;b.scrollLeft=a.scrollLeft;}},{passive:true,signal:gone.signal});
-    join(at,scroller);join(scroller,at);follow();scroller.scrollLeft=at.scrollLeft;});
+    join(at,scroller);join(scroller,at);if(at.scrollLeft)scroller.scrollLeft=at.scrollLeft;});
   const dispose=()=>{gone.abort();unsize();h.grid.removeEventListener('click',press);};
   redraws.set(root,()=>{dispose();const was=place||cover?0:scroller.scrollTop,fresh=peopleBench(h,was);keepFocus(root,()=>root.replaceWith(fresh));fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});});
   benchPatchers.set(root,(nextHost,affectedPeople)=>{
@@ -372,10 +377,21 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
         if(!more)return true;
         // Under virtualization, a person's group can be reordered in place only when every row in their group is rendered
         // (i.e. a following group heading is already in the DOM).
+        const rendered=[...grid.querySelectorAll<HTMLElement>('[data-bench-person]')];
+        const lastRendered=rendered.at(-1),lastPid=lastRendered?.dataset.benchPerson||'';
+        const lastDuties=lastPid?load(lastPid).duties:Infinity;
         return changedOrder.every(pid=>{
-          const rows=[...grid.querySelectorAll<HTMLElement>(`[data-bench-person="${CSS.escape(pid)}"]`)];
-          if(!rows.length)return false;
-          return rows.every(r=>{let cur=r.nextElementSibling;while(cur){if(cur.classList.contains('wg-pg'))return true;cur=cur.nextElementSibling;}return false;});
+          const rows=rendered.filter(r=>r.dataset.benchPerson===pid);
+          // A person in the unrendered virtualized tail whose row is not in DOM does not need an eager bench rebuild
+          // unless they could now sort ahead of the last rendered row.
+          if(!rows.length)return !rendered.length||load(pid).duties>lastDuties;
+          return rows.every(r=>{
+            let cur=r.nextElementSibling;
+            while(cur){if(cur.classList.contains('wg-pg'))return true;cur=cur.nextElementSibling;}
+            // In the last (or ungrouped) virtualized section, reordering in place stays exact whenever the person
+            // still sorts strictly ahead of the virtualized tail boundary.
+            return load(pid).duties<lastDuties;
+          });
         });
       };
       if(canReorderInPlace()){
@@ -412,16 +428,16 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
         return root;
       }
       // Virtualized tail needs re-sorting: redraw the list in place without tearing down the bench shell, ResizeObserver,
-      // scroll sync, or resolveQueue.
-      const was=scroller.scrollTop;
+      // scroll sync, or resolveQueue. Use passively tracked scrollY to avoid forcing a synchronous grid layout.
+      const was=scrollY;
       keepFocus(grid,()=>everyone(was));
-      scroller.scrollTop=was;
+      if(was)scroller.scrollTop=was;
       return root;
     }
     dispose();
-    const was=place||cover?0:scroller.scrollTop,fresh=peopleBench(nextHost,was);
+    const was=place||cover?0:scrollY,fresh=peopleBench(nextHost,was);
     keepFocus(root,()=>root.replaceWith(fresh));
-    fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});
+    if(was)fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});
     return fresh;
   });
   if(top!==undefined)start();

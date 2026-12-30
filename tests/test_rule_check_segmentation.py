@@ -144,6 +144,23 @@ def test_lines_sharing_a_who_on_disjoint_dates_reach_only_their_own_people():
     assert would == {U('early line'): {early}, U('late line'): {late}, U('whole line'): {early, late}}
 
 
+def test_future_and_ended_lines_do_not_leak_into_held_reach():
+    data, people, *_ = department(people_n=2)
+    lines = [
+        {'id': U('active line'), 'who': who('person_ids', people[0]),
+         'starts_on': '2020-01-01', 'ends_on': '2030-01-01', 'numbers': {'max': {'value': 3}}},
+        {'id': U('future line'), 'who': who('person_ids', people[1]),
+         'starts_on': '2035-01-01', 'ends_on': '2036-01-01', 'numbers': {'max': {'value': 3}}},
+        {'id': U('ended line'), 'who': who('person_ids', people[1]),
+         'starts_on': '2010-01-01', 'ends_on': '2015-01-01', 'numbers': {'max': {'value': 3}}},
+    ]
+    a, b = local_midnight(date(2020, 1, 1), data['organisation']['timezone']), local_midnight(date(2030, 1, 1), data['organisation']['timezone'])
+    would, held = rule_catalogue._reach(data, [catalogue(lines)], a, b, include_held=True)
+    assert would[U('active line')] == held[U('active line')] == {people[0]}
+    assert would[U('future line')] == held[U('future line')] == set()
+    assert would[U('ended line')] == held[U('ended line')] == set()
+
+
 def detail_people(found, rule_id):
     out = {}
     for line in found.get(rule_id, {}).get('lines', []):

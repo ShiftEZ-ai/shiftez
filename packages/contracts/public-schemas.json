@@ -127626,6 +127626,606 @@
     "title": "AgentCallList",
     "type": "object"
   },
+  "DeveloperApplicationInput": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "api_key",
+          "service_token",
+          "oauth_client"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "scopes": {
+        "items": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "minItems": 1,
+        "title": "Scopes",
+        "type": "array"
+      },
+      "redirect_uris": {
+        "items": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "title": "Redirect Uris",
+        "type": "array"
+      }
+    },
+    "required": [
+      "name",
+      "kind",
+      "scopes"
+    ],
+    "title": "DeveloperApplicationInput",
+    "type": "object"
+  },
+  "DeveloperCredentialIssueInput": {
+    "additionalProperties": false,
+    "properties": {
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Expires At"
+      },
+      "grace_hours": {
+        "default": 0,
+        "maximum": 24,
+        "minimum": 0,
+        "title": "Grace Hours",
+        "type": "integer"
+      }
+    },
+    "title": "DeveloperCredentialIssueInput",
+    "type": "object"
+  },
+  "DeveloperApplicationRow": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "maxLength": 160,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "kind": {
+        "enum": [
+          "api_key",
+          "service_token",
+          "oauth_client"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "scopes": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Scopes",
+        "type": "array"
+      },
+      "redirect_uris": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Redirect Uris",
+        "type": "array"
+      },
+      "client_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Client Id"
+      },
+      "revoked_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Revoked At"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "kind",
+      "scopes",
+      "redirect_uris",
+      "client_id",
+      "revoked_at",
+      "created_at",
+      "revision"
+    ],
+    "title": "DeveloperApplicationRow",
+    "type": "object"
+  },
+  "DeveloperApplicationList": {
+    "$defs": {
+      "DeveloperApplicationRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "api_key",
+              "service_token",
+              "oauth_client"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "redirect_uris": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Redirect Uris",
+            "type": "array"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "scopes",
+          "redirect_uris",
+          "client_id",
+          "revoked_at",
+          "created_at",
+          "revision"
+        ],
+        "title": "DeveloperApplicationRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "applications": {
+        "items": {
+          "$ref": "#/$defs/DeveloperApplicationRow"
+        },
+        "title": "Applications",
+        "type": "array"
+      }
+    },
+    "required": [
+      "applications"
+    ],
+    "title": "DeveloperApplicationList",
+    "type": "object"
+  },
+  "DeveloperCredentialRow": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "prefix": {
+        "title": "Prefix",
+        "type": "string"
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expires At"
+      },
+      "grace_until": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Grace Until"
+      },
+      "revoked_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Revoked At"
+      },
+      "last_used_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Last Used At"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "prefix",
+      "expires_at",
+      "grace_until",
+      "revoked_at",
+      "last_used_at",
+      "created_at",
+      "revision"
+    ],
+    "title": "DeveloperCredentialRow",
+    "type": "object"
+  },
+  "DeveloperCredentialList": {
+    "$defs": {
+      "DeveloperCredentialRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "prefix": {
+            "title": "Prefix",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "grace_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grace Until"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "prefix",
+          "expires_at",
+          "grace_until",
+          "revoked_at",
+          "last_used_at",
+          "created_at",
+          "revision"
+        ],
+        "title": "DeveloperCredentialRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "credentials": {
+        "items": {
+          "$ref": "#/$defs/DeveloperCredentialRow"
+        },
+        "title": "Credentials",
+        "type": "array"
+      }
+    },
+    "required": [
+      "credentials"
+    ],
+    "title": "DeveloperCredentialList",
+    "type": "object"
+  },
+  "DeveloperCredentialRevoked": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "revoked": {
+        "title": "Revoked",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "revoked"
+    ],
+    "title": "DeveloperCredentialRevoked",
+    "type": "object"
+  },
+  "DeveloperCredentialIssued": {
+    "$defs": {
+      "DeveloperApplicationRow": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "api_key",
+              "service_token",
+              "oauth_client"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "redirect_uris": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Redirect Uris",
+            "type": "array"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "scopes",
+          "redirect_uris",
+          "client_id",
+          "revoked_at",
+          "created_at",
+          "revision"
+        ],
+        "title": "DeveloperApplicationRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "application": {
+        "$ref": "#/$defs/DeveloperApplicationRow"
+      },
+      "credential_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Credential Id",
+        "type": "string"
+      },
+      "secret": {
+        "title": "Secret",
+        "type": "string"
+      },
+      "prefix": {
+        "title": "Prefix",
+        "type": "string"
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expires At"
+      },
+      "revealed_once": {
+        "title": "Revealed Once",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "application",
+      "credential_id",
+      "secret",
+      "prefix",
+      "expires_at",
+      "revealed_once"
+    ],
+    "title": "DeveloperCredentialIssued",
+    "type": "object"
+  },
   "OrganisationSettings": {
     "additionalProperties": false,
     "description": "What an organisation decides for all its departments, with the default of each. Only what differs from the\ndefault is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.\nA setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule.",

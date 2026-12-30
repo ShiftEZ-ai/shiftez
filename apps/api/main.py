@@ -49,6 +49,7 @@ from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change)
+from .auth import require_developer_scope
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -303,6 +304,37 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def actor_for(request, db, write=False, *, paused_too=False, support_too=False):
         actor = agent_transport.read_actor(request, write)
+        authorization = request.headers.get("authorization")
+        if actor is None and authorization is not None:
+            from .services import developer_credentials
+            scheme, _, raw = authorization.partition(" ")
+            require(scheme.casefold() == "bearer" and raw and raw == raw.strip() and " " not in raw,
+                    "AUTH_REQUIRED", "Use a bearer developer credential", 401)
+            parts = raw.split(".", 2)
+            require(len(parts) == 3 and parts[0] == "dev1" and parts[1],
+                    "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
+            from .db import bind_organisation
+            bind_organisation(db, parts[1])
+            resolved = developer_credentials.authenticate(db, raw, organisation_id=parts[1])
+            require(resolved is not None, "AUTH_REQUIRED", "The developer credential is invalid or expired", 401)
+            application, credential = resolved
+            identity = db.get(m.Identity, credential.issued_by)
+            department = db.get(m.Department, application.department_id)
+            require(identity is not None and not identity.disabled and department is not None
+                    and department.organisation_id == application.organisation_id,
+                    "ACCESS_REVOKED", "Developer credential access has been revoked", 401)
+            organisation = db.get(m.Organisation, application.organisation_id)
+            require(organisation is not None and organisation.paused_at is None,
+                    "ORGANISATION_PAUSED", "Access for your organisation is paused", 401)
+            roles = current_roles(db, identity.id, department.id)
+            require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+            actor = auth_clock.Actor(identity.id, department.id, department.organisation_id,
+                                     identity.display_name, roles, identity.person_id, "",
+                                     developer_credential_id=credential.id,
+                                     developer_scopes=frozenset(application.scopes))
+            from .services import workspace_access  # register the shared graph visibility policy
+            bind_organisation(db, actor.organisation_id)
+            db.info['workspace_actor'] = actor
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
                                  settings=settings, expected_session_id=request.headers.get(session_header),
@@ -319,6 +351,7 @@ def create_app(settings: Settings | None = None, engine=None):
         route_template = getattr(route, "path", request.url.path)
         if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
             raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
+        require_developer_scope(actor, request)
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True

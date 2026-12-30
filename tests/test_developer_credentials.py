@@ -1,8 +1,9 @@
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from apps.api.auth import digest
+from apps.api.auth import developer_scope_for, digest
 from apps.api.errors import Problem
 from apps.api.services import developer_credentials
 
@@ -58,4 +59,50 @@ def test_issue_returns_secret_once_and_stores_only_sha256():
     assert result["secret"]
     assert result["secret"] not in credential.secret_hash
     assert credential.secret_hash == digest(result["secret"])
-    assert result["prefix"] == result["secret"][:10]
+    assert result["prefix"] == result["secret"].rsplit(".", 1)[1][:10]
+
+
+def test_issue_rejects_an_expiry_in_the_past():
+    app = SimpleNamespace(id="00000000-0000-0000-0000-000000000005", organisation_id=_actor().organisation_id,
+                          department_id=_actor().department_id, kind="service_token", name="Automation",
+                          scopes=["schedule.read"], redirect_uris=[], client_id=None, revoked_at=None,
+                          created_at=None, revision=1)
+    with pytest.raises(Problem, match="future"):
+        developer_credentials.issue(_DB(app), _actor(), app.id, expires_at=developer_credentials.m.now() - timedelta(seconds=1))
+
+
+@pytest.mark.parametrize(("path", "method", "scope"), [
+    ("/api/schedule/days", "GET", "schedule.read"),
+    ("/api/people/summary", "GET", "people.read"),
+    ("/api/commands", "POST", "schedule.write"),
+])
+def test_developer_scope_route_map_is_explicit(path, method, scope):
+    request = SimpleNamespace(method=method, url=SimpleNamespace(path=path), scope={})
+    assert developer_scope_for(request) == scope
+
+
+def test_bearer_credentials_authenticate_real_routes_and_enforce_scopes(h):
+    admin = h.client("admin")
+    application = admin.post("/api/developer/applications", json={
+        "name": "Synthetic schedule integration",
+        "kind": "service_token",
+        "scopes": ["schedule.read"],
+    })
+    assert application.status_code == 200, application.text
+    issued = admin.post(f"/api/developer/applications/{application.json()['id']}/credentials", json={})
+    assert issued.status_code == 200, issued.text
+    bearer = {"authorization": f"Bearer {issued.json()['secret']}"}
+    schedule = h.client("admin")
+    response = schedule.get("/api/schedule/days?start=2026-10-04&end=2026-10-05", headers=bearer)
+    assert response.status_code == 200, response.text
+    rotated = admin.post(f"/api/developer/applications/{application.json()['id']}/rotate", json={"grace_hours": 1})
+    assert rotated.status_code == 200, rotated.text
+    assert schedule.get("/api/schedule/days?start=2026-10-04&end=2026-10-05", headers=bearer).status_code == 200
+    denied = schedule.get("/api/people/summary", headers=bearer)
+    assert denied.status_code == 403 and denied.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
+    management = schedule.post("/api/developer/applications", headers=bearer,
+                               json={"name": "No", "kind": "service_token", "scopes": ["schedule.read"]})
+    assert management.status_code == 403 and management.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
+    revoked = admin.post(f"/api/developer/applications/{application.json()['id']}/credentials/{issued.json()['credential_id']}/revoke")
+    assert revoked.status_code == 200, revoked.text
+    assert schedule.get("/api/schedule/days?start=2026-10-04&end=2026-10-05", headers=bearer).status_code == 401

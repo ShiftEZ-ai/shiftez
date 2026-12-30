@@ -1,10 +1,13 @@
 """Self-service, tenant-scoped developer applications and one-way credentials."""
-from datetime import timedelta
 import secrets
+from datetime import timedelta
+
 from sqlalchemy import select
+
 from apps.api import models as m
-from apps.api.auth import require_role, digest
+from apps.api.auth import digest, require_role
 from apps.api.errors import require
+
 from .audit_log import record_event
 
 SCOPES = ("schedule.read", "people.read", "requests.read", "schedule.write")
@@ -69,6 +72,8 @@ def create_application(db, actor, payload):
 
 def issue(db, actor, application_id, *, expires_at=None, grace_hours=0):
     require_role(actor, "admin")
+    require(expires_at is None or expires_at > m.now(), "INVALID_EXPIRY",
+            "Credential expiry must be in the future", 422)
     app = _application(db, actor, application_id, lock=True)
     require(app.kind in {"api_key", "service_token"}, "INVALID_KIND", "Only API keys and service tokens have secrets", 422)
     require(app.revoked_at is None, "APPLICATION_REVOKED", "Developer application is revoked", 409)
@@ -83,9 +88,13 @@ def issue(db, actor, application_id, *, expires_at=None, grace_hours=0):
             # A later rotation never extends an older version beyond its first bounded grace window.
             if row.grace_until is None:
                 row.grace_until = now + timedelta(hours=bounded)
-    raw = secrets.token_urlsafe(32)
+    # The tenant id is an opaque routing hint, allowing PostgreSQL RLS to bind
+    # the request before the one-way secret hash is looked up. It is not an
+    # authority claim and is checked against the application row below.
+    random_part = secrets.token_urlsafe(32)
+    raw = f"dev1.{actor.organisation_id}.{random_part}"
     row = m.DeveloperCredentialVersion(organisation_id=actor.organisation_id, application_id=app.id,
-        secret_hash=digest(raw), secret_prefix=raw[:10], expires_at=expires_at, issued_by=actor.identity_id)
+        secret_hash=digest(raw), secret_prefix=random_part[:10], expires_at=expires_at, issued_by=actor.identity_id)
     db.add(row)
     db.flush()
     record_event(db, actor, "developer.credential.issue", reason="Developer credential issued", target_id=app.id,
@@ -105,7 +114,7 @@ def revoke(db, actor, application_id):
     return _public(app)
 
 
-def authenticate(db, raw):
+def authenticate(db, raw, *, organisation_id=None):
     """Resolve a service token without ever returning its plaintext or crossing tenants."""
     if not isinstance(raw, str) or len(raw) < 20:
         return None
@@ -114,6 +123,9 @@ def authenticate(db, raw):
         m.DeveloperApplication, (m.DeveloperApplication.id == m.DeveloperCredentialVersion.application_id) &
         (m.DeveloperApplication.organisation_id == m.DeveloperCredentialVersion.organisation_id)).where(
             m.DeveloperCredentialVersion.secret_hash == digest(raw),
+            m.DeveloperApplication.kind.in_(("api_key", "service_token")),
+            *( [m.DeveloperCredentialVersion.organisation_id == organisation_id]
+               if organisation_id is not None else []),
             m.DeveloperCredentialVersion.revoked_at.is_(None), m.DeveloperApplication.revoked_at.is_(None),
             (m.DeveloperCredentialVersion.expires_at.is_(None) | (m.DeveloperCredentialVersion.expires_at > now)),
             (m.DeveloperCredentialVersion.grace_until.is_(None) | (m.DeveloperCredentialVersion.grace_until > now)))).first()

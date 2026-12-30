@@ -1887,7 +1887,9 @@ def _run_item(db, actor, item, value, settings, batch_id, *, include_leavers=Fal
     audit_keys = ("self_approved", "entered_on_behalf_by")
     previous = {key: deepcopy(db.info[key]) for key in audit_keys if key in db.info}
     try:
-        return _dispatch_item(db, actor, item, value, settings, batch_id, include_leavers=include_leavers)
+        if include_leavers:
+            return _dispatch_item(db, actor, item, value, settings, batch_id, include_leavers=True)
+        return _dispatch_item(db, actor, item, value, settings, batch_id)
     except Exception:
         for key in audit_keys:
             if key in previous:
@@ -2734,7 +2736,7 @@ def _metadata_only(row, kind, payload):
     return False
 
 
-def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, *, cover=None):
+def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, *, cover=None, include_leavers=False):
     previous, state = _copy_preview_metadata(db.info), db.info.get("bulk")
     try:
         if reason := _withdrawal_plan_reason(value, _planned_items(value, items, only=only)):
@@ -2742,7 +2744,8 @@ def _check_rows(db, actor, value, items, settings, only=None, undo_source=None, 
             value = deepcopy(value)
             replace_withdrawal_reasons(value, reason, shared)
             items = value["items"]
-        result = _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover)
+        result = _simulate_rows(db, actor, value, items, settings, only, undo_source, cover=cover,
+                                include_leavers=include_leavers)
         _redact_anonymised_rows(db, result[0])
         return result
     finally:
@@ -2967,10 +2970,10 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     return rows, warnings if actor.permits(*s.PERMISSIONS["schedule.read_team"]) else [], impacts if actor.permits(*s.PERMISSIONS["schedule.read_team"]) else []
 
 
-def _simulate_rows(db, actor, value, items, settings, only=None, undo_source=None, *, cover=None):
+def _simulate_rows(db, actor, value, items, settings, only=None, undo_source=None, *, cover=None, include_leavers=False):
     """Use the existing operational catalogue evaluator for the combined proposed change."""
     sources = _impact_sources(db, actor, value, items, cover=cover)
-    rows = _preview_rows(db, actor, value, items, settings, only, undo_source)
+    rows = _preview_rows(db, actor, value, items, settings, only, undo_source, include_leavers=include_leavers)
     result = _attribute_impacts(db, actor, value, items, rows, sources, undo_source, cover=cover)
     trial = db.info.pop("_bulk_preview_trial", None)
     if trial:
@@ -3052,7 +3055,7 @@ def _preview_savepoint(db):
         raise
 
 
-def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None):
+def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None, *, include_leavers=False):
     resolutions = value.get("resolutions", {})
     if all(key.isdigit() and choice in {"shorten_anyway", "skip", "keep"} for key, choice in resolutions.items()):
         try:
@@ -3070,16 +3073,16 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
                         row = {"target_id": original.get("target_id"), "result": "skipped", "before": {}, "after": {}, "issues": []}
                     else:
                         item = {**original, "allow_shorten": True} if chosen == "shorten_anyway" else original
-                        row, _ = _run_item(db, actor, item, value, settings, None, include_leavers=True)
+                        row, _ = _run_item(db, actor, item, value, settings, None, include_leavers=include_leavers)
                     rows.append({"index": index, **row})
             _add_import_counts(state, rows)
             return rows
         except Exception as error:
             _problem(error)
-    return _preview_diagnostics(db, actor, value, items, settings, only, undo_source)
+    return _preview_diagnostics(db, actor, value, items, settings, only, undo_source, include_leavers=include_leavers)
 
 
-def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_source=None):
+def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_source=None, *, include_leavers=False):
     rows = []
     with _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
                 session_creation=_session_creation(value, items), session_edits=_shares_checks(db, value, items),
@@ -3119,7 +3122,7 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                 continue
             try:
                 with _preview_savepoint(db):
-                    row, _ = _run_item(db, actor, original, value, settings, None, include_leavers=True)
+                    row, _ = _run_item(db, actor, original, value, settings, None, include_leavers=include_leavers)
                     if original.get("resolved_issue"):
                         row.update(issues=union_issues.get(index, {}).get("issues", row.get("issues", [])))
             except Exception as caught:
@@ -3146,8 +3149,8 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                                 row["result"] = "waiting"
                             else:
                                 for more in extra:
-                                    _run_item(db, actor, more, value, settings, None, include_leavers=True)
-                                row, _ = _run_item(db, actor, item, value, settings, None, include_leavers=True)
+                                    _run_item(db, actor, more, value, settings, None, include_leavers=include_leavers)
+                                row, _ = _run_item(db, actor, item, value, settings, None, include_leavers=include_leavers)
                                 row["issues"] = [issue]
                     except Exception as caught:
                         try:
@@ -3203,7 +3206,8 @@ def preview(db, actor, command, settings):
     try:
         cover = ({"cover_limited": not actor.permits(*s.PERMISSIONS["schedule.read_team"])}
                  if _cover_requested(value, items) else None)
-        rows, warnings, impacts = _check_rows(db, actor, value, items, settings, only, undo_source, cover=cover)
+        rows, warnings, impacts = _check_rows(db, actor, value, items, settings, only, undo_source,
+                                              cover=cover, include_leavers=True)
         team = actor.permits(*s.PERMISSIONS["schedule.read_team"])
         for row in rows:
             row.pop("_refusal_details", None)

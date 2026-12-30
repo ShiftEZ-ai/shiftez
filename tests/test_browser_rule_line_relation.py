@@ -246,10 +246,10 @@ def test_changing_the_department_rule_from_relax_keeps_the_rule_on_or_off(browse
         return route.fallback()
 
     def checked(route):
-        response = route.fetch()
-        checked = response.json()
-        checked['leavers'] = {'complete': False, 'leave': [], 'join': []}
-        route.fulfill(response=response, json=checked)
+        response = route_fetch(route)
+        body = response.json()
+        body['leavers'] = {'complete': False, 'leave': [], 'join': []}
+        route.fulfill(response=response, json=body)
 
     context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
     try:

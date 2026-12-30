@@ -540,7 +540,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             name("services", service_id, "") for service_id in scope_ids) or "Rotation"
         name("cohorts", row["cohort_id"], "Cohort")
         name("programmes", cohort.get("programme_id"), "Programme")
-        for service_id in scope_ids:
+        for service_id in (*scope_ids, *(row.get("exclude_service_ids") or ())):
             name("services", service_id, "Clinic")
         if row.get("mentor_id"):
             name("people", row["mentor_id"], "Supervisor")

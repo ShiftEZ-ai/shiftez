@@ -249,11 +249,16 @@ export function rotationBlocks(ctx:Context,initial:RotationBlock[]=[]){
     count.textContent=rows.length?`${plural(rows.length,'block')} · about ${Math.round(w/52*12*10)/10} months`:'Add at least one block.';};
   function add(v?:Partial<RotationBlock>){
     // Active choices, plus the block's own even if retired since, so saving something else keeps it.
-    const kept=(kind:string,current:string|null|undefined)=>options(all(ctx,kind).filter(r=>r.active!==false||r.id===current));
+    const kept=(kind:string,current:string|string[]|null|undefined)=>{
+      const ids=new Set((Array.isArray(current)?current:current?[current]:[]).filter(Boolean));
+      return options(all(ctx,kind).filter(r=>r.active!==false||ids.has(r.id)));
+    };
     const type=select('Rotation type',kept('rotation_types',v?.rotation_type_id),v?.rotation_type_id||'',false);
-    const services=kept('services',v?.service_id||v?.include_service_ids?.[0]||'');
-    const include=multi('Included services',services,v?.include_service_ids?.length?v.include_service_ids:(v?.service_id?[v.service_id]:[]),'None');
-    const exclude=multi('Excluded services',services,v?.exclude_service_ids?.length?v.exclude_service_ids:[],'None');
+    const includeIds=v?.include_service_ids?.length?v.include_service_ids:(v?.service_id?[v.service_id]:[]);
+    const excludeIds=v?.exclude_service_ids?.length?v.exclude_service_ids:[];
+    const services=kept('services',[...includeIds,...excludeIds]);
+    const include=multi('Included services',services,includeIds,'None');
+    const exclude=multi('Excluded services',services,excludeIds,'None');
     const length=field('Length','number',v?.length??4,{required:true,min:1,max:52});
     const unit=select('Unit',[{value:'weeks',label:'Weeks'},{value:'months',label:'Months'}],v?.unit||'weeks');
     const where=select('Department duties',[{value:'true',label:'Internal · may take duties'},{value:'false',label:'External · away'}],String(v?.department_available??true));
@@ -376,10 +381,15 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
     }else if(kind==='rotations'){
       const trainees=programmePeople(all(ctx,'programme_memberships'),all(ctx,'people'));
       const person=personField(row?.person_id||'',trainees),cohort=select('Cohort',options(all(ctx,'cohorts')),row?.cohort_id||'');
-      const kept=(name:string,current:string|null|undefined)=>options(all(ctx,name).filter(r=>r.active!==false||r.id===current));
-      const services=kept('services',row?.service_id||row?.include_service_ids?.[0]||'');
-      const include=multi('Included services',services,row?.include_service_ids?.length?row.include_service_ids:(row?.service_id?[row.service_id]:[]),'None');
-      const exclude=multi('Excluded services',services,row?.exclude_service_ids?.length?row.exclude_service_ids:[],'None');
+      const kept=(name:string,current:string|string[]|null|undefined)=>{
+        const ids=new Set((Array.isArray(current)?current:current?[current]:[]).filter(Boolean));
+        return options(all(ctx,name).filter(r=>r.active!==false||ids.has(r.id)));
+      };
+      const includeIds=row?.include_service_ids?.length?row.include_service_ids:(row?.service_id?[row.service_id]:[]);
+      const excludeIds=row?.exclude_service_ids?.length?row.exclude_service_ids:[];
+      const services=kept('services',[...includeIds,...excludeIds]);
+      const include=multi('Included services',services,includeIds,'None');
+      const exclude=multi('Excluded services',services,excludeIds,'None');
       attachEmptySetup(ctx,cohort,'cohorts','',false);
       const rotationType=select('Rotation type',options(all(ctx,'rotation_types')),row?.rotation_type_id||'',false);
       const available=select('Department availability',[{value:'true',label:'Internal rotation · may assign eligible duties'},{value:'false',label:'External rotation · unavailable for departmental duties'}],String(row?.department_available??true));

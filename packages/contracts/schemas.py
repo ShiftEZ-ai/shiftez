@@ -12695,6 +12695,7 @@ class TimelineRotationInput(Schema):
 
     @model_validator(mode='after')
     def valid_action(self):
+        explicit = set(self.model_fields_set)
         include = list(self.include_service_ids)
         if self.service_id and not include:
             include = [self.service_id]
@@ -12704,9 +12705,11 @@ class TimelineRotationInput(Schema):
             raise ValueError('Included and excluded services must be unique')
         if set(include) & set(self.exclude_service_ids):
             raise ValueError('A service cannot be both included and excluded')
-        self.include_service_ids = include
+        # Keep model_fields_set untouched so callers (e.g. timeline_commands and
+        # action == 'template' checks) see only the fields supplied by the caller.
+        object.__setattr__(self, 'include_service_ids', include)
         if not self.service_id and len(include) == 1:
-            self.service_id = include[0]
+            object.__setattr__(self, 'service_id', include[0])
         if self.ends_on is not None and self.ends_on <= self.starts_on:
             raise ValueError('End must follow start (end is exclusive)')
         if self.action in {'move', 'resize', 'copy'} and (not self.rotation_id or self.expected_revision is None):
@@ -12717,7 +12720,7 @@ class TimelineRotationInput(Schema):
             raise ValueError('Choose a cohort and a rotation type or included service')
         if self.action == 'template' and (not self.template_id or not self.cohort_id):
             raise ValueError('Choose a template and cohort')
-        if self.action == 'template' and self.model_fields_set & {
+        if self.action == 'template' and explicit & {
                 'ends_on', 'rotation_type_id', 'service_id', 'include_service_ids', 'exclude_service_ids',
                 'mentor_id', 'department_available'}:
             raise ValueError('A template uses its saved block definitions and durations')

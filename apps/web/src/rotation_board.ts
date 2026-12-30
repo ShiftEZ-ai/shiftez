@@ -448,11 +448,16 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function changeDialog(r:Row){
     formDialog('Request a rotation change',`${rotationName(r)} · ${span(r.starts_on,r.ends_on)}. Your programme lead decides; nothing changes until then.`,form=>{
       // Every active type and service can be asked for (not only those on the board); the current one stays even if retired.
-      const options=(kind:'rotation_types'|'services',current:string)=>[...(current&&!(current in board.choices[kind])?[{value:current,label:board.names[kind][current]||current}]:[]),
-        ...Object.entries(board.choices[kind]).map(([value,label])=>({value,label}))];
+      const options=(kind:'rotation_types'|'services',current:string|string[])=>{
+        const kept=[...new Set((Array.isArray(current)?current:current?[current]:[]).filter(id=>id&&!(id in board.choices[kind])))];
+        return [...kept.map(value=>({value,label:board.names[kind][value]||value})),
+          ...Object.entries(board.choices[kind]).map(([value,label])=>({value,label}))];
+      };
       const type=select('Rotation type',options('rotation_types',r.rotation_type_id||''),r.rotation_type_id||'',false);
-      const serviceIds=rotationServices(r),service=multi('Included services',options('services',serviceIds[0]||''),serviceIds,'None');
-      const excluded=multi('Excluded services',options('services',serviceIds[0]||''),r.exclude_service_ids||[],'None');
+      const serviceIds=rotationServices(r),excludedIds=(r.exclude_service_ids||[]) as string[];
+      const serviceOptions=options('services',[...serviceIds,...excludedIds]);
+      const service=multi('Included services',serviceOptions,serviceIds,'None');
+      const excluded=multi('Excluded services',serviceOptions,excludedIds,'None');
       const from=field('From','date',r.starts_on,{required:true}),until=field('Until (included)','date',r.ends_on,{required:true});
       lastDayIncluded(until.input);
       const why=area('Why',' ',3);why.input.value='';why.input.required=true;why.input.minLength=3;why.wrap.classList.add('span-2');

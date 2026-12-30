@@ -328,12 +328,27 @@ def board(db, actor, start, end, programme_id=None):
                 | {c.programme_id for c in cohorts.values() if c.id in rotation_cohort_ids}) - {None}
     rt_ids = ({r.rotation_type_id for r in rotations}
               | {(c["proposed"] or {}).get("rotation_type_id") for c in changes}) - {None}
-    svc_ids = ({service_id for r in rotations for service_id in (r.include_service_ids or ([r.service_id] if r.service_id else []))}  # noqa: E501
-               | {service_id for c in changes for service_id in (
-                   (c["proposed"] or {}).get("include_service_ids") or
-                   ([(c["proposed"] or {}).get("service_id")] if (c["proposed"] or {}).get("service_id") else [])
-               )}
-               | {service_id for c in changes for service_id in (c["proposed"] or {}).get("exclude_service_ids", ())}) - {None}
+    svc_ids = (
+        {
+            service_id
+            for r in rotations
+            for service_id in (
+                *(r.include_service_ids or ([r.service_id] if r.service_id else [])),
+                *(r.exclude_service_ids or ()),
+            )
+        }
+        | {
+            service_id
+            for c in changes
+            for service_id in (
+                *(
+                    (c["proposed"] or {}).get("include_service_ids")
+                    or ([(c["proposed"] or {}).get("service_id")] if (c["proposed"] or {}).get("service_id") else [])
+                ),
+                *((c["proposed"] or {}).get("exclude_service_ids") or ()),
+            )
+        }
+    ) - {None}
     names = {
         "programmes": dict(db.execute(select(m.Programme.id, m.Programme.name).where(
             m.Programme.department_id == dep, m.Programme.id.in_(prog_ids))).all()) if prog_ids else {},
@@ -740,8 +755,13 @@ def _waiting_change(db, rotation_ids):
 def _validate_rotation_pair(db, actor, rotations, proposed):
     from .catalogue import validate_references
     values = [_rotation_value(row, **change) for row, change in zip(rotations, proposed)]
+    pair_services = {
+        service_id
+        for v in values
+        for service_id in (*v.include_service_ids, *v.exclude_service_ids, *([v.service_id] if v.service_id else []))
+    }
     context = _rotation_context(db, actor, {r.person_id for r in rotations},
-        {v.rotation_type_id for v in values} - {None}, {v.service_id for v in values} - {None},
+        {v.rotation_type_id for v in values} - {None}, pair_services,
         {v.cohort_id for v in values}, {v.mentor_id for v in values} - {None})
     for row in rotations:
         context["taken"][row.person_id].remove((row.starts_on, row.ends_on))

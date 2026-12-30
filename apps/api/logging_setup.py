@@ -16,7 +16,7 @@ from .tracing import current_trace
 _RESERVED = set(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName", "color_message"}
 _CALLBACK_QUERY = re.compile(r'(/(?:auth|api/email/microsoft)/callback)\?[^\s"\']*')
 _SENSITIVE_KEY = re.compile(r"(?:authorization|cookie|password|secret|token|credential|body|query|email|phone|name)", re.IGNORECASE)
-_CONTEXT_KEYS = ("request_id", "trace_id", "span_id", "organisation_id", "actor_id", "correlation_id")
+_CONTEXT_KEYS = ("request_id", "trace_id", "span_id", "organisation_id", "actor_id", "correlation_id", "command_kind")
 
 
 def _redact_callback(value):

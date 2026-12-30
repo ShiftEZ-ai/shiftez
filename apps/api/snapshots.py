@@ -769,7 +769,9 @@ def overlap_projection_inputs(db, workspace, rows, *, window=None):
         batched = rows_many(db, {
             'availability': (m.Availability, m.Availability.person_id.in_(people_list)
                              & (m.Availability.start < hi) & (m.Availability.end > lo)
-                             & m.Availability.retracted.is_(False) & m.Availability.counts_as_unavailable.is_(True)),
+                             & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
+                             & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo))
+                             & ((m.Availability.counts_as_unavailable.is_(True)) | m.Availability.unresolved.is_(True))),
             'patterns': availability_patterns.snapshot_source(departments, people_list),
             'rotations': (m.Rotation, m.Rotation.department_id.in_(departments) & m.Rotation.person_id.in_(people_list)),
         })
@@ -834,7 +836,9 @@ def inactive_series_shift_ids(db, selected_ids):
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
         absence = [record(row, exclude=('private_reason',)) for row in db.scalars(select(m.Availability).where(
             m.Availability.person_id.in_(people), m.Availability.start < hi, m.Availability.end > lo,
-            m.Availability.retracted.is_(False), m.Availability.counts_as_unavailable.is_(True)))]
+            m.Availability.retracted.is_(False), m.Availability.status != 'retired',
+            (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > lo)),
+            (m.Availability.counts_as_unavailable.is_(True) | m.Availability.unresolved.is_(True))))]
         absence += expand(db, dept_ids, list(people), lo, hi, org.timezone)
         rotations = [record(row) for row in db.scalars(select(m.Rotation).where(
             m.Rotation.department_id.in_(dept_ids), m.Rotation.person_id.in_(people)))]
@@ -2689,7 +2693,10 @@ def _snapshot_window_inputs(db, department_ids, people, lo, hi, availability_lo,
     from .services import availability_patterns, events
 
     availability = {'availability': (m.Availability, m.Availability.person_id.in_(people)
-        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo) & m.Availability.retracted.is_(False))}
+        & (m.Availability.start < (availability_hi or hi)) & (m.Availability.end > availability_lo)
+        & m.Availability.retracted.is_(False) & (m.Availability.status != 'retired')
+        & (m.Availability.effective_until.is_(None) | (m.Availability.effective_until > availability_lo))
+        & ((m.Availability.counts_as_unavailable.is_(True)) | m.Availability.unresolved.is_(True)))}
     key = (tuple(department_ids), tuple(people), lo, hi) if sources is not None else None
     held = sources.get('window') if sources is not None else None
     if held is not None and held[0] == key:

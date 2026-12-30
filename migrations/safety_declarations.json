@@ -876,5 +876,10 @@
     "class": "destructive",
     "sha256": "ab119ea87fb947956b45743b5a932c4e7f953e5b5696e77139da5638347381a4",
     "review": "Adds defaulted composite-service scope and duty-mode columns plus a check constraint to eligibilities. SQLite uses Alembic batch recreation to preserve the existing interval check. Existing grants retain empty scope and any duty mode, preserving their behavior."
+  },
+  "0193_request_leave_provenance": {
+    "class": "destructive",
+    "sha256": "22e7037395431b6e37519b2410491aaf329cbea90d69776079d475f6f8f3f61c",
+    "review": "Append-only nullable/defaulted columns and indexes preserve all retained request and availability rows; no data is dropped or rewritten."
   }
 }

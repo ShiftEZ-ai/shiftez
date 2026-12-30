@@ -297,7 +297,7 @@ RequestKind = Literal['leave', 'clinic_change', 'meeting', 'administrative', 'ov
 REQUEST_KINDS: tuple[str, ...] = get_args(RequestKind)
 REQUEST_STAGE_LABELS = {'waiting': 'Waiting for approval', 'reply': 'Waiting for colleague',
     'accepted': 'Accepted by colleague', 'open': 'Open', 'approved': 'Approved', 'declined': 'Declined',
-    'withdrawn': 'Withdrawn', 'expired': 'Expired'}
+    'withdrawn': 'Withdrawn', 'expired': 'Expired', 'unresolved': 'Unresolved'}
 EventAttendance = Literal['optional', 'expected', 'must_acknowledge']
 # Sortable Requests facts: shared by API query validation and the generated collection controls.
 RequestSortField = Literal["type", "person", "when", "proposed_at", "decided"]
@@ -1312,6 +1312,16 @@ class AvailabilityListItem(Schema):
     request_id: ID | None
     retracted: bool
     leave_type_name: str
+    source_kind: str = 'manual'
+    source_ref: str | None = None
+    import_batch_id: ID | None = None
+    import_row_no: int | None = None
+    category: str = 'leave'
+    effective_from: str | None = None
+    effective_until: str | None = None
+    status: Literal['approved', 'unresolved', 'retired'] = 'approved'
+    unresolved: bool = False
+    effective_status: str = 'approved'
 
 
 class AvailabilityList(Schema):
@@ -6015,6 +6025,14 @@ class AvailabilityInput(InstantInterval):
     leave_type: str = Field(default='', max_length=80)
     leave_type_id: ID | None = Field(default=None, json_schema_extra={"bulk": True})
     private_reason: str = Field(min_length=3, max_length=1000)
+    source_kind: Literal['manual', 'import', 'roster_feed', 'api', 'unresolved_source'] = 'manual'
+    source_ref: str | None = Field(default=None, max_length=500)
+    import_batch_id: ID | None = None
+    import_row_no: int | None = Field(default=None, ge=0)
+    category: Literal['request', 'leave', 'break', 'absence', 'availability'] = 'leave'
+    effective_from: datetime | None = None
+    effective_until: datetime | None = None
+    unresolved: bool = False
 
 
 class LeaveImportLine(InstantInterval):
@@ -6062,6 +6080,14 @@ class LeaveInput(InstantInterval):
     leave_type_id: ID | None = None
     private_reason: str = Field(min_length=3, max_length=1000)
     kind: Literal['leave', 'clinic_change', 'meeting', 'administrative'] = 'leave'
+    source_kind: Literal['manual', 'import', 'roster_feed', 'api', 'unresolved_source'] = 'manual'
+    source_ref: str | None = Field(default=None, max_length=500)
+    import_batch_id: ID | None = None
+    import_row_no: int | None = Field(default=None, ge=0)
+    category: Literal['request', 'leave', 'break', 'absence', 'availability'] = 'request'
+    effective_from: datetime | None = None
+    effective_until: datetime | None = None
+    unresolved: bool = False
 
 
 class RequestEditUndo(Schema):
@@ -15735,7 +15761,7 @@ class RequestScheduleImpact(ReadProjection):
     duties: list[RequestImpactDuty]
 
 
-RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired']
+RequestListStage = Literal['waiting', 'reply', 'accepted', 'open', 'approved', 'declined', 'withdrawn', 'expired', 'unresolved']
 REQUEST_LIST_STAGES = get_args(RequestListStage)
 
 

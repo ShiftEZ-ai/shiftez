@@ -16,6 +16,7 @@ from apps.api.serialization import bulk_result_rows, json_value, record
 from apps.api.snapshots import inactive_series_shift_ids
 from .common import scoped, expected, bump_inputs, history, history_version, outbox, supersede_outbox
 from . import independence, scheduling_facts, leave_types, overtime_availability
+from packages.domain.request_leave_provenance import effective_status, provenance_values
 from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON, command_event,
                         erased_people, hidden_withdrawal_reason, is_shared_decision, project_shared_decision, shared_decision_evidence,
                         SHARED_DECISION_STATES, shared_decision_narratives, withdrawal_wording, without_overtime_withdrawal)
@@ -194,9 +195,17 @@ def _route_rotation_leave(db, actor, value, values, findings):
         person_id=value.person_id, kind='leave', start=value.start, end=value.end,
         private_reason=value.private_reason, leave_type_id=values.get('leave_type_id'),
         counts_as_unavailable=values['counts_as_unavailable'],
+        **provenance_values(source_kind=value.source_kind, source_ref=value.source_ref or f"command:{db.info.get('receipt_id', 'pending')}",
+                            import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
+                            category=value.category, unresolved=value.unresolved,
+                            effective_from=value.effective_from, effective_until=value.effective_until),
         details={'availability_kind': value.kind, 'leave_type': getattr(value, 'leave_type', '')})
+    if row.unresolved:
+        row.status = 'unresolved'
     db.add(row)
     db.flush()
+    if value.source_ref is None:
+        row.source_ref = f"request:{row.id}"
     outbox(db, actor, 'request:' + row.id, 'request', {'request_id': row.id, 'person_id': row.person_id,
            'request_status': row.status, 'request_kind': row.kind})
     return {'record': leave_types.names(db, actor.department_id, [record(row, exclude=('private_reason',))])[0],
@@ -252,6 +261,10 @@ def record_availability(db, actor, command):
     person_access(db, actor, value.person_id)
     lead_protects(db, actor, value.kind, value.person_id, value.start, value.end)
     values = {**value.model_dump(), **_availability_values(db, actor, value)}
+    values.update(provenance_values(source_kind=value.source_kind, source_ref=value.source_ref,
+                                    import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
+                                    category=value.category, unresolved=value.unresolved,
+                                    effective_from=value.effective_from, effective_until=value.effective_until))
     findings = rotation_leave_conflicts(db, actor, absence=value)
     needs_review = bool(findings) and value.kind not in RECORDED_FACT_KINDS
     permission = independence.ensure_subject(db, actor, "request.decide", (value.person_id,), actor.identity_id,
@@ -259,9 +272,12 @@ def record_availability(db, actor, command):
     require_rotation_leave(findings, record_kind=value.kind)
     if needs_review:
         return _route_rotation_leave(db, actor, value, values, findings)
-    row = m.Availability(department_id=actor.department_id, recorded_by=actor.identity_id, **values)
+    row = m.Availability(department_id=actor.department_id, recorded_by=actor.identity_id,
+                         status='unresolved' if value.unresolved else 'approved', **values)
     db.add(row)
     db.flush()
+    if value.source_ref is None:
+        row.source_ref = f"availability:{row.id}"
     for finding in findings:
         finding['detail']['availability_id'] = row.id
     bump_inputs(db, actor, availability=True)
@@ -477,13 +493,18 @@ def list_for_window(db, actor, start, end):
     lo, hi = read_window(db, actor, start, end)
     a = m.Availability
     query = select(a).options(defer(a.private_reason, raiseload=True)).where(
-        a.department_id == actor.department_id, visible_record_clause(), a.start < hi, a.end > lo)
+        a.department_id == actor.department_id, visible_record_clause(), a.start < hi, a.end > lo,
+        a.status != 'retired', (a.effective_until.is_(None) | (a.effective_until > lo)))
     if not actor.permits("coordinator", "approver"):
         query = query.where(a.person_id == actor.person_id)
     rows = list(db.scalars(query.order_by(a.start.desc(), a.id.desc()).limit(AVAILABILITY_LIST_LIMIT + 1)))
     department = current_request_parent(db, m.Department, actor.department_id)
-    items = leave_types.names(db, actor.department_id,
-        [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]])
+    projected = []
+    for row in rows[:AVAILABILITY_LIST_LIMIT]:
+        item = record(row, exclude=("private_reason",))
+        item['effective_status'] = effective_status(row, lo)
+        projected.append(item)
+    items = leave_types.names(db, actor.department_id, projected)
     for item in items:
         if leave_display_mode(department, actor, item['person_id']) == 'none':
             item.update(leave_type_id=None, leave_type='', leave_type_name='')
@@ -596,6 +617,10 @@ def _ordinary_request_values(db, actor, value, original=None, *, undo_snapshot=N
         if db.scalar(requests.limit(1)) or db.scalar(absences.limit(1)):
             warnings.append('This overlaps existing waiting or approved leave, or a recorded absence.')
     values = {**value.model_dump(), 'leave_type_id': type_id, 'counts_as_unavailable': counts_as_unavailable}
+    values.update(provenance_values(source_kind=value.source_kind, source_ref=value.source_ref,
+                                    import_batch_id=value.import_batch_id, import_row_no=value.import_row_no,
+                                    category=value.category, unresolved=value.unresolved,
+                                    effective_from=value.effective_from, effective_until=value.effective_until))
     return values, findings, warnings
 
 
@@ -614,8 +639,12 @@ def create_request(db, actor, command):
         return {"record": record(row), "warnings": [], "message": "Overtime availability submitted for a coordinator's decision."}
     values, findings, warnings = _ordinary_request_values(db, actor, s.LeaveInput.model_validate(command.payload))
     row = m.RequestRecord(department_id=actor.department_id, created_by=actor.identity_id, **values)
+    if row.unresolved:
+        row.status = 'unresolved'
     db.add(row)
     db.flush()
+    if row.source_ref is None:
+        row.source_ref = f"request:{row.id}"
     outbox(db, actor, "request:" + row.id, "request", {"request_id": row.id, "person_id": row.person_id,
            "request_status": row.status, "request_kind": row.kind})
     return {"record": leave_types.names(db, actor.department_id, [record(row, exclude=("private_reason",))])[0],
@@ -889,7 +918,12 @@ def decide_request(db, actor, command, *, batch=False, overtime_cache=None, appr
                                          leave_type=(row.details or {}).get('leave_type', ''),
                                          leave_type_id=row.leave_type_id, counts_as_unavailable=row.counts_as_unavailable,
                                          private_reason='' if meeting or row.kind == 'absence_report' else row.private_reason,
-                                         recorded_by=actor.identity_id, request_id=row.id)
+                                         recorded_by=actor.identity_id, request_id=row.id,
+                                         source_kind=row.source_kind, source_ref=row.source_ref,
+                                         import_batch_id=row.import_batch_id, import_row_no=row.import_row_no,
+                                         category=row.category, effective_from=row.effective_from,
+                                         effective_until=row.effective_until, unresolved=row.unresolved,
+                                         status='unresolved' if row.unresolved else 'approved')
                 db.add(absence)
             affected += 1 if restored is None else restored
             inputs_changed = restored is None or restored > 0
@@ -1138,7 +1172,8 @@ def list_requests(db, actor, status=None):
 
 # ---- Requests page: one list over every kind of request (GET /api/requests/all) ----
 # The one place a backend state becomes a Requests stage (the web client words each stage: terms.ts REQUEST_STAGES).
-REQUEST_STAGE = {"submitted": "waiting", "approved": "approved", "rejected": "declined", "withdrawn": "withdrawn"}
+REQUEST_STAGE = {"submitted": "waiting", "approved": "approved", "rejected": "declined", "withdrawn": "withdrawn",
+                 "unresolved": "unresolved", "retired": "expired"}
 PATTERN_STAGE = {"proposed": "waiting", "active": "approved", "declined": "declined", "ended": "withdrawn"}
 SWAP_STAGE = {"offered": "reply", "counteroffered": "reply", "accepted": "accepted", "reviewing": "accepted",
               "published": "approved", "rejected": "declined", "withdrawn": "withdrawn",
@@ -1297,18 +1332,22 @@ def _sources(db, actor, team, person_id, types, stages, q=None, person_ids=(), o
         scope += ([change_person_scope([person_id])] if person_id else []) + (
             [change_person_scope(person_ids)] if person_ids else [])
         out["request"] = (select(R, R.start.label("at")).where(R.department_id == actor.department_id, kind,
+                          (R.effective_until.is_(None) | (R.effective_until > m.now())),
                           stage_in(REQUEST_STAGE, R.status), *scope,
                           *matching((R.person_id, R.details["swap"]["person_id"].as_string()), type_name(R), func.replace(R.kind, "_", " "),
                                     case((R.kind == "leave", "leave"), else_="other"))), R.start, R.status == "submitted", R.id)
     if not actor.permits("staff", "coordinator", "approver"):
         return _filter_sources(db, actor, out, collection_filter)
-    if want("leave", "weekly") and (not stages or stages & {"approved", "withdrawn"}):
+    if want("leave", "weekly") and (not stages or stages & {"approved", "withdrawn", "unresolved"}):
         A = m.Availability
         kind = true() if not types or {"leave", "weekly"} <= types else A.kind.in_(LEAVE_KINDS) if "leave" in types else A.kind.not_in(LEAVE_KINDS)
-        state = true() if not stages or {"approved", "withdrawn"} <= stages else A.retracted.is_("withdrawn" in stages)
+        state = true() if not stages or {"approved", "withdrawn", "unresolved"} <= stages else and_(
+            A.retracted.is_("withdrawn" in stages),
+            A.status == ('unresolved' if 'unresolved' in stages else 'approved'))
         # Approved leave requests are listed as the request (which carries its record); these were recorded directly.
         out["availability"] = (select(A, A.start.label("at")).where(A.department_id == actor.department_id, A.request_id.is_(None),
-                                visible_record_clause(A), kind, state, *mine(A.person_id),
+                                visible_record_clause(A), kind, state, A.status != 'retired',
+                                (A.effective_until.is_(None) | (A.effective_until > m.now())), *mine(A.person_id),
                                *matching((A.person_id,), type_name(A), func.replace(A.kind, "_", " "),
                                          case((A.kind.in_(LEAVE_KINDS), "leave"), else_="weekly"))), A.start, false(), A.id)
     if want("weekly"):
@@ -1431,6 +1470,7 @@ def _decidable(db, actor, rows, pending=()):
 
 def absence_report_record(row, actor=None, db=None, *, include_private_reason=False, erased=None, shared=None):
     item = record(row, exclude=() if include_private_reason and row.kind != 'absence_report' else ('private_reason',))
+    item['effective_status'] = effective_status(row)
     if shared is None and db is not None and row.status in SHARED_DECISION_STATES:
         shared = shared_decision_narratives(db, {row.id})
     item = project_shared_decision(item, (shared or {}).get(row.id), source={'details': row.details})
@@ -1453,7 +1493,8 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
     if source == "request":
         # Staff see progress on their request, never the rota's identifier: _links reads the state, then drops the id.
         item = {**absence_report_record(row, actor, db, include_private_reason=True, erased=erased, shared=shared),
-                "type": "leave" if row.kind == "leave" else "other", "stage": REQUEST_STAGE[row.status]}
+                "type": "leave" if row.kind == "leave" else "other",
+                "stage": effective_status(row) if effective_status(row) == 'unresolved' else REQUEST_STAGE.get(row.status, 'expired')}
         if row.kind == "absence_report":
             from .published_changes import own_absence_summary
             item.update(own_absence_summary(row, actor))
@@ -1464,7 +1505,7 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
             item["summary"] = change_summary(db, row, rotation_names)
     elif source == "availability":
         item = {**record(row, exclude=() if recorded_details else ("private_reason",)), "type": "leave" if row.kind in LEAVE_KINDS else "weekly",
-                "stage": "withdrawn" if row.retracted else "approved", "created_by": row.recorded_by}
+                "stage": "withdrawn" if row.retracted else effective_status(row), "created_by": row.recorded_by}
     elif source == "pattern":
         item = {**record(row), "type": "weekly", "stage": PATTERN_STAGE.get(row.status, "withdrawn")}
     elif source == "wish":

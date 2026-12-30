@@ -2347,6 +2347,11 @@ def unavailability_overlaps(data, pid, a, b):
     if avail is not None and pid not in avail:
         return
     for row in person_rows(data, 'availability', pid):
+        # Effective retirement is date-driven. Unresolved rows deliberately remain
+        # here so they fail closed as unavailable until an operator resolves them.
+        from .request_leave_provenance import effective_status
+        if effective_status(row, a) == 'retired' or row.get('retracted'):
+            continue
         start, end = aware(row['start']), aware(row['end'])
         if overlaps(a, b, start, end):
             yield row, max(a, start), min(b, end)
@@ -2391,11 +2396,17 @@ def rotation_leave_findings(data, *, people=None):
         for pid in people:
             for row in person_rows(data, 'availability', pid):
                 if not row.get('retracted') and row.get('kind') in ROTATION_LEAVE_KINDS:
+                    from .request_leave_provenance import effective_status
+                    if effective_status(row) == 'retired':
+                        continue
                     away[pid].append(row)
         rotations = [row for pid in people for row in person_rows(data, 'rotations', pid)]
     else:
         for row in data.get('rotation_leave_availability', data.get('availability', [])):
             if row.get('retracted') or row.get('kind') not in ROTATION_LEAVE_KINDS:
+                continue
+            from .request_leave_provenance import effective_status
+            if effective_status(row) == 'retired':
                 continue
             if people is not None and row['person_id'] not in people:
                 continue

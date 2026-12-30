@@ -25,6 +25,7 @@ from .time import (
     week_start_of,
 )
 from .assignment_override import has_override_reason
+from .request_leave_provenance import effective_status
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
@@ -2521,7 +2522,11 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
         pool = [pid for pid in candidates if population_allows(data, shift, pid) and person_active_for_interval(data, pid, a, b) and series_candidate_allowed(data, shift, pid)
                 and qualified(data, pid, shift, definition, a, b)
                 and not rotation_blocks(data, pid, a, b) and not restriction_blocks(data, pid, shift, a, b)
-                and not any(overlaps(a, b, aware(r['start']), aware(r['end'])) for r in person_rows(data, 'availability', pid))]
+                and not any(
+                    overlaps(a, b, aware(r['start']), aware(r['end']))
+                    and effective_status(r, a) != 'retired'
+                    and not r.get('retracted')
+                    for r in person_rows(data, 'availability', pid))]
         single_seat_windows = [(a + timedelta(minutes=row['from_minute']),
                                 a + timedelta(minutes=row['to_minute']) if row.get('to_minute') is not None else b)
                                for row in definition['requirements'] if row.get('maximum') == 1]

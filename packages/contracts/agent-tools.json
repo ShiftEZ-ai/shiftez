@@ -5125,7 +5125,7 @@
         "status": {
           "anyOf": [
             {
-              "pattern": "^(waiting|reply|accepted|open|approved|declined|withdrawn|expired)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired))*$",
+              "pattern": "^(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved)(,(waiting|reply|accepted|open|approved|declined|withdrawn|expired|unresolved))*$",
               "type": "string"
             },
             {
@@ -5350,7 +5350,8 @@
                 "approved",
                 "declined",
                 "withdrawn",
-                "expired"
+                "expired",
+                "unresolved"
               ],
               "title": "Stage",
               "type": "string"
@@ -5717,7 +5718,8 @@
                 "approved",
                 "declined",
                 "withdrawn",
-                "expired"
+                "expired",
+                "unresolved"
               ],
               "title": "Stage",
               "type": "string"
@@ -6768,7 +6770,8 @@
                 "approved",
                 "declined",
                 "withdrawn",
-                "expired"
+                "expired",
+                "unresolved"
               ],
               "title": "Stage",
               "type": "string"
@@ -7169,7 +7172,8 @@
                 "approved",
                 "declined",
                 "withdrawn",
-                "expired"
+                "expired",
+                "unresolved"
               ],
               "title": "Stage",
               "type": "string"
@@ -7342,7 +7346,8 @@
                 "approved",
                 "declined",
                 "withdrawn",
-                "expired"
+                "expired",
+                "unresolved"
               ],
               "title": "Stage",
               "type": "string"

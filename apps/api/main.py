@@ -749,10 +749,6 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         def change(db):
             actor = actor_for(request, db, write=True)
-            configured = auth_configuration.current(db, settings)
-            if configured.institutional_enabled and configured.mode != "password_only":
-                from .services.auth_assurance import require_recent_phishing_resistant_step_up
-                require_recent_phishing_resistant_step_up(actor, settings)
             return auth_configuration.change(db, actor, data, settings, action=action)
         return retry_write(engine, change)
 
@@ -5607,17 +5603,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_writer(request):
         """Refuse anyone but the operator here, and return the check that each change repeats under the writer lock."""
         from .services import platform_organisations
-        from .services.auth_assurance import require_recent_phishing_resistant_step_up
         request.state.database.write_intent = True
         enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
                 settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
-        with transaction(engine) as db:
-            actor = actor_for(request, db, write=True)
-            require_permission(actor, platform_organisations.PERMISSION)
-            require_recent_phishing_resistant_step_up(actor, settings)
         token, csrf = request.cookies.get(cookie_name), request.headers.get("x-csrf-token")
         def authorise(db):
+            from .services.auth_assurance import require_recent_phishing_resistant_step_up
             actor = session_actor(db, token, csrf, settings)
+            require_permission(actor, platform_organisations.PERMISSION)
             require_recent_phishing_resistant_step_up(actor, settings)
             return actor
         return authorise

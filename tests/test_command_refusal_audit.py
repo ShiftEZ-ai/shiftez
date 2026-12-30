@@ -136,6 +136,15 @@ def test_a_duplicate_append_of_the_same_refusal_stores_one_minimal_event(h):
 
 
 @BOTH
+def test_a_legacy_refusal_actor_without_envelope_fields_still_writes(h):
+    args, ident = _refusal(h)
+    assert command_refusals.record_refusal(*args) is True
+    with h.app.state.engine.connect() as connection:
+        event = connection.execute(select(m.AuditEvent).where(m.AuditEvent.id == ident)).scalars().one()
+    assert event.outcome == 'denied' and event.organisation_id is None and event.support_grant_id is None
+
+
+@BOTH
 def test_a_failure_that_saved_nothing_is_retried_within_the_deadline_and_stored_once(h, monkeypatch):
     args, ident = _refusal(h)
     used = _appends(monkeypatch)

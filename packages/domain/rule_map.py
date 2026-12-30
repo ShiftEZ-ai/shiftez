@@ -926,6 +926,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             window = dated(copy)
             held, view = person_masks(copy, pool)
             held = {pid: m & window for pid, m in held.items() if m & window}
+            rule = copy['definition']['rule']
             buffered = rule['kind'] == 'restriction' and rule.get('leave_buffer_days')
             if buffered:  # only the days within the buffer of each person's own leave
                 held = {pid: near for pid, m in held.items() if (near := m & near_leave(copy, view, pid))}

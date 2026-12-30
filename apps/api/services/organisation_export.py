@@ -20,7 +20,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from copy import deepcopy
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -31,6 +31,7 @@ from sqlalchemy.sql.schema import MetaData, Table
 
 from apps.api import models as m
 from packages.contracts import tenancy
+from packages.domain.time import now as clock_now
 
 EXPORT_FORMAT = 1
 _ARTIFACT_METADATA = ("artifact_id", "organisation_id", "created_at", "expires_at", "content_sha256")
@@ -195,7 +196,7 @@ def _bundle_from_rows(organisation_id: str, rows: Mapping[str, list[dict[str, An
     return {
         "format": EXPORT_FORMAT,
         "organisation_id": organisation_id,
-        "created_at": datetime.now().astimezone().isoformat(),
+        "created_at": clock_now().isoformat(),
         "tables": tables,
         "files": declared_files,
         "content_sha256": _digest(content),
@@ -552,7 +553,7 @@ def create_export_artifact(db, actor, settings, *, expires_in=timedelta(days=7),
     bundle = export_organisation_bundle(db, actor.organisation_id, actor=actor, reason=reason,
                                         correlation_id=correlation_id, files=files)
     artifact_id = str(uuid4())
-    created = datetime.now(UTC)
+    created = clock_now()
     expires = created + expires_in
     artifact = {"artifact_id": artifact_id, "organisation_id": actor.organisation_id,
                 "created_at": created.isoformat(), "expires_at": expires.isoformat(),
@@ -573,7 +574,7 @@ def open_export_artifact(db, actor, settings, artifact, *, correlation_id=None):
         raise OrganisationExportError("Export artifact belongs to another organisation")
     try:
         expires = datetime.fromisoformat(artifact["expires_at"])
-        if expires <= datetime.now(UTC):
+        if expires <= clock_now():
             raise OrganisationExportError("Export artifact has expired")
         from apps.api.data_crypto import decrypt_secret
         context = f"organisation-export:{actor.organisation_id}:{artifact['artifact_id']}"

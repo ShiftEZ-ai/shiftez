@@ -1,7 +1,7 @@
 """Organisation logical export and restore isolation proof."""
 
 from copy import deepcopy
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +28,7 @@ from apps.api.services.organisation_export import (
 )
 from packages.contracts import tenancy
 from packages.contracts.schemas import Command
+from packages.domain.time import now as clock_now
 
 
 def _schema():
@@ -81,11 +82,16 @@ def test_export_is_organisation_scoped_and_restores_with_readback():
             {"id": "membership-a", "department_id": "dept-a", "person_id": "person-a"},
             {"id": "membership-b", "department_id": "dept-b", "person_id": "person-b"}])
         db.execute(metadata.tables["platform_state"].insert(), {"id": 1, "value": "shared"})
+        before = clock_now()
         bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory,
                                             files=[{"path": "org-a/report.csv", "content": b"synthetic"}])
+        after = clock_now()
 
     assert set(bundle["tables"]) == {"organisations", "departments", "people", "shifts", "memberships"}
     assert bundle["files"][0]["path"] == "org-a/report.csv"
+    created_at = datetime.fromisoformat(bundle["created_at"])
+    assert before <= created_at <= after
+    assert created_at.utcoffset() == timedelta(0)
     assert all("org-b" not in repr(part) and "person-b" not in repr(part) for part in bundle["tables"].values())
 
     target_engine = create_engine("sqlite://")
@@ -127,7 +133,7 @@ def test_restore_does_not_touch_a_second_organisation():
 
 
 def test_expired_export_artifact_cannot_be_reopened_by_extending_expiry(monkeypatch):
-    bundle = {"format": 1, "organisation_id": "org-a", "created_at": datetime.now(UTC).isoformat(),
+    bundle = {"format": 1, "organisation_id": "org-a", "created_at": clock_now().isoformat(),
               "tables": {}, "files": []}
     bundle["content_sha256"] = _digest({"organisation_id": bundle["organisation_id"],
                                         "tables": bundle["tables"], "files": bundle["files"]})
@@ -138,9 +144,9 @@ def test_expired_export_artifact_cannot_be_reopened_by_extending_expiry(monkeypa
 
     artifact = export_service.create_export_artifact(None, actor, settings, expires_in=timedelta(minutes=5))
     assert open_export_artifact(None, actor, settings, artifact) == bundle
-    artifact["expires_at"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    artifact["expires_at"] = (clock_now() - timedelta(seconds=1)).isoformat()
     # A caller that changes the expired value to a future value must not reopen it.
-    artifact["expires_at"] = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    artifact["expires_at"] = (clock_now() + timedelta(days=1)).isoformat()
     with pytest.raises(ValueError, match="metadata mismatch"):
         open_export_artifact(None, actor, settings, artifact)
 

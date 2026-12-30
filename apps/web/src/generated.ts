@@ -2890,6 +2890,7 @@ export type FillOptionsResult = {
 export type FindingCause = {
   "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "maximum_below_minimum" | "allocation_order_skipped";
   "maximum"?: OpposingMaximum | null;
+  "limit_blocks"?: OpenPlaceLimitBlocks | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
   "eligible_people_breakdown"?: LeadPoolBreakdown | null;
   "sessions_found": number;
@@ -4384,6 +4385,18 @@ export type OfferedFeature = {
   "name": string;
   "description": string;
   "enabled": boolean;
+};
+
+export type OpenPlaceLimitBlock = {
+  "name"?: string | null;
+  "rule_id"?: string | null;
+  "personal"?: boolean;
+  "count": number;
+};
+
+export type OpenPlaceLimitBlocks = {
+  "eligible_people": number;
+  "limits": Array<OpenPlaceLimitBlock>;
 };
 
 export type OpeningDay = {

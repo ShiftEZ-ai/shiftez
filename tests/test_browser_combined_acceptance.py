@@ -451,6 +451,7 @@ def test_two_pass_group_preserves_supervisor_fields_and_normal_review_guards(bro
         gap = page.locator('#schedule-view .wk-grid .pchip.gap').first
         expect(gap).to_be_visible()
         assert gap.evaluate("g => {const s = getComputedStyle(g); return s.overflowX === 'hidden' && s.textOverflow === 'ellipsis';}")
+        assert 'open place' in (gap.get_attribute('aria-label') or '')
         apply_pass(page, h)
         current = h.detail(w)
         original = deepcopy(current['shifts'][0]['participants'])

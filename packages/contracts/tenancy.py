@@ -103,6 +103,8 @@ TABLES = {
     "account_links": Table(DEPARTMENT),
     "accounts": Table(platform("Sign-in accounts")),
     "agent_calls": Table(via("grant_id", "agent_grants")),
+    "developer_applications": Table(DIRECT, "scopes redirect_uris"),
+    "developer_credential_versions": Table(via("application_id", "developer_applications")),
     "agent_clients": Table(platform("Registered client metadata"), "redirect_uris"),
     "agent_consents": Table(platform("Pending client consent"), "scopes"),
     "agent_grants": Table(DIRECT, "scopes"),

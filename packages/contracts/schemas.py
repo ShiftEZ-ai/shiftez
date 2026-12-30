@@ -9782,6 +9782,63 @@ class AgentGrantRow(Schema):
     can_revoke: bool
 
 
+class DeveloperApplicationInput(Schema):
+    name: Name
+    kind: Literal["api_key", "service_token", "oauth_client"]
+    scopes: list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] = Field(min_length=1, max_length=20)
+    redirect_uris: list[Annotated[str, StringConstraints(min_length=1, max_length=2048)]] = Field(default_factory=list, max_length=20)
+
+
+class DeveloperCredentialIssueInput(Schema):
+    expires_at: AwareDatetime | None = None
+    grace_hours: int = Field(default=0, ge=0, le=24, strict=True)
+
+
+class DeveloperApplicationRow(Schema):
+    id: ID
+    name: Name
+    kind: Literal["api_key", "service_token", "oauth_client"]
+    scopes: list[str]
+    redirect_uris: list[str]
+    client_id: str | None
+    revoked_at: datetime | None
+    created_at: datetime
+    revision: int
+
+
+class DeveloperApplicationList(Schema):
+    applications: list[DeveloperApplicationRow]
+
+
+class DeveloperCredentialRow(Schema):
+    id: ID
+    prefix: str
+    expires_at: datetime | None
+    grace_until: datetime | None
+    revoked_at: datetime | None
+    last_used_at: datetime | None
+    created_at: datetime
+    revision: int
+
+
+class DeveloperCredentialList(Schema):
+    credentials: list[DeveloperCredentialRow]
+
+
+class DeveloperCredentialRevoked(Schema):
+    id: ID
+    revoked: bool
+
+
+class DeveloperCredentialIssued(Schema):
+    application: DeveloperApplicationRow
+    credential_id: ID
+    secret: str
+    prefix: str
+    expires_at: datetime | None
+    revealed_once: bool
+
+
 class AgentGrantList(Schema):
     enabled: bool
     grants: list[AgentGrantRow]

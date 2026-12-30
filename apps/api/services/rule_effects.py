@@ -640,13 +640,15 @@ def _ended_span(rule, before, after, previous, policy):
     return lo - NARROWED_BEFORE, hi and hi + NARROWED_AFTER
 
 
-def _only_person(line, comparable):
-    people = (named_people(line) if comparable and unconditional_people(line)
+def _span_people(line, comparable, *, multiple=False):
+    people = (named_people(line) if line and comparable and unconditional_people(line)
               and not line.get('source_bindings') and not line.get('source_default') else [])
-    return people[0] if len(people) == 1 else None
+    if not people or (not multiple and len(people) > 1):
+        return None
+    return tuple(people)
 
 
-def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None):
+def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=None, multiple_people=False):
     if predecessors is None:
         predecessors = predecessor_rows(db, actor, policies)
     by_id = {p.id: p for p in predecessors}
@@ -680,7 +682,7 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
                     narrowed[ident] = span
                     if span:
                         periods.append((*span, policy.definition.get('workspace_id')))
-                        person_spans.append((_only_person(after[ident], comparable), span[0]))
+                        person_spans.append((_span_people(after[ident], comparable, multiple=multiple_people), span[0]))
         for p in rows:
             rule = p.definition['rule']
             spans = [(line, when(rule, line)) for line in rule.get('lines') or []
@@ -693,11 +695,11 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
                         if hours:
                             last += timedelta(days=rest_tail_days(hours))
                     periods.append((first, last, p.definition.get('workspace_id')))
-                    person_spans.append((_only_person(line, comparable), first))
-    if person_spans and all(pid for pid, _ in person_spans):
+                    person_spans.append((_span_people(line, comparable, multiple=multiple_people), first))
+    if person_spans and all(pids for pids, _ in person_spans):
         from packages.domain.time import local_midnight
         from packages.domain.validation import valid_dates
-        people = {pid for pid, _ in person_spans}
+        people = {pid for pids, _ in person_spans for pid in pids}
         M = m.Membership
         ends = {pid: last for pid, count, dated, last in db.execute(select(
             M.person_id, func.count(), func.count(M.ends_on), func.max(M.ends_on)).where(
@@ -705,7 +707,7 @@ def changed_periods(db, actor, policies, *, skipped_people=None, predecessors=No
         department = db.get(m.Department, actor.department_id)
         zone = db.get(m.Organisation, department.organisation_id).timezone
         # A positive duty interval reuses the solver's membership end boundary, including its exclusive last day.
-        starts = [(pid, local_midnight(first, zone)) for pid, first in person_spans]
+        starts = [(pid, local_midnight(first, zone)) for pids, first in person_spans for pid in pids]
         if all(pid in ends and not valid_dates({'ends_on': str(ends[pid])}, at,
                    at + timedelta(microseconds=1), zone) for pid, at in starts):
             # Saved placements can still carry rule findings after membership ends; keep those checks.

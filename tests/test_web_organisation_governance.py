@@ -147,4 +147,3 @@ def test_projection_uses_explicit_server_effective_rows(governance_projection):
     assert rows == resolved
     values = governance_projection('m.effectiveValues(a[0],[],[{id:"setting:timezone",label:"timezone",value:"UTC",source:"server resolver",status:"overridden",scope:"organisation:org-1",lifecycle:"active; 2027-01-10"}])', overview)
     assert values[0]['scope'] == 'organisation:org-1'
-

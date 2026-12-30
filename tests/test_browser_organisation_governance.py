@@ -31,4 +31,3 @@ def test_governance_keeps_the_phone_boundary_explicit(browser, live_server, h):
         expect(page.get_by_text('Configuration is built for a larger screen.', exact=True)).to_be_visible()
     finally:
         context.close()
-

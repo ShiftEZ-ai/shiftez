@@ -12,7 +12,7 @@ import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markMore,markGone,
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
-import {checksShown,factsOf,ownAway,placesQuiet,placesWords,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {checksShown,factsOf,ownAway,placesQuiet,placesWords,planningShown,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,awaySign,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
 import {deepEqual,diffScheduleData,registerSchedulePatcher,sameDisplayedNames} from './schedule_patch.js';
 import {rowsWithSaving,withSaving} from './saving_shown.js';
 import type {Row} from './types.js';
@@ -124,7 +124,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     if(!live.length)return [line(shown,'Closed','',{tip,go,cls:'closed',sessions})];
     const away=awayLead(bad),wrong:Said={tip,go,sessions:live,bad:must,cls:bad&&!must?'short':'',wanting:!!bad,closed,open:bad&&facts.of(bad).trouble!.kind!=='open'?open:0};
     const out=live.reduce((n,s)=>n+Number(s.uncounted_people||0),0);if(out)wrong.marks=[uncountedNote(key,out)];
-    if(o.cells==='counts')return [line(shown,shown.name,checksShown(b)&&t.need?`${t.have}/${t.need}`:String(live.length),wrong),...more];
+    if(o.cells==='counts')return [line(shown,shown.name,planningShown(b)&&t.need?`${t.have}/${t.need}`:String(live.length),wrong),...more];
     if(o.cells==='codes')return [line(shown,[...new Set(live.map(s=>dutyCode(s.type_snapshot)))].join(' '),'',wrong),...more];
     return [bad?line(shown,away?.words||leads(bad,open),ownAway(b,facts.of(bad))?`${times(bad)} · ${shiftPlace(b.ctx,bad)}`:live.length===1?written(bad):'',{...wrong,sign:away?.sign,told:must&&b.heads.trouble&&facts.toFix(byDay.get(day)||[])===1}):namesLine(day,shown,live,who,tip,go,closed,out),...more];
   });

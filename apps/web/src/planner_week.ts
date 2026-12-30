@@ -2899,7 +2899,9 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
         issue.rule_id?el('a',{href:'#rules?source='+encodeURIComponent(issue.rule_id)},'Open the rule'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),`${issue.title}: met on this session.`));}
   if(!open&&role==='lead'&&!state.replace&&!state.more){
-    const gap=findingsNow(data.workspace).find(f=>f.code==='LEAD_GAP'&&String(f.shift_id)===String(shift.id));
+    const gap=findingsNow(data.workspace).find(f=>f.code==='LEAD_GAP'&&findingAppliesTo(f,shift.id)
+      && (Array.isArray(f.detail?.lead_rejection_dimensions)&&f.detail.lead_rejection_dimensions.length
+        || Number(f.detail?.available??f.available??0)<Number(f.detail?.required??f.required??1)));
     const diagnostics=gap?leadRejectionText(gap):'';
     body.append(...(diagnostics?[el('details',{class:'wk-lead-diagnostics'},el('summary',{},'Why candidates were rejected'),el('p',{},diagnostics))]:[]),
       leadPicker(data,shift,hooks,people,state),el('div',{class:'actions'},button('Add another person anyway',()=>info.open({kind:'fill',shift:shift.id,more:true}),'ghost small')));

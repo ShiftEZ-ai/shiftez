@@ -5522,9 +5522,25 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         diagnostics_key = (sid, a, b, leadership.requirement_key(requirement))
                         diagnostics = lead_diag_cache.get(diagnostics_key)
                         if diagnostics is None:
+                            diagnostic_candidates = scheduled
+                            if requirement.get('count_scope', 'duty') == 'concurrent_duties':  # noqa: E501
+                                # Shared lead obligations draw candidates from every duty in the  # noqa: E501
+                                # failing group, matching the population used by ``counts``.  # noqa: E501
+                                by_person = {}
+                                candidate_shifts = {}
+                                for duty, _ in group['duties']:
+                                    for participant in duty.get('participants', ()):
+                                        if any(lo <= a and b <= hi for lo, hi in
+                                               presence[(duty['id'], participant['person_id'])]):  # noqa: E501
+                                            by_person.setdefault(participant['person_id'], participant)  # noqa: E501
+                                            candidate_shifts.setdefault(participant['person_id'], duty)  # noqa: E501
+                                diagnostic_candidates = list(by_person.values())
+                            else:
+                                candidate_shifts = None
                             diagnostics = leadership.lead_rejection_diagnostics(
                                 data, shift, a, b, requirement=requirement,
-                                candidates=scheduled, overlap_pairs=double_booked)
+                                candidates=diagnostic_candidates, overlap_pairs=double_booked,  # noqa: E501
+                                candidate_shifts=candidate_shifts)
                             lead_diag_cache[diagnostics_key] = diagnostics
                         detail = {'required': requirement['minimum'], 'available': count,
                                   **diagnostics, **extra}

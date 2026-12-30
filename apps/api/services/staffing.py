@@ -187,10 +187,13 @@ def _candidate_finding_key(finding):
     """Keep the complete checked constraint identity, including session-only findings."""
     detail = finding.get('detail') or {}
     # Keep the rule, line/slot, interval and bucket while the measured attendance can change.
-    detail_identity = {key: value for key, value in detail.items() if key not in {
+    ignored_detail = {
         'actual', 'amount', 'difference', 'required', 'available', 'maximum', 'scheduled',
         'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
-        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier', 'stood_on'}}
+        'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display',  # noqa: E501
+        'rule_tier', 'stood_on', 'lead_rejection_dimensions', 'lead_tier_summary',
+        'lead_candidate_count', 'lead_rejected_candidate_count'}
+    detail_identity = {key: value for key, value in detail.items() if key not in ignored_detail}  # noqa: E501
     if (direction := quota_deviation_direction(finding)) is not None:
         # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound;
         # per-assignment attribution varies as duties are added or removed.

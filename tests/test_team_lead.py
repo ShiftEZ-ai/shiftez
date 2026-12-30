@@ -10,6 +10,9 @@ from packages.domain import generation
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 from packages.contracts import schemas as s
+from packages.domain.feasibility import compare_findings
+from packages.domain.finding_identity import finding_key
+from apps.api.services.staffing import _candidate_finding_key
 
 START, END = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
 
@@ -167,15 +170,20 @@ def test_lead_settings_are_checked_and_findings_explain_gaps(h):
 def test_lead_gap_has_aggregated_privacy_safe_rejection_dimensions(h):
     a, b, c = h.seed['people']
     typ = lead_type(h)
-    refused = h.shift(h.workspace('Lead diagnostics API'), typ=typ,
-                      people=[{'person_id': a, 'start': START, 'end': END},
-                              {'person_id': b, 'start': START, 'end': END}], status=422)
-    api_finding = refused['error']['details']['findings'][0]
-    assert api_finding['code'] == 'LEAD_GAP'
-    assert 'lead_rejection_dimensions' in api_finding
     result = h.shift(h.workspace('Lead diagnostics'), typ=typ,
                      people=[{'person_id': a, 'start': START, 'end': END, 'team_lead': True},
                              {'person_id': b, 'start': START, 'end': END}])
+    shift = h.detail(result['workspace'])['shifts'][0]
+    participants = copy.deepcopy(shift['participants'])
+    next(row for row in participants if row['person_id'] == a)['team_lead'] = False
+    refused = h.command('coordinator', 'shift.update', {
+        'workspace_id': result['workspace']['id'], 'shift_id': shift['id'],
+        **{key: copy.deepcopy(shift[key]) for key in (
+            'assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},  # noqa: E501
+        'participants': [{key: copy.deepcopy(row[key]) for key in s.ParticipantInput.model_fields if key in row}  # noqa: E501
+                         for row in participants]}, revision=result['workspace']['revision'], status=422)  # noqa: E501
+    api_finding = next(f for f in refused['error']['details']['findings'] if f['code'] == 'LEAD_GAP')  # noqa: E501
+    assert 'lead_rejection_dimensions' in api_finding
     data = only_lead_capable(h.snapshot(result['workspace']), c)
     for participant in data['shifts'][0]['participants']:
         participant['team_lead'] = False
@@ -186,6 +194,22 @@ def test_lead_gap_has_aggregated_privacy_safe_rejection_dimensions(h):
     assert detail['lead_rejection_dimensions'] == [{'code': 'capability', 'count': 2}]
     assert detail['lead_tier_summary'] == []
     assert not any(pid in repr(detail) for pid in (a, b, c))
+
+
+def test_lead_gap_diagnostics_do_not_change_finding_identity():
+    finding = {'code': 'LEAD_GAP', 'severity': 'error', 'shift_id': 'shift',
+               'person_id': None, 'start': START, 'end': END,
+               'detail': {'required': 1, 'available': 0, 'line': 2,
+                          'lead_candidate_count': 1, 'lead_rejected_candidate_count': 1,
+                          'lead_rejection_dimensions': [{'code': 'rank', 'count': 1}]}}
+    changed = copy.deepcopy(finding)
+    changed['detail'].update(
+        lead_candidate_count=2, lead_rejected_candidate_count=2,
+        lead_rejection_dimensions=[{'code': 'capability', 'count': 2}],
+        lead_tier_summary=[{'tier': 1, 'candidate_count': 2, 'selected': False}])
+    assert finding_key(finding) == finding_key(changed)
+    assert _candidate_finding_key(finding) == _candidate_finding_key(changed)
+    assert compare_findings({'findings': [finding]}, {'findings': [changed]})['new_or_worse_findings'] == []  # noqa: E501
 
 
 def test_solver_picks_one_qualified_lead_and_keeps_existing_leads(h):

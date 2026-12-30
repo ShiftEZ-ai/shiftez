@@ -55,10 +55,13 @@ class MetricsRegistry:
         key = (name, tuple(values))
         metric_series = sum(1 for metric, _ in self._values if metric == name)
         if key not in self._values and metric_series >= self._max_series:
-            values = [(label, "other") for label, _ in values]
+            values = [(label, "other" if label == "organisation_id" else value)
+                      for label, value in values]
             key = (name, tuple(values))
             if key not in self._values:
-                key = next(metric_key for metric_key in self._values if metric_key[0] == name)
+                # The cap is strict. If no bounded overflow series already exists,
+                # dropping the sample is safer than attributing it to another UUID.
+                return definition, None
         return definition, key
 
     def inc(self, name: str, value: float = 1, labels: dict[str, object] | None = None):
@@ -68,6 +71,8 @@ class MetricsRegistry:
             definition, key = self._labels(name, labels)
             if definition[0] != "counter":
                 raise TypeError(f"{name} is not a counter")
+            if key is None:
+                return
             self._values[key] = float(self._values.get(key, 0)) + value
 
     def set(self, name: str, value: float, labels: dict[str, object] | None = None):
@@ -75,6 +80,8 @@ class MetricsRegistry:
             definition, key = self._labels(name, labels)
             if definition[0] != "gauge":
                 raise TypeError(f"{name} is not a gauge")
+            if key is None:
+                return
             self._values[key] = float(value)
 
     def observe(self, name: str, value: float, labels: dict[str, object] | None = None):
@@ -84,6 +91,8 @@ class MetricsRegistry:
             definition, key = self._labels(name, labels)
             if definition[0] != "histogram":
                 raise TypeError(f"{name} is not a histogram")
+            if key is None:
+                return
             state = self._values.setdefault(key, [0.0] * (len(definition[2]) + 2))
             for index, bucket in enumerate(definition[2]):
                 if value <= bucket:

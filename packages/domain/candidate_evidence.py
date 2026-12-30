@@ -325,6 +325,68 @@ def potential_candidate_people(data, shifts):
     return people
 
 
+_CANDIDATE_EVIDENCE_BOUNDARY = (
+    'Other assignments, rest, workload and supervision are not checked here.'
+)
+_FROZEN_LIST = object()
+_FROZEN_DICT = object()
+
+
+def _freeze_value(value):
+    t = type(value)
+    if t is str or t is int or t is bool or value is None or t is float:
+        return value
+    if t is list:
+        return (_FROZEN_LIST, *(_freeze_value(item) for item in value))
+    if t is dict:
+        items = [_FROZEN_DICT]
+        for k, v in value.items():
+            items.append(k)
+            items.append(_freeze_value(v))
+        return tuple(items)
+    if t is tuple:
+        return tuple(_freeze_value(item) for item in value)
+    return deepcopy(value)
+
+
+def _thaw_value(value):
+    t = type(value)
+    if t is str or t is int or t is bool or value is None or t is float:
+        return value
+    if t is tuple:
+        if value:
+            tag = value[0]
+            if tag is _FROZEN_LIST:
+                return [_thaw_value(item) for item in value[1:]]
+            if tag is _FROZEN_DICT:
+                return {
+                    value[i]: _thaw_value(value[i + 1])
+                    for i in range(1, len(value), 2)
+                }
+        return tuple(_thaw_value(item) for item in value)
+    return deepcopy(value)
+
+
+def _freeze_reasons(reasons):
+    if not reasons:
+        return ()
+    frozen = []
+    for reason in reasons:
+        items = []
+        for k, v in reason.items():
+            items.append(k)
+            items.append(_freeze_value(v))
+        frozen.append(tuple(items))
+    return tuple(frozen)
+
+
+def _thaw_reasons(frozen):
+    if not frozen:
+        return []
+    return [{reason[i]: _thaw_value(reason[i + 1]) for i in range(0, len(reason), 2)}
+            for reason in frozen]
+
+
 def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
     if not series_placement_allowed(data, shift, person_id):
@@ -338,10 +400,11 @@ def candidate_eligible(data, person_id, shift):
                       if '_candidate_evidence_policy_source' in data else None)
     if evidence_cache is not None:
         policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
-        cache_key = (id(policy_source), shift['id'], person_id, a, b)
-        known = evidence_cache.get(cache_key)
-        if known is not None and known[0] is policy_source:
-            return bool(known[1]['eligible_and_available'])
+        bucket = evidence_cache.get(id(policy_source))
+        if bucket is not None and bucket[0] is policy_source:
+            frozen = bucket[1].get((shift['id'], person_id, a, b))
+            if frozen is not None:
+                return not frozen
     definition = _effective_type_definition_view(data, shift)
     if not qualified(data, person_id, shift, definition, a, b):
         return False
@@ -396,11 +459,17 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     evidence_cache = (data.get('_candidate_evidence_cache')
                       if '_candidate_evidence_policy_source' in data else None)
     policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
-    cache_key = (id(policy_source), shift['id'], person_id, a, b)
+    entry_key = (shift['id'], person_id, a, b)
     if evidence_cache is not None:
-        known = evidence_cache.get(cache_key)
-        if known is not None and known[0] is policy_source:
-            return {**known[1], 'exclusions': [_copy_failure(row) for row in known[1]['exclusions']]}
+        bucket = evidence_cache.get(id(policy_source))
+        if bucket is not None and bucket[0] is policy_source:
+            frozen = bucket[1].get(entry_key)
+            if frozen is not None:
+                return {'person_id': person_id, 'shift_id': shift['id'],
+                        'start': shift['start'], 'end': shift['end'],
+                        'eligible_and_available': not frozen,
+                        'exclusions': _thaw_reasons(frozen),
+                        'boundary': _CANDIDATE_EVIDENCE_BOUNDARY}
     qualification_cache = data.get('_qualification_evidence_cache')
     known = False
     if qualification_cache:
@@ -425,10 +494,15 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     result = {'person_id': person_id, 'shift_id': shift['id'],
               'start': shift['start'], 'end': shift['end'],
               'eligible_and_available': not reasons, 'exclusions': reasons,
-              'boundary': 'Other assignments, rest, workload and supervision are not checked here.'}
+              'boundary': _CANDIDATE_EVIDENCE_BOUNDARY}
     if evidence_cache is not None:
-        # Retain the policy list beside its address so a later list cannot reuse a dead address.
-        evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
+        source_id = id(policy_source)
+        bucket = evidence_cache.get(source_id)
+        if bucket is None or bucket[0] is not policy_source:
+            # Keep policy_source beside its id to prevent stale address reuse.
+            bucket = (policy_source, {})
+            evidence_cache[source_id] = bucket
+        bucket[1][entry_key] = _freeze_reasons(reasons)
     return result
 
 
@@ -740,7 +814,7 @@ class PrepareCandidateEvidence:
         if extra_cover:
             from .generation import allocation_overtime_allowed
             overtime_fn = allocation_overtime_allowed
-        boundary = 'Other assignments, rest, workload and supervision are not checked here.'
+        boundary = _CANDIDATE_EVIDENCE_BOUNDARY
         evidence_cache = self.evidence_cache
         policy_source = self.policy_source
         policy_source_id = self.policy_source_id
@@ -803,11 +877,17 @@ class PrepareCandidateEvidence:
             return result_filter
 
         def evaluate(evidence_data, person_id, restriction_filter=None):
+            entry_key = (sid, person_id, a, b)
             if evidence_cache is not None:
-                cache_key = (policy_source_id, sid, person_id, a, b)
-                known_entry = evidence_cache.get(cache_key)
-                if known_entry is not None and known_entry[0] is policy_source:
-                    return {**known_entry[1], 'exclusions': list(known_entry[1]['exclusions'])}
+                bucket = evidence_cache.get(policy_source_id)
+                if bucket is not None and bucket[0] is policy_source:
+                    frozen = bucket[1].get(entry_key)
+                    if frozen is not None:
+                        return {'person_id': person_id, 'shift_id': sid,
+                                'start': start_str, 'end': end_str,
+                                'eligible_and_available': not frozen,
+                                'exclusions': _thaw_reasons(frozen),
+                                'boundary': boundary}
             reasons = None
             if failures_cache is not None:
                 points = points_by_person.get(person_id)
@@ -871,7 +951,12 @@ class PrepareCandidateEvidence:
                       'eligible_and_available': not reasons, 'exclusions': reasons,
                       'boundary': boundary}
             if evidence_cache is not None:
-                evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
+                bucket = evidence_cache.get(policy_source_id)
+                if bucket is None or bucket[0] is not policy_source:
+                    # Keep policy_source beside its id to prevent stale address reuse.
+                    bucket = (policy_source, {})
+                    evidence_cache[policy_source_id] = bucket
+                bucket[1][entry_key] = _freeze_reasons(reasons)
             return result
 
         return evaluate

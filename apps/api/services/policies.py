@@ -1835,17 +1835,33 @@ def transition_approvals_required(configured, policy, action):
     return max(configured, 2) if action == 'retire' and _safety_retirement(policy) else configured
 
 
+def _retirement_effects(restoring, *, retirement_reason=None):
+    return {"restoring": [(old.id, old.revision) for old, _ in restoring],
+            "retirement_reason": retirement_reason}
+
+
+def retirement_decision_hash(restoring, *, retirement_reason=None):
+    return snapshot_hash(_retirement_effects(restoring, retirement_reason=retirement_reason))
+
+
 def transition_approval(db, actor, policy, action, reason, effects, *, excluded=(), minimum=1, start_only=False):
     configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
     view = record(policy)
     required = max(minimum, transition_approvals_required(configured, view, action))
-    proposers = set(excluded)
-    if policy.created_by:
-        proposers.add(independence.person_key(db, policy.created_by))
+    explicit_excluded = set(excluded)
+    proposers = set(explicit_excluded)
+    creator_person = independence.person_key(db, policy.created_by) if policy.created_by else None
+    if creator_person:
+        proposers.add(creator_person)
     reviewer = independence.person_key(db, actor.identity_id)
     safety = s.safety_rule(policy.definition)
     safety_multi_approval = action == 'retire' and required >= 2 and _safety_retirement(view)
-    creator_can_approve = safety_multi_approval and policy.created_by and reviewer == independence.person_key(db, policy.created_by)
+    creator_can_approve = (
+        safety_multi_approval
+        and creator_person is not None
+        and reviewer == creator_person
+        and reviewer not in explicit_excluded
+    )
     if action == 'retire' and reviewer in proposers and _safety_retirement(view) and not creator_can_approve:
         _require_independent_safety_change(True)
     if creator_can_approve:
@@ -1858,7 +1874,7 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
                 not safety or independence.permission_for(db, actor, "rule.activate") is not None))
     if not start_only and (trial := db.info.get("bulk", {}).get("policy_undo_trial")):
         trial["required"] = max(trial["required"], required)
-        trial["excluded"].update(proposers)
+        trial["excluded"].update(explicit_excluded if safety_multi_approval else proposers)
         trial["effects"].append(effects)
         return None
     if not start_only and (approval := db.info.get("bulk", {}).get("policy_undo_approval")):
@@ -1867,7 +1883,7 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
         return None
     decision_hash = snapshot_hash(effects)
     last_revision, votes = transition_approval_state(db, actor, policy, excluded=excluded,
-                                                     include_creator=creator_can_approve)
+                                                     include_creator=safety_multi_approval)
     approved = {key[1]: row.actor_id for key, row in votes.items()
         if key[0] == action and row.snapshot["decision_hash"] == decision_hash}
     recorded_vote = {}
@@ -1887,28 +1903,134 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
             **recorded_vote}
 
 
-def pending_transition_approval(db, actor, policy):
-    """Return the current incomplete retirement vote, if one is recorded for this revision."""
-    if policy.status != "active":
+def _project_pending_retirement(votes, required, policy_revision, *, decision_hash=None):
+    groups = {}
+    for (action, person), row in votes.items():
+        if action != "retire":
+            continue
+        group_hash = row.snapshot.get("decision_hash")
+        approved, latest = groups.setdefault(group_hash, ({}, 0))
+        approved[person] = row.actor_id
+        groups[group_hash] = (approved, max(latest, row.object_revision))
+    incomplete = [
+        (latest, group_hash, approved)
+        for group_hash, (approved, latest) in groups.items()
+        if 0 < len(approved) < required
+    ]
+    if not incomplete:
         return None
-    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
-    required = transition_approvals_required(configured, record(policy), "retire")
-    if required < 2:
-        return None
-    include_creator = _safety_retirement(record(policy))
-    _, votes = transition_approval_state(db, actor, policy, include_creator=include_creator)
-    approved = {key[1]: row.actor_id for key, row in votes.items() if key[0] == "retire"}
-    if len(approved) >= required:
-        return None
-    if not approved:
+    if decision_hash is not None:
+        chosen = next((approved for _, group_hash, approved in incomplete if group_hash == decision_hash), None)
+    else:
+        _, _, chosen = max(incomplete, key=lambda item: (item[0], item[1] or ""))
+    if not chosen:
         return None
     return {
         "action": "retire",
-        "approvals_received": len(approved),
+        "approvals_received": len(chosen),
         "approvals_required": required,
-        "approved_by": sorted(approved.values()),
-        "policy_revision": policy.revision,
+        "approved_by": sorted(chosen.values()),
+        "policy_revision": policy_revision,
     }
+
+
+def pending_transition_approvals(db, actor, policies, *, decision_hashes=None):
+    """Return current incomplete retirement votes keyed by policy id in batched queries."""
+    active_policies = [policy for policy in policies if policy.status == "active"]
+    if not active_policies:
+        return {}
+    configured = db.get(m.Department, actor.department_id).policy_retire_approvals_required
+    candidates = {}
+    for policy in active_policies:
+        view = record(policy)
+        required = transition_approvals_required(configured, view, "retire")
+        if required >= 2:
+            candidates[policy.id] = (policy, required, _safety_retirement(view))
+    if not candidates:
+        return {}
+    H = m.DefinitionHistory
+    kind = "policy_transition_approval"
+    by_policy = {policy_id: [] for policy_id in candidates}
+    base_query = select(H).where(
+        H.department_id == actor.department_id,
+        H.kind == kind,
+    ).order_by(H.object_id, H.object_revision)
+    chunk_size = common.sql_in_read_chunk_size(db)
+    for batch in common.chunked_ids(sorted(candidates), chunk_size, db=db):
+        for row in db.scalars(base_query.where(H.object_id.in_(batch))):
+            policy, _, _ = candidates[row.object_id]
+            if row.snapshot.get("policy_revision") == policy.revision:
+                by_policy[row.object_id].append(row)
+    pending_new = [
+        row for row in db.new
+        if isinstance(row, H) and row.department_id == actor.department_id and row.kind == kind
+        and row.object_id in candidates
+    ]
+    for row in sorted(pending_new, key=lambda item: item.object_revision):
+        policy, _, _ = candidates[row.object_id]
+        if row.snapshot.get("policy_revision") == policy.revision:
+            by_policy[row.object_id].append(row)
+    with_rows = {pid: rows for pid, rows in by_policy.items() if rows}
+    if not with_rows:
+        return {}
+    voter_ids = set()
+    identity_ids = set()
+    for pid, rows in with_rows.items():
+        policy, _, include_creator = candidates[pid]
+        if policy.created_by and not include_creator:
+            identity_ids.add(policy.created_by)
+        for row in rows:
+            voter = row.snapshot["approved_by"] if row.snapshot.get("withdrawn") else row.actor_id
+            voter_ids.add(voter)
+            identity_ids.add(voter)
+    identities = {}
+    for batch in common.chunked_ids(sorted(identity_ids), chunk_size, db=db):
+        for ident in db.scalars(select(m.Identity).where(m.Identity.id.in_(batch))):
+            identities[ident.id] = ident
+    for row in db.new:
+        if isinstance(row, m.Identity) and row.id in identity_ids:
+            identities[row.id] = row
+
+    def _person_key(ident_id):
+        ident = identities.get(ident_id)
+        return "person:" + ident.person_id if ident and ident.person_id else "identity:" + ident_id
+
+    from apps.api.auth import roles_of
+    roles_by_voter = {}
+    for batch in common.chunked_ids(sorted(voter_ids), chunk_size, db=db):
+        roles_by_voter.update(roles_of(db, actor.department_id, batch))
+    hashes = decision_hashes or {}
+    result = {}
+    for pid, rows in with_rows.items():
+        policy, required, include_creator = candidates[pid]
+        proposers = set()
+        if policy.created_by and not include_creator:
+            proposers.add(_person_key(policy.created_by))
+        approved = {}
+        for row in rows:
+            value = row.snapshot
+            voter = value["approved_by"] if value.get("withdrawn") else row.actor_id
+            ident = identities.get(voter)
+            person = _person_key(voter)
+            key = (value["action"], person)
+            if value.get("withdrawn"):
+                if (key in approved and approved[key].actor_id == voter
+                        and approved[key].snapshot["decision_hash"] == value["decision_hash"]):
+                    approved.pop(key)
+            elif (ident is not None and not ident.disabled and person not in proposers
+                    and "approver" in roles_by_voter.get(voter, frozenset())):
+                approved[key] = row
+        pending = _project_pending_retirement(
+            approved, required, policy.revision, decision_hash=hashes.get(pid))
+        if pending is not None:
+            result[pid] = pending
+    return result
+
+
+def pending_transition_approval(db, actor, policy, *, decision_hash=None):
+    """Return the current incomplete retirement vote, if one is recorded for this revision."""
+    hashes = {policy.id: decision_hash} if decision_hash is not None else None
+    return pending_transition_approvals(db, actor, [policy], decision_hashes=hashes).get(policy.id)
 
 
 def withdraw_transition_approval(db, actor, command, *, activation_vote=None):
@@ -1995,7 +2117,7 @@ def policy_transition(db, actor, command, *, start_retirement=False):
         nothing=retirement_reason is not None and value.brings_back is None,
         own_only=bool((db.info.get("bulk") or {}).get("undo_source")))
     approval = transition_approval(db, actor, policy, "retire", value.reason,
-        {"restoring": [(old.id, old.revision) for old, _ in restoring], "retirement_reason": retirement_reason},
+        _retirement_effects(restoring, retirement_reason=retirement_reason),
         minimum=2 if start_retirement else 1, start_only=start_retirement)
     if approval and (start_retirement or not approval["complete"]):
         return {"record": record(policy), "impact": [], "restored_ids": [], "restored": [], "approval": approval}

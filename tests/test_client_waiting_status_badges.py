@@ -334,5 +334,7 @@ def test_pending_retirement_status_and_withdraw_control_survive_catalogue_reload
     assert 'live?.pending_approval' in catalogue
     assert "command('policy.withdraw_approval'" in catalogue
     assert 'Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals' in catalogue
+    assert "el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,pendingNode,headFacts)" in catalogue
     assert 'e.rule?.pending_approval' in tree
+    assert 'const stampOf=(e:Entry)=>JSON.stringify([' in tree
     assert 'Retirement pending · ${pending.approvals_received} of ${pending.approvals_required} approvals' in compiled

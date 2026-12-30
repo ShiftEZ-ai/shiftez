@@ -123,7 +123,14 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   }
   const parts:RuleBench={list:bench,lines:(rule,table)=>lines=ruleLines(desk,rule,table),head:h=>{head=h;return heading(h);},
     changed:()=>{if(!entry)return;stamp=stampOf(entry);list.paint();drawNav();counts();oneDiscard();record();},opened:line=>lines?.reveal(line)};
-  const stampOf=(e:Entry)=>list.canEdit?JSON.stringify(draftOf(e)):'';
+  const stampOf=(e:Entry)=>JSON.stringify([
+    list.canEdit?draftOf(e):null,
+    e.rule?.id??null,
+    e.rule?.revision??null,
+    e.rule?.pending_approval??null,
+    e.proposed?.id??null,
+    e.proposed?.revision??null,
+  ]);
 
   /** The line named by the address may be gone with a change taken back: the address names its rule again. */
   function dropLine(){if(!o.parts[1])return;o.parts.length=1;writeAddress(`#rules/${encodeURIComponent(o.parts[0])}`);}
@@ -144,7 +151,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   let looking=false;
   function lookAgain(){
     if(looking||list.captured||!list.totalChanges())return;looking=true;
-    const version=(data:RuleList['data'])=>canonical(data.entries.map(e=>[e.id,e.rule?.id,e.rule?.revision,e.proposed?.id,e.proposed?.revision])),was=version(list.data);
+    const version=(data:RuleList['data'])=>canonical(data.entries.map(e=>[e.id,e.rule?.id,e.rule?.revision,e.rule?.pending_approval??null,e.proposed?.id,e.proposed?.revision])),was=version(list.data);
     readRuleCatalogue(ctx,{fresh:true}).then(async data=>{if(root.isConnected&&version(data)!==was)await ctx.refresh();}).catch(()=>undefined).finally(()=>{looking=false;});  // the next step, or Propose, says what is wrong
   }
   /** The pressed control went with what it opened: the keyboard goes on from the rule opened, or from the open view. */

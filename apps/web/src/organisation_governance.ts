@@ -33,7 +33,7 @@ const inheritanceBadge=(status:InheritanceStatus)=>{const item=INHERITANCE_BADGE
 export function effectiveHierarchy(overview:OrganisationOverview,members:OrganisationMembers,
   floors:readonly OrganisationFloorRow[],blueprints:readonly OrganisationBlueprintRow[],
   resolved:readonly EffectiveHierarchyRow[]|undefined=undefined):EffectiveHierarchyRow[]{
-  if(resolved&&resolved.every(row=>typeof row.scope==='string'&&typeof row.lifecycle==='string'))return [...resolved];
+  if(resolved&&resolved.length&&resolved.every(row=>effectiveEvidence(row.scope,row.lifecycle)))return [...resolved];
   const rows:EffectiveHierarchyRow[]=[{
     id:'organisation',label:'Organisation',level:'organisation',source:'Organisation',
     detail:'Effective hierarchy is unresolved because the server returned no effective rows. Scope: organisation. Lifecycle: see the source rows below.',
@@ -65,47 +65,69 @@ type EffectiveReply={effective_hierarchy?:unknown;effective_values?:unknown;effe
 type GovernanceReply={floors:OrganisationFloorRow[]}&EffectiveReply;
 const INHERITANCE_STATES=new Set<InheritanceStatus>(['inherited','overridden','locked','unresolved']);
 const text=(value:unknown)=>typeof value==='string'?value:value==null?undefined:JSON.stringify(value);
+const validIsoDate=(value:string)=>{
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return false;
+  const parsed=new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime())&&parsed.toISOString().slice(0,10)===value;
+};
+const scopeEvidence=(value:unknown)=>{
+  if(typeof value!=='string')return undefined;
+  const scope=value.trim();
+  return /^(organisation|department|person)(?::[^\s:]+)?$/.test(scope)?scope:undefined;
+};
+const lifecycleEvidence=(value:unknown)=>{
+  if(typeof value!=='string')return undefined;
+  const lifecycle=value.trim(),dates=[...lifecycle.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)].map(match=>match[0]);
+  if(!dates.length||dates.some(date=>!validIsoDate(date))
+    ||! /^(proposed|active|retired|draft|published|archived|inherited|overridden|locked)\b/i.test(lifecycle))return undefined;
+  if(dates.length>1&&dates[1]<=dates[0])return undefined;
+  return lifecycle;
+};
+const effectiveEvidence=(scope:unknown,lifecycle:unknown)=>{
+  const scoped=scopeEvidence(scope),dated=lifecycleEvidence(lifecycle);
+  return scoped&&dated?{scope:scoped,lifecycle:dated}:undefined;
+};
 const resolvedHierarchy=(value:unknown):EffectiveHierarchyRow[]|undefined=>{
-  if(!Array.isArray(value))return undefined;
+  if(!Array.isArray(value)||!value.length)return undefined;
   const rows=value.map(row=>{
     if(!row||typeof row!=='object')return undefined;
     const item=row as Record<string,unknown>,status=item.status;
-    const scope=text(item.scope),lifecycle=text(item.lifecycle);
+    const evidence=effectiveEvidence(item.scope,item.lifecycle);
     if(typeof item.id!=='string'||typeof item.label!=='string'||!['organisation','department','person'].includes(String(item.level))
       ||typeof item.source!=='string'||typeof item.detail!=='string'||!INHERITANCE_STATES.has(status as InheritanceStatus)
-      ||!scope||!lifecycle)return undefined;
+      ||!evidence)return undefined;
     return {id:item.id,label:item.label,level:item.level as EffectiveHierarchyRow['level'],source:item.source,detail:item.detail,
-      status:status as InheritanceStatus,scope,lifecycle};
+      status:status as InheritanceStatus,scope:evidence.scope,lifecycle:evidence.lifecycle};
   });
   return rows.every(Boolean)?rows as EffectiveHierarchyRow[]:undefined;
 };
 const resolvedValues=(value:unknown):EffectiveValueRow[]|undefined=>{
-  if(!Array.isArray(value))return undefined;
+  if(!Array.isArray(value)||!value.length)return undefined;
   const rows=value.map(row=>{
     if(!row||typeof row!=='object')return undefined;
     const item=row as Record<string,unknown>,status=item.status;
-    const scope=text(item.scope),lifecycle=text(item.lifecycle);
+    const evidence=effectiveEvidence(item.scope,item.lifecycle);
     if(typeof item.id!=='string'||typeof item.label!=='string'||item.value==null||typeof item.source!=='string'
-      ||!INHERITANCE_STATES.has(status as InheritanceStatus)||!scope||!lifecycle)return undefined;
+      ||!INHERITANCE_STATES.has(status as InheritanceStatus)||!evidence)return undefined;
     return {id:item.id,label:item.label,value:String(item.value),source:item.source,status:status as InheritanceStatus,
-      detail:text(item.detail),scope,lifecycle};
+      detail:text(item.detail),scope:evidence.scope,lifecycle:evidence.lifecycle};
   });
   return rows.every(Boolean)?rows as EffectiveValueRow[]:undefined;
 };
+const firstResolved=<T>(values:unknown[],parse:(value:unknown)=>T|undefined)=>{
+  for(const value of values){const parsed=parse(value);if(parsed!==undefined)return parsed;}
+  return undefined;
+};
 const effectiveRows=(...replies:EffectiveReply[])=>{
-  for(const reply of replies){
-    const payload=reply.effective;
-    const hierarchy=resolvedHierarchy(reply.effective_hierarchy??payload?.hierarchy);
-    const values=resolvedValues(reply.effective_values??payload?.values);
-    if(hierarchy!==undefined||values!==undefined)return {hierarchy,values};
-  }
-  return {hierarchy:undefined,values:undefined};
+  const hierarchy=firstResolved(replies.flatMap(reply=>[reply.effective_hierarchy,reply.effective?.hierarchy]),resolvedHierarchy);
+  const values=firstResolved(replies.flatMap(reply=>[reply.effective_values,reply.effective?.values]),resolvedValues);
+  return {hierarchy,values};
 };
 
 /** Displays server-resolved organisation values. Missing rows remain explicitly unresolved. */
 export function effectiveValues(_overview:OrganisationOverview,floors:readonly OrganisationFloorRow[],
   resolved:readonly EffectiveValueRow[]|undefined=undefined):EffectiveValueRow[]{
-  if(resolved&&resolved.every(row=>typeof row.scope==='string'&&typeof row.lifecycle==='string'))return [...resolved];
+  if(resolved&&resolved.length&&resolved.every(row=>effectiveEvidence(row.scope,row.lifecycle)))return [...resolved];
   return [{id:'effective-values-unresolved',label:'Effective values',value:'Unknown',source:'Server resolution unavailable',status:'unresolved',
     detail:`No dated and scoped effective rows were returned. ${floors.length?'Source floor lifecycle details are shown below.':'No source floor rows were returned.'}`,scope:'organisation',lifecycle:'unresolved'}];
 }
@@ -116,7 +138,16 @@ const FLOOR_KINDS=[
   ['restriction','Restriction'],
 ] as const;
 const FLOOR_LIFECYCLE_PATHS={activate:'/activate',retire:'/retire',restore:'/restore'} as const;
-const FLOOR_DEFAULT=JSON.stringify({severity:'mandatory',scope:{everyone:true},rule:{kind:'max_consecutive_days'}},null,2);
+const FLOOR_DEFINITION_DEFAULTS:Record<string,Record<string,unknown>>={
+  min_rest:{kind:'min_rest',hours:11},
+  max_hours:{kind:'max_hours',hours:48,window:'week'},
+  max_duties:{kind:'max_duties',maximum:5,window:'week'},
+  max_consecutive_days:{kind:'max_consecutive_days',maximum:6},
+  max_consecutive_weekends:{kind:'max_consecutive_weekends',maximum:1},
+  restriction:{kind:'restriction'},
+};
+export const floorDefinitionForKind=(kind:string):Record<string,unknown>=>({severity:'mandatory',scope:{everyone:true},rule:{...(FLOOR_DEFINITION_DEFAULTS[kind]||FLOOR_DEFINITION_DEFAULTS.max_consecutive_days),kind}});
+const FLOOR_DEFAULT=JSON.stringify(floorDefinitionForKind('max_consecutive_days'),null,2);
 const BLUEPRINT_DEFAULT=JSON.stringify({rule:{kind:'rest_between_duties'}},null,2);
 const jsonValue=(value:string,label:string)=>{try{return JSON.parse(value) as Record<string,unknown>;}catch{throw new Error(`${label} must be valid JSON.`);}};
 const post=(path:string,body:Record<string,unknown>={})=>request<unknown>(path,{method:'POST',body:JSON.stringify(body)});
@@ -145,6 +176,7 @@ function effectiveValuesView(overview:OrganisationOverview,floors:readonly Organ
 function floorDialog(onSaved:()=>Promise<void>){
   return formDialog('Propose a compliance floor','Every department inherits this mandatory rule after independent activation.',form=>{
     const name=field('Name','text','',{required:true,maxLength:160}),kind=select('Rule kind',FLOOR_KINDS.map(([value,label])=>({value,label}))),starts=field('Starts on','date','',{required:true}),ends=field('Ends on (optional)','date'),definition=area('Definition JSON',FLOOR_DEFAULT,8),reason=area('Reason','');
+    kind.input.addEventListener('change',()=>{definition.input.value=JSON.stringify(floorDefinitionForKind(kind.input.value),null,2);});
     form.append(name.wrap,kind.wrap,starts.wrap,ends.wrap,definition.wrap,reason.wrap);
     return async()=>{const definitionJson=jsonValue(definition.input.value,'Definition JSON');await request('/api/organisation/compliance-floors',{method:'POST',body:JSON.stringify({name:name.input.value,kind:kind.input.value,starts_on:starts.input.value,ends_on:ends.input.value||null,definition:definitionJson,reason:reason.input.value})});notify('Compliance floor proposed.');await onSaved();};
   },'Propose');

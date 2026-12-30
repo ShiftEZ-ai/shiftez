@@ -71,6 +71,59 @@ def test_effective_view_accepts_only_explicit_server_resolved_rows():
     assert 'Server-resolved rows include the scope and lifecycle evidence' in SOURCE
 
 
+def test_floor_defaults_are_canonical_for_every_supported_kind(governance_projection):
+    expected = {
+        'min_rest': {'kind': 'min_rest', 'hours': 11},
+        'max_hours': {'kind': 'max_hours', 'hours': 48, 'window': 'week'},
+        'max_duties': {'kind': 'max_duties', 'maximum': 5, 'window': 'week'},
+        'max_consecutive_days': {'kind': 'max_consecutive_days', 'maximum': 6},
+        'max_consecutive_weekends': {'kind': 'max_consecutive_weekends', 'maximum': 1},
+        'restriction': {'kind': 'restriction'},
+    }
+    for kind, rule in expected.items():
+        value = governance_projection('m.floorDefinitionForKind(a[0])', kind)
+        assert value['severity'] == 'mandatory'
+        assert value['scope'] == {'everyone': True}
+        assert value['rule'] == rule
+
+
+def test_floor_kind_change_replaces_definition_payload_with_canonical_default():
+    assert "kind.input.addEventListener('change'" in SOURCE
+    assert 'JSON.stringify(floorDefinitionForKind(kind.input.value),null,2)' in SOURCE
+
+
+def test_empty_effective_evidence_stays_unresolved(governance_projection):
+    overview = {'departments': [], 'settings': {}}
+    members = {'members': []}
+    hierarchy = governance_projection('m.effectiveHierarchy(a[0],a[1],[],[],[])', overview, members)
+    assert hierarchy[0]['status'] == 'unresolved'
+    values = governance_projection('m.effectiveValues(a[0],[],[])', overview)
+    assert values[0]['status'] == 'unresolved'
+    assert values[0]['value'] == 'Unknown'
+
+
+def test_malformed_scope_or_lifecycle_stays_unresolved(governance_projection):
+    overview = {'departments': [], 'settings': {}}
+    members = {'members': []}
+    malformed = [{'id': 'setting:timezone', 'label': 'timezone', 'value': 'UTC', 'source': 'server',
+                  'status': 'overridden', 'scope': 'not-a-scope', 'lifecycle': 'active; 2027-01-10'}]
+    values = governance_projection('m.effectiveValues(a[0],[],a[1])', overview, malformed)
+    assert values[0]['status'] == 'unresolved'
+    invalid_date = [{**malformed[0], 'scope': 'organisation:org-1', 'lifecycle': 'active; 2027-02-30'}]
+    values = governance_projection('m.effectiveValues(a[0],[],a[1])', overview, invalid_date)
+    assert values[0]['status'] == 'unresolved'
+
+
+def test_dated_scoped_server_rows_are_preserved(governance_projection):
+    overview = {'departments': [], 'settings': {}}
+    members = {'members': []}
+    resolved = [{'id': 'floor:floor-1', 'label': 'Rest floor', 'level': 'organisation', 'source': 'server resolver',
+                 'detail': 'Applies to synthetic ward', 'status': 'locked', 'scope': 'organisation:org-1',
+                 'lifecycle': 'active; 2027-01-10'}]
+    rows = governance_projection('m.effectiveHierarchy(a[0],a[1],[],[],a[2])', overview, members, resolved)
+    assert rows == resolved
+
+
 def test_projection_keeps_dated_floor_lifecycle_unresolved_without_server_evidence(governance_projection):
     overview = {'departments': [{'id': 'dept-1', 'name': 'Synthetic ward', 'people': 2}], 'settings': {'timezone': 'UTC'}}
     members = {'members': []}
@@ -92,6 +145,6 @@ def test_projection_uses_explicit_server_effective_rows(governance_projection):
                  'lifecycle': 'active; 2027-01-10'}]
     rows = governance_projection('m.effectiveHierarchy(a[0],a[1],a[2],[],a[3])', overview, members, [], resolved)
     assert rows == resolved
-    values = governance_projection('m.effectiveValues(a[0],[],[{id:"setting:timezone",label:"timezone",value:"UTC",source:"server resolver",status:"overridden",scope:"organisation:org-1",lifecycle:"active"}])', overview)
+    values = governance_projection('m.effectiveValues(a[0],[],[{id:"setting:timezone",label:"timezone",value:"UTC",source:"server resolver",status:"overridden",scope:"organisation:org-1",lifecycle:"active; 2027-01-10"}])', overview)
     assert values[0]['scope'] == 'organisation:org-1'
 

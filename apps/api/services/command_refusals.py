@@ -55,9 +55,14 @@ def _event(actor, command, error, key, correlation_id):
     context = get_request_context()
     event_action = 'department.score_check_refused' if special else 'command.refused'
     target_id = actor.department_id if special else target
-    values = dict(id=ident, organisation_id=actor.organisation_id, department_id=actor.department_id,
+    # Refusals are also written by a few legacy/test actors that only expose the pre-envelope identity and
+    # department fields.  Keep those writers expand-compatible by omitting unknown optional envelope values.
+    # Authenticated actors carry the organisation and support grant, which are required for the new boundary.
+    values = dict(id=ident, organisation_id=getattr(actor, 'organisation_id', None), department_id=actor.department_id,
                   actor_id=actor.identity_id, action=event_action, target_type=event_action.split('.', 1)[0],
                   target_id=target_id, outcome='denied',
+                  impersonator_id=getattr(actor, 'impersonator_id', None) or (context.impersonator_id if context else None),
+                  support_grant_id=getattr(actor, 'support_grant_id', None),
                   ip_address=context.ip_address if context else None,
                   user_agent=context.user_agent if context else None,
                   request_id=context.request_id if context else correlation_id,

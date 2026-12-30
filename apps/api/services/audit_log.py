@@ -1571,7 +1571,10 @@ def record_event(db, actor, action, *, reason, target_id=None, target_label=None
     department_id = getattr(actor, "department_id", None)
     organisation_id = getattr(actor, "organisation_id", None)
     if organisation_id is None and department_id is not None:
-        department = db.get(m.Department, department_id)
+        # Audit enrichment must not flush an in-progress legacy writer just to recover its tenant id. The
+        # command transaction owns the eventual flush and may still be assembling related rows.
+        with db.no_autoflush:
+            department = db.get(m.Department, department_id)
         organisation_id = department.organisation_id if department is not None else None
     event = m.AuditEvent(
         organisation_id=organisation_id, department_id=department_id,
@@ -1610,7 +1613,10 @@ def name_departments(db, actor, events):
 
 
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):
-    department = db.get(m.Department, department_id)
+    # Existing command writers call this while their mutation graph is still pending. Never let standardized
+    # envelope enrichment trigger an early flush of that graph.
+    with db.no_autoflush:
+        department = db.get(m.Department, department_id)
     actor = SimpleNamespace(
         department_id=department_id,
         organisation_id=department.organisation_id if department is not None else None,

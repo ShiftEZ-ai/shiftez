@@ -3,7 +3,8 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -196,3 +197,25 @@ def test_standard_audit_envelope_support_and_outcomes(h):
                 audit_log.record_event(db, actor(h), 'feature_flag.update', reason='bad', outcome='unknown')
     finally:
         reset_request_context(token)
+
+
+def test_command_event_enrichment_does_not_flush_a_pending_legacy_writer(h):
+    flushes = []
+
+    def before_flush(*_args):
+        flushes.append(True)
+
+    event.listen(Session, 'before_flush', before_flush)
+    try:
+        with transaction(h.app.state.engine, write=True) as db:
+            department = db.get(m.Department, h.seed['department_id'])
+            department.revision += 1
+            before = len(flushes)
+            audit_log.command_event(
+                db, 'workspace.create', {}, department_id=department.id,
+                actor_id=h.seed['identities']['admin'], target_id=None,
+                reason='Synthetic draft', correlation_id='synthetic-correlation', detail={},
+            )
+            assert len(flushes) == before
+    finally:
+        event.remove(Session, 'before_flush', before_flush)

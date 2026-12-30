@@ -911,3 +911,12 @@ def test_every_organisation_table_has_forced_fail_closed_rls_policy(pg):
         "rota.organisation_id" in definition for _, definition in policies.get(name, ())
     ))
     assert not missing_policies, f"Organisation-owned tables without a fail-closed rota.organisation_id policy: {missing_policies}"
+
+
+@pytest.mark.postgres
+def test_password_sign_in_binds_organisation_before_forced_rls_hides_grants(pg):
+    """Sign-in may discover only the candidate identity's grants before it binds the tenant."""
+    with TestClient(pg.app, base_url=pg.settings.public_origin) as client:
+        client.headers["origin"] = pg.settings.public_origin
+        response = client.post("/auth/login", json={"username": "staff", "password": TEST_PASSWORD})
+    assert response.status_code == 200, response.text

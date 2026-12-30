@@ -27,6 +27,16 @@ RESTRICTIVE_POLICIES = {
     'shift_services': "EXISTS (SELECT 1 FROM shifts p WHERE p.id = shift_services.shift_id AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = p.workspace_id AND EXISTS (SELECT 1 FROM departments d WHERE d.id = w.department_id AND d.organisation_id = current_setting('rota.organisation_id', true))))",
 }
 
+# Password and institutional sign-in resolve the principal from platform-owned identity data before they know which
+# organisation to bind. These policies expose only that principal's own role bindings and the parent rows needed to
+# select a department. The normal organisation_owner policies remain in force, and no identity context is set after
+# sign-in has bound its organisation.
+SIGN_IN_POLICIES = {
+    'role_bindings': "identity_id = current_setting('rota.identity_id', true)",
+    'departments': "id IN (SELECT department_id FROM role_bindings WHERE identity_id = current_setting('rota.identity_id', true))",
+    'organisations': "id IN (SELECT d.organisation_id FROM departments d JOIN role_bindings rb ON rb.department_id = d.id WHERE rb.identity_id = current_setting('rota.identity_id', true))",
+}
+
 POLICIES = {
     'absence_report_settings': "EXISTS (SELECT 1 FROM departments p WHERE p.id = absence_report_settings.department_id AND p.organisation_id = current_setting('rota.organisation_id', true))",
     'account_links': "EXISTS (SELECT 1 FROM departments p WHERE p.id = account_links.department_id AND p.organisation_id = current_setting('rota.organisation_id', true))",
@@ -176,6 +186,11 @@ def upgrade():
         op.execute(
             f"CREATE POLICY organisation_context ON {table} AS RESTRICTIVE FOR ALL "
             f"USING ({predicate}) WITH CHECK ({predicate})"
+        )
+    for table, predicate in SIGN_IN_POLICIES.items():
+        op.execute(
+            f"CREATE POLICY organisation_sign_in ON {table} AS PERMISSIVE FOR SELECT "
+            f"USING ({predicate})"
         )
 
 

@@ -23,8 +23,8 @@ from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES,
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import (DatabaseWriteTimeout, between_read_snapshots, current_request_parent, liveness_write,
-                 lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
+from .db import (DatabaseWriteTimeout, between_read_snapshots, bind_identity, bind_organisation, current_request_parent,
+                 liveness_write, lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
@@ -553,6 +553,9 @@ def session_event(db, session, person_id, action, *, actor_id=None, correlation_
 
 def allowed_departments(db, identity: Identity):
     require(not identity.disabled, "INVALID_LOGIN", "Unable to sign in with these credentials", 401)
+    # Forced RLS cannot expose organisation-owned role bindings until the organisation is known. The identity is
+    # resolved from platform-owned sign-in data first, then its own grants are used only to choose that organisation.
+    bind_identity(db, identity.id)
     # Resolve all dated grants in one joined read. The previous loop called
     # current_roles for every department, which re-read the department,
     # organisation and bindings on every successful sign-in.
@@ -586,6 +589,7 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                 {"departments": [{"id": d, "name": names[d]} for d in allowed]})
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
+    bind_organisation(db, db.scalar(select(Department.organisation_id).where(Department.id == department_id)), allow_nested=True)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     idle, hours = session_limits(db.get(Department, department_id), settings)
     if remember_me:

@@ -1981,9 +1981,12 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_published_change_cache', None)
 
 
-# Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only
-# _set_organisation writes it, always transaction-locally.
+# Row security reads these transaction-local settings. Organisation context is the normal tenant boundary.
+# Identity context is used only during sign-in, before a department has selected the organisation. Its policies
+# expose the candidate identity's own role bindings and their parent departments so the normal organisation bind can
+# happen before any customer row is read or written.
 ORGANISATION_SETTING = "rota.organisation_id"
+IDENTITY_SETTING = "rota.identity_id"
 
 
 class OrganisationContextError(RuntimeError):
@@ -2000,7 +2003,23 @@ def _set_organisation(connection, organisation_id):
         raise OrganisationContextError("The connection already carries another organisation")
 
 
-def bind_organisation(db, organisation_id):
+def _set_identity(connection, identity_id):
+    if connection.dialect.name != "postgresql":
+        return
+    applied = connection.execute(text(
+        "SELECT set_config(:name, :value, true) WHERE COALESCE(NULLIF(current_setting(:name, true), ''), :value) = :value"),
+        {"name": IDENTITY_SETTING, "value": identity_id}).scalar()
+    if applied is None:
+        raise OrganisationContextError("The connection already carries another sign-in identity")
+
+
+def _clear_identity(connection):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": IDENTITY_SETTING})
+
+
+def bind_organisation(db, organisation_id, *, allow_nested=False):
     """Fix the session's organisation for row security. The current transaction and each one the session begins
     after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
     try:
@@ -2012,12 +2031,31 @@ def bind_organisation(db, organisation_id):
     bound = db.info.get("rota_organisation_id")
     if bound not in (None, organisation_id):
         raise OrganisationContextError("This unit of work is already bound to another organisation")
-    if bound is None and db.in_nested_transaction():
+    if bound is None and db.in_nested_transaction() and not allow_nested:
         # A savepoint rollback would clear the setting while the session still named the organisation.
         raise OrganisationContextError("Bind the organisation before any savepoint")
     # Set before recording, so a refused connection leaves the session unbound and a new transaction sets it once.
     _set_organisation(db.connection(), organisation_id)
     db.info["rota_organisation_id"] = organisation_id
+    # The identity context is only a pre-authentication bridge. Once the tenant is selected, clear it so the
+    # sign-in policies cannot widen reads beyond the bound organisation in the remainder of this transaction.
+    if db.info.pop("rota_identity_id", None) is not None:
+        _clear_identity(db.connection())
+
+
+def bind_identity(db, identity_id):
+    """Name the sign-in identity while resolving its department grants before an organisation is known."""
+    try:
+        valid = isinstance(identity_id, str) and str(uuid.UUID(identity_id)) == identity_id
+    except ValueError:
+        valid = False
+    if not valid:
+        raise OrganisationContextError("The sign-in identity context must be one stored identity id")
+    bound = db.info.get("rota_identity_id")
+    if bound not in (None, identity_id):
+        raise OrganisationContextError("This unit of work is already bound to another sign-in identity")
+    _set_identity(db.connection(), identity_id)
+    db.info["rota_identity_id"] = identity_id
 
 
 def organisation_engine(engine, organisation_id):
@@ -2039,6 +2077,12 @@ def remember_driver_connection(session, _transaction, connection):
 def set_transaction_organisation(session, _transaction, connection):
     if organisation_id := session.info.get("rota_organisation_id"):
         _set_organisation(connection, organisation_id)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_identity(session, _transaction, connection):
+    if identity_id := session.info.get("rota_identity_id"):
+        _set_identity(connection, identity_id)
 
 
 def allow_long_idle(db, minutes: int):

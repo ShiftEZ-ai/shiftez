@@ -1314,6 +1314,35 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     current = safety_scope_inputs(runtime, {'_current_safety_scope': True})
     current_labels = captured_labels if current is runtime else _sentence_labels(current, department, people)
     originals = {p['id']: p for p in data.get('policies') or []}
+    # A converted line is projected back through its retired source policy for
+    # explanation.  Its effective catalogue identity lives on the destination
+    # policy (or the binding's mapped v2 catalogue id once bound_policies has
+    # replaced the destination policy with its projected source), so resolve
+    # that identity before grouping or assigning a question.
+    from packages.contracts.rule_catalogue import CATALOGUE_MAPPING
+    destinations = {p['id']: p for p in data.get('policies') or ()}
+    source_catalogues = {}
+    for binding in data.get('source_bindings') or ():
+        source_id = binding.get('source_policy_id')
+        for destination in binding.get('destinations') or ():
+            if destination.get('kind') != 'policy':
+                continue
+            target = destinations.get(destination.get('id'))
+            rule = (target or {}).get('definition', {}).get('rule', {})
+            if not rule.get('id'):
+                source_catalogue_id = (
+                    binding.get('source_catalogue_id')
+                    or (binding.get('rule_shape') or {}).get('id')
+                )
+                mapped = destination.get('catalogue_id') or (
+                    CATALOGUE_MAPPING.get(source_catalogue_id, source_catalogue_id)
+                    if source_catalogue_id else None
+                )
+                if mapped:
+                    rule = {'kind': 'catalogue', 'id': mapped, 'catalogue_version': 2}
+            if rule.get('id'):
+                source_catalogues[source_id] = rule
+                break
     policy_order = {policy_id: index for index, policy_id in enumerate(originals)}
     authored_lines = _authored_line_index(data.get('policies') or ())
     grouped = {}
@@ -1321,7 +1350,12 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
     rendered_copies = defaultdict(list)
     for copy in sorted(runtime['policies'], key=lambda copy: (
             policy_order.get(copy['id'], len(originals)), safety_display_key(copy))):
-        original = originals.get(copy['id'])
+        source_policy_id = str(copy.get('_catalogue_source_id') or copy.get('id') or '').split(':', 1)[0]
+        original = originals.get(copy['id']) or originals.get(source_policy_id)
+        destination_rule = source_catalogues.get(source_policy_id)
+        if original is None and destination_rule:
+            original = {'id': source_policy_id, 'name': copy.get('name') or 'Rule',
+                        'definition': {'rule': destination_rule}}
         if (original is None or department and original.get('department_id') not in (None, department)
                 or not within_dates(copy, first, last, zone)):
             continue
@@ -1338,7 +1372,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
                 continue
         else:
             matches = set()
-        original_rule = (original.get('definition') or {}).get('rule') or {}
+        original_rule = destination_rule or (original.get('definition') or {}).get('rule') or {}
         definition = copy['definition']
         rule = definition['rule']
         kind = rule.get('kind')
@@ -1368,7 +1402,9 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             display_line = source_line if source_line is not None else template_line
             period = _period_words(display_rule, display_line)
             condition = _condition_text(labels, display_scope.get('conditions'), restriction_allowed=restriction_allowed)
-            question_group = _question_group(data, original, scope, kind, sentence_level)
+            question_original = ({**original, 'definition': {**(original.get('definition') or {}), 'rule': original_rule}}
+                                 if destination_rule else original)
+            question_group = _question_group(data, question_original, scope, kind, sentence_level)
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
                                       audience=audience, condition=condition, level=level, weight=weight,

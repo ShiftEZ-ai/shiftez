@@ -3132,7 +3132,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 
 /* The shell stays legible when the page title or an unread count grows. The title may yield space, while the bell and
    account controls keep their touch targets and never disappear behind a clipped action row. */
-.topbar .page-title{flex:0 1 auto;max-width:min(32ch,42%)}
+.topbar .page-title{flex:1 1 0;max-width:none}
 .topbar .page-title h1{min-width:0}
 .topbar>.actions{flex:none}
 .note-pop-head{min-height:44px}

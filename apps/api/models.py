@@ -1888,6 +1888,9 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_error: Mapped[str | None] = mapped_column(String(500))
+    # Transport metadata is kept outside the business payload so consumers can rely on
+    # the payload's exact contract while workers still inherit the originating trace.
+    trace_metadata: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),)
 
 
@@ -1914,9 +1917,8 @@ def capture_trace_metadata(db, _context, _instances):
         return
     for row in db.new:
         if isinstance(row, Outbox):
-            existing = row.payload if isinstance(row.payload, dict) else {}
-            if "_trace" not in existing:
-                row.payload = {**existing, "_trace": metadata}
+            existing = row.trace_metadata if isinstance(row.trace_metadata, dict) else {}
+            row.trace_metadata = {**metadata, **existing}
         elif isinstance(row, Job):
             existing = row.input_snapshot if isinstance(row.input_snapshot, dict) else {}
             if "_trace" not in existing:

@@ -116,6 +116,8 @@ def own_published_duties(db, department_id: str, person_id: str, start: date, en
     lo, hi = local_date_span(start, end, zone)
     reach = start - timedelta(days=3) if start > date.min + timedelta(days=3) else None  # a duty begun before the window
     counted = {pub.workspace_id: until(pub) for pub in counted_publications(db, [department_id], reach, end, light=True)}
+    if not counted:
+        return []
     query = (
         select(
             m.Assignment.id,

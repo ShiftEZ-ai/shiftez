@@ -1540,8 +1540,8 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
         available = sums(db, actor.department_id, [f.AVAILABLE], first, last, people)
     elig_spans = None
     if audience and people:
-        elig_spans = _distribution_eligibility_spans(db, actor, data, rule, first, last, people, inputs,
-                                                     who_filter=who_filter)
+        elig_spans = _distribution_eligibility_spans(db, actor, data, rule, first, last, people,
+                                                     None if skip_audience else inputs, who_filter=who_filter)
         partial = [pid for pid in people if elig_spans.get(pid) != [(first, last)]]
         if partial:
             prorated_avail = defaultdict(float)
@@ -1635,6 +1635,17 @@ def _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, peopl
             for pid in people}
 
 
+def _build_distribution_spans_payload(actor, data, rule, shifts, first, last, people):
+    if not shifts:
+        return {}
+    if rule['metric'] == 'supervision':
+        return {'supervision': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, people, metric='supervision')}
+    return {
+        'duties': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, people, metric='duties'),
+        'lead_turns': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, people, metric='lead_turns'),
+    }
+
+
 def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_stamp, *, snapshots_out=None):
     """Solver eligibility of every department member for one duty filter, shared by each measure and reader.
 
@@ -1655,14 +1666,6 @@ def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_
     key = (_cache_database(db), actor.department_id, digest(filters), stamp)
     audience_key = department_audience(db, actor, filters, shared_body=True)
 
-    def build_spans(shifts, eligible):
-        if rule['metric'] == 'supervision':
-            return {'supervision': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, eligible, metric='supervision')}
-        return {
-            'duties': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, eligible, metric='duties'),
-            'lead_turns': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, eligible, metric='lead_turns'),
-        }
-
     def build():
         snapshots = published_snapshots(db, actor.department_id, first, last)
         if snapshots_out is not None:
@@ -1672,7 +1675,7 @@ def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_
         shifts = _measured_shifts(data, rule, first, last, None, snapshots)
         eligible = sorted(_eligible_candidates(actor, data, rule, shifts, snapshots, sorted(_department_members(data)))
                           if shifts else ())
-        spans_payload = build_spans(shifts, eligible) if shifts else {}
+        spans_payload = _build_distribution_spans_payload(actor, data, rule, shifts, first, last, eligible)
         data['_distribution_measured_shifts'] = shifts
         data['_distribution_spans_payload'] = spans_payload
         if _read_only(db):
@@ -1698,7 +1701,7 @@ def _distribution_eligibility_spans(db, actor, data, rule, first, last, people, 
     """Per-person eligibility date spans for `distribution()`, reusing shared spans with zero extra snapshot loads."""
     from packages.domain.input_manifest import digest
     from packages.domain.validation import ENGINE_VERSION
-    from .read_projections import department_audience
+    from .read_projections import cached_department, department_anchor, department_audience
     from .rule_catalogue import _cache_database
 
     bucket = 'supervision' if rule['metric'] == 'supervision' else 'lead_turns' if rule['metric'] == 'lead_turns' else 'duties'
@@ -1720,12 +1723,24 @@ def _distribution_eligibility_spans(db, actor, data, rule, first, last, people, 
                 _eligibility_spans_cache.move_to_end(key)
         if payload is None:
             C = m.WorkspaceReadProjection
+            anchor = department_anchor(db, actor.department_id)
             audience_key = department_audience(db, actor, filters, shared_body=True)
-            stored = db.execute(select(C.stamp, C.value).where(
-                C.workspace_id.is_(None), C.audience == audience_key,
-                C.kind == 'fairness_eligible_spans')).one_or_none()
-            if stored is not None and stored.stamp == stamp:
-                payload = stored.value
+            if anchor is not None:
+                stored = db.execute(select(C.stamp, C.value).where(
+                    C.workspace_id == anchor, C.audience == audience_key,
+                    C.kind == 'fairness_eligible_spans')).one_or_none()
+                if stored is not None and stored.stamp == stamp:
+                    payload = stored.value
+            if payload is None:
+                snapshots = published_snapshots(db, actor.department_id, first, last)
+                if snapshots:
+                    shifts = _measured_shifts(data, rule, first, last, None, snapshots)
+                    members = sorted(_department_members(data) | set(people))
+                    payload = _build_distribution_spans_payload(actor, data, rule, shifts, first, last, members)
+                    if anchor is not None:
+                        cached_department(db, actor, 'fairness_eligible_spans', stamp, lambda: payload,
+                                          anchor=anchor, audience=audience_key)
+            if payload is not None:
                 with _fairness_cache_lock:
                     _eligibility_spans_cache[key] = payload
                     while len(_eligibility_spans_cache) > FAIRNESS_CACHE_ENTRIES:

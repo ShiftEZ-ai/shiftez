@@ -4,10 +4,11 @@ from datetime import date
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services import fairness as fairness_svc
 from ortools.sat.python import cp_model
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain import fairness as f
@@ -472,10 +473,155 @@ def test_fairness_api_goals_and_distribution_match_domain_proration_across_rotas
 
     # Publish Rota 2 and verify Reference Distribution API agrees with domain proration.
     h.publish(w2_filled)
-    dist_resp = h.get(
-        'coordinator',
-        f'/api/fairness/distribution?metric=duties&service_ids={svc}&starts_on=2026-10-01&ends_on=2026-10-29',
-    )
+    dist_url = f'/api/fairness/distribution?metric=duties&service_ids={svc}&starts_on=2026-10-01&ends_on=2026-10-29'
+    dist_resp = h.get('coordinator', dist_url)
     dist_rows = {r['person_id']: r for r in dist_resp['people']}
     assert (dist_rows[a]['available_days'], dist_rows[a]['expected']) == (28.0, 4.0)
     assert (dist_rows[b]['available_days'], dist_rows[b]['expected']) == (14.0, 2.0)
+
+    # Clear process caches: second read hits DB `fairness_eligible` + `fairness_eligible_spans` via department_anchor.
+    fairness_svc._eligibility_cache.clear()
+    fairness_svc._eligibility_spans_cache.clear()
+    fairness_svc._department_data_cache.clear()
+    dist_resp_db_hit = h.get('coordinator', dist_url)
+    dist_rows_db_hit = {r['person_id']: r for r in dist_resp_db_hit['people']}
+    assert (dist_rows_db_hit[a]['available_days'], dist_rows_db_hit[a]['expected']) == (28.0, 4.0)
+    assert (dist_rows_db_hit[b]['available_days'], dist_rows_db_hit[b]['expected']) == (14.0, 2.0)
+
+    # Simulate DB miss on `fairness_eligible_spans` while `fairness_eligible` remains cached in DB:
+    # must recompute spans from published snapshots and repopulate the projection.
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.kind == 'fairness_eligible_spans'))
+    fairness_svc._eligibility_cache.clear()
+    fairness_svc._eligibility_spans_cache.clear()
+    fairness_svc._department_data_cache.clear()
+    dist_resp_rebuilt = h.get('coordinator', dist_url)
+    dist_rows_rebuilt = {r['person_id']: r for r in dist_resp_rebuilt['people']}
+    assert (dist_rows_rebuilt[a]['available_days'], dist_rows_rebuilt[a]['expected']) == (28.0, 4.0)
+    assert (dist_rows_rebuilt[b]['available_days'], dist_rows_rebuilt[b]['expected']) == (14.0, 2.0)
+    with transaction(h.app.state.engine) as db:
+        rebuilt_rows = db.scalars(select(m.WorkspaceReadProjection.kind).where(
+            m.WorkspaceReadProjection.kind == 'fairness_eligible_spans')).all()
+        assert len(rebuilt_rows) >= 1
+
+
+def test_supervision_proration_ignores_nonsupervised_duties_in_mixed_rota_and_static_fallback():
+    """Mixed rota (supervised + non-supervised duties) must require supervision authority on supervised profiles."""
+    type_unsup = _uid(41)
+    data = _world(mode='supervision', b_start='2026-10-15',
+                  rule_overrides={'metric': 'supervision', 'share_by': 'available_days'})
+    unsup_def = {
+        'session_units': 1,
+        'requirements': [{
+            'from_minute': 0, 'to_minute': None, 'minimum': 1, 'target': 1, 'maximum': 1,
+            'capabilities': [], 'distinct_capability_seats': False,
+        }],
+    }
+    data['types'][type_unsup] = {
+        'id': type_unsup, 'name': 'Unsupervised Duty', 'department_id': DEPT, 'active': True,
+        'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': unsup_def,
+    }
+    unsup_shift = {
+        'id': _uid(190), 'start': '2026-10-03T08:00:00+00:00', 'end': '2026-10-03T12:00:00+00:00',
+        'cancelled': False, 'closed': False, 'locked': False,
+        'assignment_type_id': type_unsup, 'type_revision': 1, 'service_ids': [SVC], 'location_id': LOC,
+        'series_id': None, 'attributes': {},
+        'type_snapshot': {'name': 'Unsupervised Duty', 'definition': deepcopy(unsup_def)},
+        'participants': [],
+    }
+    data['shifts'].append(unsup_shift)
+    data['focus_ids'].append(unsup_shift['id'])
+
+    report = f.goal_report(data, data['policies'][0], planned_values=({A: 4, B: 2}, {}))
+    rows = {r['person_id']: (r['available_days'], r['expected']) for r in report['people']}
+    assert rows == {A: (28.0, 4.0), B: (14.0, 2.0)}
+
+    # Static fallback (no matching shifts) with mixed static types + service-scoped supervisor grant on SVC.
+    for g in data['grants']:
+        g['service_id'] = SVC
+    static_policy = deepcopy(data['policies'][0])
+    static_policy['definition']['rule'].update(assignment_type_ids=[type_unsup, TYPE], service_ids=[SVC])
+    assert f.eligibility_intervals(data, static_policy, A, date(2026, 10, 1), date(2026, 10, 29), shifts=()) == [
+        (date(2026, 10, 1), date(2026, 10, 29))]
+    assert f.eligibility_intervals(data, static_policy, B, date(2026, 10, 1), date(2026, 10, 29), shifts=()) == [
+        (date(2026, 10, 15), date(2026, 10, 29))]
+
+
+def test_unbounded_maximum_capability_requirement_preserves_non_capability_parity():
+    """When requirement maximum is None (unbounded), non-capability staff can legally fill extra seats."""
+    data = _world(mode='skill', b_start='2026-10-15')
+    # Remove B's capability grant completely and set requirement maximum=None (unbounded seats).
+    data['grants'] = [g for g in data['grants'] if g['person_id'] != B]
+    data['types'][TYPE]['definition']['requirements'][0]['maximum'] = None
+    for s in data['shifts']:
+        s['type_snapshot']['definition']['requirements'][0]['maximum'] = None
+
+    pol = data['policies'][0]
+    # Even unassigned, B is eligible for extra seats and gets full-period parity (28d vs 28d).
+    assert f.eligible_people(data, pol, [A, B]) == [A, B]
+    unassigned_report = f.goal_report(data, pol, planned_values=({A: 3, B: 3}, {}))
+    unassigned_rows = {r['person_id']: (r['available_days'], r['expected']) for r in unassigned_report['people']}
+    assert unassigned_rows == {A: (28.0, 3.0), B: (28.0, 3.0)}
+
+    # With co-assigned non-capability B alongside A on shifts, exact parity holds too.
+    for s in data['shifts'][:3]:
+        s['participants'] = [
+            {'person_id': A, 'start': s['start'], 'end': s['end'], 'participation': 'staff', 'overtime': False, 'team_lead': False},
+            {'person_id': B, 'start': s['start'], 'end': s['end'], 'participation': 'staff', 'overtime': False, 'team_lead': False},
+        ]
+    co_report = f.goal_report(data, pol)
+    co_rows = {r['person_id']: (r['available_days'], r['expected'], r['actual']) for r in co_report['people']}
+    assert co_rows == {A: (28.0, 3.0, 3.0), B: (28.0, 3.0, 3.0)}
+
+
+def test_assigned_participant_on_focused_shift_is_never_dropped_from_goal_audience():
+    """An already-assigned participant on a matching focused shift stays in eligible_people and goal_report."""
+    data = _world(mode='skill', b_start='2026-10-15')
+    # Bounded maximum=1 with required CAP, and B has no CAP grant, yet B is already assigned on a focused shift.
+    assert data['types'][TYPE]['definition']['requirements'][0]['maximum'] == 1
+    data['grants'] = [g for g in data['grants'] if g['person_id'] != B]
+    s0 = data['shifts'][0]
+    s0['participants'] = [
+        {'person_id': B, 'start': s0['start'], 'end': s0['end'], 'participation': 'staff', 'overtime': False, 'team_lead': False},
+    ]
+    pol = data['policies'][0]
+    assert f.eligible_people(data, pol, [A, B]) == [A, B]
+    report = f.goal_report(data, pol)
+    rows = {r['person_id']: r for r in report['people']}
+    assert set(rows) == {A, B}
+    assert rows[B]['actual'] == 1.0
+
+
+def test_person_dates_cache_isolates_narrowed_focus_views():
+    """Sharing `_person_dates_cache` across narrowed `focus_ids` views must never collide."""
+    type_open = _uid(42)
+    data = _world(mode='skill', b_start='2026-10-15')
+    open_def = {
+        'session_units': 1,
+        'requirements': [{
+            'from_minute': 0, 'to_minute': None, 'minimum': 1, 'target': 1, 'maximum': 1,
+            'capabilities': [], 'distinct_capability_seats': False,
+        }],
+    }
+    data['types'][type_open] = {
+        'id': type_open, 'name': 'Open Duty', 'department_id': DEPT, 'active': True,
+        'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': open_def,
+    }
+    open_shift = {
+        'id': _uid(191), 'start': '2026-10-03T08:00:00+00:00', 'end': '2026-10-03T12:00:00+00:00',
+        'cancelled': False, 'closed': False, 'locked': False,
+        'assignment_type_id': type_open, 'type_revision': 1, 'service_ids': [SVC], 'location_id': LOC,
+        'series_id': None, 'attributes': {},
+        'type_snapshot': {'name': 'Open Duty', 'definition': deepcopy(open_def)},
+        'participants': [],
+    }
+    data['shifts'].append(open_shift)
+    shared_cache = {}
+    pol = data['policies'][0]
+    open_view = {**data, 'focus_ids': [open_shift['id']], '_person_dates_cache': shared_cache}
+    skill_view = {**data, 'focus_ids': [data['shifts'][0]['id']], '_person_dates_cache': shared_cache}
+
+    assert f.eligibility_intervals(open_view, pol, B, date(2026, 10, 1), date(2026, 10, 29)) == [
+        (date(2026, 10, 1), date(2026, 10, 29))]
+    assert f.eligibility_intervals(skill_view, pol, B, date(2026, 10, 1), date(2026, 10, 29)) == [
+        (date(2026, 10, 15), date(2026, 10, 29))]

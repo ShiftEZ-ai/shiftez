@@ -702,11 +702,10 @@ def _duty_required_capabilities(definition):
     for req in definition.get('requirements') or ():
         minimum = req.get('minimum') or 0
         clauses = req.get('capabilities') or ()
-        if minimum <= 0 or not clauses:
+        maximum = req.get('maximum')
+        if minimum <= 0 or not clauses or maximum is None or maximum <= 0:
             continue
-        seat_ceiling = req['maximum'] if req.get('maximum') is not None else max(minimum, req.get('target') or 0)
-        if seat_ceiling <= 0:
-            continue
+        seat_ceiling = maximum
         for clause in clauses:
             if (clause.get('minimum') or 0) >= seat_ceiling:
                 required_all.add(clause['capability_id'])
@@ -715,6 +714,19 @@ def _duty_required_capabilities(definition):
             if positive and sum(c.get('minimum') or 0 for c in clauses) >= seat_ceiling:
                 any_of_groups.add(positive)
     return frozenset(required_all), tuple(sorted(any_of_groups, key=lambda group: sorted(group)))
+
+
+def _shifts_cache_identity(data, shifts):
+    """Cache key + strong refs for shift views, preventing id() reuse or narrowed focus_ids collisions."""
+    if shifts is not None:
+        return ('explicit', id(shifts), len(shifts)), (shifts,)
+    data_shifts = data.get('shifts')
+    history_shifts = data.get('_fair_share_history_shifts')
+    focus_ids = tuple(data.get('focus_ids') or ())
+    token = ('data', id(data_shifts), len(data_shifts or ()),
+             id(history_shifts), len(history_shifts or ()),
+             focus_ids)
+    return token, (data_shifts, history_shifts)
 
 
 def _active_mandatory_restrictions(data):
@@ -733,14 +745,15 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
     from .conditions import is_universal_scope, resolved_rule_context
     from .validation import _effective_type_definition_view, _programme_key, every_day_all_day, session_matches
 
+    if shifts is not None and not isinstance(shifts, (list, tuple)):
+        shifts = tuple(shifts)
     cache = data.get('_person_dates_cache')
     w = data['workspace']
-    shifts_token = id(shifts) if shifts is not None else (id(data.get('shifts')), len(data.get('shifts') or ()),
-                                                           id(data.get('_fair_share_history_shifts')))
+    shifts_token, shift_refs = _shifts_cache_identity(data, shifts)
     cache_key = ('duty_profiles', id(policy), shifts_token, w['department_id'], w['starts_on'], w['ends_on'])
     if cache is not None:
         hit = cache.get(cache_key)
-        if hit is not None and hit[0] is policy and (shifts is None or hit[1] is shifts):
+        if hit is not None and hit[0] is policy and len(hit[1]) == len(shift_refs) and all(a is b for a, b in zip(hit[1], shift_refs)):
             return hit[2]
 
     ctx = resolved_rule_context(data)
@@ -805,7 +818,7 @@ def _matching_duty_profiles(data, policy, *, shifts=None):
         result = ('profiles', tuple(profiles.values()), (), restrictions, lead_data)
 
     if cache is not None:
-        cache[cache_key] = (policy, shifts, result)
+        cache[cache_key] = (policy, shift_refs, result)
     return result
 
 
@@ -866,25 +879,37 @@ def _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
     zone = data['organisation']['timezone']
     metric = policy['definition']['rule']['metric']
     if kind == 'static':
-        if static_services and not any(
-            row['service_id'] in static_services and valid_dates(row, lo, hi, zone)
-            for row in person_rows(data, 'eligibilities', pid)
-        ):
+        active_services = [
+            sid for sid in static_services
+            if any(row['service_id'] == sid and valid_dates(row, lo, hi, zone)
+                   for row in person_rows(data, 'eligibilities', pid))
+        ] if static_services else []
+        if static_services and not active_services:
             return False
         if entries:
+            service_variants = [[sid] for sid in active_services] if static_services else [[]]
             for typ in entries:
                 tdef = typ.get('definition') or {}
-                synth = {'id': f'_static:{typ["id"]}', 'assignment_type_id': typ['id'],
-                         'service_ids': [], 'location_id': None, 'series_id': None,
-                         'type_snapshot': {'name': typ.get('name', ''), 'definition': tdef}}
-                if not qualified(data, pid, synth, tdef, lo, hi):
+                supervision = tdef.get('supervision') if metric == 'supervision' else None
+                if metric == 'supervision' and not supervision:
                     continue
                 req_caps, any_caps = _duty_required_capabilities(tdef)
-                if req_caps or any_caps:
-                    caps = capabilities_for(data, pid, synth, lo, hi)
-                    if not (req_caps <= caps and all(group & caps for group in any_caps)):
+                for sids in service_variants:
+                    synth = {'id': f'_static:{typ["id"]}:{sids[0]}' if sids else f'_static:{typ["id"]}',
+                             'assignment_type_id': typ['id'], 'service_ids': sids, 'location_id': None, 'series_id': None,
+                             'type_snapshot': {'name': typ.get('name', ''), 'definition': tdef}}
+                    if not qualified(data, pid, synth, tdef, lo, hi):
                         continue
-                return True
+                    if req_caps or any_caps:
+                        caps = capabilities_for(data, pid, synth, lo, hi)
+                        if not (req_caps <= caps and all(group & caps for group in any_caps)):
+                            continue
+                    if metric == 'supervision':
+                        if is_trainee(data, supervision, {'person_id': pid, 'participation': 'staff'}, lo, hi):
+                            continue
+                        if supervision['capability_id'] not in capabilities_for(data, pid, synth, lo, hi):
+                            continue
+                    return True
             return False
         return True
 
@@ -900,7 +925,9 @@ def _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
         if metric == 'lead_turns':
             if not lead_summary or not lead_qualified(lead_data, pid, shift_rep, lead_summary, lo, hi):
                 continue
-        if metric == 'supervision' and supervision:
+        if metric == 'supervision':
+            if not supervision:
+                continue
             if is_trainee(data, supervision, {'person_id': pid, 'participation': 'staff'}, lo, hi):
                 continue
             if supervision['capability_id'] not in capabilities_for(data, pid, shift_rep, lo, hi):
@@ -915,17 +942,18 @@ def _eligible_on_interval(data, policy, pid, profile_spec, lo, hi):
 def eligibility_intervals(data, policy, pid, first, last, *, shifts=None):
     """Local-date sub-spans inside [first, last) during which `pid` matches the goal scope AND is eligible
     for at least one matching duty profile. Canonical single source for fair-share proration."""
+    if shifts is not None and not isinstance(shifts, (list, tuple)):
+        shifts = tuple(shifts)
     cache = data.get('_person_dates_cache')
     if cache is None:
         return _eligibility_intervals(data, policy, pid, first, last, shifts=shifts)
     w = data['workspace']
-    shifts_token = id(shifts) if shifts is not None else (id(data.get('shifts')), len(data.get('shifts') or ()),
-                                                           id(data.get('_fair_share_history_shifts')))
+    shifts_token, shift_refs = _shifts_cache_identity(data, shifts)
     key = ('eligibility_intervals', id(policy), pid, first, last, shifts_token,
            w['department_id'], w['starts_on'], w['ends_on'])
     hit = cache.get(key)
-    if hit is None or hit[0] is not policy or (shifts is not None and hit[1] is not shifts):
-        hit = cache[key] = (policy, shifts, _eligibility_intervals(data, policy, pid, first, last, shifts=shifts))
+    if hit is None or hit[0] is not policy or len(hit[1]) != len(shift_refs) or not all(a is b for a, b in zip(hit[1], shift_refs)):
+        hit = cache[key] = (policy, shift_refs, _eligibility_intervals(data, policy, pid, first, last, shifts=shifts))
     return hit[2]
 
 
@@ -1352,7 +1380,8 @@ def eligible_people(data, policy, people):
         shifts = [(shift, context) for shift, context in shifts if shift.get('_date_projection') or any(
             counts(rule, shift) and (univ or session_matches(measured(shift, context), scope, shift))
             for rule, scope, univ in rules)]
-    participants = {id(shift): {p.get('person_id') for p in shift['participants']} for shift in historical}
+    historical_participants = {id(shift): {p.get('person_id') for p in shift['participants']} for shift in historical}
+    focused_participants = {id(shift): {p.get('person_id') for p in shift.get('participants') or ()} for shift in focused}
     found = []
     spans, service_scopes, eligibility_contexts = {}, {}, {}
     for pid in people:
@@ -1363,7 +1392,7 @@ def eligible_people(data, policy, people):
         for shift, context in shifts:
             sid = id(shift)
             key = (pid, sid)
-            took_part = pid in participants.get(sid, ())
+            took_part = pid in historical_participants.get(sid, ())
             if not took_part:
                 if sid not in service_scopes:
                     service_scopes[sid] = set(shift['service_ids'])
@@ -1397,12 +1426,13 @@ def eligible_people(data, policy, people):
                         eligibility_contexts[context_key] = {**context, 'policies': elig_policies}
                 cache[key] = candidate_eligible(eligibility_contexts[context_key], pid, shift)
             if cache[key]:
-                from .validation import _effective_type_definition_view, capabilities_for
-                req_caps, any_caps = _duty_required_capabilities(_effective_type_definition_view(context, shift))
-                if req_caps or any_caps:
-                    caps = capabilities_for(context, pid, shift, a, b)
-                    if not (req_caps <= caps and all(group & caps for group in any_caps)):
-                        continue
+                if pid not in focused_participants.get(sid, ()):
+                    from .validation import _effective_type_definition_view, capabilities_for
+                    req_caps, any_caps = _duty_required_capabilities(_effective_type_definition_view(context, shift))
+                    if req_caps or any_caps:
+                        caps = capabilities_for(context, pid, shift, a, b)
+                        if not (req_caps <= caps and all(group & caps for group in any_caps)):
+                            continue
                 found.append(pid)
                 break
     return found

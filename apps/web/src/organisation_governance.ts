@@ -16,54 +16,98 @@ export interface OrganisationBlueprintRow {
 }
 export interface EffectiveHierarchyRow {
   id:string; label:string; level:'organisation'|'department'|'person'; source:string; detail:string;
-  status:InheritanceStatus; value?:string;
+  status:InheritanceStatus; value?:string; scope?:string; lifecycle?:string;
 }
-export type InheritanceStatus='inherited'|'overridden'|'locked';
+export type InheritanceStatus='inherited'|'overridden'|'locked'|'unresolved';
 
 const INHERITANCE_BADGES:Record<InheritanceStatus,{label:string;tone:'info'|'warn'|'err';tip:string}>= {
   inherited:{label:'Inherited',tone:'info',tip:'Uses the effective value from the broader scope.'},
   overridden:{label:'Overridden',tone:'warn',tip:'A value is set at this scope and replaces the broader default.'},
   locked:{label:'Locked by floor',tone:'err',tip:'An active compliance floor is mandatory and cannot be overridden.'},
+  unresolved:{label:'Unresolved',tone:'warn',tip:'The server did not return enough dated and scoped evidence to determine the effective state.'},
 };
 const inheritanceBadge=(status:InheritanceStatus)=>{const item=INHERITANCE_BADGES[status];
   return badge(item.label,item.tone,'inheritance-badge',{tip:item.tip,'data-inheritance':status});};
 
 /** Pure projection used by the viewer and unit tests. It deliberately reports source rows, never reimplements policy rules. */
 export function effectiveHierarchy(overview:OrganisationOverview,members:OrganisationMembers,
-  floors:readonly OrganisationFloorRow[],blueprints:readonly OrganisationBlueprintRow[]):EffectiveHierarchyRow[]{
-  const activeFloors=floors.filter(f=>f.status==='active').length;
-  const published=blueprints.filter(b=>b.status==='published').length;
+  floors:readonly OrganisationFloorRow[],blueprints:readonly OrganisationBlueprintRow[],
+  resolved:readonly EffectiveHierarchyRow[]|undefined=undefined):EffectiveHierarchyRow[]{
+  if(resolved&&resolved.every(row=>typeof row.scope==='string'&&typeof row.lifecycle==='string'))return [...resolved];
   const rows:EffectiveHierarchyRow[]=[{
     id:'organisation',label:'Organisation',level:'organisation',source:'Organisation',
-    detail:`${activeFloors} active compliance floor${activeFloors===1?'':'s'} · ${published} published blueprint${published===1?'':'s'}`,
-    status:'overridden',
+    detail:'Effective hierarchy is unresolved because the server returned no effective rows. Scope: organisation. Lifecycle: see the source rows below.',
+    status:'unresolved',scope:'organisation',lifecycle:'unresolved',
   }];
   const departmentIds=new Set(overview.departments.map(d=>d.id));
   for(const department of overview.departments){
     rows.push({id:`department:${department.id}`,label:department.name,level:'department',source:'Organisation',
-      detail:`Inherits ${activeFloors} active compliance floor${activeFloors===1?'':'s'} · ${department.people} people`,
-      status:'inherited'});
+      detail:`${department.people} people · Effective state unresolved. Scope: department ${department.name}. Lifecycle: unresolved.`,
+      status:'unresolved',scope:`department:${department.id}`,lifecycle:'unresolved'});
   }
   for(const member of members.members){
     const roles=member.roles.filter(role=>departmentIds.has(role.department_id));
     if(!roles.length)continue;
     const departments=[...new Set(roles.map(role=>overview.departments.find(d=>d.id===role.department_id)?.name).filter(Boolean))];
-    rows.push({id:`person:${member.id}`,label:member.name,level:'person',source:'Department → Organisation',
-      detail:`${departments.join(', ')} · ${roles.length} role${roles.length===1?'':'s'}`,
-      status:'inherited'});
+    rows.push({id:`person:${member.id}`,label:member.name,level:'person',source:'Scope not resolved',
+      detail:`${departments.join(', ')} · ${roles.length} role${roles.length===1?'':'s'} · Effective state unresolved. Scope: person. Lifecycle: unresolved.`,
+      status:'unresolved',scope:`person:${member.id}`,lifecycle:'unresolved'});
   }
-  for(const floor of floors.filter(f=>f.status==='active'))rows.push({id:`floor:${floor.id}`,label:floor.name,level:'organisation',source:'Compliance floor',
-    detail:`${floor.kind.replaceAll('_',' ')} · mandatory for every department and person`,status:'locked'});
+  for(const floor of floors)rows.push({id:`floor:${floor.id}`,label:floor.name,level:'organisation',source:'Compliance floor configuration',
+    detail:`${floor.kind.replaceAll('_',' ')} · Effective state unresolved. Scope: organisation. Lifecycle: ${floor.status}; starts ${floor.starts_on}${floor.ends_on?`; ends ${floor.ends_on}`:'; no end date'}.`,
+    status:'unresolved',scope:'organisation',lifecycle:`${floor.status}; ${floor.starts_on}${floor.ends_on?`–${floor.ends_on}`:''}`});
   return rows;
 }
 
-export interface EffectiveValueRow {id:string;label:string;value:string;source:string;status:InheritanceStatus}
+export interface EffectiveValueRow {id:string;label:string;value:string;source:string;status:InheritanceStatus;detail?:string;scope?:string;lifecycle?:string}
 
-/** Projects server-resolved organisation values and active floors for the compact effective-value table. */
-export function effectiveValues(overview:OrganisationOverview,floors:readonly OrganisationFloorRow[]):EffectiveValueRow[]{
-  const values=Object.entries(overview.settings).map(([key,value])=>({id:`setting:${key}`,label:key.replaceAll('_',' '),value:String(value),source:'Organisation',status:'overridden' as const}));
-  const locks=floors.filter(f=>f.status==='active').map(f=>({id:`floor:${f.id}`,label:f.name,value:f.kind.replaceAll('_',' '),source:'Compliance floor',status:'locked' as const}));
-  return [...values,...locks];
+type EffectiveReply={effective_hierarchy?:unknown;effective_values?:unknown;effective?:{hierarchy?:unknown;values?:unknown}};
+type GovernanceReply={floors:OrganisationFloorRow[]}&EffectiveReply;
+const INHERITANCE_STATES=new Set<InheritanceStatus>(['inherited','overridden','locked','unresolved']);
+const text=(value:unknown)=>typeof value==='string'?value:value==null?undefined:JSON.stringify(value);
+const resolvedHierarchy=(value:unknown):EffectiveHierarchyRow[]|undefined=>{
+  if(!Array.isArray(value))return undefined;
+  const rows=value.map(row=>{
+    if(!row||typeof row!=='object')return undefined;
+    const item=row as Record<string,unknown>,status=item.status;
+    const scope=text(item.scope),lifecycle=text(item.lifecycle);
+    if(typeof item.id!=='string'||typeof item.label!=='string'||!['organisation','department','person'].includes(String(item.level))
+      ||typeof item.source!=='string'||typeof item.detail!=='string'||!INHERITANCE_STATES.has(status as InheritanceStatus)
+      ||!scope||!lifecycle)return undefined;
+    return {id:item.id,label:item.label,level:item.level as EffectiveHierarchyRow['level'],source:item.source,detail:item.detail,
+      status:status as InheritanceStatus,scope,lifecycle};
+  });
+  return rows.every(Boolean)?rows as EffectiveHierarchyRow[]:undefined;
+};
+const resolvedValues=(value:unknown):EffectiveValueRow[]|undefined=>{
+  if(!Array.isArray(value))return undefined;
+  const rows=value.map(row=>{
+    if(!row||typeof row!=='object')return undefined;
+    const item=row as Record<string,unknown>,status=item.status;
+    const scope=text(item.scope),lifecycle=text(item.lifecycle);
+    if(typeof item.id!=='string'||typeof item.label!=='string'||item.value==null||typeof item.source!=='string'
+      ||!INHERITANCE_STATES.has(status as InheritanceStatus)||!scope||!lifecycle)return undefined;
+    return {id:item.id,label:item.label,value:String(item.value),source:item.source,status:status as InheritanceStatus,
+      detail:text(item.detail),scope,lifecycle};
+  });
+  return rows.every(Boolean)?rows as EffectiveValueRow[]:undefined;
+};
+const effectiveRows=(...replies:EffectiveReply[])=>{
+  for(const reply of replies){
+    const payload=reply.effective;
+    const hierarchy=resolvedHierarchy(reply.effective_hierarchy??payload?.hierarchy);
+    const values=resolvedValues(reply.effective_values??payload?.values);
+    if(hierarchy!==undefined||values!==undefined)return {hierarchy,values};
+  }
+  return {hierarchy:undefined,values:undefined};
+};
+
+/** Displays server-resolved organisation values. Missing rows remain explicitly unresolved. */
+export function effectiveValues(_overview:OrganisationOverview,floors:readonly OrganisationFloorRow[],
+  resolved:readonly EffectiveValueRow[]|undefined=undefined):EffectiveValueRow[]{
+  if(resolved&&resolved.every(row=>typeof row.scope==='string'&&typeof row.lifecycle==='string'))return [...resolved];
+  return [{id:'effective-values-unresolved',label:'Effective values',value:'Unknown',source:'Server resolution unavailable',status:'unresolved',
+    detail:`No dated and scoped effective rows were returned. ${floors.length?'Source floor lifecycle details are shown below.':'No source floor rows were returned.'}`,scope:'organisation',lifecycle:'unresolved'}];
 }
 
 const FLOOR_KINDS=[
@@ -77,23 +121,24 @@ const BLUEPRINT_DEFAULT=JSON.stringify({rule:{kind:'rest_between_duties'}},null,
 const jsonValue=(value:string,label:string)=>{try{return JSON.parse(value) as Record<string,unknown>;}catch{throw new Error(`${label} must be valid JSON.`);}};
 const post=(path:string,body:Record<string,unknown>={})=>request<unknown>(path,{method:'POST',body:JSON.stringify(body)});
 
-function hierarchyView(overview:OrganisationOverview,members:OrganisationMembers,floors:readonly OrganisationFloorRow[],blueprints:readonly OrganisationBlueprintRow[]):HTMLElement{
-  const rows=effectiveHierarchy(overview,members,floors,blueprints),list=el('div',{class:'set-card','data-governance-hierarchy':'true','role':'tree','aria-label':'Effective organisation hierarchy'});
+function hierarchyView(overview:OrganisationOverview,members:OrganisationMembers,floors:readonly OrganisationFloorRow[],blueprints:readonly OrganisationBlueprintRow[],resolved?:readonly EffectiveHierarchyRow[]):HTMLElement{
+  const rows=effectiveHierarchy(overview,members,floors,blueprints,resolved),list=el('div',{class:'set-card','data-governance-hierarchy':'true','role':'tree','aria-label':'Effective organisation hierarchy'});
   for(const row of rows){
     const indent=row.level==='organisation'?'':row.level==='department'?' · ':'   · ';
     list.append(el('div',{class:'setting-row','role':'treeitem','data-level':row.level},
       el('div',{class:'setting-label'},el('strong',{},indent+row.label),el('small',{class:'muted'},row.source),inheritanceBadge(row.status)),
-      el('div',{class:'setting-value'},row.detail)));
+      el('div',{class:'setting-value'},row.detail, row.scope?el('small',{class:'muted'},`Scope: ${row.scope}`):null, row.lifecycle?el('small',{class:'muted'},`Lifecycle: ${row.lifecycle}`):null)));
   }
   return list;
 }
 
-function effectiveValuesView(overview:OrganisationOverview,floors:readonly OrganisationFloorRow[]):HTMLElement{
-  const rows=effectiveValues(overview,floors),list=el('div',{class:'set-card','data-effective-values':'true','role':'list','aria-label':'Effective organisation values'});
+function effectiveValuesView(overview:OrganisationOverview,floors:readonly OrganisationFloorRow[],resolved?:readonly EffectiveValueRow[]):HTMLElement{
+  const rows=effectiveValues(overview,floors,resolved),list=el('div',{class:'set-card','data-effective-values':'true','role':'list','aria-label':'Effective organisation values'});
   if(!rows.length){list.append(emptyLine('No organisation values are configured.'));return list;}
   for(const row of rows)list.append(el('div',{class:'setting-row','role':'listitem','data-inheritance':row.status},
     el('div',{class:'setting-label'},el('strong',{},row.label),el('small',{class:'muted'},row.source)),
-    el('div',{class:'setting-value'},el('span',{},row.value),inheritanceBadge(row.status))));
+    el('div',{class:'setting-value'},el('span',{},row.value),inheritanceBadge(row.status),row.detail?el('small',{class:'muted'},row.detail):null,
+      row.scope?el('small',{class:'muted'},`Scope: ${row.scope}`):null,row.lifecycle?el('small',{class:'muted'},`Lifecycle: ${row.lifecycle}`):null)));
   return list;
 }
 
@@ -162,14 +207,15 @@ export function renderOrganisationGovernance(me:Me,overview:OrganisationOverview
     body.replaceChildren(el('div',{class:'set-card'},'Loading hierarchy and governance…'));
     try{
       const [floorReply,blueprintReply]=await Promise.all([
-        get<{floors:OrganisationFloorRow[]}>('/api/organisation/compliance-floors',{fresh:true}),
-        get<{blueprints:OrganisationBlueprintRow[]}>('/api/organisation/policy-blueprints',{fresh:true}),
+        get<GovernanceReply>('/api/organisation/compliance-floors',{fresh:true}),
+        get<GovernanceReply&{blueprints:OrganisationBlueprintRow[]}>('/api/organisation/policy-blueprints',{fresh:true}),
       ]);
       const floors=floorReply.floors||[],blueprints=blueprintReply.blueprints||[];
+      const resolved=effectiveRows(floorReply,blueprintReply);
       const refresh=async()=>{await load();};
       body.replaceChildren(
-        el('section',{class:'set-group','aria-labelledby':'organisation-effective-title'},el('h4',{id:'organisation-effective-title'},'Effective inheritance'),el('p',{class:'muted'},'Values are shown with their owning scope. Organisation floors are mandatory for every department and person.'),hierarchyView(overview,members,floors,blueprints)),
-        el('section',{class:'set-group','aria-labelledby':'organisation-values-title'},el('h4',{id:'organisation-values-title'},'Effective values'),effectiveValuesView(overview,floors)),
+        el('section',{class:'set-group','aria-labelledby':'organisation-effective-title'},el('h4',{id:'organisation-effective-title'},'Effective inheritance'),el('p',{class:'muted'},resolved.hierarchy?'Server-resolved rows include the scope and lifecycle evidence available for this organisation.':'Effective inheritance is unresolved because no server-resolved rows were returned.'),hierarchyView(overview,members,floors,blueprints,resolved.hierarchy)),
+        el('section',{class:'set-group','aria-labelledby':'organisation-values-title'},el('h4',{id:'organisation-values-title'},'Effective values'),effectiveValuesView(overview,floors,resolved.values)),
         el('section',{class:'set-group','aria-labelledby':'organisation-floors-title'},el('h4',{id:'organisation-floors-title'},'Compliance floors'),el('div',{class:'actions'},canManage?button('Propose floor',()=>void floorDialog(refresh),'primary small'):null),floorList(floors,canManage,refresh)),
         el('section',{class:'set-group','aria-labelledby':'organisation-blueprints-title'},el('h4',{id:'organisation-blueprints-title'},'Policy blueprints'),el('div',{class:'actions'},canManage?button('Create blueprint',()=>void blueprintDialog(undefined,refresh),'primary small'):null),blueprintList(blueprints,canManage,refresh)),
       );

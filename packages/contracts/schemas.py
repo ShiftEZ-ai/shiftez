@@ -4036,8 +4036,9 @@ class MaximumParticipants(Schema):
 
 SupervisionMode = Literal['allowed_ranks', 'capacity']
 SpreadHolder = Literal['supervisors']
-SpreadPeriod = Literal['session', 'calendar_week']
-SpreadMode = Literal['levelled', 'maximum_gap']
+SpreadPeriod = Literal['session', 'calendar_week', 'week', 'rota']
+SpreadMode = Literal['levelled', 'maximum_gap', 'round_robin']
+SpreadTieBreaker = Literal['person_id', 'display_name', 'short_code']
 LEVELLED_GAP = 1
 
 
@@ -4072,11 +4073,18 @@ class SpreadEvenly(Schema):
     within: SpreadPeriod = 'session'
     mode: SpreadMode = 'levelled'
     maximum_gap: int = Field(default=LEVELLED_GAP, ge=0, le=100, strict=True)
+    supervisor_conditions: Conditions | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-condition-fields': sorted(LEAD_FIELDS)})
+    tie_breaker: SpreadTieBreaker = Field(default='person_id', exclude_if=lambda value: value == 'person_id')  # noqa: E501
 
     @model_validator(mode='after')
     def supported_scope(self):
         if self.mode == 'levelled' and self.maximum_gap > LEVELLED_GAP:
-            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')
+            raise ValueError(f'Levelled spread uses a maximum gap of {LEVELLED_GAP} or less')  # noqa: E501
+        if self.mode == 'round_robin' and self.maximum_gap != LEVELLED_GAP:
+            raise ValueError('Round-robin spread uses a maximum gap of 1')
+        only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
         return self
 
 
@@ -4933,9 +4941,9 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
+LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],  # noqa: E501
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
-                 'spread_evenly': ['holder', 'within', 'mode'],
+                 'spread_evenly': ['holder', 'within', 'mode', 'supervisor_conditions', 'tie_breaker'],  # noqa: E501
                  'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions'],
                  'block_quota': ['maximum_amount', 'target_amount']}
 # Kinds whose every line may set its own settings (a quota line's own at-most and target), not only a rule for its lines.
@@ -5434,8 +5442,9 @@ class LineSettings(Schema):
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
     mode: SupervisionMode | SpreadMode | None = None
-    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)
+    holder: SpreadHolder | None = Field(default=None, exclude_if=lambda value: value is None)  # noqa: E501
     within: SpreadPeriod | None = Field(default=None, exclude_if=lambda value: value is None)
+    tie_breaker: SpreadTieBreaker | None = None
     trainee_category_ids: list[ID] | None = Field(default=None, max_length=100)
     overflow_maximum: int | None = Field(default=None, ge=0, le=100, strict=True)
     overflow_category_ids: list[ID] | None = Field(default=None, max_length=100)

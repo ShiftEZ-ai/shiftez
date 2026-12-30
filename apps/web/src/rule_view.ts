@@ -316,8 +316,9 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=f
       return `Team lead requirement${at}${scope}.`;}
     case 'spread_evenly':{
       const weekly=RULE_CATALOGUE_V2.find(entry=>entry.id==='spread_evenly')?.setting_option_labels?.within?.calendar_week;
-      const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():'per session';
-      return `${rule.mode==='maximum_gap'?`Keep holder loads within ${rule.maximum_gap}`:'Level holder loads'} across ${rule.holder||'the supported holders'} ${period}.`;}
+      const period=rule.within==='calendar_week'&&weekly?weekly.toLowerCase():rule.within==='week'?'per calendar week':rule.within==='rota'?'across the whole rota':'per session';
+      const aim=rule.mode==='round_robin'?'Assign one trainee to each eligible holder before repeating':rule.mode==='maximum_gap'?`Keep holder loads within ${rule.maximum_gap}`:'Level holder loads';
+      return `${aim} across ${rule.holder||'the supported holders'} ${period}.`;}
     case 'supervision_continuity':{
       const who=rule.same_supervisor===false?'an eligible supervisor':'the same eligible supervisor';
       return `At least ${plural(rule.minimum_pairings,'pairing')} with ${who} every ${plural(rule.period_days,'day')}.`;}

@@ -1325,15 +1325,22 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
             kind = rule['kind']
             directions = SAFETY_STRICTNESS.get(kind, {})
             if kind == 'spread_evenly':
-                # Both spread modes enforce the same gap bound.
+                # Levelled and maximum-gap one have identical obligations. Round-robin
+                # remains a distinct, stricter obligation because it constrains the
+                # assignment order as well as the final load gap.
+                mode = rule.get('mode', 'levelled')
                 rule = {key: value for key, value in rule.items() if key != 'mode'}
                 rule['maximum_gap'] = spread_gap(copy)
-                directions = {'maximum_gap': 'min'}
+                # Treat round-robin's extra assignment-order guarantee as a
+                # comparable strictness dimension. It stays out of the shape
+                # so levelled can be replaced by round-robin safely.
+                rule['_round_robin'] = int(mode == 'round_robin')
+                directions = {'maximum_gap': 'min', '_round_robin': 'max'}
             first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:
                 required = [rule]
-                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':
+                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':  # noqa: E501
                     required.append({**rule, 'within': 'session'})
                 for obligation in required:
                     # A transition preference has no bearing on the safety obligation.

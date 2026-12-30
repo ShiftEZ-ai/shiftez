@@ -63,13 +63,22 @@ def test_published_full_duty_recorded_away_after_publication_marks_home_today(br
         expect(today).not_to_contain_text('Synthetic private reason')
         if size is DESKTOP:
             expect(today.locator('.home-strip-row.away')).to_have_count(1)
-            expect(today.locator('.home-strip-row.away .home-strip-now .rp.open')).to_contain_text('1 away')
+            expect(today.locator('.home-strip-row.away .home-strip-now .rp.open')).to_have_text('1 away · 08:00')
+            expect(today.locator('.home-strip-row.away .home-strip-now .rp.person')).to_have_count(0)
+            expect(today.locator('.home-strip-row.away .home-filled')).to_have_text('0')
         else:
+            expect(today.locator('.home-today-now')).to_contain_text('Nobody is on duty now')
+            expect(today.locator('.home-today-list li')).to_have_count(1)
             away_rows = today.locator('.home-today-row.away')
             expect(away_rows.first).to_be_visible()
             expect(away_rows).to_have_count(1)
-        if rtl and size is PHONE:
-            assert page.locator('.home-today-row.away').evaluate("el => getComputedStyle(el).borderInlineStartWidth") == '3px'
+            edge = away_rows.first.evaluate("""el => {
+                const s = getComputedStyle(el);
+                return {start: s.borderInlineStartWidth, left: s.borderLeftWidth, right: s.borderRightWidth,
+                        padStart: parseFloat(s.paddingInlineStart)};
+            }""")
+            assert edge['start'] == '3px' and edge['padStart'] > 0, edge
+            assert (edge['right'] == '3px' and edge['left'] == '0px') if rtl else (edge['left'] == '3px' and edge['right'] == '0px'), edge
         assert page.evaluate(CUT) == []
 
 

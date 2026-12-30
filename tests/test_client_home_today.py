@@ -82,9 +82,21 @@ def test_a_published_duty_with_somebody_recorded_away_says_away_and_never_no_ope
     shift['absence_reports'] = [{'person_id': 'p1', 'assignment_id': 'a1', 'request_id': 'r1', 'status': 'approved'}]
     got = today(client_modules, [shift], f'{DAY}T09:00:00Z')
     assert got['words']['gaps'] == '1 away' and got['away'] == ['p1']
+    assert got['act'] == ['ENT 08:00–12:00']
     assert got['onNow'] == 0 and got['words']['now'] == 'Nobody is on duty now'
-    assert got['clinics'][0]['groups'][0]['on'] == 0
+    assert got['clinics'][0]['people'] == [] and got['clinics'][0]['groups'][0]['on'] == 0
     assert got['clinics'][0]['away'] == ['p1'] and got['clinics'][0]['groups'][0]['away'] == ['p1']
+
+    # Two simultaneous sessions in one group sharing an away person deduplicate awayIds and never double-subtract on_duty.
+    first = session('b1', 'ENT', f'{DAY}T08:00:00Z', f'{DAY}T12:00:00Z', ('p1', 'p2'))
+    first['absence_reports'] = [{'person_id': 'p1', 'assignment_id': 'a1', 'request_id': 'r1', 'status': 'approved'}]
+    second = session('b2', 'ENT', f'{DAY}T08:00:00Z', f'{DAY}T12:00:00Z', ('p1', 'p3'))
+    second['staffing'] = {'on_duty': 1, 'places_open': 0}  # already excludes p1
+    second['absence_reports'] = [{'person_id': 'p1', 'assignment_id': 'a2', 'request_id': 'r1', 'status': 'approved'}]
+    grouped = today(client_modules, [first, second], f'{DAY}T09:00:00Z')
+    assert grouped['away'] == ['p1'] and grouped['onNow'] == 2
+    assert grouped['clinics'][0]['people'] == ['p2', 'p3']
+    assert grouped['clinics'][0]['groups'][0]['away'] == ['p1'] and grouped['clinics'][0]['groups'][0]['on'] == 2
 
 
 def test_a_finished_away_duty_does_not_keep_away_in_the_live_headline(client_modules):
@@ -92,8 +104,10 @@ def test_a_finished_away_duty_does_not_keep_away_in_the_live_headline(client_mod
     finished['absence_reports'] = [{'person_id': 'p1', 'assignment_id': 'a1', 'request_id': 'r1', 'status': 'approved'}]
     current = session('current', 'Recovery', f'{DAY}T09:00:00Z', f'{DAY}T12:00:00Z', ('p2',))
     got = today(client_modules, [finished, current], f'{DAY}T10:00:00Z')
-    assert got['away'] == [] and got['words']['gaps'] == 'No open places'
-    assert got['clinics'][0]['groups'][0]['away'] == []
+    by_name = {c['name']: c for c in got['clinics']}
+    assert got['away'] == [] and got['act'] == [] and got['words']['gaps'] == 'No open places'
+    assert by_name['ENT']['away'] == [] and by_name['ENT']['gap'] is False and by_name['ENT']['groups'][0]['away'] == []
+    assert by_name['Recovery']['away'] == [] and by_name['Recovery']['groups'][0]['away'] == []
 
 
 def test_a_gap_that_is_not_headcount_is_named_never_counted_as_a_place(client_modules):

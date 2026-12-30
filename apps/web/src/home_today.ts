@@ -50,9 +50,10 @@ export function todayModel(data:Row,today:string,zone:string,at:number):TodayMod
     let g=byKey.get(key);
     if(!g)byKey.set(key,g={clinic,list:[],start,end,label:label(s),on:0,open:0,awayIds:[],named:[],short:[],state:end<=at?'done':start<=at?'now':'next',lane:0});
     const short=places(s),participants=s.participants as Row[],awayIds=[...new Set(absentFrom(s,'published'))],awayPeople=new Set(awayIds.filter(id=>participants.some(p=>p.person_id===id)));
-    const rawOn=Number(s.staffing?.on_duty??participants.length),presentCount=new Set(participants.map(p=>p.person_id)).size-awayPeople.size;
-    // Some session responses recompute on_duty after an absence, while older published responses retain the
-    // publication count. Preserve the server value when it already excludes away people, otherwise remove them once.
+    const uniquePeople=new Set(participants.map(p=>p.person_id)).size;
+    const rawOn=Number(s.staffing?.on_duty??uniquePeople),presentCount=uniquePeople-awayPeople.size;
+    // apps/api/services/schedule_view.py sets staffing.on_duty from all unique participants; preserve a
+    // pre-subtracted count when already excluding away people, otherwise remove away participants once.
     const on=rawOn>presentCount?Math.max(0,rawOn-awayPeople.size):rawOn;
     g.list.push(s);g.on+=on;g.open+=short;
     if(g.state!=='done')g.awayIds.push(...awayIds);
@@ -75,11 +76,11 @@ export function todayModel(data:Row,today:string,zone:string,at:number):TodayMod
     for(const g of list){const start=Math.max(g.start,from);let lane=ends.findIndex(e=>e<=start);if(lane<0)lane=ends.length;
       g.lane=lane;ends[lane]=Math.max(g.end,start+least);}
     const seen=new Set<string>(),people:TodayClinic['people']=[];
-    for(const g of list)if(g.state==='now')for(const s of g.list){const away=new Set(absentFrom(s,'published'));for(const p of s.participants as Row[])
+    for(const g of list)if(g.state==='now')for(const s of g.list){const away=absentFrom(s,'published');for(const p of s.participants as Row[])
       if(!away.has(p.person_id)&&!seen.has(p.person_id)&&Date.parse(p.start||s.start)<=at&&at<Date.parse(p.end||s.end)){seen.add(p.person_id);people.push({p,s});}}
     for(const g of list)g.awayIds=[...new Set(g.awayIds)];
     return {name,groups:list,lanes:ends.length,state:list.some(g=>g.state==='now')?'now':list.some(g=>g.state==='next')?'next':'done',
-      gap:list.some(g=>g.state!=='done'&&(g.short.length>0||g.awayIds.length>0)),awayIds:[...new Set(list.flatMap(g=>g.awayIds))],people};
+      gap:list.some(g=>g.state!=='done'&&(g.short.length>0||g.awayIds.length>0)),awayIds:[...new Set(list.filter(g=>g.state!=='done').flatMap(g=>g.awayIds))],people};
   });
   const nextStart=(c:TodayClinic)=>Math.min(...c.groups.filter(g=>g.state==='next').map(g=>g.start),Infinity);
   const rank=(c:TodayClinic)=>c.gap?0:c.state==='now'?1:c.state==='next'?2:3;
@@ -88,7 +89,7 @@ export function todayModel(data:Row,today:string,zone:string,at:number):TodayMod
   return {clinics,groups,from,to,at,ticks,onNow:new Set(clinics.flatMap(c=>c.people.map(x=>x.p.person_id))).size,
     next:starting.length?{time:formatTime(new Date(soonest).toISOString(),zone),groups:starting,on:starting.reduce((n,g)=>n+g.on,0)}:null,
     open:ahead.reduce((n,g)=>n+g.open,0),otherGaps:ahead.reduce((n,g)=>n+g.short.filter(s=>!(places(s)>0)).length,0),
-    awayIds:[...new Set(clinics.flatMap(c=>c.awayIds))],
+    awayIds:[...new Set(ahead.flatMap(g=>g.awayIds))],
     coverKnown:ahead.every(g=>g.list.every(s=>covered.has(s.id)))};
 }
 

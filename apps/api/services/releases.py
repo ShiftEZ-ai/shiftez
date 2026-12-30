@@ -3,11 +3,11 @@
 Both are platform data. Anyone signed in reads the published notes of the versions that run here; only the Developer
 role writes notes or moves a rollout. feature_flags.py decides what a rollout means for one organisation.
 """
-from datetime import timezone
 import logging
+from datetime import UTC
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from apps.api import models as m
@@ -17,9 +17,12 @@ from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.version import __version__
 from packages.contracts import schemas as s
+
 from .audit_log import record_event
 from .common import expected
 from .feature_flags import reaches
+from .platform_cursor import decode as decode_cursor
+from .platform_cursor import encode as encode_cursor
 
 log = logging.getLogger("rota.api")
 BUNDLE_PATH = Path(__file__).resolve().parents[3] / "packages/contracts/release_notes.json"
@@ -33,8 +36,8 @@ def _utc(value):
     if value is None:
         return None
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def load_bundled_notes(bundle_path=None):
@@ -202,11 +205,36 @@ def _rollout(row, everyone):
     return {**record(row, exclude=("created_at", "updated_by")), "reached": sum(reaches(row, o["id"]) for o in everyone)}
 
 
-def rollouts(db, actor):
+def _organisation_selector(db, *, search='', cursor=None, limit=None, settings=None):
+    search = (search or '').strip()
+    require(len(search) <= s.PLATFORM_ORGANISATION_LIMITS['max_search'], 'SEARCH_TOO_LONG', 'Search is too long', 422)
+    limit = limit or (s.PLATFORM_ORGANISATION_LIMITS['page'] if settings else s.PLATFORM_ORGANISATION_LIMITS['rows'])
+    maximum = s.PLATFORM_ORGANISATION_LIMITS['page'] if settings else s.PLATFORM_ORGANISATION_LIMITS['rows']
+    require(1 <= limit <= maximum, 'INVALID_LIMIT', 'Page size is out of range', 422)
+    O = m.Organisation
+    query = select(O.id, O.name)
+    if search:
+        query = query.where(func.lower(O.name).contains(search.casefold()))
+    bound = decode_cursor(cursor, kind='rollout-organisations', search=search.casefold(), settings=settings)
+    if bound:
+        last_name, last_id = bound
+        query = query.where(or_(func.lower(O.name) > last_name,
+                                (func.lower(O.name) == last_name) & (O.id > last_id)))
+    rows = list(db.execute(query.order_by(func.lower(O.name), O.id).limit(limit + 1)))
+    page, more = rows[:limit], len(rows) > limit
+    next_cursor = (encode_cursor(kind='rollout-organisations', search=search.casefold(),
+                                 key=(page[-1].name.casefold(), page[-1].id), settings=settings)
+                   if more and settings else None)
+    return [{'id': row.id, 'name': row.name} for row in page], next_cursor
+
+
+def rollouts(db, actor, settings=None, *, search=None, cursor=None, limit=None):
     _require_manager(actor)
     everyone = organisations(db)
     rows = db.scalars(select(m.FeatureRollout).order_by(m.FeatureRollout.name, m.FeatureRollout.id))
-    return {"rollouts": [_rollout(row, everyone) for row in rows], "organisations": everyone}
+    selected, next_cursor = _organisation_selector(db, search=search, cursor=cursor, limit=limit, settings=settings)
+    return {"rollouts": [_rollout(row, everyone) for row in rows], "organisations": selected,
+            "organisations_next_cursor": next_cursor}
 
 
 def _audited(values):

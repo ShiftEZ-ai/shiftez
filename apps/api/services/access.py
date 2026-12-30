@@ -7,7 +7,7 @@ from apps.api.auth import _live, current_roles, department_person, has_installat
 from apps.api.errors import require
 from apps.api.serialization import record, generation_defaults_record, offline_duties_ttl_hours, published_change_settings
 from .common import scoped, expected, history, range_overlaps, bump_inputs
-from .bulk_settings import limits as bulk_limits
+from .bulk_settings import invalidate_limits, limits as bulk_limits
 
 
 log = logging.getLogger(__name__)
@@ -422,7 +422,11 @@ def department_settings(db, actor, command, settings):
         if value.swap_review_route_id != department.swap_review_route_id:
             require(route.status == 'active', 'ROUTE_STATE', 'Choose an active review route for swaps', 409)
     changed_swaps = any(getattr(department, key) != val for key, val in swap_settings.items())
-    bulk_settings = value.bulk_settings.model_dump() if value.bulk_settings is not None else department.bulk_settings
+    bulk_settings = (s.BulkSettings.model_validate({
+                        **bulk_limits(db, actor, settings),
+                        **value.bulk_settings.model_dump(mode='json', exclude_unset=True),
+                     }).model_dump()
+                     if value.bulk_settings is not None else department.bulk_settings)
     changed_bulk = department.bulk_settings != bulk_settings
     policy_approvals = (value.policy_retire_approvals_required if value.policy_retire_approvals_required is not None
                         else department.policy_retire_approvals_required)
@@ -513,6 +517,8 @@ def department_settings(db, actor, command, settings):
         department.operating_calendar_id = calendar_id
         department.leave_reason_display = leave
         department.bulk_settings = bulk_settings
+        if changed_bulk:
+            invalidate_limits(db, department.id)
         department.policy_retire_approvals_required = policy_approvals
         if changed_animation or changed_controls or changed_print_min_scale or changed_offline_duties_ttl or published_changes:
             from .display_settings import append

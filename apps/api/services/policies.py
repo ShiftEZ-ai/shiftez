@@ -619,7 +619,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
-    from packages.domain.time import aware, local_midnight, zone_info
+    from packages.domain.time import aware, local_midnight, week_start_of, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
     person = person if person is not None else scoped(db, m.Person, person_id, actor)
@@ -721,7 +721,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                 days = timedelta(days=rule['window_days'])
                 lo, hi = min(a - days, local_midnight(day - days, zone)), max(reach + days, local_midnight(day + timedelta(days=1) + days, zone))
             else:
-                periods = workload_windows(a, reach, rule, zone, data['organisation']['week_start'])
+                periods = workload_windows(a, reach, rule, zone, week_start_of(data))
                 lo, hi = min(p[0] for p in periods), max(p[1] for p in periods)
         elif rule['kind'] == 'restriction':
             hi = end

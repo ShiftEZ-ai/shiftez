@@ -25,7 +25,7 @@ from datetime import date
 from packages.contracts import schemas
 from packages.contracts.schemas import (LINE_KINDS, LINE_SETTINGS, PER_PERSON_FIELD, PER_PERSON_KINDS, RULE_GROUP_PROBLEMS,
                                         PolicyDefinition, PolicyInput, line_field)
-from .conditions import INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, _requirements, absolute_values, active_rules, effective_severity, has_each, has_session_lines, level_selector, source_index
+from .conditions import INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, _requirements, absolute_values, active_rules, effective_severity, flat_lines, has_each, has_session_lines, level_selector, source_index
 from .conditions import supervisor_condition
 from .quotas import window_blocks
 
@@ -726,21 +726,10 @@ def _repeat_lines(block_lists, week_start):
 
 # Proof -----------------------------------------------------------------------------------------------------------------
 
-def _flat(lines):
-    """Groups that must all hold inside lines that must all hold are those lines (and a one-line group is its line)."""
-    out = []
-    for line in lines:
-        if 'conditions' in line and line.get('count') != 'each' and (line.get('match', 'all') == 'all' or len(line['conditions']) == 1):
-            out += _flat(line['conditions'])
-        else:
-            out.append(line)
-    return out
-
-
 def _canonical_scope(scope):
     """Who and what a rule copy checks, as a sorted set of requirement lines plus its days and hours."""
     lines = []
-    for line in _flat(_requirements(scope)):
+    for line in flat_lines(_requirements(scope)):
         if 'conditions' in line:
             lines.append(json.dumps(line, sort_keys=True))
         elif (line.get('value') is not None and line.get('op', 'any') not in {'any', 'all', 'none'}
@@ -810,7 +799,7 @@ def _person_scope(scope):
     keep = {k: v for k, v in scope.items() if k not in SESSION_KEYS + ('weekdays', 'start_time', 'end_time', 'conditions')}
     tree = scope.get('conditions')
     if tree:
-        lines = [c for c in _flat(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree])
+        lines = [c for c in flat_lines(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree])
                  if 'conditions' in c or c['field'] not in SESSION_FIELDS | {OUTRANKED, OWN_LINE, INHERITED_LEVEL}]
         if lines:
             keep['conditions'] = {'match': 'all', 'conditions': lines}
@@ -825,14 +814,14 @@ def _canonical_copy(c, copies, id_map):
     tree = scope.get('conditions')
     if tree:
         lines = []
-        for line in _flat(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree]):
+        for line in flat_lines(tree['conditions'] if tree.get('count') != 'each' and tree.get('match', 'all') == 'all' else [tree]):
             if 'conditions' in line or absolute_values(line) is None:
                 lines.append(line)
             elif line['field'] in (OWN_LINE, OUTRANKED):
                 lines.append({'field': '~replaced_by', 'op': 'none', 'values': [json.dumps(_who_wins(copies, line, id_map))]})
             elif line['field'] == OVERRIDDEN:
                 lines.append({**{key: value for key, value in line.items() if key != 'value'},
-                              'values': sorted(id_map.get(v, v) for v in absolute_values(line))})
+                              'values': sorted(id_map.get(v.partition('#')[0], v.partition('#')[0]) + ''.join(v.partition('#')[1:]) for v in absolute_values(line))})
             elif line['field'] == INHERITED_LEVEL:
                 lines.append({'field': '~inherited_level', 'op': line.get('op', 'any'),
                               'values': sorted(json.dumps(_level_meaning(copies, value), sort_keys=True)
@@ -857,6 +846,10 @@ def expanded_copies(copies, id_map=None, week_start=0, select=None):
         hi = max(c['definition']['rule']['ends_on'] for c in quotas)
         workspace = {'department_id': quotas[0].get('department_id'), 'starts_on': lo, 'ends_on': hi}
         quotas = applicable_policies({'workspace': workspace, 'organisation': {'week_start': week_start}, 'policies': quotas})
+        # A line beside others may count periods in which it never holds: those say nothing.
+        quotas = [c for c in quotas if not c.get('_lines_together')
+                  or str(c.get('starts_on') or '') < c['definition']['rule']['ends_on']
+                  and c['definition']['rule']['starts_on'] < str(c.get('ends_on') or '9999-12-31')]
     spans = {}
     for c in [c for c in copies if c['definition']['rule']['kind'] != 'block_quota'] + quotas:
         d = c['definition']

@@ -14,7 +14,8 @@ from packages.contracts import schemas as s
 @pytest.mark.parametrize('overrides', [{}, {'bulk_staged_days': 28}])
 def test_department_settings_undo_restores_effective_deployment_bulk_limits(h, overrides):
     deployment = {'bulk_max_items': 350, 'bulk_direct_max': 25, 'bulk_staged_days': 21,
-                  'rate_bulk_preview_per_minute': 60}
+                  'rate_bulk_preview_per_minute': 60, 'bulk_resolve_max': 50000,
+                  'bulk_page_size': 200, 'bulk_chunk_size': 250, 'bulk_async_threshold': 1000}
     h.settings = replace(h.settings, **deployment)
     h.app = create_app(h.settings, engine=h.app.state.engine)
     with transaction(h.app.state.engine, write=True) as db:
@@ -37,9 +38,9 @@ def test_department_settings_undo_restores_effective_deployment_bulk_limits(h, o
 
 
 @pytest.mark.parametrize('values', [
-    {'bulk_max_items': 5000, 'bulk_direct_max': 3000},
-    {'bulk_max_items': 0}, {'bulk_max_items': 5001},
-    {'bulk_direct_max': -1}, {'bulk_direct_max': 2001},
+    {'bulk_max_items': 50001},
+    {'bulk_max_items': 0},
+    {'bulk_direct_max': -1}, {'bulk_direct_max': 5001},
     {'bulk_max_items': 20, 'bulk_direct_max': 21},
     {'bulk_staged_days': 0}, {'bulk_staged_days': 366},
     {'rate_bulk_preview_per_minute': -1}, {'rate_bulk_preview_per_minute': 10001},
@@ -56,7 +57,7 @@ def test_startup_rejects_bulk_limits_with_the_shared_schema(values):
 @pytest.mark.parametrize('values', [
     {'bulk_max_items': 1, 'bulk_direct_max': 0, 'bulk_staged_days': 1,
      'rate_bulk_preview_per_minute': 0},
-    {'bulk_max_items': 5000, 'bulk_direct_max': 2000, 'bulk_staged_days': 365,
+    {'bulk_max_items': 50000, 'bulk_direct_max': 5000, 'bulk_staged_days': 365,
      'rate_bulk_preview_per_minute': 10000},
 ])
 def test_startup_accepts_shared_bulk_limit_boundaries(values):

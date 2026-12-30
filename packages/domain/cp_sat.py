@@ -750,6 +750,53 @@ def keep_no_worse(model, exempt, exempt_indexes=()):
     return loosened
 
 
+def expression_bounds(expression):
+    """Bounds for an integer expression, including affine expressions returned by OR-Tools."""
+    if isinstance(expression, int):
+        return expression, expression
+    flat = cp_model.FlatIntExpr(expression)
+    low = high = int(flat.offset)
+    for variable, coefficient in zip(flat.vars, flat.coeffs, strict=True):
+        minimum, maximum = variable.domain.min(), variable.domain.max()
+        low += int(coefficient) * (minimum if coefficient >= 0 else maximum)
+        high += int(coefficient) * (maximum if coefficient >= 0 else minimum)
+    return low, high
+
+
+def kept(choices):
+    """Work that stays whatever the run decides already makes one of these true."""
+    return any(expression_bounds(x) == (1, 1) for x in choices)
+
+
+def last_worked(model, own, others):
+    """For (x, when) of a number's own work and of the work of the numbers beside it: literals of which one is true exactly
+    where the last work done is its own (`validation.counted_in`, `quotas._contributions`)."""
+    def any_of(xs):
+        xs = [model.new_constant(x) if isinstance(x, int) else x for x in xs]
+        flag = model.new_bool_var('worked_after')
+        model.add_max_equality(flag, xs)
+        return flag
+    # Own duties with the same later duties of others share their literals: a change of rank needs a few, not some for each duty.
+    until = sorted((end for _, end in others), reverse=True)
+    later = [other for other, _ in sorted(others, key=lambda row: row[1], reverse=True)]
+    alike = {}
+    for x, end in own:
+        alike.setdefault(sum(other > end for other in until), []).append(x)
+    found = alike.pop(0, [])
+    for n, xs in alike.items():
+        if not kept(later[:n]):
+            flag = model.new_bool_var('last_own_work')
+            model.add_min_equality(flag, [any_of(xs), any_of(later[:n]).Not()])
+            found.append(flag)
+    return found
+
+
+def kept_last(own, others):
+    """Whether some of a number's own work (x, when) is kept, and none of the numbers beside it after that."""
+    mine, theirs = ([when for x, when in rows if kept([x])] for rows in (own, others))
+    return bool(mine) and max(mine) >= max(theirs, default=max(mine))
+
+
 def runs(rows, key):
     """Merge equivalent rows in each time slot into a choice equal to their sum.
 
@@ -1304,7 +1351,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                      '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
-    # Limit excuses and cover both read the same kept overlap pairs as the check.
+    # A limit's excuse reads the duty that reports an overlap; cover reads both overlapping bookings, as the check does.
     data['_kept_double_booked'] = DoubleBooked([s for s in protected['shifts'] if not inactive(s)])
     from .overlap import overlap_pair_keys
     data['_kept_overlap_pairs'] = set().union(
@@ -1408,11 +1455,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['issues'] = list({issue_key(f): f for f in displayed}.values())
     control.stage('preparing')
     data['_policy_applies_cache'] = {}  # model building only; the final validation below runs without it
-    # Cache person-independent policy decisions by person as well.  Preparation
-    # asks the same scope predicate repeatedly while compiling workload,
-    # supervision, and score constraints.  This flag is cleared before the
-    # final canonical validation, so it cannot affect reported findings.
-    data['_policy_applies_people'] = True
+    data['_policy_applies_kinds'] = True  # nobody's facts change meanwhile: `own_hours` answers once for all of whom the same is recorded
     data['_allocation_match_cache'] = {}
     data['_workload_matches_cache'] = {}  # regular and overtime choices share the same dated scope facts
     has_overtime = any(p['definition']['rule']['kind'] == 'allocation_overtime' for p in data['policies'])
@@ -3809,11 +3852,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             for sup in sups:
                 load_expr = cp_model.LinearExpr.sum(loads_by_sup[sup])
                 worked_terms = worked_by_sup[sup]
-                if any((w == 1 if isinstance(w, int) else w.domain.min() == 1) for w in worked_terms):
+                if any(expression_bounds(w)[0] == 1 and expression_bounds(w)[1] == 1 for w in worked_terms):
                     model.add(max_load >= load_expr)
                     model.add(min_load <= load_expr)
                 else:
-                    active_vars = [w for w in worked_terms if not isinstance(w, int) and w.domain.max() > 0]
+                    active_vars = [w for w in worked_terms if expression_bounds(w)[1] > 0 and not isinstance(w, int)]
                     if not active_vars:
                         continue
                     worked = active_vars[0] if len(active_vars) == 1 else model.new_bool_var(f'{label}_worked')

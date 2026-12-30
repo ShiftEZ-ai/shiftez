@@ -179,6 +179,22 @@ def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
     assert rota['ends_on'] == '2026-10-18'
 
 
+def test_limits_returns_every_week_in_a_four_week_range(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic four week ceiling', '2026-10-04', '2026-11-01')
+    for day in (4, 11, 18, 25):
+        workspace = h.shift(workspace, f'2026-10-{day:02d}T08:00:00+02:00',
+                            f'2026-10-{day:02d}T12:00:00+02:00', people=[person])['workspace']
+    policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, {'person_id': person})
+    data = h.snapshot(workspace)
+    rows = [row for row in _limits(data, person, date(2026, 10, 4), date(2026, 11, 1))
+            if row['policy_id'] == policy['id']]
+    assert len(rows) == 4
+    starts = [datetime.fromisoformat(row['start']) for row in rows]
+    assert len({start.date() for start in starts}) == 4
+    assert [later - earlier for earlier, later in zip(starts, starts[1:])] == [timedelta(days=7)] * 3
+
+
 def test_workload_rota_period_reaches_the_month_quota_of_an_overnight_duty(h):
     person = h.seed['people'][0]
     workspace = h.workspace('Synthetic Sunday night quota', '2026-10-04', '2026-10-13')

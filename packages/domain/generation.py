@@ -68,7 +68,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 90: fill_priority._order_rounds excludes overlapping typed-reason leave bookings (#5280).
 # 92: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
 # 93: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
-# 96: reserved engine tuple for PR #5372 after syncing origin/main.
+# 95: both duties of an overlap count against limit excuses (#5283).
+# 97: weekly duty strength is anchored at the duty start (#5097).
+# 98: reserved engine tuple for PR #5372 after syncing origin/main.
 ALGORITHM_VERSION = "bounded-greedy-98"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',

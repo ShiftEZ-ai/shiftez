@@ -98,6 +98,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 123: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
 # 124: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 126: submit, approve and publish check live room and area capacity (#5012).
+# 127: both duties of an overlap count against limit excuses (#5283).
+# 129: weekly duty strength is anchored at the duty start (#5097).
 # 130: reserved engine tuple for PR #5372 after syncing origin/main.
 ENGINE_VERSION = "manual-core-130"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
@@ -2504,7 +2506,7 @@ def workload_matches(data, policy, person_id, shift, a, b):
         window = outrank_window(data, rule, lo, hi)
         if window is not None:
             shift = {**shift, '_outrank_window': window}
-    scope_matches = scope_matches_throughout if rule.get('kind') == 'min_rest' else scope_applies
+    scope_matches = scope_matches_throughout if isinstance(rule, dict) and rule.get('kind') == 'min_rest' else scope_applies
     matched = within_dates(counted, a, b, zone) and lo < hi and scope_matches(data, scope, person_id, shift, scope_a, scope_b)
     if cache is not None and not entry[3]:
         entry[2][key] = (original_shift, matched)
@@ -2580,6 +2582,16 @@ def _focal_workload_windows(data, rule, selected, focal, zone, decide=None):
     week_start = data['organisation']['week_start']
     windows = {window for _, _, a, b in selected
                for window in workload_windows(a, b, rule, zone, week_start)}
+    if rule.get('kind') == 'max_duties':
+        # Duty limits count work by start. Keep every selected duty as a window
+        # anchor, but only inspect a window when a focused duty starts inside it.
+        focal_starts = sorted(aware(a) for _, _, a, _ in focal)
+        index = 0
+        for a, b in sorted(windows):
+            index = bisect_left(focal_starts, a, index)
+            if index < len(focal_starts) and focal_starts[index] < b:
+                yield a, b
+        return
     intervals = iter(sorted((aware(a), aware(b)) for _, _, a, b in focal))
     interval = next(intervals, None)
     for a, b in sorted(windows):

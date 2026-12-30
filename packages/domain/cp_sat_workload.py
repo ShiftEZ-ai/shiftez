@@ -464,11 +464,11 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         continue  # its last work is always the last one: the limit for all of the work says it already
                     elif policy['definition']['severity'] != 'mandatory':
                         last = last_worked(model, *ends)  # an advice over in all of the work is not over a second time in its own
-                focal_here = [row[4] for row in nearby if id(row) in focal_ids]
+                # Hours count every duty touching the window. Calendar duty limits count duties by their start.
+                window_rows = nearby if rule['kind'] == 'max_hours' else [row for row in nearby if a <= row[2]]
+                focal_here = [row[4] for row in window_rows if id(row) in focal_ids]
                 if not focal_here or holding == [] or exception_for(data, policy, pid, a, b):
                     continue
-                # Hours count every duty touching the window; duties are counted where they start.
-                window_rows = nearby if rule['kind'] == 'max_hours' else [row for row in nearby if a <= row[2]]
                 plain = (movable and all(id(row) in focal_ids for row in window_rows)
                          and not any(c < b + (b - a) and a - longest < d for c, d in settled))
                 if plain and a not in own_starts:

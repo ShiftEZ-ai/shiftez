@@ -10,15 +10,25 @@ import {personName} from './person_label.js';
 import {copyNumbers,openRulesWords,partExceptionWords} from './rule_view.js';
 import {working} from './loading.js';
 import {whenShort,ruleIcon,storedNumber,sayKey,linkButton,type RulesDesk} from './wb_rules_model.js';
+import {blueprintDriftBadge} from './blueprint_drift.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import type {RuleLine} from './generated.js';
 
 type Applies={policy_id:string;name:string;kind:string;severity:string;applies:boolean;rule:Row;own_line:{id:string;line:number;slot:string}|null;overridden_by:unknown;why:string;
-  /** An approved exception for them on this day. `whole`: it holds the whole period the rule counts, so the check lifts the rule. */exception?:{id:string;starts_on:string;ends_on:string;whole:boolean}};
+  /** An approved exception for them on this day. `whole`: it holds the whole period the rule counts, so the check lifts the rule. */exception?:{id:string;starts_on:string;ends_on:string;whole:boolean};source_surface?:string};
 type Trace={status:string;policy_id:string;line_id?:string|null;rule_name:string;tier?:string|number;scope?:unknown;matched_predicates?:string[];rejected_reason?:string|null;source_surface?:string};
 /** Whom and which day were asked about last, while this page is used. */
 const last={person:'',day:'',name:'',lines:new Map<string,'wins'|'replaced'>()};
+const layerBadges=(source:string|undefined,policy:Row|undefined):HTMLElement[]=>{
+  const badges:HTMLElement[]=[];
+  if(source==='org_floor')badges.push(badge('Org floor','ok','org-floor-layer',{icon:'lock',tip:'Mandatory across every department in this organisation.'}));
+  else if(source==='exception'||source==='rota_adjustment')badges.push(badge('Rota exception','warn','rota-exception-layer',{tip:'This rota-specific exception is evaluated after department rules.'}));
+  else badges.push(badge('Department','neutral','department-layer'));
+  const blueprint=policy?blueprintDriftBadge(policy):null;
+  if(blueprint)badges.push(blueprint);
+  return badges;
+};
 export const askedNow=()=>last.person&&last.lines.size?{name:last.name,lines:last.lines}:null;
 /** The newest question asked: an older one's answer that comes late, from a panel drawn before too, changes nothing. */
 let request=0;
@@ -65,7 +75,8 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     const scope=typeof candidate.scope==='string'?candidate.scope:candidate.scope?JSON.stringify(candidate.scope):'';
     const reason=candidate.rejected_reason|| (candidate.matched_predicates?.length?`Matched ${candidate.matched_predicates.join(', ')}`:'');
     const open=candidate.policy_id?button('Open rule',()=>desk.open(candidate.policy_id,candidate.line_id||undefined),'link-button'):'';
-    return el('li',{},el('div',{class:'wr-trace-head'},el('strong',{},candidate.rule_name),status),el('small',{class:'wr-trace-meta'},[candidate.tier!=null?`Tier ${candidate.tier}`:'',candidate.source_surface||'',scope].filter(Boolean).join(' · ')),reason?el('small',{class:'wr-trace-reason'},reason):'',open);
+    const policy=desk.list().all.find(entry=>String(entry.rule?.id)===String(candidate.policy_id));
+    return el('li',{},el('div',{class:'wr-trace-head'},el('strong',{},candidate.rule_name),el('span',{class:'wr-layer-badges'},...layerBadges(candidate.source_surface,policy?.rule||undefined)),status),el('small',{class:'wr-trace-meta'},[candidate.tier!=null?`Tier ${candidate.tier}`:'',scope].filter(Boolean).join(' · ')),reason?el('small',{class:'wr-trace-reason'},reason):'',open);
   })));
   function draw(rules:Applies[],on:string):Node[]{
     const list=desk.list(),byPolicy=new Map(list.all.flatMap(e=>e.rule?[[String(e.rule.id),e] as const]:[])),groups=new Map<string,{e:Entry|undefined;name:string;rows:Applies[]}>();
@@ -85,7 +96,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
       for(const [l,rs] of given){const k=(oneClinic(l)?sayKey(l)+JSON.stringify(besides(l)):l.id)+rs.map(r=>r.own_line!.slot+(r.exception?.id||'')).sort().join(),was=wins.get(k);if(was)was.n++;else wins.set(k,{l,n:1,rs});}
       const still=lost.filter(l=>![...wins.values()].some(w=>w.l===l));
       const won=[...wins.values()],mine=won.filter(w=>w.l.who?.conditions?.length),others=won.length>6&&mine.length?won.filter(w=>!mine.includes(w)&&!w.rs.some(r=>r.exception)):[],first=others.length?won.filter(w=>!others.includes(w)):won;
-      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs,rows)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),copyNumbers(r.rule,r.severity,!r.applies||r.exception?.whole),r.exception?liftedBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
+      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs,rows)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),copyNumbers(r.rule,r.severity,!r.applies||r.exception?.whole),el('span',{class:'wr-layer-badges'},...layerBadges(r.source_surface,e?.rule||undefined)),r.exception?liftedBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
         first.length>10?el('p',{class:'wr-hint'},`${first.length-10} more`):'',
         others.length?el('p',{class:'wr-hint'},`${plural(others.length,'line')} by place, the same for everyone`):'',
         still.length?el('details',{},el('summary',{},`Replaced for this person (${still.length})`),el('ul',{},...still.map(l=>row(e!,l,1,[])))):'');
@@ -107,7 +118,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
     const names=desk.list().names,stored=storedNumber(desk.list(),e,l),drawn=part?rs.map(r=>copyNumbers(r.rule,r.severity,off.includes(r))):[],where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
     const said=part?drawn.map((x,i)=>`${x.textContent}${off.includes(rs[i])?' (lifted)':''}`).join(', '):stored.number.textContent+(off.length?' (lifted)':'');
     const b=el('button',{type:'button',class:'wr-num','aria-label':`${said} ${stored.unit}: open this line`},part?el('span',{},...drawn.flatMap(x=>[x,' '])):lost?el('s',{},stored.number):stored.number,...(stored.unit?[' ',el('small',{},stored.unit)]:[]));b.addEventListener('click',()=>desk.open(e.id,l.id));
-    return el('li',{},b,el('span',{class:'wr-applies-level'},...(part||lost?[]:stored.levels)),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why?el('small',{class:'wr-applies-why'},why):'');
+    return el('li',{},b,el('span',{class:'wr-applies-level'},...(part||lost?[]:stored.levels)),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),el('span',{class:'wr-layer-badges'},...layerBadges(rs[0]?.source_surface,e?.rule||undefined)),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why?el('small',{class:'wr-applies-why'},why):'');
   }
   context.addEventListener('toggle',()=>{if(context.open!==traceRequested){traceRequested=context.open;void run();}});
   for(const control of [who.input,day.input,workspace.input,service.input,location.input,assignment.input,time.input])control.addEventListener('change',()=>void run());

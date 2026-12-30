@@ -75,7 +75,7 @@ def applies(data, policy, pid, shift, start, end):
 
 
 def _available_buckets(data, policy, pid):
-    from .fairness import _goal_context_key, goal_intervals, goal_period, member_days, rota_dates
+    from .fairness import _goal_context_key, eligibility_intervals, goal_period, member_days, rota_dates
     check = data.get('_check_budget', lambda: None)
     cache = data.get('_distribution_cache')
     key = ('available', _goal_context_key(data, policy), pid) if cache is not None else None
@@ -83,7 +83,7 @@ def _available_buckets(data, policy, pid):
         return cache[key]
     start, end = goal_period(data, policy, pid)
     days = defaultdict(int)
-    for lo, hi in goal_intervals(data, policy, pid, start, min(rota_dates(data)[1], end)):
+    for lo, hi in eligibility_intervals(data, policy, pid, start, min(rota_dates(data)[1], end)):
         check()
         for day in member_days(data, pid, lo, hi):
             check()

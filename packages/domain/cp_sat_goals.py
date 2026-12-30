@@ -10,9 +10,11 @@ from collections import defaultdict
 from fractions import Fraction
 from itertools import islice
 
-from .fairness import (COUNT_METRICS, SCALE, comparison_goal, contribution, counts, expected_share_terms, goal_applies, goal_dials,
-                       goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources, open_weekends,
-                       report_weights, rota_dates, scoring_settings, share_adjustment_terms, supervisable_partners, tolerance_settings)
+from .fairness import (COUNT_METRICS, SCALE, comparison_goal, contribution, counts, equal_share_weight,
+                       expected_share_terms, goal_applies, goal_dials, goal_groups, goal_identity, goal_people,
+                       goal_period, goal_reports, goal_sources, open_weekends, report_weights, rota_dates,
+                       scoring_settings, share_adjustment_terms, supervisable_partners, target_proration_ratio,
+                       tolerance_settings)
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware
 from .conditions import conditions_match
@@ -465,7 +467,7 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
             equal = rule.get('share_by', 'available_days') == 'equal'
             offered = rule.get('share_by') == 'offered' and rule['aim'] != 'target'
             avail = ({pid: _quantity(rows[pid]['overtime_offered_hours']) for pid in who} if offered else
-                     {pid: Fraction(1) if equal else Fraction(rows[pid]['rota_days']) +
+                     {pid: equal_share_weight(data, comparison, pid) if equal else Fraction(rows[pid]['rota_days']) +
                       Fraction(str(history.get(pid, {}).get('available', 0))) for pid in who})
             if not sum(avail.values()) and not offered:
                 avail = dict.fromkeys(who, Fraction(1))
@@ -581,7 +583,11 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
                 divisor = math.gcd(*avail.values()) or 1
                 avail = {pid: value // divisor for pid, value in avail.items()}
             else:
-                avail = {pid: 1 if equal else max(0, round(rows[pid]['available_days'])) for pid in who}
+                if equal:
+                    eq = {pid: equal_share_weight(data, comparison, pid) for pid in who}
+                    avail = {pid: int(eq[pid]) if eq[pid].denominator == 1 else max(0, round(float(eq[pid]))) for pid in who}
+                else:
+                    avail = {pid: max(0, round(rows[pid]['available_days'])) for pid in who}
             days = sum(avail.values())
             if not days:
                 if offered:
@@ -634,9 +640,8 @@ def _target(data, comparison, pid, sources):
         if pid not in sources[goal_identity(source)]['who']:
             continue
         rule = source['definition']['rule']
-        start, end = goal_period(data, source, pid)
         amount = Fraction(str(rule.get('person_amounts', {}).get(pid, rule.get('amount') or 0)))
-        value = amount * Fraction(max(0, (min(last, end) - start).days), max(1, (end - start).days))
+        value = amount * target_proration_ratio(data, source, pid, last)
         result += value
     return result
 

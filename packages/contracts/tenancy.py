@@ -363,7 +363,7 @@ CACHES = {
     "session:_finding_privacy_policies": scoped("policies"),
     "session:_read_projection_memo": scoped("workspaces"),
     **_names("projection", """
-        direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
+        direct_checks fairness_eligible fairness_eligible_spans fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
         summary_check_v2 warm workspace_score
     """, scoped("workspace_read_projections")),
@@ -397,7 +397,7 @@ CACHES = {
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
     "api/services/common:_PUBLICATION_LABELS": scoped("publications"),
     "api/services/duty_reminders:_positions": scoped("departments"),
-    **_names("api/services/fairness", "_department_data_cache _eligibility_cache _goals_building "
+    **_names("api/services/fairness", "_department_data_cache _eligibility_cache _eligibility_spans_cache _goals_building "
              "_department_data_building _eligibility_building", scoped("departments")),
     "api/services/home:_HOME_CACHE": scoped("departments"),
     "api/services/people:_issued_roles_cache": scoped("publications"),

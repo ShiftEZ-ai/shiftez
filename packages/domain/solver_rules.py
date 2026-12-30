@@ -81,7 +81,8 @@ from .rule_serialization import stored_definition
 # 121: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 123: both duties of an overlap count against limit excuses (#5283).
 # 124: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
-COMPILER_VERSION = 'cp-sat-124'
+# 130: prorate fair-share expectations from eligibility start/sub-spans instead of full period (#4821).
+COMPILER_VERSION = 'cp-sat-130'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

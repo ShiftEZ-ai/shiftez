@@ -647,6 +647,8 @@ def history(db, data, policies, alternations=None):
         requests[key] = {'policy': policy, 'raw': raw,
             'source': precise_history(policy, raw) or clinic_union(f.keys_for(policy['definition']['rule'])),
             'intervals': {pid: f.goal_intervals(data, policy, pid, *window) for pid, window in raw.items()},
+            'eligible_intervals': defaultdict(list),
+            'pub_spans': [],
             'people': {pid: {'value': 0.0, 'available': 0.0} for pid in raw},
             'eligible': set(f.goal_people(data, policy)['who']),
             'pairs': defaultdict(lambda: defaultdict(float)), 'weekends': defaultdict(set),
@@ -715,6 +717,13 @@ def history(db, data, policies, alternations=None):
                     for field in ('total', 'selected'):
                         group[field] += row[field]
                 continue
+            pub_lo, pub_hi = publication.starts_on, (publication.effective_until or publication.ends_on)
+            request['pub_spans'].append((pub_lo, pub_hi))
+            for pid, (win_lo, win_hi) in raw.items():
+                clip_lo, clip_hi = max(win_lo, pub_lo), min(win_hi, pub_hi)
+                if clip_lo < clip_hi:
+                    request['eligible_intervals'][pid].extend(
+                        f.eligibility_intervals(context, policy, pid, clip_lo, clip_hi, shifts=snapshot['shifts']))
             for _, pid, other, day, value in (publication_facts(db, department, f.keys_for(rule), start, end, raw,
                     snapshots=[(publication.id, snapshot)], windows={pid: [window] for pid, window in raw.items()},
                     policy=policy, data=context, prepared_context=context) if request['source'] else []):
@@ -742,9 +751,26 @@ def history(db, data, policies, alternations=None):
         if 'turns' not in request and rule.get('distribution', 'people') == 'people':
             keys = set() if request['source'] else set(f.keys_for(rule))
             ledger_keys.update(keys)
+            pub_spans = f._merge_date_intervals(request['pub_spans'])
+            needs_eligible_days = (rule['aim'] == 'target' or rule['metric'] == 'pair_exposure'
+                                   or rule.get('share_by', 'available_days') == 'equal')
+            merged_elig = {}
+            eligible_days = {}
             for pid, intervals in request['intervals'].items():
-                if pid in request['eligible'] and intervals:
-                    audience[pid].append((request, intervals, keys))
+                if pid not in request['eligible'] or not intervals:
+                    continue
+                pub_elig = f._merge_date_intervals(request['eligible_intervals'].get(pid, ()))
+                merged_elig[pid] = pub_elig
+                if needs_eligible_days:
+                    # Preserve exact eligible-day spans across both published rotas and uncovered gaps before/between them.
+                    gap_elig = []
+                    for gap_lo, gap_hi in f._subtract_date_intervals(request['raw'][pid], pub_spans):
+                        gap_elig.extend(f.eligibility_intervals(data, request['policy'], pid, gap_lo, gap_hi))
+                    full_elig = f._merge_date_intervals([*pub_elig, *gap_elig])
+                    eligible_days[pid] = float(sum((hi - lo).days for lo, hi in full_elig))
+                audience[pid].append((request, intervals, pub_elig, keys))
+            request['merged_elig'] = merged_elig
+            request['eligible_days'] = eligible_days
     L = m.FairnessLedger
     if audience:
         # Keep publication membership a Boolean filter so PostgreSQL can hash the IDs
@@ -754,12 +780,11 @@ def history(db, data, policies, alternations=None):
             L.person_id.in_(audience), in_force(db, department, L.publication_id, archived),
         ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
-            for request, intervals, keys in audience[pid]:
-                if not any(a <= day < b for a, b in intervals):
-                    continue
+            for request, intervals, elig_intervals, keys in audience[pid]:
                 if key == f.AVAILABLE:
-                    request['people'][pid]['available'] += float(value)
-                elif key in keys:
+                    if any(a <= day < b for a, b in elig_intervals):
+                        request['people'][pid]['available'] += float(value)
+                elif key in keys and any(a <= day < b for a, b in intervals):
                     rule = request['policy']['definition']['rule']
                     if rule['metric'] == 'weekends':
                         weekend = f.weekend_of(day, rule)
@@ -790,14 +815,15 @@ def history(db, data, policies, alternations=None):
             intervals = defaultdict(list)
             for pid in people:
                 people[pid]['offered'] = 0.0
-                for window in request['intervals'][pid]:
+                for window in request.get('merged_elig', {}).get(pid, request['intervals'][pid]):
                     intervals[window].append(pid)
             for (a, b), who in intervals.items():
                 for pid, value in f.offered_amounts(data, a, b, people=who).items():
                     people[pid]['offered'] += value
         result[key] = {'people': people if rule['metric'] != 'pair_exposure' else {},
                        'pairs': {pid: dict(request['pairs'].get(pid, {})) for pid in request['eligible']}
-                       if rule['metric'] == 'pair_exposure' else {}}
+                       if rule['metric'] == 'pair_exposure' else {},
+                       **({'eligible_days': request['eligible_days']} if request.get('eligible_days') else {})}
         if f.ranked_turns(request['policy']):
             # Strict order: a gap or an overlap in the published record is unknown history, never zero.
             first, _ = f.rota_dates(data)
@@ -1512,7 +1538,36 @@ def distribution(db, actor, metric='duties', who=None, type_ids=None, service_id
                     monthly[pid][day.strftime('%Y-%m')] += value
     if available is None:
         available = sums(db, actor.department_id, [f.AVAILABLE], first, last, people)
-    offered = f.offered_amounts(data, first, last, people=people) if metric in ('overtime_duties', 'overtime_hours') else None
+    elig_spans = None
+    if audience and people:
+        elig_spans = _distribution_eligibility_spans(db, actor, data, rule, first, last, people, inputs,
+                                                     who_filter=who_filter)
+        partial = [pid for pid in people if elig_spans.get(pid) != [(first, last)]]
+        if partial:
+            prorated_avail = defaultdict(float)
+            for pid, day, value in db.execute(select(L.person_id, L.bucket, func.sum(L.value)).where(
+                    L.department_id == actor.department_id, L.metric_key == f.AVAILABLE,
+                    L.bucket >= first, L.bucket < last, L.person_id.in_(partial),
+                    in_force(db, actor.department_id, L.publication_id)).group_by(L.person_id, L.bucket)):
+                if any(lo <= day < hi for lo, hi in elig_spans[pid]):
+                    prorated_avail[pid] += float(value)
+            available = dict(available)
+            for pid in partial:
+                available[pid] = prorated_avail.get(pid, 0.0)
+    if metric in ('overtime_duties', 'overtime_hours'):
+        if elig_spans is not None and any(elig_spans.get(pid) != [(first, last)] for pid in people):
+            offered = dict.fromkeys(people, 0.0)
+            by_interval = defaultdict(list)
+            for pid in people:
+                for interval in elig_spans.get(pid) or ():
+                    by_interval[interval].append(pid)
+            for (lo, hi), ids in by_interval.items():
+                for pid, amount in f.offered_amounts(data, lo, hi, people=ids).items():
+                    offered[pid] += amount
+        else:
+            offered = f.offered_amounts(data, first, last, people=people)
+    else:
+        offered = None
     totals = {pid: sum(monthly[pid].values()) for pid in people}
     basis = available if offered is None else offered
     total, days = sum(totals.values()), sum(basis.values())
@@ -1565,6 +1620,21 @@ def _distribution_audience(db, actor, data, rule, first, last, people, inputs, *
     return set(people) & set(shared['eligible_ids'])
 
 
+_eligibility_spans_cache = OrderedDict()
+
+
+def _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, people, *, metric=None):
+    """Per-person eligibility date intervals over [first, last) for reference distribution shifts."""
+    target_rule = {**rule, 'metric': metric} if metric is not None else rule
+    policy = {'id': 'distribution-audience', 'name': 'Distribution audience', 'status': 'active', 'active': True,
+              'department_id': actor.department_id, 'definition': {'scope': {}, 'rule': target_rule}}
+    context = {**data, '_person_dates_cache': {}, '_policy_applies_cache': {},
+               '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
+    return {pid: [[lo.isoformat(), hi.isoformat()]
+                  for lo, hi in f.eligibility_intervals(context, policy, pid, first, last, shifts=shifts)]
+            for pid in people}
+
+
 def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_stamp, *, snapshots_out=None):
     """Solver eligibility of every department member for one duty filter, shared by each measure and reader.
 
@@ -1578,6 +1648,21 @@ def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_
     from .read_projections import cached_department, department_audience
     from .rule_catalogue import _cache_database
 
+    filters = ('fairness-eligible-v1', first.isoformat(), last.isoformat(),
+               *(sorted(rule.get(field) or []) for field in ('assignment_type_ids', 'service_ids', 'location_ids')),
+               rule['metric'] == 'supervision')
+    stamp = digest([f.VERSION, ENGINE_VERSION, inputs_stamp])
+    key = (_cache_database(db), actor.department_id, digest(filters), stamp)
+    audience_key = department_audience(db, actor, filters, shared_body=True)
+
+    def build_spans(shifts, eligible):
+        if rule['metric'] == 'supervision':
+            return {'supervision': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, eligible, metric='supervision')}
+        return {
+            'duties': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, eligible, metric='duties'),
+            'lead_turns': _distribution_spans_for_shifts(actor, data, rule, shifts, first, last, eligible, metric='lead_turns'),
+        }
+
     def build():
         snapshots = published_snapshots(db, actor.department_id, first, last)
         if snapshots_out is not None:
@@ -1585,24 +1670,84 @@ def _shared_distribution_eligibility(db, actor, data, rule, first, last, inputs_
         if not snapshots:
             return {'published': False, 'has_shifts': False, 'eligible_ids': []}
         shifts = _measured_shifts(data, rule, first, last, None, snapshots)
-        eligible = (_eligible_candidates(actor, data, rule, shifts, snapshots, sorted(_department_members(data)))
-                    if shifts else ())
-        return {'published': True, 'has_shifts': bool(shifts), 'eligible_ids': sorted(eligible)}
+        eligible = sorted(_eligible_candidates(actor, data, rule, shifts, snapshots, sorted(_department_members(data)))
+                          if shifts else ())
+        spans_payload = build_spans(shifts, eligible) if shifts else {}
+        data['_distribution_measured_shifts'] = shifts
+        data['_distribution_spans_payload'] = spans_payload
+        if _read_only(db):
+            cached_department(db, actor, 'fairness_eligible_spans', stamp, lambda: spans_payload,
+                              audience=audience_key)
+            with _fairness_cache_lock:
+                _eligibility_spans_cache[key] = spans_payload
+                while len(_eligibility_spans_cache) > FAIRNESS_CACHE_ENTRIES:
+                    _eligibility_spans_cache.popitem(last=False)
+        return {'published': True, 'has_shifts': bool(shifts), 'eligible_ids': eligible}
 
     if not _read_only(db):
         return build()
-    filters = ('fairness-eligible-v1', first.isoformat(), last.isoformat(),
-               *(sorted(rule.get(field) or []) for field in ('assignment_type_ids', 'service_ids', 'location_ids')),
-               rule['metric'] == 'supervision')
-    stamp = digest([f.VERSION, ENGINE_VERSION, inputs_stamp])
-    key = (_cache_database(db), actor.department_id, digest(filters), stamp)
 
     def durable():
         # Ids only (no names or contacts), so the body is shared by readers with the same rights.
-        return cached_department(db, actor, 'fairness_eligible', stamp, build,
-                                 audience=department_audience(db, actor, filters, shared_body=True))
+        return cached_department(db, actor, 'fairness_eligible', stamp, build, audience=audience_key)
 
     return _single_flight(_eligibility_cache, _eligibility_building, key, durable)
+
+
+def _distribution_eligibility_spans(db, actor, data, rule, first, last, people, inputs_stamp, *, who_filter=None):
+    """Per-person eligibility date spans for `distribution()`, reusing shared spans with zero extra snapshot loads."""
+    from packages.domain.input_manifest import digest
+    from packages.domain.validation import ENGINE_VERSION
+    from .read_projections import department_audience
+    from .rule_catalogue import _cache_database
+
+    bucket = 'supervision' if rule['metric'] == 'supervision' else 'lead_turns' if rule['metric'] == 'lead_turns' else 'duties'
+    raw_spans = None
+    if '_distribution_spans_payload' in data:
+        raw_spans = data['_distribution_spans_payload'].get(bucket)
+    elif '_distribution_measured_shifts' in data:
+        raw_spans = _distribution_spans_for_shifts(actor, data, rule, data['_distribution_measured_shifts'],
+                                                   first, last, people, metric=bucket)
+    elif inputs_stamp is not None and _read_only(db):
+        filters = ('fairness-eligible-v1', first.isoformat(), last.isoformat(),
+                   *(sorted(rule.get(field) or []) for field in ('assignment_type_ids', 'service_ids', 'location_ids')),
+                   rule['metric'] == 'supervision')
+        stamp = digest([f.VERSION, ENGINE_VERSION, inputs_stamp])
+        key = (_cache_database(db), actor.department_id, digest(filters), stamp)
+        with _fairness_cache_lock:
+            payload = _eligibility_spans_cache.get(key)
+            if payload is not None:
+                _eligibility_spans_cache.move_to_end(key)
+        if payload is None:
+            C = m.WorkspaceReadProjection
+            audience_key = department_audience(db, actor, filters, shared_body=True)
+            stored = db.execute(select(C.stamp, C.value).where(
+                C.workspace_id.is_(None), C.audience == audience_key,
+                C.kind == 'fairness_eligible_spans')).one_or_none()
+            if stored is not None and stored.stamp == stamp:
+                payload = stored.value
+                with _fairness_cache_lock:
+                    _eligibility_spans_cache[key] = payload
+                    while len(_eligibility_spans_cache) > FAIRNESS_CACHE_ENTRIES:
+                        _eligibility_spans_cache.popitem(last=False)
+        if payload is not None:
+            raw_spans = payload.get(bucket)
+
+    if raw_spans is None:
+        raw_spans = _distribution_spans_for_shifts(actor, data, rule, (), first, last, people, metric=bucket)
+
+    spans = {pid: [(date.fromisoformat(lo), date.fromisoformat(hi)) for lo, hi in raw_spans[pid]]
+             if pid in raw_spans else [(first, last)]
+             for pid in people}
+    if who_filter:
+        tree = tag_scope(data, {'conditions': who_filter})['conditions']
+        who_policy = {'id': 'distribution-who', 'name': 'Distribution filter', 'status': 'active', 'active': True,
+                      'department_id': actor.department_id,
+                      'definition': {'scope': {'conditions': tree}, 'rule': {**rule, 'period': 'rota'}}}
+        ctx = {**data, '_person_dates_cache': {}}
+        for pid in people:
+            spans[pid] = f._intersect_date_intervals(spans[pid], f.goal_intervals(ctx, who_policy, pid, first, last))
+    return spans
 
 
 def _measured_shifts(data, rule, first, last, people, snapshots):
@@ -1629,6 +1774,7 @@ def _eligible_distribution_people(db, actor, data, rule, first, last, people, *,
     if snapshots is None:
         snapshots = published_snapshots(db, actor.department_id, first, last)
     shifts = _measured_shifts(data, rule, first, last, people, snapshots)
+    data['_distribution_measured_shifts'] = shifts
     if not shifts:
         # An explicit audience still has a zero count when there are no duties to measure.
         return set(people) if filtered else set()

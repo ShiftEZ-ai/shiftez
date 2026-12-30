@@ -217,6 +217,41 @@ class FeatureRollout(Record, Base):
                       CheckConstraint("percent BETWEEN 0 AND 100", name="ck_feature_rollouts_percent"))
 
 
+class StatusNotice(Record, Base):
+    """Platform incident and maintenance notices. Only approved entries are public."""
+    __tablename__ = "status_notices"
+    kind: Mapped[str] = mapped_column(String(16))
+    component: Mapped[str] = mapped_column(String(16))
+    approved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    state: Mapped[str] = mapped_column(String(16))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (
+        CheckConstraint("kind IN ('incident','maintenance')", name="ck_status_notices_kind"),
+        CheckConstraint("state IN ('investigating','identified','monitoring','resolved','scheduled','in_progress','completed')",
+                        name="ck_status_notices_state"),
+        CheckConstraint("ends_at IS NULL OR ends_at > starts_at", name="ck_status_notices_window"),
+        CheckConstraint("component IN ('api','database','worker')", name="ck_status_component"),
+        Index("ix_status_notices_window", "approved", "starts_at", "id"),
+    )
+
+
+class StatusIntake(Record, Base):
+    """Redacted, unauthenticated support or incident intake. It is platform data and has no tenant key."""
+    __tablename__ = "status_intakes"
+    kind: Mapped[str] = mapped_column(String(16))
+    area: Mapped[str] = mapped_column(String(16))
+    symptom: Mapped[str] = mapped_column(String(16))
+    __table_args__ = (
+        CheckConstraint("kind IN ('support','incident')", name="ck_status_intakes_kind"),
+        CheckConstraint("area IN ('sign_in','schedule','requests','notifications','calendar','other')", name="ck_status_area"),
+        CheckConstraint("symptom IN ('unavailable','slow','error','missing_update','help')", name="ck_status_symptom"),
+        Index("ix_status_intakes_created", "created_at", "id"),
+    )
+
+
 class BillingPlan(Record, Base):
     """A plan organisations can choose. Money is in the currency's smallest unit; a missing limit is no limit."""
     __tablename__ = "billing_plans"

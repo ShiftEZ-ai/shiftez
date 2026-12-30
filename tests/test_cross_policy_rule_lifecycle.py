@@ -58,3 +58,17 @@ def test_narrow_stricter_rule_is_allowed_and_other_tenant_is_isolated():
 
     assert not [item for item in findings if item['category'] == 'weakens_mandatory_floor']
     assert all('foreign' not in (item['predecessor_id'], item['successor_id']) for item in findings)
+
+
+def test_policy_check_api_rejects_a_weaker_successor_against_an_active_rule(h):
+    h.policy({'kind': 'min_rest', 'hours': 12})
+
+    response = h.client('coordinator').post('/api/policies/check', json={'definition': {
+        'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'min_rest', 'hours': 10},
+    }})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert not payload['compatible']
+    assert any(item['category'] == 'weakens_mandatory_floor' for item in payload['issues'])
+    assert payload['lifecycle_findings'][0]['predecessor_revision'] == 1

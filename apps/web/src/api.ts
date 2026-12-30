@@ -10,8 +10,15 @@ import {recordError,recordRequest,clearFeedbackContext} from './feedback_context
 import {recoveryAccountKey} from './signin_recovery.js';
 
 export class ApiError extends Error {
-  constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
+  constructor(public code:string,message:string,public status:number,public details?:unknown,public ux:ApiErrorUX=apiErrorUX(status,code)){super(message);}
 }
+/** The recovery surface shared by error messages, status notices, and telemetry-safe UI decisions. */
+export type ApiErrorUX='authentication'|'permission'|'billing'|'maintenance'|'network'|'unknown';
+export const apiErrorUX=(status:number,code=''):ApiErrorUX=>
+  status===0?'network':status===503?'maintenance':status===402?'billing':
+  ['PLAN_ENDED','PLAN_LIMIT_REACHED','INVOICES_NOT_SET_UP','PAYMENT_REQUIRED','PAYMENT_PROVIDER_OFF'].includes(code)?'billing':
+  status===401&&code==='ORGANISATION_PAUSED'?'permission':
+  status===403&&['SESSION_EXPIRED','CSRF_FAILED'].includes(code)?'authentication':status===403?'permission':'unknown';
 // Keep only the recovery the current screen can offer. A missing record says nothing about the cause.
 export class UnavailableChange extends ApiError {
   constructor(recovery:string,checking:boolean,code='NOT_FOUND',status=404){
@@ -269,11 +276,31 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 // The request path also runs without a page (Node checks of api.ts): the event only where a window is.
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
-type RequestOptions=RequestInit & {question?:true;page?:boolean};
+type RequestOptions=RequestInit & {question?:true;page?:boolean;retryAttempt?:number};
 /** The write budget shared by ordinary saves and the counted closure write. */
 export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
 const readMethod=(method?:string)=>!method||method==='GET'||method==='HEAD';
+const SAFE_READ_RETRIES=2,SAFE_READ_MAX_DELAY=30_000;
+/** Parse both Retry-After forms from JSON endpoints. Invalid and already elapsed dates refuse a retry. */
+export function retryAfterMs(value:string|null,now=serverNow(),maximum=SAFE_READ_MAX_DELAY):number|null{
+  if(value===null)return null;
+  const raw=value.trim();if(!raw)return null;
+  if(/^\d+(?:\.\d+)?$/.test(raw)){
+    const seconds=Number(raw);if(!Number.isFinite(seconds)||seconds<0)return null;
+    return Math.min(maximum,Math.round(seconds*1000));
+  }
+  const at=Date.parse(raw);if(!Number.isFinite(at)||at<=now)return null;
+  return Math.min(maximum,at-now);
+}
+function waitForSafeRead(ms:number,signal?:AbortSignal|null):Promise<void>{
+  return new Promise((resolve,reject)=>{let timer:ReturnType<typeof setTimeout>|undefined;
+    const abort=()=>{if(timer!==undefined)clearTimeout(timer);signal?.removeEventListener('abort',abort);reject(new ApiError('PAGE_LEFT','The page that asked for this was left.',0));};
+    const done=()=>{if(timer!==undefined)clearTimeout(timer);signal?.removeEventListener('abort',abort);resolve();};
+    if(signal?.aborted){abort();return;}timer=setTimeout(done,ms);signal?.addEventListener('abort',abort,{once:true});
+  });
+}
+function apiStatus(detail:Record<string,unknown>){if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('api-status',{detail}));}
 /** `stop` ends with `own` (the page's, or a form's) until the request is over: a page's signal lives as long as the page,
  *  so a listener left on it would keep every finished request's options and reply path. */
 function endsWith(own:AbortSignal|null|undefined,stop:AbortController):()=>void{
@@ -378,8 +405,8 @@ export function endFirstReads(me:Me,address:string){
   }catch{/* not kept: the app asks */}
 }
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
-  const {question,page,...http}=options;
-  const generation=sessionGeneration,reading=question||readMethod(http.method);
+  const {question,page,retryAttempt=0,...http}=options;
+  const generation=sessionGeneration,reading=question||readMethod(http.method),safeRead=readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
   if((!options.method||options.method==='GET')&&path!=='/api/pulse')readsSent++;
   const headers=clientHeaders(options.headers);headers.set('Accept','application/json');
@@ -403,6 +430,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const endpoint=path.split('?')[0];
     // Failed requests go into a diagnostic report's recent errors (method, path and outcome; never the query or body).
     recordError(`${options.method||'GET'} ${endpoint} · no response`,'network');
+    apiStatus({status:0,code:'READ_UNAVAILABLE',ux:'network'});
     const lost=(code:string,message:string)=>new ApiError(code,message,0);
     if(SIGNIN_PATHS.has(endpoint))throw lost('SIGNIN_UNAVAILABLE',SIGNIN_UNAVAILABLE_MESSAGE);
     if(endpoint==='/api/policies/check')throw lost('CHECK_NOT_RECEIVED','Rule check unavailable. No changes were saved. Try again when connected.');
@@ -438,6 +466,14 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // Busy reads show the server's explanation and Retry without changing the overall connection status.
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
   answered(busyRead?null:[502,503,504].includes(response.status));
+  // Retry only safe reads, and only twice. A missing header gets a small bounded backoff, while malformed or stale
+  // headers are surfaced immediately so a proxy cannot turn a bad value into an unbounded client loop.
+  if(safeRead&&[429,503].includes(response.status)&&retryAttempt<SAFE_READ_RETRIES){
+    const header=response.headers.get('Retry-After');
+    const delay=header===null?Math.min(1000*2**retryAttempt,SAFE_READ_MAX_DELAY):retryAfterMs(header);
+    if(delay!==null){unread(response);answered(null);await waitForSafeRead(delay,options.signal);
+      return sent<T>(path,{...options,retryAttempt:retryAttempt+1},answered,catalogueAttempt,replayed,onSession);}
+  }
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
   // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
   const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
@@ -484,7 +520,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
-    throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details);
+    const ux=apiErrorUX(response.status,error.code);
+    apiStatus({status:response.status,code:error.code,ux,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});
+    throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details,ux);
   }
   if(path==='/api/me'&&parsed){
     const id=response.headers.get(SESSION_HEADER),token=id?csrf():'';
@@ -498,6 +536,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const digest=tag?undefined:textDigest(text);
   if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
+  if(response.ok&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('api-status-clear'));
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:asked,epoch});
   noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;

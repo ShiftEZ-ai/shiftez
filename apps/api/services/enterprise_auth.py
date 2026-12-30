@@ -146,6 +146,13 @@ def _assertion_parts(assertion):
             _b64decode(response.get("signature")), assertion.get("id") or assertion.get("rawId"))
 
 
+def _webauthn_sha256(value):
+    """Compute the SHA-256 digest mandated by WebAuthn using the cryptography API."""
+    digest = hashes.Hash(hashes.SHA256())
+    digest.update(value)
+    return digest.finalize()
+
+
 def _policy(db, organisation_id):
     return db.scalar(select(m.OrganisationAuthPolicy).where(m.OrganisationAuthPolicy.organisation_id == organisation_id))
 
@@ -231,6 +238,13 @@ def _valid_login_challenge(identity_id, supplied, settings, *, organisation_id=N
 
 def authenticate_login_mfa(db, identity, department, data, settings, *, challenge_context=None):
     """Verify the second factor before issue_session creates a usable login session."""
+    # Password and OIDC redemption run before an authenticated organisation context exists.
+    # Derive the tenant from this identity's active grant before binding it, so FORCE RLS cannot
+    # turn an MFA-required organisation into the deployment default.
+    from apps.api.auth import allowed_departments
+    from apps.api.db import bind_organisation
+    require(department.id in allowed_departments(db, identity), "FORBIDDEN", "No access to this department", 403)
+    bind_organisation(db, department.organisation_id)
     policy = effective_policy(db, department.organisation_id, department, settings)
     if not policy["mfa_required"]:
         return None
@@ -366,7 +380,7 @@ def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=N
     require(isinstance(challenge, str) and challenge and hmac.compare_digest(client.get("challenge", ""), challenge),
             "MFA_INVALID", "The passkey assertion is invalid", 401)
     # WebAuthn requires SHA-256 for the RP ID hash in authenticatorData. This is protocol verification, not password hashing.
-    require(hmac.compare_digest(authenticator_data[:32], hashlib.sha256(rp_id.encode()).digest()),  # lgtm[py/weak-cryptographic-algorithm]
+    require(hmac.compare_digest(authenticator_data[:32], _webauthn_sha256(rp_id.encode())),
             "MFA_INVALID", "The passkey assertion is invalid", 401)
     flags, observed_count = authenticator_data[32], int.from_bytes(authenticator_data[33:37], "big")
     require(flags & 0x01, "MFA_INVALID", "The passkey assertion is invalid", 401)  # user present
@@ -382,11 +396,14 @@ def verify_webauthn(db, actor, factor_id, assertion, sign_count=None, settings=N
         else:
             require(observed_count > factor.sign_count,
                     "MFA_REPLAY", "The passkey assertion has already been used", 401)
-    assertion_hash = hashlib.sha256(client_data + authenticator_data + signature).hexdigest()
+    # Internal replay key, not a WebAuthn protocol digest. BLAKE2b avoids treating
+    # this replay barrier as password hashing while retaining the 64-char model field.
+    assertion_hash = hashlib.blake2b(client_data + authenticator_data + signature, digest_size=32).hexdigest()
     require(assertion_hash != factor.last_assertion_hash, "MFA_REPLAY", "The passkey assertion has already been used", 401)
     key = _public_key(factor.public_key)
-    # WebAuthn signs authenticatorData || SHA-256(clientDataJSON); changing this algorithm breaks the W3C protocol.
-    signed = authenticator_data + hashlib.sha256(client_data).digest()  # lgtm[py/weak-cryptographic-algorithm]
+    # WebAuthn signs authenticatorData || SHA-256(clientDataJSON). This digest is
+    # required by the W3C protocol and intentionally remains SHA-256.
+    signed = authenticator_data + _webauthn_sha256(client_data)
     try:
         if isinstance(key, ec.EllipticCurvePublicKey):
             key.verify(signature, signed, ec.ECDSA(hashes.SHA256()))

@@ -333,6 +333,10 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     require(result is not None and not result.Session.revoked,
             "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
     session, department = result.Session, result.Department
+    # Session policy and MFA records are organisation-owned and FORCE RLS protected.
+    # The organisation comes from the authenticated session's department, never from a request field.
+    from .db import bind_organisation
+    bind_organisation(db, department.organisation_id)
     limits = session_limits_for(db, department, settings)
     state = _session_with_activity(db, session, result, department.revision)
     _check_deadline(session, state, limits, moment)
@@ -590,10 +594,15 @@ def issue_session(db, identity: Identity, department_id: str | None, settings, *
                 {"departments": [{"id": d, "name": names[d]} for d in allowed]})
         department_id = allowed[0]
     require(department_id in allowed, "FORBIDDEN", "No access to this department", 403)
+    # The policy table is FORCE RLS protected. Bind only after the selected department has been
+    # proven to be one of this identity's active grants, never from a caller-supplied organisation id.
+    from .db import bind_organisation
+    department = db.get(Department, department_id)
+    require(department is not None, "FORBIDDEN", "No access to this department", 403)
+    bind_organisation(db, department.organisation_id)
     if not mfa_verified:
         from .services.enterprise_auth import effective_policy
-        require(not effective_policy(db, db.get(Department, department_id).organisation_id,
-                                     db.get(Department, department_id), settings)["mfa_required"],
+        require(not effective_policy(db, department.organisation_id, department, settings)["mfa_required"],
                 "MFA_REQUIRED", "Multi-factor authentication is required", 401)
     token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
     idle, hours = session_limits_for(db, db.get(Department, department_id), settings)

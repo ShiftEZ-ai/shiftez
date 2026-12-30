@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 
 from apps.api import auth, identity_store, main, models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services import auth_configuration
 from packages.contracts.schemas import AuthSettings, LoginInput
@@ -20,6 +20,27 @@ from .test_password_login import PASSWORD, USERNAME, client_for, production, pro
 def attempt(h, settings, identifier=USERNAME, password=PASSWORD, peer="testclient", **values):
     return auth.password_login(h.app.state.engine,
                                LoginInput(username=identifier, password=password, **values), peer, settings)
+
+
+@pytest.mark.parametrize("database", DATABASES)
+def test_password_login_binds_organisation_before_resolving_mfa_policy(request, database, tmp_path):
+    """FORCE RLS must not hide an organisation MFA policy during unauthenticated password login."""
+    h = request.getfixturevalue(database)
+    settings, _, identity_id = provision(h, tmp_path)
+    recovery = "SYNTHETIC-PASSWORD-RECOVERY"
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, h.seed["organisation_id"])
+        db.add(m.OrganisationAuthPolicy(organisation_id=h.seed["organisation_id"], mfa_required=True,
+                                        mfa_methods=["recovery"]))
+        db.add(m.MfaRecoveryCode(organisation_id=h.seed["organisation_id"], identity_id=identity_id,
+                                 code_hash=auth.digest(recovery)))
+    first = attempt(h, settings)
+    assert isinstance(first, Problem) and first.code == "MFA_REQUIRED"
+    second = attempt(h, settings, mfa_code=recovery, mfa_challenge=first.details["challenge"])
+    assert not isinstance(second, Problem)
+    with transaction(h.app.state.engine) as db:
+        session = db.get(m.Session, second["session_id"])
+        assert session.identity_id == identity_id and session.department_id == h.seed["department_id"]
 
 
 def provider(identity_id, mode="both"):

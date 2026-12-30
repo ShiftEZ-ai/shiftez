@@ -429,12 +429,20 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
             accounts.adopt(db, settings, identity, username)
     require(identity is not None, "UNPROVISIONED_IDENTITY", "Ask your admin to add your institutional sign-in and give you an access role", 403)
     allowed = allowed_departments(db, identity)
-    # Snapshot the requirement at the verified callback.  A policy change while
-    # the browser is choosing a department must never turn a required factor into
-    # an MFA-less session.
-    policies = {d.id: enterprise_auth.effective_policy(db, d.organisation_id, d, settings)
-                for d in (db.get(m.Department, department_id) for department_id in allowed)}
-    mfa_required = any(policy["mfa_required"] for policy in policies.values())
+    # Snapshot the requirement at the verified callback when every candidate belongs
+    # to one organisation. A transaction cannot safely bind multiple tenants, so a
+    # cross-organisation identity defers policy resolution until department choice.
+    departments = [db.get(m.Department, department_id) for department_id in allowed]
+    require(all(department is not None for department in departments), "FORBIDDEN", "No access to this department", 403)
+    organisation_ids = {department.organisation_id for department in departments}
+    if len(organisation_ids) == 1:
+        from .db import bind_organisation
+        bind_organisation(db, departments[0].organisation_id)
+        policies = {department.id: enterprise_auth.effective_policy(db, department.organisation_id, department, settings)
+                    for department in departments}
+        mfa_required = any(policy["mfa_required"] for policy in policies.values())
+    else:
+        mfa_required = True
     if flow is not None:
         flow.verified_identity_id = identity.id
         flow.mfa_required = mfa_required
@@ -487,6 +495,8 @@ def choose_department(db, settings, continuation, browser, department_id, *, rea
     department = db.get(m.Department, department_id)
     require(department is not None and department.id in allowed_departments(db, identity),
             "FORBIDDEN", "No access to this department", 403)
+    from .db import bind_organisation
+    bind_organisation(db, department.organisation_id)
     policy = enterprise_auth.effective_policy(db, department.organisation_id, department, settings)
     mfa_required = bool(flow.mfa_required or policy["mfa_required"])
     mfa_verified = False

@@ -3696,6 +3696,15 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
         lease_margin = heartbeat_seconds + lease_settings.db_pool_timeout_seconds
         lease_deadline = claim["lease_started"] + JOB_LEASE_SECONDS - lease_margin
+        hard_job_deadline = None
+        if claim['kind'] == 'generation':
+            from packages.contracts.schemas import GenerationOptions
+            run_options = GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
+            # The lease ticker must not turn a solver deadline into an
+            # indefinitely renewable job.  This uses the frozen run option
+            # and a small, explicit finish grace. Search extensions do not
+            # move the outer wall-clock boundary.
+            hard_job_deadline = started + run_options.search_minutes * 60 + run_options.generation_stop_grace_seconds
         def report(update):
             nonlocal progress, needs_resync, progress_reported_at
             with progress_lock:
@@ -4010,7 +4019,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 return alive
         def maintain_lease():
             while True:
-                interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))
+                interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()),
+                               max(0, hard_job_deadline - time.monotonic()) if hard_job_deadline is not None else heartbeat_seconds)
                 page_ready = False
                 if progress_wake is None:
                     if finished.wait(interval):
@@ -4020,7 +4030,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     progress_wake.clear()
                 if finished.is_set():
                     return
-                if time.monotonic() >= lease_deadline:
+                if time.monotonic() >= lease_deadline or (hard_job_deadline is not None and time.monotonic() >= hard_job_deadline):
                     stopped.set()
                     return
                 try:
@@ -4083,7 +4093,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         'release_memory': release_search_memory,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence,
-                                        '_recovering_checkpoint': recovering_checkpoint} if native_cp_sat else {}), **diagnostic)
+                                        '_recovering_checkpoint': recovering_checkpoint,
+                                        '_hard_deadline': hard_job_deadline} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
                 held.computed()  # from here on a stop lets the result be stored

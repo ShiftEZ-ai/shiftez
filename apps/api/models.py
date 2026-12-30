@@ -1083,9 +1083,14 @@ class Eligibility(Withdrawable, InsertionOrdered, Record, DepartmentRecord, Base
     __tablename__ = "eligibilities"
     person_id: Mapped[str] = mapped_column(ForeignKey("people.id"), index=True)
     service_id: Mapped[str] = mapped_column(ForeignKey("services.id"))
+    # Empty means the legacy service grant. A non-empty value is an exact,
+    # department-scoped composite-service grant and is never a standalone grant.
+    scope_service_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    duty_mode: Mapped[str] = mapped_column(String(16), default="any", server_default="any")
     starts_on: Mapped[date] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
-    __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),)
+    __table_args__ = (CheckConstraint("ends_on IS NULL OR ends_on > starts_on"),
+                      CheckConstraint("duty_mode IN ('any', 'regular', 'overtime')"),)
 
 
 class CapabilityGrant(InsertionOrdered, Record, DepartmentRecord, Base):

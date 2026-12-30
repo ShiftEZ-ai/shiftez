@@ -147,7 +147,7 @@ TABLES = {
         "generation_defaults wish_settings display_settings bulk_settings weekend_days "
         "swap_kinds_allowed cover_alert_lead_hours email_settings"),
     "display_settings_versions": Table(DEPARTMENT, "definition"),
-    "eligibilities": Table(DEPARTMENT),
+    "eligibilities": Table(DEPARTMENT, "scope_service_ids"),
     "email_deliveries": Table(DEPARTMENT),
     "event_occurrences": Table(DEPARTMENT, "data"),
     "event_stream_leases": Table(platform("Short-lived per-identity SSE stream leases")),

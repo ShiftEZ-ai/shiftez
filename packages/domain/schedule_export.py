@@ -13,6 +13,7 @@ from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, Schedu
 from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import inactive
 from .reports import clean_unit_number, csv_text, shift_session_units
+from .schedule_facts import session_facts
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
 from .time import aware
 from .validation import finding_observations
@@ -366,6 +367,7 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         return text
 
     for shift in shifts:
+        facts = session_facts(shift)
         raw_start = shift["start"]
         start = parsed(raw_start)
         start_stamp = stamp(raw_start)
@@ -378,15 +380,15 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         else:
             service_key, service_names = svc_entry
         participants = shift["participants"] if not inactive(shift) else []
-        status = ("Cancelled" if shift.get("cancelled") else "Closed" if shift.get("closed")
-                  else "Scheduled" if participants else "Unassigned")
+        status = {"cancelled": "Cancelled", "closed": "Closed", "scheduled": "Scheduled",
+                  "unassigned": "Unassigned"}[facts["state"]]
         absent, double_booked = absent_people(shift), double_booked_people(shift)
         coverage = _coverage_value(shift, validation, include_coverage=include_coverage, person_id=person_id,
                                    absent=absent, double_booked=double_booked)
         sup_scope = participants if person_id is None else own_and_paired(participants, person_id)
         sup = session_supervision_summary(sup_scope)
         sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])
-        units = shift_session_units(shift)
+        units = facts["units"]
         what = (start_stamp[:10], shift["id"], shift["type_snapshot"]["name"],
                 locations.get(shift["location_id"], ""), service_names)
         when = (start_stamp, stamp(shift["end"]))

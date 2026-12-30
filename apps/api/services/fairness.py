@@ -1812,9 +1812,14 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
         zone = snap['timezone']
         context = {**goal_data, **published_places(goal_data, issued_places(snap)),
                    '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}} if goal is not None else None
-        closure_policies = active_absence_closure_policies(context if context is not None else goal_data)
+        # The drill-down must use the same closure policy as the value ledger.
+        # For ordinary fairness metrics there is no goal context, so resolving
+        # against ``None`` previously dropped every closed session from rows
+        # while its stored value still counted it.
+        closure_policies = active_absence_closure_policies(context if context is not None else snap)
+        fact_data = context if context is not None else snap
         for shift in snap['shifts'] if days[pub.id] else []:
-            if not counts_in_workload_targets(context if context is not None else goal_data, shift, policies=closure_policies) or not f.counts(rule, shift):
+            if not counts_in_workload_targets(fact_data, shift, policies=closure_policies) or not f.counts(rule, shift):
                 continue
             for p in f.metric_participants(metric, shift):
                 if p.get('person_id') != person_id or f.local_day(p['start'], zone) not in days[pub.id]:

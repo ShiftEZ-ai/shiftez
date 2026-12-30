@@ -873,6 +873,7 @@ class FindingCauses:
         if code == 'LEAD_GAP' and detail.get('affected_shift_ids'):
             peers = [self.shifts[peer_id] for peer_id in detail['affected_shift_ids'] if peer_id in self.shifts] or [shift]
         eligible, population, qualified_population, places = set(), set(), set(), 0
+        lead_pool_breakdown = None
         unbounded = False
         definition = self.definitions.get(sid)
         if definition is None:
@@ -1002,7 +1003,18 @@ class FindingCauses:
                 else:
                     candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
+                available_candidates = set(candidates)
                 candidates = leadership.coverage_qualified_people(data, candidates, peer, a, b)
+                ordered = [requirement for requirement in leadership.requirements(data, peer, a, b)
+                           if requirement.get('selection_order')]
+                if ordered:
+                    tier_people = leadership.ordered_candidate_pool(
+                        data, peer, ordered, candidates, a, b)
+                    candidates = {pid: 1 for pid in candidates if pid in tier_people}
+                    scope = (policy or {}).get('definition', {}).get('scope') or {}
+                    lead_pool_breakdown = leadership.staffing_pool_breakdown(
+                        data, available_candidates, scope, a, b,
+                        available=candidates, tier_people=tier_people)
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,
                     {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)}
@@ -1051,6 +1063,8 @@ class FindingCauses:
             result['cause'].update(population_people=len(population), qualified_people=len(qualified_population))
         result['cause'].update(actual=detail.get('available', detail.get('qualified_supervisors', 0)),
                                eligible_people_basis='potential_cover_known_records')
+        if lead_pool_breakdown is not None:
+            result['cause']['eligible_people_breakdown'] = lead_pool_breakdown
         return result
 
     def allocation_order(self, detail, place, filled):

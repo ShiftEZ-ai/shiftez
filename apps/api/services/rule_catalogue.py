@@ -449,6 +449,12 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
             if line['id'] not in numeric:
                 steps.append(('held_none', line['id'], None))  # authored None-only lines still have reach
     cuts = {key: sorted(bounds) for key, bounds in cuts.items()}
+    line_scopes = {}
+    for row in rows:
+        for copy in _strength_copies(row):
+            template = copy.get('template_line') or {}
+            line_scopes[template.get('id')] = (
+                copy.get('definition', {}).get('scope') or {}, template)
     for step, line, n in steps:
         if step == 'would':
             would[line] = would.get(line, set()) | people(questions[n])
@@ -458,6 +464,17 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=No
             held.setdefault(line, set()).update(people(questions[n]))
         else:
             held[line] = would.get(line, set())
+    # Reach is a person-side projection, but staffing lines also have factual
+    # duty-side admission boundaries.  Apply the same pool boundary used by
+    # lead validation and the solver before returning preview answers.
+    from packages.domain.leadership import catalogue_staffing_pool
+    for line_id, people in list(would.items()):
+        scope, template = line_scopes.get(line_id, ({}, {}))
+        if any(template.get('settings', {}).get(kind) is not None
+               for kind in ('team_lead_requirement', 'minimum_cover', 'handover_overlap')):
+            would[line_id] = catalogue_staffing_pool(data, people, scope, a, b, line=template)
+            if line_id in held:
+                held[line_id] = catalogue_staffing_pool(data, held[line_id], scope, a, b, line=template)
     return would, held
 
 
@@ -2849,7 +2866,7 @@ def _collect_warnings(db, actor, entry, untagged_rule, row, once, data, near, wo
     rule = row['definition']['rule']
     lines = untagged_rule['lines']
     warnings = []
-    warnings.extend(_pool_shortfall_warnings(entry, rule, lines, would))
+    warnings.extend(_pool_shortfall_warnings(entry, rule, lines, would, data=data, a=a, b=b))
     if catalogue_id == 'companion_cover':
         warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
     if catalogue_id == 'allocation_order':
@@ -2961,7 +2978,8 @@ def _saved_rule_warnings(db, actor, entry, raw_policy, tagged_policy, visible_li
         replaced=[raw_policy['id']], stored=False, ends_on=raw_policy.get('ends_on'), active_rows=active_rows)
 
 
-def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None):
+def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None,
+                             data=None, a=None, b=None):
     from packages.contracts.rule_catalogue import slot_for_number, staffing_pool_message
     found = []
     for n, line in enumerate(lines):
@@ -2974,7 +2992,15 @@ def _pool_shortfall_warnings(entry, rule, lines, would, *, active_only=None):
         if slot['kind'] not in {'minimum_cover', 'team_lead_requirement', 'handover_overlap'}:
             continue
         # Union over the line's effective dates is a cheap, conservative upper bound.
-        pool = len(would.get(line['id'], ()))
+        pool_people = set(would.get(line['id'], ()))
+        if data is not None and a is not None and b is not None:
+            from packages.domain.leadership import catalogue_staffing_pool
+            scope = {'conditions': (line.get('who') or {}).get('conditions', [])}
+            where = line.get('where') or {}
+            if where.get('conditions'):
+                scope['conditions'] = [*scope['conditions'], *where['conditions']]
+            pool_people = catalogue_staffing_pool(data, pool_people, scope, a, b, line=line)
+        pool = len(pool_people)
         required = 2 if slot['kind'] == 'handover_overlap' else minimum['value']
         if required > pool:
             found.append({'kind': 'pool_shortfall', 'line': n, 'line_id': line['id'],

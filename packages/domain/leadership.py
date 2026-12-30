@@ -565,6 +565,132 @@ def _candidate_groups(data, shift, requirement, candidates, a, b, *, overlap_pai
     return groups
 
 
+def ordered_candidate_pool(data, shift, requirements_, candidates, a, b, *, overlap_pairs=None):
+    """Return the people admitted by the union of all ordered lead tiers.
+
+    CP-SAT and the rota validator both use ``_candidate_groups``.  Keeping this
+    small union here gives read-only explanations and catalogue previews the
+    same admission boundary without mutating the input snapshot.
+    """
+    ordered = [requirement for requirement in requirements_ if requirement.get('selection_order')]
+    if not ordered:
+        return set(candidates)
+    pool = set()
+    for requirement in ordered:
+        pool.update(pid for group in _candidate_groups(data, shift, requirement, candidates, a, b,
+                                                       overlap_pairs=overlap_pairs)
+                    for pid in group)
+    return pool
+
+
+def _scope_values(scope, field):
+    """Positive values for a scope field, including nested condition groups."""
+    values = set(scope.get(field) or ())
+    root = scope.get('conditions')
+    pending = [root] if isinstance(root, dict) else list(root or ())
+    while pending:
+        node = pending.pop()
+        if 'conditions' in node:
+            pending.extend(node.get('conditions') or ())
+        elif node.get('field') == field and node.get('op', 'any') in {'any', 'is'}:
+            values.update(node.get('values') or (
+                [node['value']] if node.get('value') is not None else ()))
+    return values
+
+
+def catalogue_staffing_pool(data, candidates, scope, a, b, *, line=None):
+    """Bound a catalogue line's person reach by facts the duty-side solver reads.
+
+    The result is a new set.  Positive service selectors require dated clinic
+    eligibility, positive assignment-type selectors require qualification for
+    that type, and a non-empty selection order admits the union of its tiers.
+    """
+    from .conditions import scope_matches_throughout
+    from .validation import effective_type_definition, qualified, valid_dates
+
+    candidates = set(candidates)
+    if isinstance(scope.get('conditions'), list):
+        scope = {**scope, 'conditions': {'match': 'all', 'conditions': scope['conditions']}}
+    zone = data['organisation']['timezone']
+    services = _scope_values(scope, 'service_ids')
+    type_ids = _scope_values(scope, 'assignment_type_ids')
+    service_people = candidates
+    if services:
+        service_people = {
+            pid for pid in candidates
+            if any(any(row.get('service_id') == service and valid_dates(row, a, b, zone)
+                       for row in data.get('eligibilities', ())
+                       if row.get('person_id') == pid)
+                   for service in services)
+        }
+    type_people = service_people
+    if type_ids:
+        type_people = set()
+        for pid in service_people:
+            for type_id in type_ids:
+                type_row = data.get('types', {}).get(type_id)
+                if not type_row:
+                    continue
+                shift = {'assignment_type_id': type_id, 'service_ids': list(services),
+                         'location_id': None, 'start': a, 'end': b}
+                definition = type_row.get('definition') or effective_type_definition(data, shift)
+                if qualified(data, pid, shift, definition, a, b):
+                    type_people.add(pid)
+                    break
+    tier_people = type_people
+    settings = (line or {}).get('settings') or {}
+    configured = next((settings.get(kind) for kind in
+                       ('team_lead_requirement', 'minimum_cover', 'handover_overlap')
+                       if settings.get(kind) is not None), settings)
+    order = (configured or {}).get('selection_order') or ()
+    if order:
+        tier_people = {
+            pid for pid in type_people
+            if any(scope_matches_throughout(data, {'conditions': tier}, pid, None, a, b)
+                   for tier in order)
+        }
+    return tier_people
+
+
+def staffing_pool_breakdown(data, candidates, scope, a, b, *, available=(), tier_people=()):
+    """Privacy-safe aggregate funnel counts for a lead pool explanation."""
+    from .conditions import scope_matches_throughout
+    from .validation import valid_dates
+    zone = data['organisation']['timezone']
+    candidates = set(candidates)
+    if isinstance(scope.get('conditions'), list):
+        scope = {**scope, 'conditions': {'match': 'all', 'conditions': scope['conditions']}}
+    services = _scope_values(scope, 'service_ids')
+    type_ids = _scope_values(scope, 'assignment_type_ids')
+    from .rule_map import person_side_scope
+    person_scope = person_side_scope(scope)
+    category_people = {pid for pid in candidates
+                       if scope_matches_throughout(data, person_scope, pid, None, a, b)}
+    service_people = {pid for pid in category_people if not services or any(
+            any(row.get('person_id') == pid and row.get('service_id') == service
+                and valid_dates(row, a, b, zone)
+            for row in data.get('eligibilities', ())) for service in services)}
+    duty_people = service_people
+    if type_ids:
+        from .validation import effective_type_definition, qualified
+        duty_people = set()
+        for pid in service_people:
+            for type_id in type_ids:
+                type_row = data.get('types', {}).get(type_id)
+                if not type_row:
+                    continue
+                shift = {'assignment_type_id': type_id, 'service_ids': list(services),
+                         'location_id': None, 'start': a, 'end': b}
+                definition = type_row.get('definition') or effective_type_definition(data, shift)
+                if qualified(data, pid, shift, definition, a, b):
+                    duty_people.add(pid)
+                    break
+    duty_type = len(duty_people)
+    tier = len(set(tier_people) & duty_people if tier_people else duty_people)
+    return {'category': len(category_people), 'service_eligibility': len(service_people),
+            'duty_type': duty_type, 'tier': tier, 'availability': len(set(available))}
+
+
 def first_eligible_group(groups):
     """Named and unnamed attendees both determine the first eligible group."""
     return next(filter(None, groups), set())

@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from apps.api import models as m
+from apps.api.auth import digest, login_digest
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import organisation_signup
@@ -103,7 +104,13 @@ def test_prune_removes_pending_and_already_expired_rows_but_keeps_promoted(signu
         promoted_row.status = "promoted"
         promoted_row.token_expires_at = m.now() - timedelta(seconds=1)
         db.flush()
-        assert organisation_signup.prune_expired(db) == 2
+        assert organisation_signup.prune_expired(db, settings=h.settings) == 2
         assert db.get(m.OrganisationSignup, selected["signup_id"]) is None
         assert db.get(m.OrganisationSignup, already_expired["signup_id"]) is None
         assert db.get(m.OrganisationSignup, promoted["signup_id"]) is not None
+
+        audits = list(db.scalars(select(m.OrganisationSignupAudit).where(
+            m.OrganisationSignupAudit.signup_id == selected["signup_id"])))
+        assert len(audits) == 2 and {audit.email_hash for audit in audits} == {
+            login_digest("signup-email:prune-selected@example.test", h.settings)}
+        assert audits[0].email_hash != digest("signup-email:prune-selected@example.test")

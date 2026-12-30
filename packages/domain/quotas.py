@@ -791,17 +791,14 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
-        # Fixed and calendar windows retain every nominal session in their complete reference block, even
-        # when the current draft is only a planned fragment. Rolling or clipped rules use their effective
-        # bounds so an outside nominal duty cannot establish a denominator for the slice being evaluated.
-        if policy.get('_quota_full_window'):
-            full_dates = frozenset(days)
-        else:
-            reference_start = max(rule['starts_on'], data['workspace']['starts_on'],
-                                  policy.get('starts_on') or rule['starts_on'])
-            reference_end = min(rule['ends_on'], data['workspace']['ends_on'],
-                                policy.get('ends_on') or rule['ends_on'])
-            full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        # Keep the complete nominal block for the denominator, clipped to every effective date bound. A
+        # full calendar block may extend beyond the rule or policy validity, and those outside duties must
+        # never establish the denominator for this obligation.
+        reference_start = max(first.isoformat(), data['workspace']['starts_on'], rule['starts_on'],
+                              policy.get('starts_on') or first.isoformat())
+        reference_end = min(last.isoformat(), data['workspace']['ends_on'], rule['ends_on'],
+                            policy.get('ends_on') or last.isoformat())
+        full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
         if not eligible_days:
             # An entirely ineligible person has no duty denominator. A person whose eligibility exists
             # elsewhere in the reference block still contributes the nominal bound when that eligibility

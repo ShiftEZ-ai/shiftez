@@ -121,10 +121,12 @@ def explain_seniority_and_rotation_decisions(data, *, shifts=None, focus=None):
 def explain_conflict(model, data, control, seconds, *, hard_deadline=None):
     started = time.monotonic()
     previous = control.diagnostic_deadline
-    deadline = started + max(0, seconds)
+    effective_seconds = max(0, seconds)
     if hard_deadline is not None:
-        deadline = min(deadline, hard_deadline)
-    effective_seconds = max(0, deadline - started)
+        remaining = hard_deadline - started
+        if remaining < effective_seconds:
+            effective_seconds = max(0, remaining)
+    deadline = started + effective_seconds
     control.diagnostic_deadline = deadline
     try:
         return _explain_conflict(model, data, control, effective_seconds, started, deadline)

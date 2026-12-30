@@ -498,13 +498,16 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError('Search budget is outside the supported range or workers are outside 1-8')
     if diagnostic_proposal and feasibility_only:
         raise ValueError("A diagnostic proposal cannot certify feasibility")
-    # Search time is the run's hard wall-clock allowance.  Keep only the
-    # configured finish grace available after it for final checks and a
-    # bounded conflict explanation.  Dynamic search extensions never move
-    # this deadline.
-    control.hard_deadline = control.started + time_budget_seconds + options.generation_stop_grace_seconds
+    # Search time is the run's hard wall-clock allowance for live generation.
+    # Deterministic callers use CP-SAT work units, so their configured
+    # diagnostic allowance must remain intact unless the caller explicitly
+    # supplies an outer wall-clock deadline.  Reused controls retain the
+    # worker's original boundary across nested generation calls.
     if _hard_deadline is not None:
-        control.hard_deadline = min(control.hard_deadline, _hard_deadline)
+        control.hard_deadline = (_hard_deadline if control.hard_deadline is None
+                                 else min(control.hard_deadline, _hard_deadline))
+    elif not deterministic and control.hard_deadline is None:
+        control.hard_deadline = control.started + time_budget_seconds + options.generation_stop_grace_seconds
     if _on_model is not None and not feasibility_only:
         raise ValueError('Model capture requires feasibility-only compilation')
     if _on_objectives is not None and feasibility_only:

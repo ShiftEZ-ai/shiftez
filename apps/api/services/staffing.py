@@ -3277,7 +3277,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 else:
                     for i, j in forbidden_transition_pairs(
                             rule, cand_entries, local_zone, {shift['id']}, names,
-                            lambda previous, current: pair_matches(index['fast'], policy, pid, previous, current)):
+                            lambda previous, current, policy=policy, pid=pid: pair_matches(
+                                index['fast'], policy, pid, previous, current)):
                         (earlier, _, detail_start, _), (later, _, _, detail_end) = cand_entries[i], cand_entries[j]
                         return {'code': 'FORBIDDEN_TRANSITION', 'rule_id': reported_rule_id(policy),
                                 'start': detail_start.isoformat(), 'end': detail_end.isoformat(),

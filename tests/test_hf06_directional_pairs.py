@@ -63,7 +63,8 @@ def test_directional_rest_after_series_uses_four_tuple_pairs(monkeypatch):
     from datetime import date, timedelta
     from packages.domain.patterns import breaches
     monkeypatch.setattr(validation, 'pair_matches', lambda *args: True)
-    shift = lambda sid, kind: {'id': sid, 'assignment_type_id': kind, 'service_ids': ['service-a']}
+    def shift(sid, kind):
+        return {'id': sid, 'assignment_type_id': kind, 'service_ids': ['service-a']}
     participant = {'overtime': False}
     rows = [(date(2026, 1, 1), shift('a', 'from'), participant, datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, 8, tzinfo=UTC)),
             (date(2026, 1, 3), shift('b', 'to'), participant, datetime(2026, 1, 3, tzinfo=UTC), datetime(2026, 1, 3, 8, tzinfo=UTC))]

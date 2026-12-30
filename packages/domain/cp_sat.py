@@ -1871,14 +1871,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         ordered = entries + [({'id': 'external:' + r['id']}, {}, aware(r['start']), aware(r['end']), model.new_constant(1))
             for r in person_rows(data, 'availability', pid) if r['person_id'] == pid and r['kind'] == 'external_commitment']
         ordered.sort(key=lambda row: (row[2], row[3]))
-        def run_key(row):
+        def run_key(row, pid=pid, flags=flags, focal_of=focal_of):
             identities = tuple(directional_identity(policy, pid, row) if
                                ('from_where' in policy['definition']['rule'] or 'to_where' in policy['definition']['rule'])
                                else (row[0]['id'] in focal_of[id(policy), pid],)
                                for policy in flags)
             return (row[2], row[3], row[0].get('assignment_type_id'), row[1].get('overtime', False), identities)
-        timeline[pid] = runs(ordered, lambda row: run_key(row)
-                             if row[0]['id'] in focus and row[2] < row[3] else None)
+        def run_filter(row, run_key=run_key, focus=focus):
+            return run_key(row) if row[0]['id'] in focus and row[2] < row[3] else None
+        timeline[pid] = runs(ordered, run_filter)
     for policy in policies_by_severity:
         control.check()
         rule = policy['definition']['rule']
@@ -1904,9 +1905,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 continue
             rows = timeline[pid]
             if rule['kind'] == 'forbidden_transition':
+                def row_in_focal(row, focal=focal):
+                    return row[0]['id'] in focal
+                def matches_pair(previous, current, data=data, policy=policy, pid=pid):
+                    return pair_matches(data, policy, pid, previous, current)
                 for i, j in forbidden_transition_pairs(
-                        rule, rows, local_tz, focus, lambda row: row[0]['id'] in focal,
-                        lambda previous, current: pair_matches(data, policy, pid, previous, current)):
+                        rule, rows, local_tz, focus, row_in_focal, matches_pair):
                     s, _, a, b, x = rows[i]
                     t, _, c, d, y = rows[j]
                     if (has_exceptions and exception_for(data, policy, pid, a, d)
@@ -1945,14 +1949,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             rest_reach = timedelta(hours=rule['hours'])
             check_exc = has_exceptions and not safety_rule(policy['definition']) and bool(policy['definition'].get('exception_allowed'))
 
-            def exclusive(u, v):
+            def exclusive(u, v, rows=rows, focus=focus):
                 """Rows u < v are never both chosen: overlapping work, or the two forms of one duty."""
                 (s, _, _, b, _), (t, _, c, _, _) = rows[u], rows[v]
                 return s['id'] == t['id'] or c < b and (s['id'] in focus or t['id'] in focus)
 
             directional = 'from_where' in rule or 'to_where' in rule
 
-            def rested(u, v):
+            def rested(u, v, rows=rows, directional=directional, policy=policy, pid=pid,
+                      focal=focal, rest_reach=rest_reach, check_exc=check_exc, data=data, focus=focus):
                 """The rule keeps rows u < v apart: too close, one of them in its scope, one in focus, no exception."""
                 (s, _, _, b, _), (t, _, c, _, _) = rows[u], rows[v]
                 applies = pair_matches(data, policy, pid, rows[u], rows[v]) if directional else (s['id'] in focal or t['id'] in focal)
@@ -1980,10 +1985,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue  # in the last window, or exclusive already, or not the rule's concern
                     if blockers is None:
                         blockers = workload_gap_blockers(rows, i)
+                    def row_named(row, focal=focal):
+                        return row[0]['id'] in focal
                     gap_choices = [choice for k, choice in blockers if k < j and (
                         pair_matches(data, policy, pid, rows[i], rows[k])
                         and pair_matches(data, policy, pid, rows[k], rows[j])
-                        if directional else answers_for_rest(rows[k], rows[i], rows[j], lambda row: row[0]['id'] in focal))]
+                        if directional else answers_for_rest(rows[k], rows[i], rows[j], row_named))]
                     expression = x + rows[j][4] - (cp_model.LinearExpr.sum(gap_choices) if gap_choices else 0)
                     if mandatory:
                         bound = 1 + allowance(1) if 'MIN_REST' in breaches else 1

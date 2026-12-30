@@ -86,7 +86,7 @@ def short_rest(db, actor, person_id, assignment_ids):
         for policy in data['policies']:
             rota, names = policy['definition'].get('workspace_id'), pair_scope(data, policy, person_id)
             for gap in workload_gaps(data, policy['definition']['rule'], rows, focus,
-                                     lambda row: rota in (None, row[0]['workspace_id']) and names(row),
+                                     lambda row, rota=rota, names=names: rota in (None, row[0]['workspace_id']) and names(row),
                                      policy=policy, pid=person_id):
                 if gap['actual_hours'] <= gap['required_hours'] + TIGHT_TURNAROUND_MARGIN_HOURS:
                     short |= {gap['previous']['id'], gap['current']['id']}

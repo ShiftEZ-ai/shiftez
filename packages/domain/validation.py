@@ -3945,7 +3945,8 @@ def workload_gaps(data, rule, selected, focus, names=None, *, policy=None, pid=N
     if names is not None and kind == 'min_rest':
         pairs = chain(pairs, hidden_rest_gaps(
             rule, selected, names,
-            (lambda previous, current: pair_matches(data, policy, pid, previous, current)) if directional else None))
+            (lambda previous, current, data=data, policy=policy, pid=pid: pair_matches(
+                data, policy, pid, previous, current)) if directional else None))
     for previous, current in pairs:
         s, _, _, b = previous
         t, _, c, _ = current
@@ -5832,7 +5833,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         p_scope = policy['definition']['scope']
         p_req_people = _required_committed_people(p_scope) if policy_setups is not None else None
 
-        def check_person(pid, entries, add):
+        def check_person(pid, entries, add, policy=policy, rule=rule, kind=kind):
             if kind in DUTY_RUN_CODES:
                 evaluate_duty_run(data, policy, pid, entries, focus, add)
                 return

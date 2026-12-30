@@ -23,7 +23,8 @@ export async function platformSupport(organisation:{id:string;name:string},zone:
   const load=async()=>draw(await get<PlatformSupport>(path));
   const ask=(data:PlatformSupport)=>formDialog('Request support access',`An administrator of ${organisation.name} must approve it. You can then read one department, and change nothing.`,form=>{
     const department=select('Department',data.departments.map(d=>({value:d.id,label:d.name})));
-    const duration=select('For',SUPPORT_MINUTES.map(n=>({value:String(n),label:length(n)})),'30');
+    const duration=select('For',SUPPORT_MINUTES.map(n=>({value:String(n),label:length(n)})),
+      String(SUPPORT_MINUTES[SUPPORT_MINUTES.length-1]));
     const ticket=field('Ticket or case reference'),justification=area('Justification');
     ticket.input.required=true;ticket.input.minLength=3;ticket.input.maxLength=160;
     justification.input.required=true;justification.input.minLength=3;justification.input.maxLength=500;

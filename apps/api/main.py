@@ -6169,10 +6169,6 @@ def create_app(settings: Settings | None = None, engine=None):
                                       subject=subject)
             else:
                 limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline)
-                # Authenticate at the route boundary so browser CSRF checks run
-                # before command dispatch.
-                with transaction(engine, deadline=deadline) as db:
-                    actor_for(request, db, write=True)
             result = execute(engine, settings, token, csrf,
                              request.headers.get("idempotency-key"), command, request.state.correlation_id,
                              deadline=deadline)

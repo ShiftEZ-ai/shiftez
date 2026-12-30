@@ -212,3 +212,10 @@ def test_bearer_command_cannot_cross_organisation_boundary(tenants):
              "payload": {"reason": "Synthetic cross-tenant probe"}})
     assert response.status_code == 404, response.text
     assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_cookie_billing_command_is_not_blocked_by_bearer_pre_dispatch(h):
+    """The bearer command boundary must not apply the billing route allowlist to cookie sessions."""
+    from .route_seed import add_plan
+
+    add_plan(h)

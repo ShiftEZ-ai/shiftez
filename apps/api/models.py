@@ -142,6 +142,8 @@ class OrganisationClosure(Record, Base):
     retention_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     exported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     export_sha256: Mapped[str | None] = mapped_column(String(64))
+    # The exact pre-purge snapshot is retained with the tombstone until retention_until.
+    export_artifact: Mapped[bytes | None] = mapped_column(LargeBinary)
     purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     deleted_counts: Mapped[dict | None] = mapped_column(JSON)
     __table_args__ = (CheckConstraint("state IN ('pending','cancelled','purging','purged','blocked')"),)

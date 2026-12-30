@@ -9448,7 +9448,7 @@ const catalogueSection=(kind:string)=>!isSettings(kind)&&!!editRoles(kind)&&cata
 /** Only form-backed, named records with an existing permitted page are palette destinations. */
 function catalogueSources():[string,string[]][]{
   return [['configuration',allowed('configuration')?configKinds().filter(k=>!isSettings(k)&&catalogueEditable(k)&&configSections().includes(k)):[]],
-    ['programmes',allowed('programmes')?['programmes','cohorts','rotation_types','programme_calendar_entries']:[]]];
+    ['programmes',allowed('programmes')?['programmes','cohorts','rotation_types','programme_calendar_entries','rotation_type_service_grants']:[]]];
 }
 let catalogueSource:(Awaited<ReturnType<typeof catalogueForm>>&{clear:()=>void})|null=null;
 const unavailableRecord=(target:HTMLElement,kind:string)=>target.append(el('div',{class:'record-unavailable'},note('This record is not available. Choose one from the list.','warning'),button('Choose from list',()=>navigate('configuration/'+addressOf(kind)),'secondary small')));
@@ -10419,7 +10419,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
 }
 /** Programmes: the rotation board first (trainees on a timeline), then the training records it is built from. A trainee
  *  without a planning role sees only their own board (My training). What blocks duties is in the page's help (?). */
-const PROGRAMME_KINDS=['board','programmes','programme_memberships','cohorts','rotation_types','rotation_templates','rotations','mentorships','programme_calendar_entries'];
+const PROGRAMME_KINDS=['board','programmes','programme_memberships','cohorts','rotation_types','rotation_templates','rotations','mentorships','programme_calendar_entries','rotation_type_service_grants'];
 async function programmesPage(target:HTMLElement,mySerial:number){
   if(!permits(...paths.programmes.roles)){await rotationBoard(target,{ctx:ctx(),zone:zone(),mine:true});return;}
   await renderCatalogue(target,PROGRAMME_KINDS,mySerial);}

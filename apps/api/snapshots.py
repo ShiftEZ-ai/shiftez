@@ -31,7 +31,8 @@ from packages.domain.validation import ENGINE_VERSION, TYPE_LABEL_FIELDS, prepar
 from .settings import Settings, quota_policy_limit
 
 
-FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities')
+FAIRNESS_QUALIFICATION_KEYS = ('memberships', 'grants', 'rotations', 'programme_memberships', 'eligibilities',
+                               'rotation_type_service_grants')
 COVER_EVIDENCE_FORMAT = 2
 COVER_CATALOGUE_KEYS = ('categories', 'capabilities', 'programmes', 'cohorts', 'rotation_types')
 COVER_EVIDENCE_FIELDS = (dict.fromkeys((*COVER_CATALOGUE_KEYS, 'people', 'commitments'), dict)
@@ -97,6 +98,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('rotation_types', m.RotationType, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
+    SnapshotInputSpec('rotation_type_service_grants', m.RotationTypeServiceGrant, 'general', 'department', 'listed', frozenset(),
+        SnapshotInputBaseline('live', ('people',), overlay='qualification')),
     SnapshotInputSpec('cohorts', m.Cohort, 'general', 'department', 'keyed', frozenset(),
         SnapshotInputBaseline('captured', ('calendars',), overlay='qualification')),
     SnapshotInputSpec('memberships', m.Membership, 'general', 'department', 'listed', frozenset(),

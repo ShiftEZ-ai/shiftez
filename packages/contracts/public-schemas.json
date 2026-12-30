@@ -58574,6 +58574,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -58640,6 +58641,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -60280,6 +60282,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -60737,6 +60740,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -63275,6 +63279,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -63341,6 +63346,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -64043,6 +64049,7 @@
             "rotations",
             "recurring_series",
             "rotation_templates",
+            "rotation_type_service_grants",
             "eligibilities",
             "grants",
             "memberships",
@@ -65211,6 +65218,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -65277,6 +65285,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -66776,6 +66785,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -66842,6 +66852,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -68171,6 +68182,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -68237,6 +68249,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -69633,6 +69646,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -69699,6 +69713,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -82001,6 +82016,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -84397,6 +84413,7 @@
               "rotations",
               "recurring_series",
               "rotation_templates",
+              "rotation_type_service_grants",
               "eligibilities",
               "grants",
               "memberships",
@@ -133438,6 +133455,59 @@
       "ends_on"
     ],
     "title": "CohortInput",
+    "type": "object"
+  },
+  "RotationTypeServiceGrantInput": {
+    "additionalProperties": false,
+    "properties": {
+      "rotation_type_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Rotation Type Id",
+        "type": "string"
+      },
+      "programme_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Programme Id"
+      },
+      "service_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Service Id",
+        "type": "string"
+      },
+      "duty_type_ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 64,
+        "title": "Duty Type Ids",
+        "type": "array"
+      },
+      "duty_mode": {
+        "default": "any",
+        "enum": [
+          "any",
+          "regular",
+          "overtime"
+        ],
+        "title": "Duty Mode",
+        "type": "string"
+      }
+    },
+    "required": [
+      "rotation_type_id",
+      "service_id"
+    ],
+    "title": "RotationTypeServiceGrantInput",
     "type": "object"
   },
   "AvailabilityPatternInput": {

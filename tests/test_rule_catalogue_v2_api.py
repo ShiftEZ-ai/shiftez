@@ -521,7 +521,9 @@ def test_pending_native_rule_stays_reviewable_and_starts_if_last_native_rule_ret
     assert [row['reason_code'] for row in preview(h, proof=False)['blocked']] == ['pending_proposals']
     rule = approve(h, pending)
     assert entry(h, 'spread_evenly')['rule']['id'] == rule['id']
-    assert [row['reason_code'] for row in preview(h, proof=False)['blocked']] == ['already_converted']
+    converted_preview = preview(h, proof=False)
+    assert converted_preview['blocked'] == []
+    assert [row['classification'] for row in converted_preview['skipped']] == ['skipped_already_v2']
     retire_rule(h, rule, 'Convert the department instead')
     assert not preview(h, proof=False)['blocked']
 

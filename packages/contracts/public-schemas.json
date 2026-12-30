@@ -10786,6 +10786,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -12646,7 +12664,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -16268,6 +16287,18 @@
         ],
         "default": null,
         "title": "Older Problems Stop"
+      },
+      "absence_can_publish_uncovered": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Absence Can Publish Uncovered"
       },
       "bulk_settings": {
         "anyOf": [
@@ -32008,6 +32039,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -32738,6 +32787,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -33305,7 +33367,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -38533,7 +38596,8 @@
           "kind": {
             "enum": [
               "adjustment",
-              "gap"
+              "gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -38555,6 +38619,20 @@
             ],
             "default": null,
             "title": "Reason"
+          },
+          "evidence_hash": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Hash"
           }
         },
         "required": [
@@ -84971,6 +85049,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -93172,6 +93268,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -94762,6 +94871,19 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
           },
           "basis": {
             "anyOf": [
@@ -96863,6 +96985,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -98206,6 +98341,19 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
           },
           "basis": {
             "anyOf": [
@@ -100127,6 +100275,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "acknowledgement": {
             "anyOf": [
               {
@@ -100597,7 +100763,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -101252,6 +101419,24 @@
             "title": "From Absence",
             "type": "boolean"
           },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
+          },
           "new": {
             "title": "New",
             "type": "boolean"
@@ -101810,7 +101995,8 @@
             "enum": [
               "rule_adjustment",
               "target_override",
-              "acknowledged_gap"
+              "acknowledged_gap",
+              "absence_open_point"
             ],
             "title": "Kind",
             "type": "string"
@@ -102232,6 +102418,24 @@
             "default": false,
             "title": "From Absence",
             "type": "boolean"
+          },
+          "absence_open": {
+            "anyOf": [
+              {
+                "enum": [
+                  "supervision",
+                  "team_lead",
+                  "skill",
+                  "place"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Absence Open"
           },
           "acknowledgement": {
             "anyOf": [

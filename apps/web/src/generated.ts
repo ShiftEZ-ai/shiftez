@@ -2040,6 +2040,7 @@ export type DepartmentSettingsInput = {
   "print_min_scale"?: number | null;
   "offline_duties_ttl_hours"?: number | null;
   "older_problems_stop"?: boolean | null;
+  "absence_can_publish_uncovered"?: boolean | null;
   "bulk_settings"?: BulkSettings | null;
   "generation_defaults"?: GenerationOptions | null;
   "inherit_generation_mode"?: boolean;
@@ -3026,6 +3027,7 @@ export type FixListCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: Record<string, unknown> | null;
   "workflow_effect"?: Record<string, unknown> | null;
@@ -3103,6 +3105,7 @@ export type FixListLeanCause = {
   "acknowledgeable": boolean;
   "already_published"?: boolean;
   "from_absence"?: boolean;
+  "absence_open"?: "supervision" | "team_lead" | "skill" | "place" | null;
   "new": boolean;
   "detail_line"?: string;
   "supervisor_shortfalls"?: Array<SupervisorShortfallItem>;
@@ -5870,6 +5873,7 @@ export type QuotaProration = {
   "ends_on": string;
   "calendar_id": string | null;
   "rounding"?: "down" | "nearest" | "up";
+  "session_unit_quantum"?: number | null;
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | "eligible_duty_days" | null;
   "weekdays"?: Array<number> | null;
   "planned_days"?: number | null;
@@ -6498,9 +6502,10 @@ export type RotaExtractionWarning = {
 
 export type RotaItemDecision = {
   "item_id": string;
-  "kind": "adjustment" | "gap";
+  "kind": "adjustment" | "gap" | "absence_open_point";
   "accept": boolean;
   "reason"?: string | null;
+  "evidence_hash"?: string | null;
 };
 
 export type RotaRepairCounts = {
@@ -6529,7 +6534,7 @@ export type RotaReviewItem = {
   "sentence"?: string | null;
   "rule_id"?: string | null;
   "id": string;
-  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap";
+  "kind": "rule_adjustment" | "target_override" | "acknowledged_gap" | "absence_open_point";
   "reason": string | null;
   "name"?: string | null;
   "source": Record<string, unknown>;
@@ -9743,7 +9748,8 @@ export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;
 export const OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168} as const;
-export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false} as const;
+export const PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": false, "absence_can_publish_uncovered": true} as const;
+export const ABSENCE_OPEN_POINT_KINDS = ["supervision", "team_lead", "skill", "place"] as const;
 export const WHEREABOUTS_DEFAULTS = {"area_share": 25, "max_areas": 2} as const;
 export const WHEREABOUTS_LIMITS = {"area_share": [1, 100], "max_areas": [1, 5]} as const;
 export const TIMES_OF_DAY_DEFAULTS = [{"name": "Morning", "code": "M", "start": "06:00", "colour": "blue"}, {"name": "Afternoon", "code": "A", "start": "12:00", "colour": "amber"}, {"name": "Evening", "code": "E", "start": "17:00", "colour": "coral"}, {"name": "Night", "code": "N", "start": "21:00", "colour": "indigo"}] as const;
@@ -9763,7 +9769,7 @@ export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = {"team
 export const QUESTION_GROUP_ORDER: readonly string[] = ["A Who may work where", "B Staffing in each session", "C Supervision", "D Workload per person", "E Workload limits for ranks/groups", "F Fairness and preferences"];
 export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;
 fix_template: {sentence: string; meta: string; [variant: string]: string};
-  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;
+  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean; combining?: string}[]>;
   levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;
   suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;
   safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;

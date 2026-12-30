@@ -314,7 +314,9 @@ const TAIL=5;
 const ALREADY_THERE='Already in the published rota';
 /** What a reported absence leaves in the absent person's own other duties: it does not stop the change. */
 const FROM_ABSENCE='From the absence, in the same person’s other duties';
-const headingOf=(c:FixCause)=>c.already_published?ALREADY_THERE:c.from_absence?FROM_ABSENCE:'';
+/** What a standalone absence leaves open for the approver to confirm one by one (#4952). */
+const ABSENCE_OPEN='Open from absence (approver confirms)';
+const headingOf=(c:FixCause)=>c.already_published?ALREADY_THERE:c.from_absence?FROM_ABSENCE:c.absence_open?ABSENCE_OPEN:'';
 /** A level (R1): its heading and cause count; Must fix opens on a page of causes, Could improve on its top five, each
  *  then "N more" with the ways to show them (causeRows). With two or more causes one scoped run can take, the head
  *  holds the surface's one primary, "Auto-schedule N of
@@ -707,15 +709,24 @@ export function reviewedWithRota(items:ReviewItem[],causes:FixCause[],h:FixHooks
   const zone=departmentTimeZone(),dates=(x:Row)=>{if(!x.starts_on)return '';const last=x.ends_on?lastIncludedDate(String(x.ends_on)):x.starts_on;
     return last>x.starts_on?`${formatDate(x.starts_on,zone)} – ${formatDate(last,zone)}`:formatDate(x.starts_on,zone);};
   const NUMBER_WORDS:Record<string,string>={max:'At most',min:'At least',target:'Target'};
-  const decide=(i:ReviewItem,what:string,li:HTMLElement,section:number)=>{if(!o.decide)return '';
+  const decide=(i:ReviewItem,what:string,li:HTMLElement,section:number,confirmLabel='Accept')=>{if(!o.decide)return '';
     const id=`reject-${++rowSerial}`,reason=el('textarea',{id,rows:2,maxlength:500,placeholder:'Required','data-answer':'why:'+i.id}) as HTMLTextAreaElement;
     const why=el('div',{class:'gap-reason'},el('label',{for:id},'Why reject'),reason);why.hidden=true;li.append(why);
     const seg=el('div',{class:'segmented',role:'group','aria-label':'Decision: '+what});
     const pick=(accept:boolean)=>{chosen.set(i.id,{accept,reason});why.hidden=accept;reason.required=!accept;
       for(const b of seg.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.classList.contains(accept?'accept':'reject')));o.changed?.();if(!accept)reason.focus();};
-    const b=(accept:boolean)=>{const x=el('button',{type:'button',class:accept?'accept':'reject','aria-pressed':'false','data-answer':(accept?'accept:':'reject:')+i.id},icon(accept?'check':'close'),accept?'Accept':'Reject');x.addEventListener('click',()=>pick(accept));return x;};
+    const b=(accept:boolean)=>{const x=el('button',{type:'button',class:accept?'accept':'reject','aria-pressed':'false','data-answer':(accept?'accept:':'reject:')+i.id},icon(accept?'check':'close'),accept?confirmLabel:'Reject');x.addEventListener('click',()=>pick(accept));return x;};
     seg.append(b(true),b(false));(setters[section]||=[]).push(()=>pick(true));reason.addEventListener('input',()=>o.changed?.());return seg;};
   const row=(i:ReviewItem,section:number)=>{const x=i.source||{},cause=i.kind==='acknowledged_gap'?byCause.get(String(x.cause_id||'')):undefined;
+    if(i.kind==='absence_open_point'){
+      const kindKey=String(x.point_kind||'place'),kindLabel=String(i.name||x.label||'Open point');
+      const what=String(i.sentence||x.sentence||kindLabel);
+      const meta=[x.rule_name?String(x.rule_name):'',x.duty_label?String(x.duty_label):''].filter(Boolean).join(' · ');
+      const li=el('li',{'data-review-item':i.id,'data-open-point-kind':kindKey});
+      li.append(needRow(badge(kindLabel,kindKey==='supervision'?'err':'warn'),needText(what,meta),decide(i,what,li,section,'Confirm')));
+      const why=li.querySelector('.gap-reason');if(why)li.append(why);
+      return li;
+    }
     if(cause){const li=fixRow(cause,{...h,act:undefined},{extra:quote(i.reason,i)});li.dataset.reviewItem=i.id;
       li.querySelector('.fix-row')!.append(decide(i,cause.sentence,li,section));return li;}
     // maintenance: each item names its rule (`name`); an id the catalogue knows is said by its name too.
@@ -728,24 +739,27 @@ export function reviewedWithRota(items:ReviewItem[],causes:FixCause[],h:FixHooks
     // The reason field (when rejecting) stays last.
     const why=li.querySelector('.gap-reason');if(why)li.append(why);
     return li;};
-  const adjustments=items.filter(i=>i.kind!=='acknowledged_gap'),gaps=items.filter(i=>i.kind==='acknowledged_gap');
-  const section=(title:string,list:ReviewItem[],k:number,head?:HTMLElement)=>{if(!list.length&&!head)return null;const ul=el('ul',{class:'decide fix-list'},...list.map(i=>row(i,k)));
+  const openPoints=items.filter(i=>i.kind==='absence_open_point');
+  const adjustments=items.filter(i=>i.kind!=='acknowledged_gap'&&i.kind!=='absence_open_point'),gaps=items.filter(i=>i.kind==='acknowledged_gap');
+  const section=(title:string,list:ReviewItem[],k:number,head?:HTMLElement,allowBulk=true)=>{if(!list.length&&!head)return null;const ul=el('ul',{class:'decide fix-list'},...list.map(i=>row(i,k)));
     // Under a group's row the head is only Accept all: with nothing to decide it is left out (the row names the group).
-    return el('section',{class:'span-2','aria-label':title},head||'',head&&!(o.decide&&list.length)?'':el('div',{class:'decide-head'},head?'':el('h3',{},title),list.length?badge(String(list.length),'neutral'):'',el('span',{class:'grow'}),
-      o.decide&&list.length?button('Accept all',()=>{for(const set of setters[k]||[])set();},'link-button'):''),list.length?ul:'');};
+    return el('section',{class:'span-2','aria-label':title},head||'',head&&!(o.decide&&list.length&&allowBulk)?'':el('div',{class:'decide-head'},head?'':el('h3',{},title),list.length?badge(String(list.length),'neutral'):'',el('span',{class:'grow'}),
+      o.decide&&list.length&&allowBulk?button('Accept all',()=>{for(const set of setters[k]||[])set();},'link-button'):''),list.length?ul:'');};
   // maintenance: one section per scheduling group (its row, then its adjustments and gaps); items of no group come last.
   const groupOf=(i:ReviewItem)=>String((i as {group_ids?:string[]}).group_ids?.[0]||(i as {group_id?:string|null}).group_id||'');
   const byGroup=!!o.groups?.length;
-  const nodes=(byGroup?[...o.groups!.map((g,k)=>section(g.name,items.filter(i=>groupOf(i)===g.group_id),k,groupRow(g,{extra:groupFill(g)}))),
-      section('No group',items.filter(i=>!o.groups!.some(g=>g.group_id===groupOf(i))),o.groups!.length)]
-    :[section('Changes for this rota',adjustments,0),section('Acknowledged gaps',gaps,1)]).filter((n):n is HTMLElement=>!!n);
-  const kind=(i:ReviewItem):ReviewDecision['kind']=>i.kind==='acknowledged_gap'?'gap':'adjustment';
+  const nodes=(byGroup?[section('Open points from absence',openPoints,0,undefined,false),
+      ...o.groups!.map((g,k)=>section(g.name,items.filter(i=>i.kind!=='absence_open_point'&&groupOf(i)===g.group_id),k+1,groupRow(g,{extra:groupFill(g)}))),
+      section('No group',items.filter(i=>i.kind!=='absence_open_point'&&!o.groups!.some(g=>g.group_id===groupOf(i))),o.groups!.length+1)]
+    :[section('Open points from absence',openPoints,0,undefined,false),section('Changes for this rota',adjustments,1),section('Acknowledged gaps',gaps,2)]).filter((n):n is HTMLElement=>!!n);
+  const kind=(i:ReviewItem):ReviewDecision['kind']=>i.kind==='acknowledged_gap'?'gap':i.kind==='absence_open_point'?'absence_open_point':'adjustment';
   return {nodes,total:items.length,decided:()=>chosen.size,rejected:()=>[...chosen.values()].filter(c=>!c.accept).length,
     /** P2-BE: the items rejected (any rejection returns the whole rota to draft, D24). */
     rejectedIds:()=>[...chosen].filter(([,c])=>!c.accept).map(([id])=>id),
     /** Every item decided, each reject with its reason; else null. */
     decisions:():ReviewDecision[]|null=>items.length===chosen.size&&[...chosen.values()].every(c=>c.accept||c.reason.value.trim().length>=3)
-      ?items.map(i=>{const c=chosen.get(i.id)!;return {item_id:i.id,kind:kind(i),accept:c.accept,...(c.accept?{}:{reason:c.reason.value.trim()})};}):null};
+      ?items.map(i=>{const c=chosen.get(i.id)!;const eh=i.kind==='absence_open_point'&&i.source?.evidence_hash?String(i.source.evidence_hash):undefined;
+        return {item_id:i.id,kind:kind(i),accept:c.accept,...(eh?{evidence_hash:eh}:{}),...(c.accept?{}:{reason:c.reason.value.trim()})};}):null};
 }
 
 /** An edit's `fix_list_delta` (FixListDelta: cleared / new / changed cause ids, the new and changed causes without

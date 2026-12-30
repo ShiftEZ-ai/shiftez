@@ -1374,8 +1374,9 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services.conditional_reads import conditional_json, conditional_response
         with duty_reader() as db:
             actor = actor_for(request, db)
-            tag = calendar_etag(db, actor, start, end, workspace_id, programme_id, category_id, person_id,
-                                service_id, location_id, mode)
+            tag = calendar_etag(
+                db, actor, start, end, workspace_id, programme_id, category_id, person_id,
+                service_id, location_id, mode)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 cached.headers["Vary"] = "Cookie, Accept-Encoding"

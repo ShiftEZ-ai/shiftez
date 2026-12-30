@@ -150,10 +150,12 @@ def test_calendar_304_validates_revisions_before_projecting(h, monkeypatch):
     assert first.status_code == 200 and first.headers["etag"].startswith("W/")
 
     def projected(*args, **kwargs):
-        pytest.fail("unchanged calendar validators must not build the calendar projection")
+        pytest.fail(
+            "unchanged calendar validators must not build the calendar projection")
 
     monkeypatch.setattr(calendar_service, "calendar", projected)
-    repeat = client.get("/api/calendar", params=params, headers={"if-none-match": first.headers["etag"]})
+    repeat = client.get(
+        "/api/calendar", params=params, headers={"if-none-match": first.headers["etag"]})
     assert repeat.status_code == 304 and repeat.content == b""
 
 
@@ -170,13 +172,20 @@ def test_calendar_validator_rejects_invalid_scope_before_projection(h, monkeypat
     invalid_mode = coordinator.get("/api/calendar", params={
         "start": "2026-10-04", "end": "2026-10-05", "mode": "unsupported",
     })
-    assert invalid_mode.status_code == 422 and invalid_mode.json()["error"]["code"] == "CALENDAR_MODE"
+    assert (
+        invalid_mode.status_code == 422
+        and invalid_mode.json()["error"]["code"] == "CALENDAR_MODE")
     bad_range = coordinator.get("/api/calendar", params={
         "start": "2026-10-04", "end": "2026-11-05",
     })
-    assert bad_range.status_code == 422 and bad_range.json()["error"]["code"] == "CALENDAR_RANGE"
+    assert (
+        bad_range.status_code == 422
+        and bad_range.json()["error"]["code"] == "CALENDAR_RANGE")
     unauthorized_invalid_mode = h.client("credentialer").get("/api/calendar", params={
-        "start": "2026-10-04", "end": "2026-10-05", "workspace_id": workspace['id'], "mode": "unsupported",
+        "start": "2026-10-04",
+        "end": "2026-10-05",
+        "workspace_id": workspace['id'],
+        "mode": "unsupported",
     })
     assert unauthorized_invalid_mode.status_code == 403
     assert unauthorized_invalid_mode.json()["error"]["code"] == "FORBIDDEN"

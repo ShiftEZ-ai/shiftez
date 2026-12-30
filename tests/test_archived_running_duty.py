@@ -313,7 +313,8 @@ def test_an_open_page_changes_when_one_turn_ends_and_the_duty_goes_on(rotas, mon
     assert [p['person_id'] for p in after[0].json()['shifts'][0]['participants']] == [b]
 
 
-def test_calendar_etag_changes_when_a_paired_running_assignment_ends(rotas, monkeypatch):  # noqa: F811
+def test_calendar_etag_changes_when_a_paired_running_assignment_ends(
+        rotas, monkeypatch):  # noqa: F811
     h = rotas
     a = me(h)
     b, c = [p for p in h.seed['people'] if p != a][:2]
@@ -331,8 +332,10 @@ def test_calendar_etag_changes_when_a_paired_running_assignment_ends(rotas, monk
     assert session['assigned_people'] == 2
 
     later(h, monkeypatch, 10)
-    changed = client.get('/api/calendar', params=params, headers={'If-None-Match': first.headers['etag']})
-    assert changed.status_code == 200 and changed.headers['etag'] != first.headers['etag']
+    changed = client.get(
+        '/api/calendar', params=params, headers={'If-None-Match': first.headers['etag']})
+    assert (
+        changed.status_code == 200 and changed.headers['etag'] != first.headers['etag'])
     [session] = changed.json()['sessions']
     assert session['assigned_people'] == 1
 

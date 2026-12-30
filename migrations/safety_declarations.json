@@ -873,7 +873,7 @@
     "review": "Adds two defaulted JSON scope columns to rotations. Existing service_id remains intact and readers/writers map it to a one-service include scope, so no retained data is rewritten or dropped."
   "0192_hierarchical_settings": {
     "class": "destructive",
-    "sha256": "91ab5e2b70e72db87171e09b40e406ada29551ad2746f38b0774d35f95fad59d",
-    "review": "Creates the empty tenant-scoped hierarchical_settings relation and its lookup index. System defaults are readable without tenant data, while tenant rows are guarded by row-level security. No existing table, column, or row changes."
+    "sha256": "77f7e0901539c2d1441d2ecca802b7e09fc365891072ab48947bd4a56b1aa38d",
+    "review": "Creates the empty hierarchical_settings relation, a partial unique index for installation rows, and forced row-level security. Tenants see only safe installation defaults and their own rows. Platform GUCs provide the explicit installation read and write path. No existing table, column, or row changes."
   }
 }

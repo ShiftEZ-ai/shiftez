@@ -21,7 +21,10 @@ def upgrade():
         sa.Column("setting_key", sa.String(120), nullable=False),
         sa.Column("value", sa.JSON(), nullable=True),
         sa.Column("state", sa.String(12), nullable=False, server_default="override"),
-        sa.Column("locked_by", sa.String(36), nullable=True),
+        # Stores scope-prefixed provenance such as organisation:<uuid>.
+        sa.Column("locked_by", sa.String(120), nullable=True),
+        sa.Column("compliance_floor_id", sa.String(36),
+                  sa.ForeignKey("organisation_compliance_floors.id"), nullable=True),
         sa.Column("overridden_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("updated_by", sa.String(36), sa.ForeignKey("identities.id"), nullable=True),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
@@ -37,17 +40,29 @@ def upgrade():
     )
     op.create_index("ix_hierarchical_settings_lookup", "hierarchical_settings",
                     ["organisation_id", "setting_key", "scope_type", "scope_id"])
+    op.create_index("uq_hierarchical_settings_system_key", "hierarchical_settings",
+                    ["scope_type", "scope_id", "setting_key"], unique=True,
+                    postgresql_where=sa.text("organisation_id IS NULL"),
+                    sqlite_where=sa.text("organisation_id IS NULL"))
     if op.get_bind().dialect.name == "postgresql":
-        # System rows are readable as installation defaults. Writes remain tenant-scoped,
-        # so an organisation session cannot mutate another tenant or installation state.
+        # Only the small installation-default allowlist is public to tenants. Platform
+        # sessions opt into broader system reads and writes with transaction-local GUCs.
         op.execute("""
             CREATE POLICY hierarchical_settings_read ON hierarchical_settings FOR SELECT
-            USING (organisation_id IS NULL OR organisation_id = current_setting('rota.organisation_id', true))
+            USING (organisation_id = current_setting('rota.organisation_id', true)
+                   OR (organisation_id IS NULL AND
+                       (setting_key IN ('timezone', 'default_timezone')
+                        OR current_setting('rota.platform_read', true) = '1')))
         """)
         op.execute("""
             CREATE POLICY hierarchical_settings_tenant_write ON hierarchical_settings FOR ALL
             USING (organisation_id = current_setting('rota.organisation_id', true))
             WITH CHECK (organisation_id = current_setting('rota.organisation_id', true))
+        """)
+        op.execute("""
+            CREATE POLICY hierarchical_settings_platform_write ON hierarchical_settings FOR ALL
+            USING (organisation_id IS NULL AND current_setting('rota.platform_write', true) = '1')
+            WITH CHECK (organisation_id IS NULL AND current_setting('rota.platform_write', true) = '1')
         """)
         op.execute("ALTER TABLE hierarchical_settings ENABLE ROW LEVEL SECURITY")
         op.execute("ALTER TABLE hierarchical_settings FORCE ROW LEVEL SECURITY")

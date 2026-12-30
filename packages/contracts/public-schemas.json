@@ -128829,6 +128829,162 @@
     "title": "OrganisationMembers",
     "type": "object"
   },
+  "HierarchicalSettingInput": {
+    "additionalProperties": false,
+    "description": "A validated value at one node of the system configuration hierarchy.",
+    "properties": {
+      "scope_type": {
+        "enum": [
+          "system",
+          "organisation",
+          "site",
+          "location",
+          "department",
+          "team",
+          "user"
+        ],
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Scope Id"
+      },
+      "setting_key": {
+        "maxLength": 120,
+        "minLength": 1,
+        "pattern": "^[a-z][a-z0-9_.-]*$",
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {},
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Value"
+      },
+      "state": {
+        "default": "override",
+        "enum": [
+          "inherit",
+          "override",
+          "locked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "scope_type",
+      "setting_key",
+      "reason"
+    ],
+    "title": "HierarchicalSettingInput",
+    "type": "object"
+  },
+  "EffectiveHierarchicalSetting": {
+    "additionalProperties": false,
+    "description": "A resolved value plus the source and compliance-floor provenance.",
+    "properties": {
+      "setting_key": {
+        "title": "Setting Key",
+        "type": "string"
+      },
+      "value": {
+        "anyOf": [
+          {},
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Value"
+      },
+      "state": {
+        "default": "inherit",
+        "enum": [
+          "inherit",
+          "override",
+          "locked"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "scope_type": {
+        "default": "system",
+        "title": "Scope Type",
+        "type": "string"
+      },
+      "scope_id": {
+        "default": "system",
+        "title": "Scope Id",
+        "type": "string"
+      },
+      "inherited_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inherited From"
+      },
+      "locked_by": {
+        "anyOf": [
+          {
+            "maxLength": 120,
+            "pattern": "^[a-z]+:[^:]{1,100}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Locked By"
+      },
+      "overridden_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Overridden At"
+      }
+    },
+    "required": [
+      "setting_key"
+    ],
+    "title": "EffectiveHierarchicalSetting",
+    "type": "object"
+  },
   "FeatureFlagUpdate": {
     "additionalProperties": false,
     "properties": {

@@ -2273,6 +2273,17 @@ export type EffectiveRecordInterval = {
   "ends_at"?: string | null;
 };
 
+export type EffectiveHierarchicalSetting = {
+  "setting_key": string;
+  "value"?: unknown | null;
+  "state"?: "inherit" | "override" | "locked";
+  "scope_type"?: string;
+  "scope_id"?: string;
+  "inherited_from"?: string | null;
+  "locked_by"?: string | null;
+  "overridden_at"?: string | null;
+};
+
 export type EligibilityInput = {
   "person_id": string;
   "service_id": string;
@@ -3390,6 +3401,15 @@ export type HandoverOverlap = {
 export type HandoverSupervisor = {
   "trainee_person_id": string;
   "supervisor_person_id": string | null;
+};
+
+export type HierarchicalSettingInput = {
+  "scope_type": "system" | "organisation" | "site" | "location" | "department" | "team" | "user";
+  "scope_id"?: string | null;
+  "setting_key": string;
+  "value"?: unknown | null;
+  "state"?: "inherit" | "override" | "locked";
+  "reason": string;
 };
 
 export type HomeExpiringCredentialGroup = {

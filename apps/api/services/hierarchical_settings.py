@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+import re
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -23,6 +24,11 @@ SYSTEM_SCOPE_ID = "system"
 ScopeType = Literal["system", "organisation", "site", "location", "department", "team", "user"]
 _CANONICAL_SCOPE = {"site": "location", "team": "department"}
 _ORDER = ("system", "organisation", "location", "department", "user")
+_SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,119}$")
+# Keep this registry as the single place where a setting becomes part of the
+# shared hierarchy. Unknown keys must be registered before they can be stored.
+_SETTING_VALIDATORS = {"timezone": valid_timezone, "default_timezone": valid_timezone}
+_PUBLIC_SYSTEM_SETTING_KEYS = frozenset({"timezone", "default_timezone"})
 
 
 @dataclass(frozen=True)
@@ -44,27 +50,16 @@ def _canonical_scope(scope_type: str) -> str:
 def validate_setting_value(setting_key: str, value: Any) -> Any:
     """Validate values shared by every writer and resolver.
 
-    Unknown keys are still JSON values so the foundation can be adopted incrementally.
-    Keys with cross-cutting runtime meaning register a strict validator here.
+    Every key is registered before it can be stored. This prevents arbitrary JSON
+    from becoming a tenant-visible installation setting by accident.
     """
-    if setting_key in {"timezone", "default_timezone"}:
-        require(isinstance(value, str), "SETTING_VALUE_INVALID", "Timezone must be an IANA timezone", 422)
-        try:
-            return valid_timezone(value)
-        except ValueError:
-            require(False, "SETTING_VALUE_INVALID", "Timezone must be an IANA timezone", 422)
-    require(_json_value(value), "SETTING_VALUE_INVALID", "Setting value must be JSON", 422)
-    return value
-
-
-def _json_value(value: Any) -> bool:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return True
-    if isinstance(value, list):
-        return all(_json_value(item) for item in value)
-    if isinstance(value, dict):
-        return all(isinstance(key, str) and _json_value(item) for key, item in value.items())
-    return False
+    require(isinstance(setting_key, str) and _SETTING_KEY_RE.fullmatch(setting_key)
+            and setting_key in _SETTING_VALIDATORS, "SETTING_KEY_INVALID", "Unknown setting key", 422)
+    require(isinstance(value, str), "SETTING_VALUE_INVALID", "Timezone must be an IANA timezone", 422)
+    try:
+        return _SETTING_VALIDATORS[setting_key](value)
+    except ValueError:
+        require(False, "SETTING_VALUE_INVALID", "Timezone must be an IANA timezone", 422)
 
 
 class HierarchicalSettingsResolver:
@@ -92,15 +87,20 @@ class HierarchicalSettingsResolver:
         Convenience IDs are checked against the tenant before any row is considered.
         """
         require(bool(organisation_id), "SETTING_SCOPE_INVALID", "Organisation is required", 422)
-        require(bool(setting_key), "SETTING_KEY_INVALID", "Setting key is required", 422)
-        chain = self._scopes(organisation_id, location_id=location_id or site_id,
-                             department_id=department_id or team_id,
-                             identity_id=identity_id or user_id, scopes=scopes)
+        validate_setting_key(setting_key)
+        location = _coalesce_alias("site/location", location_id, site_id)
+        department = _coalesce_alias("team/department", department_id, team_id)
+        identity = _coalesce_alias("identity/user", identity_id, user_id)
+        chain = self._scopes(organisation_id, location_id=location,
+                             department_id=department, identity_id=identity, scopes=scopes)
         self._validate_scope_ownership(organisation_id, chain)
+        tenant_or_safe_system = (
+            (m.HierarchicalSetting.organisation_id == organisation_id)
+            | ((m.HierarchicalSetting.organisation_id.is_(None))
+               & m.HierarchicalSetting.setting_key.in_(_PUBLIC_SYSTEM_SETTING_KEYS))
+        )
         rows = list(self.db.scalars(select(m.HierarchicalSetting).where(
-            m.HierarchicalSetting.setting_key == setting_key,
-            ((m.HierarchicalSetting.organisation_id == organisation_id)
-             | (m.HierarchicalSetting.organisation_id.is_(None))))))
+            m.HierarchicalSetting.setting_key == setting_key, tenant_or_safe_system)))
         by_scope = {(row.scope_type, row.scope_id): row for row in rows}
         # ``Organisation.timezone`` predates the hierarchy and remains the canonical
         # organisation-level value during the expand phase. Expose it through this
@@ -194,14 +194,18 @@ def upsert(
     updated_by: str | None = None,
     reason: str = "Configuration setting changed",
     correlation_id: str | None = None,
+    compliance_floor_id: str | None = None,
     audit: bool = True,
 ) -> m.HierarchicalSetting:
     """Write one setting, enforcing scope ownership and recording department overrides."""
     canonical = _canonical_scope(scope_type)
+    validate_setting_key(setting_key)
     ident = SYSTEM_SCOPE_ID if canonical == "system" else scope_id
     require(ident is not None, "SETTING_SCOPE_INVALID", "A tenant setting needs a scope id", 422)
     if canonical == "system":
         require(organisation_id is None, "SETTING_SCOPE_INVALID", "System settings have no organisation", 422)
+        require(bool(db.info.get("rota_platform_write")), "SETTING_AUTH_REQUIRED",
+                "System settings require the platform write path", 403)
     else:
         require(organisation_id is not None, "SETTING_SCOPE_INVALID", "Tenant settings need an organisation", 422)
         HierarchicalSettingsResolver(db)._validate_scope_ownership(organisation_id, [Scope(canonical, ident)])
@@ -209,6 +213,19 @@ def upsert(
         value = None
     else:
         value = validate_setting_value(setting_key, value)
+    if state == "locked":
+        require(canonical == "system" or compliance_floor_id is not None, "SETTING_LOCK_INVALID",
+                "Tenant locks require an active compliance floor", 422)
+        if compliance_floor_id is not None:
+            floor = db.scalar(select(m.OrganisationComplianceFloor).where(
+                m.OrganisationComplianceFloor.id == compliance_floor_id,
+                m.OrganisationComplianceFloor.organisation_id == organisation_id,
+                m.OrganisationComplianceFloor.status == "active"))
+            require(floor is not None, "SETTING_LOCK_INVALID",
+                    "The compliance floor must be active for this organisation", 422)
+    else:
+        require(compliance_floor_id is None, "SETTING_LOCK_INVALID",
+                "A compliance floor is only valid for a locked setting", 422)
     row = db.scalar(select(m.HierarchicalSetting).where(
         m.HierarchicalSetting.organisation_id == organisation_id,
         m.HierarchicalSetting.scope_type == canonical,
@@ -221,6 +238,7 @@ def upsert(
         db.add(row)
     row.value, row.state = value, state
     row.locked_by = f"{canonical}:{ident}" if state == "locked" else None
+    row.compliance_floor_id = compliance_floor_id if state == "locked" else None
     row.overridden_at = None if state == "inherit" else now()
     row.updated_by = updated_by
     db.flush()
@@ -234,6 +252,35 @@ def upsert(
                                         "scope_id": ident, "before": before,
                                         "after": {"value": value, "state": state}}))
     return row
+
+
+def validate_setting_key(setting_key: str) -> None:
+    require(isinstance(setting_key, str) and _SETTING_KEY_RE.fullmatch(setting_key)
+            and setting_key in _SETTING_VALIDATORS, "SETTING_KEY_INVALID", "Unknown setting key", 422)
+
+
+def _coalesce_alias(label: str, primary: str | None, alias: str | None) -> str | None:
+    if primary is not None and alias is not None:
+        require(primary == alias, "SETTING_SCOPE_INVALID", f"Conflicting {label} identifiers", 422)
+    return primary if primary is not None else alias
+
+
+def platform_upsert(db: Session, **kwargs) -> m.HierarchicalSetting:
+    """Explicit platform-only path for installation-wide settings.
+
+    The transaction-local marker is consumed by PostgreSQL RLS. Callers still
+    need the platform permission before entering this path.
+    """
+    require(kwargs.get("organisation_id") is None and _canonical_scope(kwargs.get("scope_type", "")) == "system",
+            "SETTING_SCOPE_INVALID", "Platform writes are only for system settings", 422)
+    db.info["rota_platform_write"] = True
+    try:
+        if db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy import text
+            db.execute(text("SELECT set_config('rota.platform_write', '1', true)"))
+        return upsert(db, **kwargs)
+    finally:
+        db.info.pop("rota_platform_write", None)
 
 
 def resolve(db: Session, organisation_id: str, setting_key: str, **scope_ids) -> EffectiveHierarchicalSetting:

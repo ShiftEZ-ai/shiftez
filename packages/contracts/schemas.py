@@ -9593,7 +9593,7 @@ class EffectiveHierarchicalSetting(Schema):
     scope_type: str = 'system'
     scope_id: str = 'system'
     inherited_from: str | None = None
-    locked_by: str | None = None
+    locked_by: Annotated[str, StringConstraints(max_length=120, pattern=r"^[a-z]+:[^:]{1,100}$")] | None = None
     overridden_at: datetime | None = None
 
 

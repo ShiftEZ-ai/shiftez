@@ -133876,6 +133876,169 @@
     "title": "BillingOverview",
     "type": "object"
   },
+  "UsageMetric": {
+    "additionalProperties": false,
+    "properties": {
+      "measured": {
+        "title": "Measured",
+        "type": "integer"
+      },
+      "missing": {
+        "title": "Missing",
+        "type": "integer"
+      },
+      "estimated": {
+        "title": "Estimated",
+        "type": "integer"
+      },
+      "total": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Total"
+      },
+      "estimated_total": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Estimated Total"
+      }
+    },
+    "required": [
+      "measured",
+      "missing",
+      "estimated",
+      "total",
+      "estimated_total"
+    ],
+    "title": "UsageMetric",
+    "type": "object"
+  },
+  "OrganisationUsage": {
+    "$defs": {
+      "UsageMetric": {
+        "additionalProperties": false,
+        "properties": {
+          "measured": {
+            "title": "Measured",
+            "type": "integer"
+          },
+          "missing": {
+            "title": "Missing",
+            "type": "integer"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "integer"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total"
+          },
+          "estimated_total": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Total"
+          }
+        },
+        "required": [
+          "measured",
+          "missing",
+          "estimated",
+          "total",
+          "estimated_total"
+        ],
+        "title": "UsageMetric",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "jobs": {
+        "title": "Jobs",
+        "type": "integer"
+      },
+      "by_kind_status": {
+        "additionalProperties": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "type": "object"
+        },
+        "title": "By Kind Status",
+        "type": "object"
+      },
+      "retries": {
+        "title": "Retries",
+        "type": "integer"
+      },
+      "queue_seconds": {
+        "$ref": "#/$defs/UsageMetric"
+      },
+      "preparation_seconds": {
+        "$ref": "#/$defs/UsageMetric"
+      },
+      "search_seconds": {
+        "$ref": "#/$defs/UsageMetric"
+      },
+      "period": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Period",
+        "type": "object"
+      },
+      "pagination": {
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "title": "Pagination",
+        "type": "object"
+      }
+    },
+    "required": [
+      "jobs",
+      "by_kind_status",
+      "retries",
+      "queue_seconds",
+      "preparation_seconds",
+      "search_seconds",
+      "period",
+      "pagination"
+    ],
+    "title": "OrganisationUsage",
+    "type": "object"
+  },
   "BillingDetailsInput": {
     "additionalProperties": false,
     "properties": {

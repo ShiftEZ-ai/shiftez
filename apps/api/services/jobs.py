@@ -14,7 +14,7 @@ from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record,
                                     generation_defaults_record, progress_stage)
 from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
-from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
+from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot,
                                 preparation_stamp, prepared_event_currency_matches,
                                 publication_score_baseline, recorded_toolchain, snapshot_hash, workspace_content)
 from .common import scoped, expected
@@ -74,7 +74,6 @@ def enqueue_catalogue_proof(db, actor, candidate):
     require(not candidate['blocked'], 'CONVERSION_BLOCKED', 'Resolve the department conversion blockers first',
             409, candidate['blocked'])
     require(candidate['bindings'], 'NOTHING_TO_MOVE', 'No legacy sources remain to convert', 409)
-    require_job_admission(db, actor, 'catalogue_proof')
     rotas = list(db.scalars(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
         shared_clause(),
         m.Workspace.status.in_(['draft', 'submitted', 'approved'])).order_by(m.Workspace.id)))
@@ -96,6 +95,7 @@ def enqueue_catalogue_proof(db, actor, candidate):
                 'candidate_hash': candidate_hash, 'rota_ids': rotas,
                 'toolchain': toolchain, 'organisation_id': actor.organisation_id}
     # The anchor satisfies existing Jobs storage/display; the evidence covers every included department rota.
+    require_job_admission(db, actor, 'catalogue_proof')
     job = m.Job(department_id=actor.department_id, workspace_id=rotas[0], requested_by=actor.identity_id,
                 kind='catalogue_proof', input_fingerprint=candidate['plan_hash'], input_snapshot=snapshot)
     db.add(job)
@@ -142,7 +142,6 @@ def generation_request_from_snapshot(workspace, snapshot):
 def queue_generation_request(db, actor, workspace, value, settings, defaults, options, baseline, identity,
                              group_metadata=None, *, engine=None):
     """Persist a small generation request; the worker freezes the full graph after leasing it."""
-    require_job_admission(db, actor, 'generation')
     from apps.api.input_changes import watermark
     from .workspace_inputs import effective_inputs
     department = db.get(m.Department, actor.department_id)
@@ -176,13 +175,14 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
     score_baseline = publication_score_baseline(db, workspace)
     if score_baseline is not None:
         snapshot['score_baseline'] = score_baseline
+    require_job_admission(db, actor, 'generation')
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                 kind='generation', input_fingerprint=request_token, input_snapshot=snapshot,
                 search_control={'minutes': options.search_minutes, 'stop': False, 'spent_seconds': 0},
                 created_at=generation_created_at(db, workspace.id), supersedes=[])
+    db.add(job)
     if not snapshot.get('_generation_authority_pending'):
         clear_generation_resume(db, workspace_id=workspace.id)
-    db.add(job)
     db.flush()
     if not snapshot.get('_generation_authority_pending'):
         record_supersessions(db, job)
@@ -454,7 +454,6 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
         job.revision += 1
     if pending:
         db.flush()
-    require_job_admission(db, actor, 'validation')
     snapshot = {**data, 'validation_request_key': request_key}
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
@@ -466,6 +465,7 @@ def queue_validation(db, actor, workspace, data, automatic=False, *, priority=No
         try:
             # An ended competitor leaves room for one fresh insert without discarding the rota edit.
             with db.begin_nested():
+                require_job_admission(db, actor, 'validation')
                 db.add(job)
                 db.flush()
         except IntegrityError as error:
@@ -518,7 +518,6 @@ def queue_planner_preview(db, actor, command):
         if (snapshot.get('planner_command_key') == key
                 and snapshot.get('planner_source_fingerprint') == source):
             return {'job': job_record(existing), 'source_fingerprint': source, 'joined': True}
-    require_job_admission(db, actor, 'planner_preview')
     snapshot = {
         'workspace': {'id': workspace.id, 'revision': workspace.revision,
                       'content_revision': workspace.content_revision, 'status': workspace.status},
@@ -529,6 +528,7 @@ def queue_planner_preview(db, actor, command):
         'planner_expected_revision': workspace.revision,
         'fingerprint': source,
     }
+    require_job_admission(db, actor, 'planner_preview')
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id,
                 requested_by=actor.identity_id, kind='planner_preview',
                 input_fingerprint=source, input_snapshot=snapshot)
@@ -558,9 +558,9 @@ def queue_fill_options(db, actor, value):
         snapshot = existing.input_snapshot or {}
         if snapshot.get('fill_options_request_key') == key:
             return _attach_fill_options_consumer(db, actor, existing, source, key, joined=True)
-    require_job_admission(db, actor, staffing.FILL_OPTIONS_JOB_KIND)
     snapshot = {'workspace': {'id': workspace.id, 'revision': workspace.revision, 'status': workspace.status},
                 'fill_options': request, 'fill_options_request_key': key, 'fingerprint': source}
+    require_job_admission(db, actor, staffing.FILL_OPTIONS_JOB_KIND)
     job = m.Job(department_id=actor.department_id, workspace_id=workspace.id,
                 requested_by=actor.identity_id, kind=staffing.FILL_OPTIONS_JOB_KIND,
                 input_fingerprint=source, input_snapshot=snapshot)
@@ -808,13 +808,14 @@ def continue_generation(db, actor, command, settings):
         job = previous
         requeue_conflicted_generation(job, snapshot, search_control, prepared=prepared, checkpoint=checkpoint)
     else:
+        require_job_admission(db, actor, 'generation')
         job = m.Job(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
             kind='generation', input_fingerprint=previous.input_fingerprint, input_snapshot=snapshot,
             resume_state=prepared, resume_checkpoint=checkpoint, search_control=search_control,
             created_at=generation_created_at(db, workspace.id), supersedes=[])
+        db.add(job)
         if not snapshot.get('_generation_authority_pending'):
             clear_generation_resume(db, workspace_id=workspace.id)
-        db.add(job)
     db.flush()
     if baseline is not None:
         job.input_snapshot = {**snapshot, 'generation_manifest': generation_manifest(baseline, snapshot, job=job)}

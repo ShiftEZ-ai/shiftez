@@ -100,6 +100,30 @@ def test_bearer_credentials_authenticate_real_routes_and_enforce_scopes(h):
     assert schedule.get("/api/schedule/days?start=2026-10-04&end=2026-10-05", headers=bearer).status_code == 200
     denied = schedule.get("/api/people/summary", headers=bearer)
     assert denied.status_code == 403 and denied.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
+    command = schedule.post("/api/commands", headers={**bearer, "idempotency-key": "developer-command-read"}, json={
+        "kind": "workspace.create",
+        "payload": {"name": "Bearer denied command", "starts_on": "2026-10-04", "ends_on": "2026-10-11"},
+    })
+    assert command.status_code == 403 and command.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
+
+    writable = admin.post("/api/developer/applications", json={
+        "name": "Synthetic command writer", "kind": "service_token", "scopes": ["schedule.write"],
+    })
+    assert writable.status_code == 200, writable.text
+    issued_writer = admin.post(f"/api/developer/applications/{writable.json()['id']}/credentials", json={})
+    assert issued_writer.status_code == 200, issued_writer.text
+    writer = {"authorization": f"Bearer {issued_writer.json()['secret']}"}
+    key = "developer-command-write"
+    body = {"kind": "workspace.create",
+            "payload": {"name": "Bearer command success", "starts_on": "2026-10-04", "ends_on": "2026-10-11"}}
+    created = schedule.post("/api/commands", headers={**writer, "idempotency-key": key}, json=body)
+    assert created.status_code == 200, created.text
+    replay = schedule.post("/api/commands", headers={**writer, "idempotency-key": key}, json=body)
+    assert replay.status_code == 200 and replay.json() == created.json()
+    conflict = schedule.post("/api/commands", headers={**writer, "idempotency-key": key}, json={
+        **body, "payload": {**body["payload"], "name": "Bearer command conflict"},
+    })
+    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
     management = schedule.post("/api/developer/applications", headers=bearer,
                                json={"name": "No", "kind": "service_token", "scopes": ["schedule.read"]})
     assert management.status_code == 403 and management.json()["error"]["code"] == "INSUFFICIENT_SCOPE"

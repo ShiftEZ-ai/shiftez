@@ -122,7 +122,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
              deterministic=False, _on_model=None, _on_objectives=None,
              resume_state=None, checkpoint=None, search_control=None, close_search=None,
              _diagnostic_continuation=False, _candidate_evidence=None, _control=None, _recovering_checkpoint=False,
-             _prepared_cache=None, release_memory=None):
+             _prepared_cache=None, release_memory=None, _hard_deadline=None):
     """`deterministic`: the budget is CP-SAT deterministic time (work units, about seconds on a reference machine) instead
     of wall-clock seconds, and the plateau stop is off, so a run gives the same schedule whatever else the machine is
     doing. For reproducible checks (tests, benchmarks); department runs keep the wall clock people wait on.
@@ -150,6 +150,13 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError('Search budget is outside the supported range or workers are outside 1-8')
     if diagnostic_proposal and feasibility_only:
         raise ValueError("A diagnostic proposal cannot certify feasibility")
+    # Search time is the run's hard wall-clock allowance.  Keep only the
+    # configured finish grace available after it for final checks and a
+    # bounded conflict explanation.  Dynamic search extensions never move
+    # this deadline.
+    control.hard_deadline = control.started + time_budget_seconds + options.generation_stop_grace_seconds
+    if _hard_deadline is not None:
+        control.hard_deadline = min(control.hard_deadline, _hard_deadline)
     if _on_model is not None and not feasibility_only:
         raise ValueError('Model capture requires feasibility-only compilation')
     if _on_objectives is not None and feasibility_only:
@@ -4440,7 +4447,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         strict_model = model.clone()
         for constraint in list(strict_model.proto.constraints)[strict_constraint_count:]:
             constraint.copy_from(type(constraint)())
-        explanation = explain_conflict(strict_model, data, control, options.diagnostic_seconds)
+        explanation = explain_conflict(strict_model, data, control, options.diagnostic_seconds,
+                                       hard_deadline=control.hard_deadline)
         control.phase('validation')
         result.update(conflict=explanation, diagnostics=[*shortages, explanation], diagnostics_complete=False)
         result['phase_timings']['diagnostic_seconds'] = explanation['elapsed_seconds']

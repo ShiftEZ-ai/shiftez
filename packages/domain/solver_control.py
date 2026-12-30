@@ -69,6 +69,10 @@ class SolverControl:
         self.completion_budget = None
         self.completion_spent = 0
         self.diagnostic_deadline = None
+        # Wall-clock bound for the complete generation attempt, including the
+        # bounded finish grace.  Explanation uses this in addition to its own
+        # diagnostic allowance so a post-search phase cannot run forever.
+        self.hard_deadline = None
         self.stopped = False
         self.stop_grace_seconds = None
         self.stop_deadline = None
@@ -288,6 +292,17 @@ class SolverControl:
             raise TimeLimit()
         if self.search_budget is None and self.remaining() <= 0:
             raise TimeLimit()
+
+    def explanation_open(self, deadline):
+        """Return whether explanation work may continue without raising a null result.
+
+        Explanation timeout is a valid diagnostic outcome.  Cancellation still
+        propagates so an operator stop or lease loss can end the attempt cleanly.
+        """
+        if time.monotonic() >= deadline:
+            return False
+        self.check()
+        return time.monotonic() < deadline
 
     def stage(self, stage, **details):
         self.check()

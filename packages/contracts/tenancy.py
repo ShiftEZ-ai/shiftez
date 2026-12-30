@@ -187,6 +187,7 @@ TABLES = {
     "organisation_compliance_floors": Table(DIRECT, "definition"),
     "organisation_policy_blueprints": Table(DIRECT, "definition_json"),
     "organisation_settings": Table(DIRECT, "values"),
+    "organisation_email_settings": Table(DIRECT, "domain_verification"),
     "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),

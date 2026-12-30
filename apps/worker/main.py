@@ -3425,7 +3425,7 @@ def sent_or_later(message, send, **fields):
         return set()
 
 
-def departments_with_email(engine):
+def departments_with_email(engine, settings=None):
     """Each department with emails to send now, and its email settings.
 
     One whose settings cannot be read is left out: its emails wait until they can be."""
@@ -3434,8 +3434,15 @@ def departments_with_email(engine):
             not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
                 m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
-    return [(department_id, values) for department_id, values in rows if sent_or_later(
-        'email_settings_unreadable', lambda: s.EmailSettings.model_validate(values), department_id=department_id)]
+    from apps.api.services.email_settings import effective
+    result = []
+    with transaction(engine) as db:
+        for department_id, _values in rows:
+            config = sent_or_later('email_settings_unreadable',
+                lambda: effective(db, department_id, settings), department_id=department_id)
+            if hasattr(config, 'model_dump'):
+                result.append((department_id, config.model_dump(mode='json')))
+    return result
 
 _invoices_issued = WeakKeyDictionary()
 PAYMENT_LOOKUP_SECONDS = 60
@@ -4552,7 +4559,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
     unsent.put_back(engine, 'email')
-    pending = sent_or_later('email_queue_read_failed', lambda: departments_with_email(engine))
+    pending = sent_or_later('email_queue_read_failed', lambda: departments_with_email(engine, settings))
     for department_id, values in pending:
         if stop.asked.is_set() or dispatched >= settings.worker_email_max_per_pass or time.monotonic() - started >= settings.worker_email_budget_seconds:
             break

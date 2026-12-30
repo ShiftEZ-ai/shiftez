@@ -16,6 +16,7 @@ from apps.api.db import DatabaseWriteTimeout
 from apps.api.errors import Problem, require
 from apps.api.settings import secret_from_env_alias
 from packages.contracts import schemas as s
+from .email_settings import effective as effective_email_settings
 from packages.domain.time import aware
 
 
@@ -37,7 +38,7 @@ def _actor(db, actor, settings):
 
 def _configuration(db, department_id, settings):
     department = db.get(m.Department, department_id)
-    config = s.EmailSettings.model_validate(department.email_settings)
+    config = effective_email_settings(db, department_id, settings)
     require(config.m365_enabled and config.m365_tenant_id and config.m365_client_id,
             "MAILBOX_UNCONFIGURED", "Microsoft sending is disabled or is not configured", 422)
     require(config.m365_tenant_id.lower() not in {"common", "organizations", "consumers"},

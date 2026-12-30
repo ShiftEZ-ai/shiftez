@@ -97,9 +97,12 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
         locations = {r.id: record(r) for r in db.scalars(select(m.Location).where(m.Location.id.in_(
             {shift['location_id'] for shift in shifts})))}
         sources.append((shifts, draft.status, draft.id, services, locations))
+    from .leadership import qualified_lead_marks
     from .people import duty_ranks
     from packages.domain.supervision_teams import session_supervision_summary, team_facts
-    ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], timezone,
+    all_shifts = qualified_lead_marks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts],
+                                      publications=pubs)
+    ranked = duty_ranks(db, actor.department_id, all_shifts, timezone,
                         issued=draft is not None and draft.status in ('published', 'superseded'),
                         roles=actor.permits(*PERMISSIONS['schedule.read_team']))
     ranked_by_id = {s['id']: s for s in ranked}

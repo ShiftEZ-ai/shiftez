@@ -2161,13 +2161,14 @@ def clear_baseline_rows(db, workspace_id=None, *, evicted_key=None):
     state = db.info.get('_verified_baseline_state')
     if workspace_id is None and evicted_key is None:
         db.info.pop('_baseline_rows', None)
+        db.info.pop('_baseline_meta_rows', None)
         db.info.pop('_verified_baselines', None)
         db.info.pop('_verified_baseline_keys', None)
         db.info.pop('_verified_baseline_state', None)
         return
     dropped_row_ids = set()
     if workspace_id is not None:
-        for name in ('_baseline_rows', '_baseline_hints'):
+        for name in ('_baseline_rows', '_baseline_meta_rows', '_baseline_hints'):
             rows = db.info.get(name, {})
             for key in [k for k in rows if k[0] == workspace_id]:
                 value = rows.pop(key, None)
@@ -2215,6 +2216,17 @@ def latest(db, workspace_id, *, include_payload=True):
     if not include_payload:
         query = query.options(defer(m.WorkspaceBaseline.canonical_payload, raiseload=True))
     return db.scalar(query.order_by(*_latest_ordering()).limit(1))
+
+
+def latest_metadata(db, workspace_id):
+    """Read only baseline identity columns without touching `canonical_payload` or the ORM identity map."""
+    B = m.WorkspaceBaseline
+    return db.execute(
+        select(B.id, B.workspace_id, B.payload_hash, B.workspace_revision)
+        .where(B.workspace_id == workspace_id)
+        .order_by(*_latest_ordering())
+        .limit(1)
+    ).first()
 
 
 def captured_type(db, baseline, organisation_id, type_id):
@@ -2438,6 +2450,11 @@ def baseline_rows(db):
         db.info['_verified_baseline_transaction'] = transaction
         clear_baseline_rows(db)
     return db.info.setdefault('_baseline_rows', {})
+
+
+def baseline_metadata_rows(db):
+    baseline_rows(db)
+    return db.info.setdefault('_baseline_meta_rows', {})
 
 
 def verified_baseline_keys(db):

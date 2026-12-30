@@ -89,14 +89,28 @@ export function awayByDay(leave:readonly {person_id:string;start:string;end:stri
 }
 /** What the page's footer says of the layout drawn. */
 export interface Drawn{/** The layout's own switch, beside the key. */tools?:HTMLElement;/** Year: days that need attention. */attention?:number;/** Day: sessions that differ from what is published. */changes?:number}
-export function patchLayout(host:HTMLElement,given:LayoutsInput,dryRun=false):boolean{
+export function patchLayout(host:HTMLElement,given:LayoutsInput,dryRun=false,planOut?:{commit?:()=>boolean}):boolean{
   const patch=getSchedulePatcher(host);
   if(!patch||given.view.layout!=='month'||given.paper)return false;
   const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0));
   const i={...given,sessions:inDays(planned(given,kept),given.days,given.zone,false)},{view:v}=i;
   if(!i.sessions.length)return false;
   const b=boardOf(i),around=f.byDay(planned(given,kept));
-  const ok=patch({board:b,options:{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,props:v.props,usual:usualTimes(i.ctx),around:(day:string)=>around.get(day)||[]},dryRun});
+  const innerPlan=planOut?{} as {commit?:()=>boolean}:undefined;
+  const ok=patch({board:b,options:{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,props:v.props,usual:usualTimes(i.ctx),around:(day:string)=>around.get(day)||[]},dryRun,planOut:innerPlan});
+  if(ok&&dryRun&&planOut&&innerPlan?.commit){
+    let run:(()=>boolean)|null=innerPlan.commit;
+    let keptIds:string[]|null=i.sessions.map(s=>String(s.id));
+    innerPlan.commit=undefined;
+    planOut.commit=()=>{
+      const fn=run,ids=keptIds;
+      run=null;keptIds=null;
+      if(!fn)return false;
+      const done=fn();
+      if(done&&ids)weekView.kept=ids;
+      return done;
+    };
+  }
   if(ok&&!dryRun)weekView.kept=i.sessions.map(s=>String(s.id));
   return ok;
 }

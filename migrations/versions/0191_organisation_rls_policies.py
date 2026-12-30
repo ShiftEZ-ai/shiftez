@@ -5,8 +5,8 @@ disabled so the next migration can activate the complete set atomically. No rows
 constraints are changed. Existing policies are retained because some also enforce parent-key
 integrity, and the activation migration forces every organisation-owned table.
 """
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 
 revision = '0191_organisation_rls_policies'
@@ -25,6 +25,19 @@ RESTRICTIVE_POLICIES = {
     'assignments': "EXISTS (SELECT 1 FROM shifts p WHERE p.id = assignments.shift_id AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = p.workspace_id AND EXISTS (SELECT 1 FROM departments d WHERE d.id = w.department_id AND d.organisation_id = current_setting('rota.organisation_id', true))))",
     'publication_people': "EXISTS (SELECT 1 FROM publications p WHERE p.id = publication_people.publication_id AND EXISTS (SELECT 1 FROM departments d WHERE d.id = p.department_id AND d.organisation_id = current_setting('rota.organisation_id', true)))",
     'shift_services': "EXISTS (SELECT 1 FROM shifts p WHERE p.id = shift_services.shift_id AND EXISTS (SELECT 1 FROM workspaces w WHERE w.id = p.workspace_id AND EXISTS (SELECT 1 FROM departments d WHERE d.id = w.department_id AND d.organisation_id = current_setting('rota.organisation_id', true))))",
+}
+
+# Password and institutional sign-in resolve the principal from platform-owned identity data before they know which
+# organisation to bind. These policies expose only that principal's own role bindings and the parent rows needed to
+# select a department. The normal organisation_owner policies remain in force, and no identity context is set after
+# sign-in has bound its organisation.
+# Sign-in starts before an organisation is known. These policies intentionally use only transaction-local settings
+# populated from the candidate identity's own grants. A departments policy that queried role_bindings would recurse
+# with role_bindings' normal parent-department policy under forced RLS.
+SIGN_IN_POLICIES = {
+    'departments': "id::text = ANY(string_to_array(current_setting('rota.sign_in_department_ids', true), ','))",
+    'organisations': "id::text IN (SELECT d.organisation_id::text FROM departments d WHERE d.id::text = ANY(string_to_array(current_setting('rota.sign_in_department_ids', true), ',')))",
+    'role_bindings': "identity_id = current_setting('rota.identity_id', true)",
 }
 
 POLICIES = {

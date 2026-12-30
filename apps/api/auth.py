@@ -23,8 +23,8 @@ from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES,
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import (DatabaseWriteTimeout, between_read_snapshots, bind_identity, bind_organisation, current_request_parent,
-                 liveness_write, lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
+from .db import (DatabaseWriteTimeout, between_read_snapshots, bind_identity, bind_organisation, bind_sign_in_departments,
+                 current_request_parent, liveness_write, lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
@@ -556,9 +556,12 @@ def allowed_departments(db, identity: Identity):
     # Forced RLS cannot expose organisation-owned role bindings until the organisation is known. The identity is
     # resolved from platform-owned sign-in data first, then its own grants are used only to choose that organisation.
     bind_identity(db, identity.id)
-    # Resolve all dated grants in one joined read. The previous loop called
-    # current_roles for every department, which re-read the department,
-    # organisation and bindings on every successful sign-in.
+    # Read only this identity's grants before exposing their parent departments. The separate setting avoids a
+    # departments -> role_bindings -> departments policy recursion under forced RLS.
+    department_ids = db.scalars(select(RoleBinding.department_id).where(RoleBinding.identity_id == identity.id)).all()
+    bind_sign_in_departments(db, department_ids)
+    # Resolve all dated grants in one joined read. The previous loop called current_roles for every department,
+    # which re-read the department, organisation and bindings on every successful sign-in.
     moment = now()
     grants = db.execute(select(RoleBinding.department_id, RoleBinding.role, RoleBinding.starts_on,
                                RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone, Organisation.paused_at)

@@ -2101,6 +2101,7 @@ def discard_finished_snapshot_input_state(session, transaction):
 # happen before any customer row is read or written.
 ORGANISATION_SETTING = "rota.organisation_id"
 IDENTITY_SETTING = "rota.identity_id"
+SIGN_IN_DEPARTMENTS_SETTING = "rota.sign_in_department_ids"
 
 
 class OrganisationContextError(RuntimeError):
@@ -2133,6 +2134,19 @@ def _clear_identity(connection):
     connection.execute(text("SELECT set_config(:name, '', true)"), {"name": IDENTITY_SETTING})
 
 
+def _set_sign_in_departments(connection, department_ids):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, :value, true)"),
+                       {"name": SIGN_IN_DEPARTMENTS_SETTING, "value": ",".join(department_ids)})
+
+
+def _clear_sign_in_departments(connection):
+    if connection.dialect.name != "postgresql":
+        return
+    connection.execute(text("SELECT set_config(:name, '', true)"), {"name": SIGN_IN_DEPARTMENTS_SETTING})
+
+
 def bind_organisation(db, organisation_id, *, allow_nested=False):
     """Fix the session's organisation for row security. The current transaction and each one the session begins
     after a commit or rollback set it locally, so a pooled connection never carries it into its next checkout."""
@@ -2155,6 +2169,8 @@ def bind_organisation(db, organisation_id, *, allow_nested=False):
     # sign-in policies cannot widen reads beyond the bound organisation in the remainder of this transaction.
     if db.info.pop("rota_identity_id", None) is not None:
         _clear_identity(db.connection())
+    if db.info.pop("rota_sign_in_department_ids", None) is not None:
+        _clear_sign_in_departments(db.connection())
 
 
 def bind_identity(db, identity_id):
@@ -2170,6 +2186,22 @@ def bind_identity(db, identity_id):
         raise OrganisationContextError("This unit of work is already bound to another sign-in identity")
     _set_identity(db.connection(), identity_id)
     db.info["rota_identity_id"] = identity_id
+
+
+def bind_sign_in_departments(db, department_ids):
+    """Expose only the candidate identity's departments while sign-in chooses its organisation."""
+    ids = tuple(dict.fromkeys(department_ids))
+    try:
+        valid = all(isinstance(value, str) and str(uuid.UUID(value)) == value for value in ids)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise OrganisationContextError("The sign-in departments must be stored department ids")
+    bound = db.info.get("rota_sign_in_department_ids")
+    if bound not in (None, ids):
+        raise OrganisationContextError("This unit of work is already bound to other sign-in departments")
+    _set_sign_in_departments(db.connection(), ids)
+    db.info["rota_sign_in_department_ids"] = ids
 
 
 def organisation_engine(engine, organisation_id):
@@ -2197,6 +2229,12 @@ def set_transaction_organisation(session, _transaction, connection):
 def set_transaction_identity(session, _transaction, connection):
     if identity_id := session.info.get("rota_identity_id"):
         _set_identity(connection, identity_id)
+
+
+@event.listens_for(Session, "after_begin")
+def set_transaction_sign_in_departments(session, _transaction, connection):
+    if department_ids := session.info.get("rota_sign_in_department_ids"):
+        _set_sign_in_departments(connection, department_ids)
 
 
 def allow_long_idle(db, minutes: int):

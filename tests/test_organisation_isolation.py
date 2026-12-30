@@ -16,7 +16,7 @@ from sqlalchemy import select, text
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.services.contacts import seed as seed_contacts
 from apps.api.services.event_defaults import seed_department
 from apps.api.services.leave_types import seed as seed_leave_types
@@ -911,3 +911,21 @@ def test_every_organisation_table_has_forced_fail_closed_rls_policy(pg):
         "rota.organisation_id" in definition for _, definition in policies.get(name, ())
     ))
     assert not missing_policies, f"Organisation-owned tables without a fail-closed rota.organisation_id policy: {missing_policies}"
+
+
+@pytest.mark.postgres
+def test_password_sign_in_and_session_lookup_keep_organisations_separate(pg, request):
+    """A non-owner runtime role can sign in and cannot read another organisation under forced RLS."""
+    runtime = request.getfixturevalue("runtime")
+    with transaction(pg.app.state.engine, write=True) as db:
+        other = second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
+    runtime.seed["identities"].update(other["identities"])
+    with TestClient(runtime.app, base_url=runtime.settings.public_origin) as client:
+        client.headers["origin"] = runtime.settings.public_origin
+        response = client.post("/auth/login", json={"username": "staff", "password": TEST_PASSWORD})
+        assert response.status_code == 200, response.text
+        assert client.get("/api/me").status_code == 200
+    with transaction(runtime.app.state.engine) as db:
+        bind_organisation(db, runtime.seed["organisation_id"])
+        assert db.scalar(select(m.Department.id).where(m.Department.id == other["department_id"])) is None
+        assert db.scalar(select(m.RoleBinding.id).where(m.RoleBinding.department_id == other["department_id"])) is None

@@ -47,7 +47,7 @@ from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_
                                     job_progress_record, progress_mapping, progress_stage,
                                     job_read_metadata, json_value)
 from apps.api.snapshots import currency_hint, fingerprint
-from apps.api.version import build
+from apps.api.version import build, release_evidence
 from apps.api.errors import Problem
 from apps.api.services.generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                                  prune_generation_resume, resume_current,
@@ -1069,7 +1069,7 @@ def recover_checkpoint_candidate(snapshot, result):
     additions = list(range(len(result.get('additions') or [])))
     removals = list(range(len(result.get('removals') or [])))
     candidate = overlay(snapshot, result, additions, removals)
-    validation = evaluate(candidate, allocation_round_source=snapshot)
+    validation = {**evaluate(candidate, allocation_round_source=snapshot), 'release_evidence': release_evidence()}
     status = 'candidate_with_gaps'
     if not diagnostic and validation.get('valid') and not validation.get('error_count'):
         status = 'candidate_feasible'

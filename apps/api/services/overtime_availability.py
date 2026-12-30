@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, select, true
 
 from packages.contracts import schemas as s
+from packages.domain.date_sets import prepare_date_sets
 from packages.domain.fairness import OVERTIME_LOOKBACK, local_day, overtime_service_sets
 from packages.domain.generation import overtime_duties, overtime_scope_choices
 from packages.domain.rule_lines import overtime_offer_context, resolved_overtime_offers
@@ -35,7 +36,6 @@ def _value(row):
 def _context(db, actor, person_id, starts_on, ends_on):
     from .policies import people_data
     data, _, _ = people_data(db, actor, starts_on, last=ends_on)
-    data["date_sets"] = {}  # who may offer overtime does not depend on date sets yet
     if person_id not in data["people"]:
         return data
     data["policies"] = [record(p) for p in db.scalars(select(m.Policy).where(
@@ -47,6 +47,9 @@ def _context(db, actor, person_id, starts_on, ends_on):
     data["_overtime_observations"] = overtime_observations(db, actor.department_id, data, starts_on, ends_on)
     data["_overtime_service_sets"] = overtime_service_sets(data, actor.department_id, starts_on, ends_on)
     data["_overtime_resolved"] = overtime_offer_context(data)
+    if data["date_sets"] and starts_on < ends_on:
+        data["_overtime_resolved"]["_date_set_cache"] = prepare_date_sets(
+            data["_overtime_resolved"], starts_on, ends_on - timedelta(days=1))
     return data
 
 

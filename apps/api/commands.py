@@ -1539,6 +1539,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                        **({'on_duty': result['on_duty']} if result.get('on_duty') else {}),
                                                        **({'rule_changes': result['rule_changes']}
                                                           if result.get('rule_changes') else {}),
+                                                       **({'rule_evidence': result['rule_evidence']}
+                                                          if result.get('rule_evidence') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
                                                        **({'closed_shift_ids': result['closed_shift_ids'],

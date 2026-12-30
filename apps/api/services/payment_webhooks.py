@@ -18,7 +18,7 @@ from apps.api.errors import Problem, require
 from . import checkouts, invoices
 from .payment_providers import PROVIDERS, AuthoritativeStatus
 
-SECRET_CONTEXT = 'payment-provider'
+PAYMENT_CONTEXT = 'payment-provider'
 EVENT_ID = re.compile(r'^[A-Za-z0-9_.:-]{1,160}$')
 PAID = frozenset({'paid', 'captured', 'succeeded', 'authorized'})
 REFUNDED = frozenset({'refunded', 'partially_refunded', 'refund'})
@@ -68,7 +68,7 @@ def _secret(row, settings):
     if not ciphertext:
         return None
     try:
-        return decrypt_secret(ciphertext, SECRET_CONTEXT + ':webhook', settings)
+        return decrypt_secret(ciphertext, PAYMENT_CONTEXT + ':webhook', settings)
     except RuntimeError:
         raise Problem(503, 'PAYMENT_WEBHOOK_SECRET', 'The payment webhook secret cannot be read on this server') from None
 

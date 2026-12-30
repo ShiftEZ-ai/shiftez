@@ -3877,7 +3877,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                       '_reuse_supervision_commitments': True,
                       'shifts': [target if row['id'] == shift['id'] else row for row in keep]}
         base_quota = (quota_findings(eval_quota_subjects)
-                      if not skip_pid_quota else {'findings': [], '_plain_findings': True})
+                      if (not skip_pid_quota or (index['balance_goals'] and inc_balance is None))
+                      else {'findings': [], '_plain_findings': True})
         baseline = with_person_baseline(safety_baseline(), pid, mine, finding_observations(base_quota))
 
         def unchanged(view, marker, quota=()):
@@ -3951,7 +3952,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             if resolution_keys is not None:
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
                 info['resolves'] = _resolves_target(covered, resolution_keys)
-        report_out = trial.get('quota_report')
+        report_out = (_single_shift_quota_report(pid, target, candidate)
+                      if (skip_pid_quota and include_reason_short and not new) else trial.get('quota_report'))
         if split_out and split_out[2] and report_out:
             report_out = {**report_out, 'rows': [*report_out.get('rows', ()), *split_out[2].get('rows', ())]}
         elif split_out and split_out[2] and not report_out:

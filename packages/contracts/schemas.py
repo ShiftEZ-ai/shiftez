@@ -6120,6 +6120,7 @@ class QuotaProration(Schema):
     ends_on: date
     calendar_id: ID | None
     rounding: QuotaRounding = 'up'
+    session_unit_quantum: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
     weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)

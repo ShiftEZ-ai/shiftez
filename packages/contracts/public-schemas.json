@@ -32178,6 +32178,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -92433,6 +92446,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -93973,6 +93999,19 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
           },
           "basis": {
             "anyOf": [
@@ -96006,6 +96045,19 @@
             "title": "Rounding",
             "type": "string"
           },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
+          },
           "basis": {
             "anyOf": [
               {
@@ -97279,6 +97331,19 @@
             ],
             "title": "Rounding",
             "type": "string"
+          },
+          "session_unit_quantum": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Unit Quantum"
           },
           "basis": {
             "anyOf": [

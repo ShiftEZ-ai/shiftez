@@ -5840,6 +5840,7 @@ export type QuotaProration = {
   "ends_on": string;
   "calendar_id": string | null;
   "rounding"?: "down" | "nearest" | "up";
+  "session_unit_quantum"?: number | null;
   "basis"?: "department_days" | "rotation_weekdays" | "countable_session_days" | "eligible_duty_days" | null;
   "weekdays"?: Array<number> | null;
   "planned_days"?: number | null;

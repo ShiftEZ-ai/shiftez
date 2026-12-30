@@ -1,0 +1,80 @@
+from packages.domain.fairness import contribution
+from packages.domain.conditions import active_rules, conditions_match, scope_tree
+from packages.domain.reports import workload
+from packages.domain.recurrence import fixed_schedule_people
+from packages.domain.session_units import participant_session_units
+from datetime import datetime
+import uuid
+
+
+def _shift():
+    return {
+        'id': 'synthetic-proportional', 'start': '2026-10-05T08:00:00+00:00',
+        'end': '2026-10-05T12:00:00+00:00',
+        'type_snapshot': {'name': 'Synthetic virtual clinic',
+                          'definition': {'session_units': 2, 'session_unit_basis': 'proportional'}},
+        'participants': [], 'service_ids': [], 'location_id': None,
+    }
+
+
+def _participant(segments):
+    return {'id': '00000000-0000-4000-8000-000000000001', 'person_id': '00000000-0000-4000-8000-000000000002',
+            'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00',
+            'segments': segments, 'participation': 'staff', 'overtime': False}
+
+
+def test_proportional_session_units_are_one_canonical_value_for_full_and_partial_presence():
+    shift = _shift()
+    full = _participant([])
+    partial = _participant([{'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T09:00:00+00:00'},
+                            {'start': '2026-10-05T11:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00'}])
+    assert participant_session_units(shift, full) == 2
+    assert participant_session_units(shift, partial) == 1
+    assert contribution('session_units', shift, partial) == 1
+
+    snapshot = {
+        'metric_version': 'scheduled-v2', 'timezone': 'UTC', 'week_start': 0,
+        'input_revision': 1, 'availability_revision': 1,
+        'workspace': {'starts_on': '2026-10-05', 'ends_on': '2026-10-12', 'status': 'draft'},
+        'people': {'00000000-0000-4000-8000-000000000002': {'display_name': 'Synthetic Person'}},
+        'shifts': [{**shift, 'participants': [full, partial]}],
+    }
+    rows = {r['person_id']: r['session_units'] for r in workload(snapshot)['rows']}
+    assert rows == {'00000000-0000-4000-8000-000000000002': 3}
+
+
+def test_fixed_session_units_ignore_presence_segments():
+    shift = _shift()
+    shift['type_snapshot']['definition'] = {'session_units': 2, 'session_unit_basis': 'fixed'}
+    partial = _participant([{'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T09:00:00+00:00'},
+                            {'start': '2026-10-05T11:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00'}])
+    assert participant_session_units(shift, partial) == 2
+
+
+def test_excluded_narrow_weekly_line_keeps_broader_limit_for_fixed_staff():
+    person_id = '00000000-0000-4000-8000-000000000001'
+    def line(who=None, excluded=False):
+        settings = {'starts_on': '2026-10-04', 'ends_on': '2026-11-01',
+                    'window_alignment': 'calendar_week', 'metric': 'scheduled_hours'}
+        if excluded:
+            settings['exclude_fixed_schedule'] = True
+        return {'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 8, 'level': 'mandatory'}},
+                **({'who': who} if who else {}), 'settings': {'block_quota': settings}}
+    narrow_who = {'conditions': [{'field': 'person_ids', 'values': [person_id]}]}
+    policy = {'id': str(uuid.uuid4()), 'name': 'Synthetic weekly limit', 'kind': 'catalogue',
+              'status': 'active', 'active': True, 'department_id': 'synthetic-department',
+              'revision': 1, 'starts_on': '2026-01-01',
+              'definition': {'rule': {'kind': 'catalogue', 'catalogue_version': 2,
+                                      'id': 'workload_limit', 'settings': {},
+                                      'lines': [line(), line(narrow_who, True)]}}}
+    policies = active_rules([policy])
+    shift = {'id': 'synthetic-fixed-shift', 'start': '2026-10-05T08:00:00+00:00',
+             'end': '2026-10-05T12:00:00+00:00',
+             'series_snapshot': {'definition': {'usual_assignees_fixed': True,
+                                                'default_person_ids': [person_id]}}}
+    data = {'organisation': {'timezone': 'UTC'}, 'people': {person_id: {}},
+            'policies': policies, 'shifts': [shift]}
+    assert fixed_schedule_people(data) == {person_id}
+    assert conditions_match(data, scope_tree(policies[0]['definition']['scope']), person_id, shift,
+                            datetime.fromisoformat('2026-10-05T00:00:00+00:00'),
+                            datetime.fromisoformat('2026-10-06T00:00:00+00:00'))

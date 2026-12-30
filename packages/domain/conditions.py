@@ -1372,11 +1372,14 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             return {o['id'] for o in selector_policies(data, values, person_id=person_id) if valid_dates(o, line_a, line_b, zone)}
         if field == OUTRANKED:
             by_person, others = _winners(data, values)
+            from .recurrence import fixed_schedule_people
+            fixed_people = fixed_schedule_people(data)
             outrank_window = shift.get('_outrank_window') if shift is not None else None
             date_a, date_b = outrank_window or (line_a, line_b)
             scope_a, scope_b = outrank_window or (a, b)
             return {key for key, c, level in (*by_person.get(person_id, ()), *others)
                     if valid_dates(c, date_a, date_b, zone)
+                    and not (c.get('exclude_fixed_schedule') and person_id in fixed_people)
                     and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, scope_a, scope_b,
                                                  rotation_at=None if outrank_window else rotation_at,
                                                  at_start=NOTHING if outrank_window else PERSON if at_start else NOTHING,

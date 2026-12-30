@@ -15,6 +15,7 @@ from unicodedata import normalize
 from zoneinfo import ZoneInfo
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, union_hours, local_midnight
 from .participation import ABSENT_MARK, presence_intervals
+from .session_units import participant_session_units, shift_session_units
 from .date_sets import date_set_markers, prepare_date_sets, resolve_date_sets
 from packages.contracts.schemas import ABSENT_WORD, PWA_DETAIL_LEVELS, TypeDefinition
 
@@ -41,36 +42,6 @@ def clean_unit_number(value) -> int | float:
 
 def format_session_units(value) -> str:
     return str(clean_unit_number(value))
-
-
-def shift_session_units(shift) -> int | float:
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    raw = definition.get("session_units")
-    if raw is None:
-        raw = shift.get("session_units", 1)
-    return clean_unit_number(1 if raw is None else raw)
-
-
-def participant_session_units(shift, participant, *, segmented=True, start=None, end=None) -> float:
-    """Per-participant session unit contribution matching workload/quotas calculation."""
-    definition = (shift.get("type_snapshot") or {}).get("definition") or {}
-    raw = definition.get("session_units")
-    if raw is None:
-        raw = shift.get("session_units", 1)
-    base = float(1 if raw is None else raw)
-    reserved = (aware(participant["start"]), aware(participant["end"]))
-    if start is not None and (reserved[1] <= start or reserved[0] >= end):
-        return 0.0
-    counted = start is None or start <= reserved[0] < end
-    if definition.get("session_unit_basis", "fixed") == "proportional":
-        intervals = presence_intervals(participant) if segmented else [reserved]
-        if start is not None:
-            intervals = [(max(a, start), min(b, end)) for a, b in intervals if a < end and b > start]
-        hours = union_hours(intervals)
-        shift_hours = duration_hours(aware(shift.get("start", participant["start"])),
-                                     aware(shift.get("end", participant["end"])))
-        return base * hours / shift_hours if shift_hours > 0 else 0.0
-    return base if counted else 0.0
 
 
 def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
@@ -102,10 +73,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                 reserved = (max(reserved[0], start), min(reserved[1], end))
             hours = union_hours(intervals)
             row["assignments"] += int(counted)
-            units = definition.get("session_units", 1) if counted else 0.0
-            if definition.get("session_unit_basis", "fixed") == "proportional":
-                shift_hours = duration_hours(aware(shift.get("start", p["start"])), aware(shift.get("end", p["end"])))
-                units = definition.get("session_units", 1) * hours / shift_hours if shift_hours > 0 else 0.0
+            units = participant_session_units(shift, p, segmented=segmented, start=start, end=end)
             row["session_units"] += units
             row["lead_turns"] += int(counted and bool(p.get("team_lead")) and
                                       (shared_leads is None or (shift['id'], pid) in shared_leads))

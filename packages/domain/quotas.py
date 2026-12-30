@@ -29,6 +29,7 @@ from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, 
                          ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, dated_span, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
+from .session_units import participant_session_units
 
 METRIC_VERSION = "block-quota-v6"
 _ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
@@ -1542,10 +1543,7 @@ def _quota_credit(data, policy, shift, participant, a, b, start, end):
     windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
     definition = shift['type_snapshot']['definition']
     duty = a <= start < b
-    units = definition.get('session_units', 1) if duty else 0
-    if definition.get('session_unit_basis', 'fixed') == 'proportional':
-        units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
-            aware(shift['start']), aware(shift['end']))
+    units = participant_session_units(shift, participant, start=a, end=b)
     intervals = [(max(a, start), min(b, end))] if rule['metric'] == 'reserved_hours' else windows
     credits = (union_hours(windows) * definition.get(
         rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)

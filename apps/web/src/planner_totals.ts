@@ -3,6 +3,7 @@ import {dayRange,labelOf,toLocal,type Choice} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {addDays,isWeekend} from './planner_logic.js';
 import {timeOfDayAt} from './times_of_day.js';
+import {participantSessionUnits} from './schedule_data.js';
 import type {QuotaRow,ScopeTree} from './quotas.js';
 import type {Row} from './types.js';
 
@@ -28,16 +29,7 @@ export function totalCount(key:string,duties:readonly {shift:Row;p:Row}[],zone:s
   const live=duties.filter(x=>!x.shift.cancelled);
   if(key==='hours')return live.reduce((a,x)=>a+(Date.parse(x.p.end)-Date.parse(x.p.start))/3600000,0);
   if(key==='session_units')return live.reduce((a,x)=>{
-    const def=x.shift.type_snapshot?.definition as Row|undefined;
-    const base=typeof def?.session_units==='number'?def.session_units:1;
-    if(def?.session_unit_basis==='proportional'){
-      const shiftMs=Date.parse(x.shift.end)-Date.parse(x.shift.start);
-      if(shiftMs<=0)return a;
-      const segs=Array.isArray(x.p.segments)&&x.p.segments.length?x.p.segments as {start:string;end:string}[]:[{start:String(x.p.start),end:String(x.p.end)}];
-      const presentMs=segs.reduce((m,g)=>m+Math.max(0,Date.parse(g.end)-Date.parse(g.start)),0);
-      return a+base*(presentMs/shiftMs);
-    }
-    return a+base;
+    return a+participantSessionUnits(x.shift,x.p);
   },0);
   if(key==='weekend_days')return new Set(live.map(x=>toLocal(x.shift.start,zone).slice(0,10)).filter(isWeekend)).size;
   if(key.startsWith('time:'))return live.filter(x=>timeOfDayAt(times,toLocal(x.shift.start,zone).slice(11,16)).code===key.slice(5)).length;

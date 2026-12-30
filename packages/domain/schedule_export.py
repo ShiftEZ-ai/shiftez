@@ -12,7 +12,8 @@ from zoneinfo import ZoneInfo
 from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, ScheduleExportGrouping
 from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import inactive
-from .reports import clean_unit_number, csv_text, shift_session_units
+from .reports import clean_unit_number, csv_text
+from .session_units import participant_session_units, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary, shown_role
 from .time import aware
 from .validation import finding_observations
@@ -404,6 +405,7 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
             supervisor_name = people.get(sup_id, "") if sup_id else ""
             if supervisor_name and sup_id in absent and person_id is None:
                 supervisor_name += ABSENT_MARK
+            units = clean_unit_number(participant_session_units(shift, participant))
             reservation = (name, shown_role(participant), stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):

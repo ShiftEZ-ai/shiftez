@@ -39,7 +39,10 @@ from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, Datab
                          allow_long_idle, bind_organisation, is_transient_database_error, make_engine, organisation_engine, retry_write,
                          transaction)
 from apps.api.logging_setup import configure_logging
-from apps.api.tracing import bind_trace, clear_trace, extract_trace_refs, reset_trace, trace_context, trace_headers, update_trace
+from apps.api.tracing import (
+    bind_trace, clear_trace, extract_trace_refs, reset_trace, trace_context,
+    trace_headers, update_trace,
+)
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
@@ -871,8 +874,10 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
     for event in events:
-        trace_token = bind_trace(extract_trace_refs(getattr(event, 'trace_metadata', None))
-                                 or extract_trace_refs(event.payload))
+        trace_token = bind_trace(
+            extract_trace_refs(getattr(event, 'trace_metadata', None))
+            or extract_trace_refs(event.payload)
+        )
         try:
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
@@ -3571,14 +3576,20 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     # and exit so early returns cannot carry one tenant into the next pass.
     clear_trace()
     try:
-        return _process_one(engine, scheduler=scheduler, solver_workers=solver_workers, settings=settings,
-                            recover_owned=recover_owned, kinds=kinds, recovered=recovered, stop=stop)
+        return _process_one(
+            engine, scheduler=scheduler, solver_workers=solver_workers,
+            settings=settings,
+            recover_owned=recover_owned, kinds=kinds, recovered=recovered, stop=stop,
+        )
     finally:
         clear_trace()
 
 
-def _process_one(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
-                 recovered=None, stop=None):
+def _process_one(
+    engine, *, scheduler=None, solver_workers=1, settings=None,
+    recover_owned=False, kinds=None,
+    recovered=None, stop=None,
+):
     """One pass of the main loop, or with `kinds` one claim without maintenance.
 
     `recovered` is called once this pass's claim has committed, before the claimed job runs. Once `stop` is asked, no job is
@@ -3627,7 +3638,10 @@ def _process_one(engine, *, scheduler=None, solver_workers=1, settings=None, rec
         pass_writer = engine.execution_options(rota_defer_busy_writer=False)
         engine = organisation_engine(pass_writer, claim['organisation_id'])
         trace_token = bind_trace(extract_trace_refs(claim.get('input')))
-        update_trace(organisation_id=claim.get('organisation_id'), actor_id=claim.get('requested_by'))
+        update_trace(
+            organisation_id=claim.get('organisation_id'),
+            actor_id=claim.get('requested_by'),
+        )
         claim['resume_days'] = settings.generation_resume_days
         result, error, error_detail = None, None, None
         started = time.monotonic()
@@ -4644,7 +4658,9 @@ def process_push_one(engine, settings, *, record_worker_heartbeat=True):
     clear_trace()
     try:
         from .push_delivery import dispatch_pending as push_pending
-        departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine))
+        departments = sent_or_later(
+            'outbox_pass_failed', lambda: dispatch_pending(engine),
+        )
         departments |= push_pending(engine, settings)
         heartbeat(engine, record_worker=record_worker_heartbeat)
         return bool(departments)

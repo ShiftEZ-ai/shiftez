@@ -56,13 +56,32 @@ export async function readDuties(workspaceId:string,was:Row[],days?:{from:string
   const to=[...was.map(s=>day(s.end)||day(s.start)),day(days?.to)].filter(Boolean).sort().at(-1)||from;
   if(from){
     try{
-      for(let offset=0;;){
-        const page=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=shifts&start=${addDays(from,-1)}&end=${addDays(to,2)}&offset=${offset}`,{fresh:true});
+      const basePath=`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=shifts&start=${addDays(from,-1)}&end=${addDays(to,2)}`;
+      const takePage=(page:Row)=>{
         // The oldest page counts: sent with it, a save is refused if anything moved in between.
         if(light&&typeof page.revision==='number')workspace.revision=workspace.revision?Math.min(workspace.revision,page.revision):page.revision;
         take((page.items||[]) as Row[]);
-        if(found()&&!days||!page.has_more||!page.limit)break;
-        offset+=Number(page.limit);
+      };
+      const p0=await get<Row>(`${basePath}&offset=0`,{fresh:true});
+      takePage(p0);
+      if(!(found()&&!days)&&p0.has_more&&p0.limit){
+        const limit=Number(p0.limit),total=Number(p0.total||0);
+        let offset=limit,last=p0;
+        if(total>limit&&days){
+          const offsets:number[]=[];
+          for(let o=limit;o<total;o+=limit)offsets.push(o);
+          const pages=await Promise.all(offsets.map(o=>get<Row>(`${basePath}&offset=${o}`,{fresh:true})));
+          for(const page of pages){takePage(page);last=page;}
+          offset=offsets[offsets.length-1]+limit;
+        }
+        if(!(found()&&!days)&&last.has_more){
+          for(;;){
+            const page=await get<Row>(`${basePath}&offset=${offset}`,{fresh:true});
+            takePage(page);
+            if(found()&&!days||!page.has_more||!page.limit)break;
+            offset+=Number(page.limit);
+          }
+        }
       }
       if(found())return result();
     }catch(e){

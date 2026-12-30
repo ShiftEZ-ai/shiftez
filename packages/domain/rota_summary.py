@@ -1044,15 +1044,28 @@ def shown_findings(findings, coverage):
     return grouped_rule_findings(grouped_findings(findings, coverage), ())
 
 
+ROUND_EVIDENCE_KEYS = frozenset({
+    'weekly_rounds', 'rejected_rounds', '_rounds_pending',
+    'ranked_turns', 'rejected_turns', '_ranked_pending',
+})
+
+
+def public_check(check):
+    """Drop internal check keys and round-allocation evidence without mutating stored validation."""
+    if not isinstance(check, dict):
+        return check
+    from .validation import INTERNAL_CHECK_KEYS
+    excluded = INTERNAL_CHECK_KEYS | ROUND_EVIDENCE_KEYS
+    return {key: value for key, value in check.items()
+            if key not in excluded and not (isinstance(key, str) and key.startswith('_'))}
+
+
 def normalized_check(check):
     """Project historical findings without changing stored validation or its safety verdict."""
     if not check:
         return check
-    from .coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, coverage_rows
-    from .validation import INTERNAL_CHECK_KEYS
-    check = {key: value for key, value in check.items()
-             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, COUNTED_SESSIONS, 'weekly_rounds', 'rejected_rounds', '_rounds_pending',
-                                                                        'ranked_turns', 'rejected_turns', '_ranked_pending')}
+    from .coverage import coverage_rows
+    check = public_check(check)
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:

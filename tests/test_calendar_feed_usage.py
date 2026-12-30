@@ -1,0 +1,69 @@
+"""Subscription polls keep calendar reads and usage off the global writer."""
+from dataclasses import replace
+from datetime import timedelta
+from time import monotonic
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event, select, text
+
+from apps.api import models as m
+from apps.api.db import WRITE_LOCK_KEY, liveness_write, transaction
+from apps.api.services import calendar_feeds
+from packages.domain.time import aware
+from .clock_support import freeze_clock
+
+
+BACKENDS = ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)]
+
+
+def feed_state(h, feed_id):
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.CalendarFeed, feed_id)
+        return aware(row.last_used_at) if row.last_used_at else None, row.revision
+
+
+def test_calendar_render_is_read_only_and_usage_is_bounded(h, monkeypatch):
+    feed = h.command('staff', 'calendar_feed.create', {})
+    record_feed_use = calendar_feeds.record_feed_use
+    writes = []
+
+    def observe(conn, _cursor, _statement, _parameters, _context, _many):
+        writes.append(bool(conn.info.get('rota_write')))
+
+    event.listen(h.app.state.engine, 'before_cursor_execute', observe)
+    monkeypatch.setattr('apps.api.main.enforce', lambda *args, **kwargs: None)
+    monkeypatch.setattr(calendar_feeds, 'record_feed_use', lambda *args, **kwargs: None)
+    try:
+        with TestClient(h.app, base_url=h.settings.public_origin) as client:
+            response = client.get(feed['path'])
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', observe)
+    assert response.status_code == 200 and 'BEGIN:VCALENDAR' in response.text
+    assert not any(writes), 'calendar rendering must not open a write transaction'
+
+    seen = {}
+
+    def refused(engine, operation, **kwargs):
+        seen['remaining'] = kwargs['deadline'] - monotonic()
+        raise RuntimeError('synthetic bounded usage failure')
+
+    monkeypatch.setattr(calendar_feeds, 'liveness_write', refused)
+    record_feed_use(h.app.state.engine, feed['feed_id'], h.seed['organisation_id'])
+    assert 0 < seen['remaining'] <= calendar_feeds.USAGE_WRITE_SECONDS
+
+
+def test_calendar_usage_binds_the_feed_organisation(h, monkeypatch):
+    feed = h.command('staff', 'calendar_feed.create', {})
+    observed = []
+    original = calendar_feeds.liveness_write
+
+    def capture(engine, operation, **kwargs):
+        observed.append(engine.get_execution_options().get('rota_organisation_id'))
+        return original(engine, operation, **kwargs)
+
+    monkeypatch.setattr(calendar_feeds, 'liveness_write', capture)
+    with TestClient(h.app, base_url=h.settings.public_origin) as client:
+        assert client.get(feed['path']).status_code == 200
+    assert observed == [h.seed['organisation_id']]
+

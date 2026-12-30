@@ -20,7 +20,7 @@ from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, Participa
                                         line_rule)
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
-from .participation import presence_intervals
+from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
@@ -1540,7 +1540,7 @@ def _quota_credit(data, policy, shift, participant, a, b, start, end):
     """What the counted duty earns."""
     rule = policy['definition']['rule']
     metric = rule['metric']
-    if not participant.get('segments') and start < end:
+    if is_valid_contiguous_participant(participant) and start < end:
         windows = [(a if a >= start else start, b if b <= end else end)] if a < end and start < b else []
     else:
         try:

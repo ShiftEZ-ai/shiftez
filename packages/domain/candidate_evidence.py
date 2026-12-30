@@ -7,14 +7,13 @@ from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
 from .validation import (_effective_type_definition_view, _midnight, _qualification_key, _qualification_points,
                          _qualification_setup, qualification_failures, qualified, within_dates, blocking_restrictions,
-                         capabilities_for, is_trainee, named_people, person_rows, is_open_extra_cover,
+                         capabilities_for, is_trainee, named_people, participation_for, person_rows, is_open_extra_cover,
                          coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people,
                          every_day_all_day, policy_session_scope, restricted_intervals, scope_intervals,
                          session_matches, type_department)
 from datetime import date, timedelta
 from collections import Counter
 
-_DEFAULT_QUALIFICATION_FAILURES = qualification_failures
 _DEFAULT_BLOCKING_RESTRICTIONS = blocking_restrictions
 
 
@@ -110,7 +109,7 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
             cutpoint_dates.add(row['starts_on'])
         if row.get('ends_on'):
             cutpoint_dates.add(row['ends_on'])
-    authority_cutpoints = sorted(_midnight(day_text, zone) for day_text in cutpoint_dates)
+    authority_cutpoints = sorted({_midnight(day_text, zone) for day_text in cutpoint_dates})
     if population_filter is None:
         pop_cache = {}
 
@@ -470,6 +469,7 @@ class PrepareCandidateEvidence:
         extra_cover = bool(definition.get('extra_cover', False))
         series_def = series_definition(shift)
         usual_fixed = bool(series_def.get('usual_assignees_fixed'))
+        has_supervision = bool(definition.get('supervision'))
         if usual_fixed:
             allowed_series = set(series_def.get('default_person_ids') or ())
             if existing_people is not None:
@@ -586,7 +586,8 @@ class PrepareCandidateEvidence:
             else:
                 reasons = qualification_failures(evidence_data, person_id, shift, definition, a, b)
             if usual_fixed and person_id not in allowed_series:
-                reasons.append(fixed_reason)
+                if not (has_supervision and participation_for(evidence_data, person_id, shift, a, b) == 'trainee'):
+                    reasons.append(fixed_reason)
             if extra_cover and not overtime_fn(evidence_data, shift, person_id):
                 reasons.append(ot_reason)
             rots = ext_rotations.get(person_id)
@@ -615,7 +616,7 @@ class PrepareCandidateEvidence:
                       'eligible_and_available': not reasons, 'exclusions': reasons,
                       'boundary': boundary}
             if evidence_cache is not None:
-                evidence_cache[cache_key] = (policy_source, result)
+                evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
             return result
 
         return evaluate

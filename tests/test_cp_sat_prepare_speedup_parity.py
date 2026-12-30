@@ -1,15 +1,18 @@
 """Parity, immutability, determinism, SolverControl, and address-safety tests for CP-SAT _prepare speedups."""
 from copy import deepcopy
+from datetime import datetime, timezone
 import hashlib
+import uuid
 import weakref
 
 import pytest
 from ortools.sat.python import cp_model
 
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, GenerationOptions
-from packages.domain import candidate_evidence as ce, cp_sat, cp_sat_score, feasibility, solver_control
+from packages.domain import candidate_evidence as ce, cp_sat, cp_sat_score, feasibility, quotas, solver_control
+from packages.domain.conditions import COUNTED, OUTRANKED
 from packages.domain.solver_control import Cancelled, SolverControl, StopGraceExpired, TimeLimit
-from packages.domain.validation import evaluate, finding_observations
+from packages.domain.validation import evaluate, finding_observations, week_parts
 from tests.scheduler_departments import department
 
 
@@ -264,3 +267,295 @@ def test_score_model_expression_caches_keep_objects_alive(monkeypatch):
     assert q.bounds(e2) == (5, 12)
     assert q.score_expr(e2) == enc2
     assert enc2 != enc1
+
+
+@pytest.mark.unit
+def test_solver_control_check_advancing_clock_deadline_and_cancellation(monkeypatch):
+    """Advancing clocks enforce deadline on every check and bound callback throttling strictly by monotonic time."""
+    now = [100.0]
+    monkeypatch.setattr(solver_control.time, 'monotonic', lambda: now[0])
+
+    # 1. Deadline expiry is NEVER skipped even 1 call after entering a throttle window with custom callbacks.
+    polls = [0]
+    ctrl = SolverControl(cancelled=lambda: False, search_control=lambda: (polls.__setitem__(0, polls[0] + 1) or {}))
+    polls[0] = 0  # Ignore the initial search_spent read in __init__.
+    ctrl.deadline = 105.0
+    ctrl.check()  # t=100.0 -> polls (count=1), sets _last_poll_at=100.0
+    assert polls[0] == 1
+    now[0] = 100.001
+    ctrl.check()  # t=100.001 -> throttled within 10ms (count stays 1)
+    assert polls[0] == 1
+    now[0] = 105.0
+    with pytest.raises(TimeLimit):
+        ctrl.check()  # t=105.0 -> deadline enforced immediately (never skipped by stride)
+    assert polls[0] == 2
+
+    # 2. Cancellation under an advancing clock is detected as soon as CHECK_POLL_INTERVAL_SECONDS elapses.
+    now[0] = 200.0
+    flagged = [False]
+    cancel_calls = [0]
+
+    def check_cancelled():
+        cancel_calls[0] += 1
+        return flagged[0]
+
+    ctrl2 = SolverControl(cancelled=check_cancelled)
+    ctrl2.check()  # t=200.0 -> polls (1)
+    assert cancel_calls[0] == 1
+    flagged[0] = True
+    now[0] = 200.005
+    ctrl2.check()  # t=200.005 -> within 10ms throttle window, skipped
+    assert cancel_calls[0] == 1
+    now[0] = 200.010
+    with pytest.raises(Cancelled):
+        ctrl2.check()  # t=200.010 -> 10ms elapsed, polls immediately
+    assert cancel_calls[0] == 2
+
+    # 3. Near-deadline (< 1.0s) and phase() bypass callback throttling even under an advancing clock.
+    now[0] = 300.0
+    flagged[0] = False
+    cancel_calls[0] = 0
+    ctrl3 = SolverControl(cancelled=check_cancelled)
+    ctrl3.deadline = 305.0
+    ctrl3.check()  # t=300.0 -> polls (1)
+    assert cancel_calls[0] == 1
+    now[0] = 304.5  # inside near-deadline window
+    ctrl3.check()  # polls (2) and clears _last_poll_at
+    assert cancel_calls[0] == 2
+    flagged[0] = True
+    now[0] = 304.501  # only 1ms later, still inside near-deadline window -> immediate detection
+    with pytest.raises(Cancelled):
+        ctrl3.check()
+    assert cancel_calls[0] == 3
+
+    # phase() resets throttle window immediately.
+    now[0] = 400.0
+    flagged[0] = False
+    cancel_calls[0] = 0
+    ctrl4 = SolverControl(cancelled=check_cancelled)
+    ctrl4.check()  # t=400.0 -> polls (1)
+    now[0] = 400.002
+    ctrl4.phase('search')
+    flagged[0] = True
+    now[0] = 400.003
+    with pytest.raises(Cancelled):
+        ctrl4.check()
+    assert cancel_calls[0] == 2
+
+
+def test_prepare_candidate_evidence_trainee_exemption_on_fixed_usual_supervised_session(h, monkeypatch):
+    """PrepareCandidateEvidence honors the trainee exemption on usual_assignees_fixed=True supervised sessions."""
+    snap, _ = department(h, seed=31, people=10, days=1, rules='none', leave_rate=0.0, clinics=1)
+    # Use the built-in supervised afternoon clinic shift so eligibilities and categories are canonical.
+    shift = next(s for s in snap['shifts'] if s['type_snapshot']['definition'].get('supervision'))
+    sid = shift['id']
+    a, b = cp_sat.aware(shift['start']), cp_sat.aware(shift['end'])
+    # Classify eligible people on this supervised shift by canonical participation_for.
+    roles = {pid: cp_sat.participation_for(snap, pid, shift, a, b) for pid in sorted(snap['people'])}
+    eligible = {pid for pid in roles if ce.candidate_evidence(snap, pid, shift)['eligible_and_available']}
+    sup_pid = next(pid for pid in sorted(eligible) if roles[pid] == 'supervisor')
+    trainee_pid = next(pid for pid in sorted(eligible) if roles[pid] == 'trainee')
+    outsider_pid = next(pid for pid in sorted(eligible) if pid != sup_pid and roles[pid] != 'trainee')
+
+    shift['series_id'] = 'series-fixed-supervised'
+    shift['series_snapshot'] = {'definition': {'usual_assignees_fixed': True, 'default_person_ids': [sup_pid]}}
+    shift['participants'] = []
+
+    # Direct PrepareCandidateEvidence parity against canonical candidate_evidence.
+    reader = ce.PrepareCandidateEvidence(snap)
+    eval_shift = reader.shift_reader(shift, shift['type_snapshot']['definition'], a, b, existing_people={})
+    fast_trainee = eval_shift(snap, trainee_pid, (False, set(), []))
+    canon_trainee = ce.candidate_evidence(snap, trainee_pid, shift)
+    assert fast_trainee == canon_trainee
+    assert fast_trainee['eligible_and_available'] is True
+    assert all(r['code'] != 'USUAL_ASSIGNEES_FIXED' for r in fast_trainee['exclusions'])
+
+    fast_outsider = eval_shift(snap, outsider_pid, (False, set(), []))
+    canon_outsider = ce.candidate_evidence(snap, outsider_pid, shift)
+    assert fast_outsider == canon_outsider
+    assert fast_outsider['eligible_and_available'] is False
+    assert any(r['code'] == 'USUAL_ASSIGNEES_FIXED' for r in fast_outsider['exclusions'])
+
+    # Full _prepare fast vs fallback parity: trainee gets a decision variable, outsider does not.
+    options = GenerationOptions.model_validate(snap.get('generation_options') or {})
+    fast = cp_sat._prepare(deepcopy(snap), 30, 1, SolverControl(), options, False, False)
+    real_ce = ce.candidate_evidence
+    with monkeypatch.context() as patch:
+        patch.setattr(cp_sat, 'candidate_evidence', lambda d, p, s: real_ce(d, p, s))
+        fallback = cp_sat._prepare(deepcopy(snap), 30, 1, SolverControl(), options, False, False)
+    assert (sid, trainee_pid) in fast['choices']
+    assert (sid, outsider_pid) not in fast['choices']
+    assert _proto_sha256(fast['model']) == _proto_sha256(fallback['model'])
+    assert fast['evidence'] == fallback['evidence']
+
+
+def test_prepare_rule_boundaries_preserves_midnight_cuts_for_empty_scope_overnight_duty(h):
+    """Empty-scope `{}` policies keep local-midnight cuts on overnight duties in rule_boundaries."""
+    snap, _ = department(h, seed=37, people=6, days=1, rules='none', leave_rate=0.0, clinics=1)
+    # Keep a single overnight duty spanning UTC midnight (22:00 -> 06:00).
+    shift = deepcopy(snap['shifts'][0])
+    shift['start'] = '2026-05-04T22:00:00+00:00'
+    shift['end'] = '2026-05-05T06:00:00+00:00'
+    shift['participants'] = []
+    req = {**shift['type_snapshot']['definition']['requirements'][0], 'minimum': 1, 'from_minute': 0, 'to_minute': None}
+    shift['type_snapshot']['definition']['requirements'] = [req]
+    snap['types'][shift['assignment_type_id']]['definition']['requirements'] = [deepcopy(req)]
+    snap['shifts'] = [shift]
+    snap['focus_ids'] = [shift['id']]
+    snap['organisation']['timezone'] = 'UTC'
+    dept = snap['types'][shift['assignment_type_id']]['department_id']
+    org_id = snap['organisation']['id']
+
+    empty_scope_policy = {
+        'id': 'pol-empty-scope-midnight', 'organisation_id': org_id, 'department_id': dept,
+        'name': 'Empty scope rest', 'revision': 1, 'status': 'active', 'active': True,
+        'starts_on': None, 'ends_on': None,
+        'definition': {'severity': 'mandatory', 'scope': {}, 'rule': {'kind': 'min_rest', 'hours': 8}},
+    }
+    explicit_all_days_policy = deepcopy(empty_scope_policy)
+    explicit_all_days_policy['definition']['scope'] = {'weekdays': [0, 1, 2, 3, 4, 5, 6]}
+
+    snap_empty = {**deepcopy(snap), 'policies': [empty_scope_policy]}
+    snap_explicit = {**deepcopy(snap), 'policies': [explicit_all_days_policy]}
+    options = GenerationOptions.model_validate(snap.get('generation_options') or {})
+
+    prep_empty = cp_sat._prepare(snap_empty, 30, 1, SolverControl(), options, False, False)
+    prep_explicit = cp_sat._prepare(snap_explicit, 30, 1, SolverControl(), options, False, False)
+
+    spans = [(row['start'], row['end']) for row in prep_empty['coverage_floor_rows'] if row['shift_id'] == shift['id']]
+    assert spans == [
+        ('2026-05-04T22:00:00+00:00', '2026-05-05T00:00:00+00:00'),
+        ('2026-05-05T00:00:00+00:00', '2026-05-05T06:00:00+00:00'),
+    ]
+    assert _proto_sha256(prep_empty['model']) == _proto_sha256(prep_explicit['model'])
+
+
+def test_session_reach_unwraps_counted_for_week_parts_overnight_max_hours(h, monkeypatch):
+    """session_reach unwraps COUNTED on week_parts-split overnight duties straddling starts_on/ends_on."""
+    snap, _ = department(h, seed=41, people=4, days=1, rules='none', leave_rate=0.0, clinics=1)
+    shift = deepcopy(snap['shifts'][0])
+    # Sunday 22:00 -> Monday 06:00 UTC straddles the Monday week boundary (week_start=0).
+    shift['start'] = '2026-05-03T22:00:00+00:00'
+    shift['end'] = '2026-05-04T06:00:00+00:00'
+    shift['participants'] = []
+    snap['shifts'] = [shift]
+    snap['focus_ids'] = [shift['id']]
+    snap['organisation']['timezone'] = 'UTC'
+    snap['organisation']['week_start'] = 0
+    snap['workspace']['starts_on'] = '2026-05-03'
+    snap['workspace']['ends_on'] = '2026-05-06'
+    dept = snap['types'][shift['assignment_type_id']]['department_id']
+    org_id = snap['organisation']['id']
+    other_pid = sorted(snap['people'])[0]
+
+    # Catalogue hours_per_week rule with a person-specific override generates OUTRANKED on the dated mandatory lines,
+    # triggering week_parts() splitting of the Sunday->Monday overnight duty inside cp_sat._prepare.
+    catalogue_policy = {
+        'id': 'pol-max-hours-lines', 'organisation_id': org_id, 'department_id': dept,
+        'name': 'Weekly max hours lines', 'revision': 1, 'status': 'active', 'active': True,
+        'starts_on': None, 'ends_on': None,
+        'definition': {
+            'severity': 'mandatory', 'scope': {},
+            'rule': {
+                'kind': 'catalogue', 'id': 'hours_per_week',
+                'lines': [
+                    {'id': '11111111-1111-1111-1111-111111111111', 'starts_on': '2026-05-04',
+                     'numbers': {'max': {'value': 1, 'level': 'mandatory'}}},
+                    {'id': '22222222-2222-2222-2222-222222222222', 'ends_on': '2026-05-04',
+                     'numbers': {'max': {'value': 1, 'level': 'mandatory'}}},
+                    {'id': '33333333-3333-3333-3333-333333333333',
+                     'who': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [other_pid]}]},
+                     'numbers': {'max': {'value': 40, 'level': 'mandatory'}}},
+                ],
+            },
+        },
+    }
+    snap['policies'] = [catalogue_policy]
+
+    # Verify direct week_parts + session_reach parity on both expanded dated mandatory policies.
+    from packages.domain.conditions import active_rules
+    expanded = [p for p in active_rules([catalogue_policy]) if p.get('starts_on') or p.get('ends_on')]
+    assert len(expanded) == 2
+    a, b = cp_sat.aware(shift['start']), cp_sat.aware(shift['end'])
+    reaches = cp_sat.session_reach(snap)
+    for policy in expanded:
+        parts = week_parts(snap, policy, [(shift, None, a, b)])
+        assert len(parts) == 2
+        assert COUNTED in parts[0][0] and COUNTED in parts[1][0]
+        s_policy = {**policy, 'definition': {**policy['definition'], 'scope': cp_sat.session_scope(policy['definition']['scope'])}}
+        for part_shift, _, lo, hi in parts:
+            expected = cp_sat.policy_applies(snap, s_policy, None, part_shift, lo, hi)
+            assert expected is True
+            assert reaches(policy, part_shift, lo, hi) is expected
+
+    # Full _prepare parity: fast session_reach matches fallback policy_applies byte-for-byte.
+    options = GenerationOptions.model_validate(snap.get('generation_options') or {})
+    fast = cp_sat._prepare(deepcopy(snap), 30, 1, SolverControl(), options, False, False)
+    real_applies = cp_sat.policy_applies
+    with monkeypatch.context() as patch:
+        patch.setattr(cp_sat, 'policy_applies', lambda *args, **kwargs: real_applies(*args, **kwargs))
+        fallback = cp_sat._prepare(deepcopy(snap), 30, 1, SolverControl(), options, False, False)
+    assert 'model' in fast and 'model' in fallback
+    assert _proto_sha256(fast['model']) == _proto_sha256(fallback['model'])
+
+
+def test_prepare_uuid5_parity_diagnostic_domains_and_p1_guards(h):
+    """Covers UUIDv5 participant IDs, _score_domains refresh on diagnostic clamping, and P1 fail-closed guards."""
+    snap, _ = department(h, seed=43, people=8, days=2, rules='full', leave_rate=0.0, clinics=1)
+    options = GenerationOptions.model_validate(snap.get('generation_options') or {})
+    prepared = cp_sat._prepare(deepcopy(snap), 30, 1, SolverControl(), options, False, False)
+
+    # 1. UUIDv5 parity for every editable candidate participant ID.
+    assert prepared['decisions']
+    for sid, pid in prepared['decisions']:
+        expected_id = str(uuid.uuid5(uuid.NAMESPACE_URL, snap['fingerprint'] + sid + pid))
+        assert prepared['participants'][sid, pid]['id'] == expected_id
+
+    # 2. diagnostic_domains entries are refreshed in model._score_domains when clamped/toggled.
+    assert prepared['diagnostic_domains']
+    score_domains = getattr(prepared['model'], '_score_domains', {})
+    for idx in prepared['diagnostic_domains']:
+        assert list(prepared['model'].proto.variables[idx].domain) == [0, 0]
+        assert score_domains.get(idx) == (0, 0)
+    cp_sat.set_diagnostic_mode(prepared, True)
+    for idx, maximum in prepared['diagnostic_domains'].items():
+        assert list(prepared['model'].proto.variables[idx].domain) == [0, maximum]
+        assert score_domains.get(idx) == (0, maximum)
+
+    # 3. _quota_credit fails closed on malformed participant records (matching participation.py guards).
+    shift = snap['shifts'][0]
+    a, b = cp_sat.aware(shift['start']), cp_sat.aware(shift['end'])
+    quota_policy = {'definition': {'rule': {'metric': 'scheduled_hours'}}}
+    for bad in (
+        {'person_id': 'p1', 'start': shift['start'], 'end': shift['end'], 'participation': 'staff', 'segments': ''},
+        {'person_id': 'p1', 'start': shift['start'], 'end': shift['end'], 'participation': 'bogus'},
+        {'person_id': '', 'start': shift['start'], 'end': shift['end'], 'participation': 'staff'},
+        {'person_id': 'p1', 'start': '2026-05-04T08:00:00', 'end': '2026-05-04T12:00:00', 'participation': 'staff'},
+    ):
+        with pytest.raises(quotas.InvalidQuotaPresence):
+            quotas._quota_credit(snap, quota_policy, shift, bad, a, b, a, b)
+
+    # 4. PrepareCandidateEvidence stores immutable tuple exclusions in evidence_cache.
+    snap_cache = deepcopy(snap)
+    snap_cache['_candidate_evidence_cache'] = {}
+    snap_cache['_candidate_evidence_policy_source'] = snap_cache['policies']
+    reader = ce.PrepareCandidateEvidence(snap_cache)
+    pid = next(iter(snap_cache['people']))
+    eval_shift = reader.shift_reader(shift, shift['type_snapshot']['definition'], a, b)
+    row = eval_shift(snap_cache, pid, (False, set(), []))
+    row['exclusions'].append({'code': 'MUTATED_AFTER_RETURN'})
+    cached_row = next(iter(snap_cache['_candidate_evidence_cache'].values()))[1]
+    assert isinstance(cached_row['exclusions'], tuple)
+    assert all(item['code'] != 'MUTATED_AFTER_RETURN' for item in cached_row['exclusions'])
+
+    # 5. session_reach aligns dept_by_type with type_department's non-blank string guard.
+    blank_snap = deepcopy(snap)
+    tid = shift['assignment_type_id']
+    blank_snap['types'][tid]['department_id'] = '   '
+    blank_policy = {
+        'id': 'pol-blank-dept', 'organisation_id': blank_snap['organisation']['id'], 'department_id': '   ',
+        'name': 'Blank dept', 'revision': 1, 'status': 'active', 'active': True,
+        'starts_on': None, 'ends_on': None,
+        'definition': {'severity': 'mandatory', 'scope': {}, 'rule': {'kind': 'min_rest', 'hours': 8}},
+    }
+    assert cp_sat.session_reach(blank_snap)(blank_policy, shift, a, b) is False

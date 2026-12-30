@@ -35,7 +35,7 @@ class StopGraceExpired(TimeLimit):
 
 class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
-    CHECK_POLL_STRIDE = 256
+    CHECK_POLL_INTERVAL_SECONDS = 0.01
     CHECK_NEAR_DEADLINE_SECONDS = 1.0
 
     def __init__(self, progress=None, cancelled=None, *, search_control=None, checkpoint_solution=None,
@@ -63,7 +63,6 @@ class SolverControl:
         # Shown with every update: search budget, when the search began, which objective is being improved.
         self.context = {}
         self.search_control = search_control or _no_search_control
-        self._poll_countdown = 0
         self._last_poll_at = None
         self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
@@ -294,19 +293,29 @@ class SolverControl:
             else:
                 self.phase_timings[key] = self.phase_timings.get(key, 0) + now - self._phase_started
         self._phase, self._phase_started = name, now
-        self._poll_countdown = 0
+        self._last_poll_at = None
 
     def check(self, *, force=False):
         if self.check_budget is not None:
             self.check_budget()
-        if not force and not self.stopped and self.stop_deadline is None:
-            if self.cancelled is _no_cancel and self.search_control is _no_search_control:
-                if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
+        has_callbacks = self.cancelled is not _no_cancel or self.search_control is not _no_search_control
+        if not has_callbacks:
+            if self.stop_deadline is not None:
+                self.check_stop_grace()
+            if self.stopped and self.search_budget is None and self._phase == 'preparation':
+                raise TimeLimit()
+            if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
+                raise TimeLimit()
+            return
+        now = time.monotonic()
+        has_deadline = self.search_budget is None and self.deadline is not None
+        near_deadline = has_deadline and (self.deadline - now < self.CHECK_NEAR_DEADLINE_SECONDS)
+        if not force and not self.stopped and self.stop_deadline is None and not near_deadline:
+            last = self._last_poll_at
+            # Throttle custom callback polls strictly by monotonic wall time; frozen clocks always poll immediately.
+            if last is not None and last < now < last + self.CHECK_POLL_INTERVAL_SECONDS:
+                if has_deadline and now >= self.deadline:
                     raise TimeLimit()
-                return
-            countdown = self._poll_countdown
-            if countdown > 0:
-                self._poll_countdown = countdown - 1
                 return
         if self.cancelled is not _no_cancel and self.cancelled():
             raise Cancelled()
@@ -322,16 +331,11 @@ class SolverControl:
                 raise TimeLimit()
             near_deadline = self.deadline - now < self.CHECK_NEAR_DEADLINE_SECONDS
         else:
-            now = time.monotonic() if not force and (self.cancelled is not _no_cancel or self.search_control is not _no_search_control) else None
             near_deadline = False
-        if force or self.stopped or self.stop_deadline is not None or near_deadline or now is None:
-            self._poll_countdown = 0
-            self._last_poll_at = now
+        if force or self.stopped or self.stop_deadline is not None or near_deadline:
+            self._last_poll_at = None
         else:
-            last = self._last_poll_at
             self._last_poll_at = now
-            # Only stride under a live advancing clock in tight loops; frozen test clocks always poll immediately.
-            self._poll_countdown = self.CHECK_POLL_STRIDE if last is not None and 0 < now - last < 0.01 else 0
 
     def stage(self, stage, **details):
         self.check(force=True)

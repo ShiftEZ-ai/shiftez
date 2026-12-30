@@ -5,7 +5,6 @@ scoped proposals may retain unchanged outside-scope findings. New unexpected err
 are solver/validator disagreement, never a usable proposal.
 """
 import copy
-import hashlib
 import json
 import time
 import uuid
@@ -28,16 +27,16 @@ from . import leadership
 from .handover import handover_issue, handovers
 from .validation import (_authority_intervals, _midnight, answers_for_rest, chosen_role, effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope, role_on_duty,
                          staffing_peers, staffing_policy_key)
-from .participation import presence_intervals
+from .participation import is_valid_contiguous_participant, presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
                          keep_assignment,
                          replacement_summary, citation_finding_key, coverage_findings,
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps, zone_info
-from .conditions import (EvaluationSnapshot, counting_views, cover_trigger_ids, is_universal_scope, policy_rule_ids, reads_count_buckets, reported_rule_id,
+from .conditions import (COUNTED, EvaluationSnapshot, counting_views, cover_trigger_ids, is_universal_scope, policy_rule_ids, reads_count_buckets, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
-from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, person_free, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
+from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, person_free, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, type_department, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
 from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import (DoubleBooked, coverage_boundaries, coverage_boundary_inputs,
                          duty_requirements, participation_coverage_boundaries)
@@ -797,7 +796,11 @@ def session_reach(data):
     rules = {}
     zone = data['organisation']['timezone']
     types = data.get('types') or {}
-    dept_by_type = {tid: t.get('department_id') for tid, t in types.items()}
+    dept_by_type = {
+        tid: dept
+        for tid, t in types.items()
+        if t and isinstance((dept := t.get('department_id')), str) and dept.strip()
+    }
     use_fast = policy_applies is _DEFAULT_POLICY_APPLIES
     last_pid = None
     last_entry = None
@@ -822,7 +825,8 @@ def session_reach(data):
                     starts_dt = _midnight(policy['starts_on'], zone) if policy.get('starts_on') else None
                     ends_dt = _midnight(policy['ends_on'], zone) if policy.get('ends_on') else None
                     policy_dept = policy.get('department_id')
-                    if use_fast and (policy_dept is None or (starts_dt is not None and ends_dt is not None and starts_dt >= ends_dt)):
+                    if use_fast and (not isinstance(policy_dept, str) or not policy_dept.strip()
+                                     or (starts_dt is not None and ends_dt is not None and starts_dt >= ends_dt)):
                         entry = rules[pid] = (policy, 'never', None, None, None, None, None, None)
                     elif use_fast and not policy.get('_outrank_whole_window') and is_universal_scope(
                         {k: v for k, v in sscope.items() if k not in ('assignment_type_id', 'service_id', 'service_ids')}
@@ -840,6 +844,9 @@ def session_reach(data):
             return True
         if mode == 'never':
             return False
+        day = None
+        if shift is not None and COUNTED in shift:
+            day, a, b = shift[COUNTED]
         if mode == 'fast':
             if shift is None or a >= b:
                 return False
@@ -869,7 +876,10 @@ def session_reach(data):
             if dept_by_type.get(shift.get('assignment_type_id')) != entry[2]:
                 return False
         answers = entry[6]
-        key = (shift['id'], a, b)
+        sid = shift['id'] if shift is not None else None
+        if day is not None:
+            sid = (sid, day)
+        key = (sid, a, b)
         ans = answers.get(key)
         if ans is None:
             ans = answers[key] = policy_applies(data, entry[5], None, shift, a, b)
@@ -1536,7 +1546,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # snapshots.
     effective_definitions = {shift['id']: effective_type_definition(data, shift) for shift in shifts}
     shift_times = {shift['id']: (aware(shift['start']), aware(shift['end'])) for shift in shifts}
-    shift_depts = {shift['id']: data['types'][shift['assignment_type_id']]['department_id'] for shift in shifts}
+    shift_depts = {shift['id']: type_department(data, shift) for shift in shifts}
     shift_services = {shift['id']: tuple(shift['service_ids']) for shift in shifts}
     use_fast_evidence = candidate_evidence is _DEFAULT_CANDIDATE_EVIDENCE
     evidence_reader = PrepareCandidateEvidence(data) if use_fast_evidence else None
@@ -1546,7 +1556,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                       and participation_for is _DEFAULT_PARTICIPATION_FOR
                       and qualified_supervisor is _DEFAULT_QUALIFIED_SUPERVISOR)
     role_index = _PrepareRoleIndex(data, shifts, commitments) if use_role_index else None
-    uuid5_base = hashlib.sha1(uuid.NAMESPACE_URL.bytes + snapshot['fingerprint'].encode('utf-8'))
+    fingerprint = snapshot['fingerprint']
     zone = data['organisation']['timezone']
     local_tz = zone_info(zone)
     has_exceptions = bool(data.get('exceptions'))
@@ -1617,7 +1627,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         has_wildcard_restriction = False
                         named_restriction_people = set()
                         for policy, selector, named in mandatory_restrictions:
-                            if (policy['department_id'] == shift_dept
+                            if (shift_dept is not None and policy['department_id'] == shift_dept
                                     and within_dates(policy, a, b, zone)
                                     and scope_matches_throughout(data, selector, None, shift, a, b)):
                                 restriction_policies.append(policy)
@@ -1655,8 +1665,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 report = {**report, 'fixed': True, 'fixed_reason': reason}
             reports[pid] = report
             evidence.append(report)
-        shift_uuid5 = None
         is_editable_shift = sid in editable
+        shift_prefix = fingerprint + sid if is_editable_shift else None
         shift_sup_key = (role_index._sup_key_and_ranks(effective_definition['supervision'])[0]
                          if has_supervision and role_index is not None else None)
         for pid in candidate_people if is_editable_shift else original:
@@ -1680,16 +1690,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         pid, sid, shift_dept, shift_svcs, effective_definition, a, b, sup_key=shift_sup_key)
                 else:
                     role = participation_for(data, pid, shift, a, b)
-                if shift_uuid5 is None:
-                    shift_uuid5 = uuid5_base.copy()
-                    shift_uuid5.update(sid.encode('utf-8'))
-                h = shift_uuid5.copy()
-                h.update(pid.encode('utf-8'))
-                b16 = bytearray(h.digest()[:16])
-                b16[6] = (b16[6] & 0x0f) | 0x50
-                b16[8] = (b16[8] & 0x3f) | 0x80
-                hx = b16.hex()
-                part_id = f'{hx[:8]}-{hx[8:12]}-{hx[12:16]}-{hx[16:20]}-{hx[20:]}'
+                part_id = str(uuid.uuid5(uuid.NAMESPACE_URL, shift_prefix + pid))
                 orig_p = original.get(pid)
                 participant = {'id': part_id,
                     'shift_id': sid, 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
@@ -1967,11 +1968,14 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     @cache
     def presence(sid, pid):
         p = participants[sid, pid]
-        if not p.get('segments'):
-            ps, pe = (shift_times[sid] if p['start'] == shift_lookup[sid]['start'] and p['end'] == shift_lookup[sid]['end']
-                      else (aware(p['start']), aware(p['end'])))
-            if ps < pe:
-                return [(ps, pe)]
+        if is_valid_contiguous_participant(p):
+            try:
+                ps, pe = (shift_times[sid] if p['start'] == shift_lookup[sid]['start'] and p['end'] == shift_lookup[sid]['end']
+                          else (aware(p['start']), aware(p['end'])))
+                if ps < pe:
+                    return [(ps, pe)]
+            except Exception:
+                pass
         return presence_intervals(p)
 
     @cache
@@ -2528,13 +2532,12 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     cover_triggers = {}
     pooled_cover_cells = {}
 
-    # Deduplicate non-empty policy scopes once so rule_boundaries avoids calling scope_intervals on identical/empty scopes.
+    # Deduplicate policy scopes once so rule_boundaries avoids calling scope_intervals on identical scopes.
+    # Keep empty scopes `{}` too so per-day local-midnight cuts on overnight duties are preserved.
     boundary_scopes = []
     seen_boundary_scopes = set()
     for policy in data['policies']:
         scope = policy['definition']['scope']
-        if not scope:
-            continue
         skey = json.dumps(scope, sort_keys=True, separators=(',', ':'), default=str)
         if skey not in seen_boundary_scopes:
             seen_boundary_scopes.add(skey)
@@ -2626,7 +2629,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         has_combinations = False
         if sid in focus:
             department = shift_depts[sid]
-            for policy, selector in combination_staffing.get(department, ()):
+            for policy, selector in (combination_staffing.get(department, ()) if department is not None else ()):
                 for a, b in duty_intervals:
                     if not within_dates(policy, a, b, zone) or not scope_matches_throughout(data, selector, None, shift, a, b):
                         continue
@@ -2739,7 +2742,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if required:
                     strict_constraints.add(constraint.with_name('duty:' + sid).index)
         # Clinic, place, type and session lines are the same for every part of the duty: ask about them once.
-        dept_groups = staffing_selector_groups.get(shift_depts[sid], ())
+        dept_groups = staffing_selector_groups.get(shift_depts[sid], ()) if shift_depts[sid] is not None else ()
         if dept_groups:
             matched_selectors = {skey: selector for skey, selector, _ in dept_groups
                                  if session_matches(data, selector, shift)}
@@ -3646,9 +3649,15 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             model.minimize(cp_model.LinearExpr.sum(objectives[0]))
     # Compile score bounds with the full domains; only search mode fixes the dormant deficits.
     if not diagnostic_proposal and not (_round_check or _ranked_check):
+        score_domains = getattr(model, '_score_domains', None)
+        score_var_exprs = getattr(model, '_score_var_exprs', None)
         for index in diagnostic_domains:
             model.proto.variables[index].domain.clear()
             model.proto.variables[index].domain.extend([0, 0])
+            if score_domains is not None:
+                score_domains[index] = (0, 0)
+            if score_var_exprs is not None:
+                score_var_exprs.pop(index, None)
     if not round_rules and (selected != focus or protected_conflicts) and not feasibility_only:
         # The chosen sessions' own staffing stays strict: a shortfall there is a requirements conflict.
         result['loosened_constraints'] = keep_no_worse(model, {'duty:' + sid for sid in selected & editable}, strict_constraints)
@@ -3866,10 +3875,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
 def set_diagnostic_mode(prepared, enabled):
     """Switch only the permitted shortfalls; assignments and safety ceilings keep the same model."""
+    score_domains = getattr(prepared['model'], '_score_domains', None)
+    score_var_exprs = getattr(prepared['model'], '_score_var_exprs', None)
     for index, maximum in prepared['diagnostic_domains'].items():
+        bound = maximum if enabled else 0
         domain = prepared['model'].proto.variables[index].domain
         domain.clear()
-        domain.extend([0, maximum if enabled else 0])
+        domain.extend([0, bound])
+        if score_domains is not None:
+            score_domains[index] = (0, bound)
+        if score_var_exprs is not None:
+            score_var_exprs.pop(index, None)
     order, objectives = prepared['objective_order'], prepared['objectives']
     diagnostic_objectives = prepared['diagnostic_objectives']
     if diagnostic_objectives:

@@ -732,6 +732,25 @@ class DraftWishOutcome(Schema):
     total_days: int = Field(ge=1)
 
 
+RUM_LIMITS = {"body_bytes": 16 * 1024, "metrics": 20, "sample_rate": 100}
+
+
+class RumMetric(Schema):
+    name: Literal["lcp", "inp", "cls", "route_render", "api_error_rate", "sse_reconnects", "stale_bundle"]
+    value: float = Field(ge=0, le=600_000)
+    route: Literal["unknown", "home", "schedule", "people", "rules", "requests", "settings", "billing", "other"] = "unknown"
+    status: Literal["ok", "error"] = "ok"
+
+
+class RumSample(Schema):
+    build: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
+    sample_rate: int = Field(ge=1, le=RUM_LIMITS["sample_rate"], strict=True)
+    metrics: list[RumMetric] = Field(min_length=1, max_length=RUM_LIMITS["metrics"])
+
+
+class RumReceipt(Schema):
+    accepted: Literal[True] = True
+
 MONITOR_LIMITS = {"body_bytes": 64 * 1024, "page_size": 50, "status_bytes": 1024 * 1024,
                   "alert_lines": 200}
 

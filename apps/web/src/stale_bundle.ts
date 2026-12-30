@@ -71,7 +71,7 @@ export function updateAfter(failed:boolean):'reload'|'ask'|'none'{
 }
 /** An error message or notice, or an uncaught error: only a bug or a server fault (unexpectedError) is the old
  *  bundle's, never a lost connection or a refusal the person can act on. */
-export const staleFault=(e:unknown)=>updateAfter(unexpectedError(e)&&!(e instanceof ApiError&&e.status===0));
+export const staleFault=(e:unknown)=>{const stale=unexpectedError(e)&&!(e instanceof ApiError&&e.status===0);if(stale&&typeof window!=='undefined')window.dispatchEvent(new Event('rum-stale-bundle'));return updateAfter(stale);};
 if(typeof window!=='undefined'){
   window.addEventListener('error',e=>void staleFault(e.error));
   window.addEventListener('unhandledrejection',e=>void staleFault(e.reason));

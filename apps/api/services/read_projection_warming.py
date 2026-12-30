@@ -6,8 +6,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from apps.api import models as m
-from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy, bind_organisation,
-                         bind_worker_queue_scope, organisation_engine, transaction)
+from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, DatabaseWriterBusy, bind_worker_queue_scope,
+                         organisation_engine, transaction)
 from apps.api.settings import Settings
 from apps.api.snapshots import _baseline_hint, current_toolchain_digest
 from apps.api.workspace_baselines import latest_baseline_id
@@ -31,23 +31,14 @@ def warm_process(engine):
     TypeDefinition.model_rebuild()
     table_condition_registry()
     with Session(engine, autoflush=False) as db:
-        # Startup has no selected tenant. Catalogue policies are the one intentional
-        # worker discovery read. Session SQL is primed below in each tenant context.
         if engine.dialect.name == 'postgresql':
             db.execute(text('SET TRANSACTION READ ONLY'))
-        bind_worker_queue_scope(db)
+        prepare_session_reads(db)
         # Scan active department definitions once. Exclude draft-owned rules and retired history.
         policies = db.scalars(select(m.Policy).where(m.Policy.status == 'active', m.Policy.kind == 'catalogue',
             m.Policy.definition['workspace_id'].as_string().is_(None)).execution_options(yield_per=100))
         for policy in policies:
             prepare_catalogue_rule(record(policy))
-        organisation_ids = list(db.scalars(select(m.Organisation.id)))
-    for organisation_id in organisation_ids:
-        with Session(engine, autoflush=False) as db:
-            if engine.dialect.name == 'postgresql':
-                db.execute(text('SET TRANSACTION READ ONLY'))
-            bind_organisation(db, organisation_id)
-            prepare_session_reads(db)
 
 
 # An idle pass looks in this many organisations and goes on from there in the next one.

@@ -41,7 +41,6 @@ READERS = {
     'main.issue_invoices': 'main loop',
 
     'main.prune_security_state': 'main loop',
-    'main._worker_organisation_ids': 'main loop',
     'main.prune_feedback_screenshots': 'main loop',
     'main.prune_bulk_staged': 'main loop',
     'main.prune_generation_state': 'main loop',

@@ -1236,19 +1236,12 @@ def record_supersessions(db, job):
 def prepare_supersession_backfill(db, *, workspaces=50, rows=200):
     """Read a bounded supersession batch of one organisation, which the transaction then names, without opening the
     global writer."""
-    from apps.api.db import bind_organisation, bind_worker_queue_scope
+    from apps.api.db import bind_organisation
 
     if not 1 <= workspaces or not 1 <= rows:
         raise ValueError('supersession backfill limits must be positive')
     J = m.Job
     pending = (J.kind == 'generation', J.supersedes.is_(None))
-    # The first query discovers the tenant from queue metadata. Once selected, the
-    # remainder of the read and the write helper run under that tenant's RLS setting.
-    bind = db.get_bind()
-    organisation_bound = db.info.get('rota_organisation_id') or bind.get_execution_options().get('rota_organisation_id')
-    queue_bound = db.info.get('rota_worker_queue_scope') or bind.get_execution_options().get('rota_worker_queue_scope')
-    if not organisation_bound and not queue_bound:
-        bind_worker_queue_scope(db)
     organisation_id = db.scalar(select(m.Department.organisation_id).join(J, J.department_id == m.Department.id)
                                 .where(*pending).order_by(J.workspace_id, J.created_at, J.id).limit(1))
     if organisation_id is None:
@@ -1280,7 +1273,6 @@ def prepare_supersession_backfill(db, *, workspaces=50, rows=200):
             continue
         records.append({
             'job_id': row.id,
-            'organisation_id': organisation_id,
             'value': sorted(other for other, run in live.items()
                             if other != row.id and supersedes(mine, run)),
             'created_at': row.created_at,

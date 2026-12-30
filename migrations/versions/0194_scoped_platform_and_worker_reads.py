@@ -29,8 +29,6 @@ PLATFORM_TABLES = (
 WORKER_TABLES = (
     'organisations', 'departments', 'department_content', 'announcement_receipts', 'events', 'jobs', 'outbox',
     'push_deliveries', 'push_transport_leases', 'score_check_extraction_jobs', 'swap_requests', 'publications',
-    # Startup warmup primes the session SQL and catalogue policy shapes before a tenant is selected.
-    'policies',
 )
 
 

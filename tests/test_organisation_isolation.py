@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
@@ -22,6 +22,7 @@ from apps.api.services.event_defaults import seed_department
 from apps.api.services.leave_types import seed as seed_leave_types
 from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
 from apps.api.settings import new_department_session_limits
+from packages.contracts import tenancy
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE, TypeDefinition
 from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
@@ -38,8 +39,6 @@ pytestmark = pytest.mark.invariant(guards=(
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
-    "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
-    "other tables have none (test_organisation_row_security.py).",
     "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
 )
 ROLES = ("admin", "coordinator", "approver", "staff", "auditor", "operator")
@@ -883,3 +882,32 @@ def test_an_operation_key_never_says_that_another_organisation_saved(tenants):
     with transaction(owner) as db:
         stored = {row.id: row.department_id for row in db.scalars(select(m.Policy).where(m.Policy.name == proposal["name"]))}
     assert set(stored) == set(records.values()) and len(set(stored.values())) == 2
+
+
+@pytest.mark.postgres
+def test_every_organisation_table_has_forced_fail_closed_rls_policy(pg):
+    """The PostgreSQL catalog must match the tenancy inventory after the forced-RLS rollout."""
+    owned = {name for name, table in tenancy.TABLES.items() if table.owner.kind == "organisation"}
+    with pg.app.state.engine.connect() as db:
+        tables = {row.relname: (row.relrowsecurity, row.relforcerowsecurity) for row in db.execute(text(
+            # ``pg_class`` is queried directly because SQLAlchemy's model metadata is not the security boundary.
+            # The current schema excludes extension tables and other databases' relation names.
+            "SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p')"
+        ))}
+        policies = {}
+        for row in db.execute(text(
+            "SELECT tablename, policyname, COALESCE(qual, '') || ' ' || COALESCE(with_check, '') AS definition "
+            "FROM pg_policies WHERE schemaname = current_schema()"
+        )):
+            policies.setdefault(row.tablename, []).append((row.policyname, row.definition))
+
+    missing_tables = sorted(owned - tables.keys())
+    assert not missing_tables, f"Tenancy inventory tables are absent from PostgreSQL catalog: {missing_tables}"
+    missing_rls = sorted(name for name in owned if tables[name] != (True, True))
+    assert not missing_rls, f"Organisation-owned tables without enabled and forced RLS: {missing_rls}"
+    missing_policies = sorted(name for name in owned if not any(
+        "rota.organisation_id" in definition for _, definition in policies.get(name, ())
+    ))
+    assert not missing_policies, f"Organisation-owned tables without a fail-closed rota.organisation_id policy: {missing_policies}"

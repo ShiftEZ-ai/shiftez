@@ -12,7 +12,7 @@ from .draft_assignment_rules import LIMIT_CODES
 from .generation_scope import population_allows, selected_session_ids
 from .overlap import evaluate_overlaps, overlap_pair_keys
 from .recurrence import inactive
-from .time import aware, duration_hours, merge_intervals
+from .time import aware, duration_hours, merge_intervals, week_start_of
 
 
 _EXCLUSION_CODES = {'UNAVAILABLE', 'RESTRICTION', 'CAPABILITY_NOT_GRANTED', 'LEAD_NOT_QUALIFIED'}
@@ -301,7 +301,9 @@ class DutyCapacity:
                     continue
                 if not workload_matches(data, policy, pid, shift, start, end):
                     continue
-                windows = workload_windows(start, end, cap, self.zone.key, data['organisation']['week_start'])
+                windows = workload_windows(
+                    start, end, cap, self.zone.key, week_start_of(data),
+                )
                 if len(windows) != 1:
                     continue  # Leave cross-midnight daily attribution to the compiler.
                 [(lo, hi)] = windows

@@ -123,6 +123,7 @@ def _invalidate_snapshot_input_caches(session, organisation_ids=None):
     session.info.pop('_read_projection_memo', None)
     session.info.pop('_conversion_receipts', None)
     session.info.pop('_baseline_hints', None)
+    session.info.pop('_staffing_stamp_meta', None)
 
 
 def _snapshot_stamp_state(session):
@@ -659,6 +660,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     """Every registry mutation stamps unless all changed attributes are excluded."""
     if session.new or session.dirty or session.deleted:
         session.info.pop('_read_projection_memo', None)
+        session.info.pop('_staffing_stamp_meta', None)
     from . import models as m
     from .snapshots import snapshot_input_specs
     from sqlalchemy.orm.attributes import NO_VALUE
@@ -791,6 +793,7 @@ def stamp_snapshot_input_statement(execution):
     if not (execution.is_insert or execution.is_update or execution.is_delete):
         return
     execution.session.info.pop('_read_projection_memo', None)
+    execution.session.info.pop('_staffing_stamp_meta', None)
     from .snapshots import snapshot_input_specs
     statement, session = execution.statement, execution.session
     table = getattr(statement, 'table', None)
@@ -1940,6 +1943,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.get('_request_authority', {}).clear()
     session.info.pop('_isolated_publication', None)
     session.info.pop('_baseline_hints', None)
+    session.info.pop('_baseline_meta_rows', None)
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_live_safety_sources', None)
     session.info.pop('_activation_projection_cache', None)
@@ -1948,6 +1952,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('_planning_group_authority_contexts', None)
     session.info.pop('_organisation_settings_cache', None)
     session.info.pop('_published_change_cache', None)
+    session.info.pop('_staffing_stamp_meta', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
         state['general'], state['availability'], keys = state['savepoints'].pop(previous_transaction)
@@ -1973,12 +1978,14 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_request_authority', None)
         session.info.pop('_isolated_publication', None)
         session.info.pop('_baseline_hints', None)
+        session.info.pop('_baseline_meta_rows', None)
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
         session.info.pop('_read_projection_memo', None)
         session.info.pop('_conversion_receipts', None)
         session.info.pop('_organisation_settings_cache', None)
         session.info.pop('_published_change_cache', None)
+        session.info.pop('_staffing_stamp_meta', None)
 
 
 # Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only

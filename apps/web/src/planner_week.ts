@@ -1225,7 +1225,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(more){expanded.add(more.dataset.cell!);more.closest('.wk-cell')?.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box)').forEach(c=>c.hidden=false);more.remove();return;}
     // A Month day's "+N": that lane's sessions on the day, drawn as they are now.
     const month=t.closest<HTMLElement>('button.pchip.more[data-sessions]');
-    if(month){const list=month.dataset.sessions!.split(' ').map(sessionNow).filter((x):x is Row=>!!x);
+    if(month){const list=month.dataset.sessions!.split(' ').map(id=>sessionNow(id)||visible.find(s=>s.id===id)||data.shifts.find(s=>s.id===id)).filter((x):x is Row=>!!x);
       popover(month,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},month.dataset.group||''),el('small',{},`${month.dataset.day||''} · ${plural(list.length,'session')}`)),
         // The popover's chips repeat the grid's marks and close with it: they are not entered in the key.
         cellEvents(el('div',{class:'mo-more'},...asNow(()=>drawnMarks(()=>chipsOf(list),()=>[]))))),{label:month.dataset.label||'More',placement:'below'});return;}
@@ -1423,7 +1423,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** A group (or Then by) head row: toggle, its count and, per day, places filled / needed. */
   function headRow(by:Dim|'none',name:string,id:string,all:Row[],isCollapsed:boolean,sub:boolean){
     const colour=sub?'slate':groupHue(name,all);
-    const toggle=groupToggle(el('strong',{class:'clamp-2'},name),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);weekView.look?.folded?.();redraw();},
+    const toggle=groupToggle(el('strong',{class:'clamp-2'},bidi(name)),all.length,!isCollapsed,()=>{collapsed.has(id)?collapsed.delete(id):collapsed.add(id);weekView.look?.folded?.();redraw();},
       {cls:'wk-toggle',lead:el('span',{class:`wk-swatch duty-${colour}`,'aria-hidden':'true'}),attrs:{'data-ctip':name}});
     if(!weekView.forPrint)weekView.look?.heading(toggle,by,!isCollapsed,all);
     const gt=headTag(by,name,all);
@@ -1443,7 +1443,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function buildRowHead(r:WeekRowObj,list:WeekRowObj[]):HTMLElement{
     // The duty, time, place and roll-up issue mark stay together inside the sticky inner header while a tall row scrolls.
     const rh=el('div',{class:`wk-rowhead duty-${r.colour}${list.some(x=>x!==r&&x.type===r.type&&x.time===r.time)?' wk-twin':''}`,role:'rowheader',tabindex:0},
-      el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},r.type),el('small',{class:'truncate'},...rowFacts(r)),
+      el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},bidi(r.type)),el('small',{class:'truncate'},...rowFacts(r)),
         rollUp(r.shifts.filter(x=>days.includes(dayOf(x))),`${r.type} ${r.time}`,x=>dayLabel(dayOf(x)))));
     if(!weekView.forPrint)weekView.look?.row(rh.firstElementChild as HTMLElement,hour(r.shifts[0]),r.shifts[0]);
     seen(r.shifts[0],rh);
@@ -1527,7 +1527,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(!cell.querySelector(`.pchip[data-shift="${CSS.escape(String(s.id))}"][data-person="${CSS.escape(String(p.person_id))}"]`)||personIssues(s,p,false).some(i=>i.code==='TIME_OVERLAP'))return [];
     const c=clashesOf(s,p.person_id)[0];return c?[booked(c,s)]:[];}));}
   function buildMonthRowHead(groupName:string,all:Row[],insideSet:Set<string>,week:string[]):HTMLElement{
-    return headHue(el('div',{class:`wk-rowhead duty-${groupHue(groupName,all)}`,role:'rowheader'},el('span',{class:'wk-swatch','aria-hidden':'true'}),el('span',{class:'clamp-2',title:groupName},groupName),
+    return headHue(el('div',{class:`wk-rowhead duty-${groupHue(groupName,all)}`,role:'rowheader'},el('span',{class:'wk-swatch','aria-hidden':'true'}),el('span',{class:'clamp-2',title:groupName},bidi(groupName)),
       rollUp(all.filter(x=>insideSet.has(dayOf(x))),`${groupName}, ${weekRowLabel(week)}`,x=>`${dayLabel(dayOf(x))} · ${x.type_snapshot.name}`)),all);
   }
   function buildMonthCell(groupName:string,d:string,byDay:Map<string,Row[]>,shown:Set<string>,limit:number):HTMLElement{
@@ -1592,7 +1592,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // What a group or Then by head already names is not said again on each row.
     const headed=new Set<string>([weekView.groupBy,thenBy||'']);
     return ROW_FACTS.map(k=>({k,p:prop(k)})).filter(x=>x.p.on&&!headed.has(x.k)).sort((a,b)=>props.indexOf(a.p)-props.indexOf(b.p))
-      .map(({k,p})=>el('span',{class:(p.form==='chip'?'wk-fact chip':'wk-fact')+' wk-fact-'+k},text[k]));
+      .map(({k,p})=>el('span',{class:(p.form==='chip'?'wk-fact chip':'wk-fact')+' wk-fact-'+k},(k==='location'||k==='service')&&text[k]?bidi(text[k]):text[k]));
   }
   /** My duties' chip (S-12) avoids repeating the Week row header's time prefix while keeping time where non-redundant. */
   function ownWords(s:Row){

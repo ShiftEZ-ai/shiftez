@@ -10,6 +10,8 @@ from collections import defaultdict
 from fractions import Fraction
 from itertools import islice
 
+from ortools.sat.python import cp_model
+
 from .fairness import (COUNT_METRICS, SCALE, comparison_goal, contribution, counts, expected_share_terms, goal_applies, goal_dials,
                        goal_groups, goal_identity, goal_people, goal_period, goal_reports, goal_sources, open_weekends,
                        report_weights, rota_dates, scoring_settings, share_adjustment_terms, supervisable_partners, tolerance_settings)
@@ -401,33 +403,41 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
         raw_prior = {pid: _quantity(history.get(pid, {}).get('value', 0)) for pid in who}
         planned, bound, contributions = {}, {}, []
         weekends, counted_weekends = defaultdict(lambda: defaultdict(list)), open_weekends(data, comparison)
-        for (sid, pid), x in sorted(choices.items()):
+        single_policy = len(policies) == 1
+        metric = rule['metric']
+        for sid, pids in on_shift.items():
             check()
-            if sid not in shifts or pid not in eligible:
+            shift = shifts[sid]
+            if single_policy and metric != 'supervision' and not counts(rule, shift):
                 continue
-            if rule['metric'] == 'supervision':
-                contributions.extend((pid, Fraction(1), paired) for trainee, paired in supervised[sid, pid]
-                                     if goal_applies(data, comparison, pid, shifts[sid],
-                                                     aware(trainee['start']), aware(trainee['end'])))
-                continue
-            if not applies(sid, pid):
-                continue
-            p = participants[sid, pid]
-            if rule['metric'] == 'weekends':
-                for weekend in participant_weekends(p, zone, rule):
-                    if weekend != counted_weekends.get(pid):
-                        weekends[pid][weekend].append(x)
-                continue
-            if rule['metric'] in ('overtime_duties', 'overtime_hours'):
-                ot = overtime_choices.get((sid, pid))
-                coefficient = contribution(rule['metric'].replace('overtime_', '') if ot is not None else rule['metric'], shifts[sid], p)
-                var = ot if ot is not None else x
-            elif rule['metric'] == 'lead_turns' and lead_terms is not None and (sid, pid) in lead_terms:
-                coefficient, var = 1, lead_terms[sid, pid]
-            else:
-                coefficient, var = contribution(rule['metric'], shifts[sid], p), x
-            if coefficient:
-                contributions.append((pid, _quantity(coefficient), var))
+            for pid in pids:
+                check()
+                if pid not in eligible:
+                    continue
+                x = choices[sid, pid]
+                if metric == 'supervision':
+                    contributions.extend((pid, Fraction(1), paired) for trainee, paired in supervised[sid, pid]
+                                         if goal_applies(data, comparison, pid, shift,
+                                                         aware(trainee['start']), aware(trainee['end'])))
+                    continue
+                if not applies(sid, pid):
+                    continue
+                p = participants[sid, pid]
+                if metric == 'weekends':
+                    for weekend in participant_weekends(p, zone, rule):
+                        if weekend != counted_weekends.get(pid):
+                            weekends[pid][weekend].append(x)
+                    continue
+                if metric in ('overtime_duties', 'overtime_hours'):
+                    ot = overtime_choices.get((sid, pid))
+                    coefficient = contribution(metric.replace('overtime_', '') if ot is not None else metric, shift, p)
+                    var = ot if ot is not None else x
+                elif metric == 'lead_turns' and lead_terms is not None and (sid, pid) in lead_terms:
+                    coefficient, var = 1, lead_terms[sid, pid]
+                else:
+                    coefficient, var = contribution(metric, shift, p), x
+                if coefficient:
+                    contributions.append((pid, _quantity(coefficient), var))
         if score is not None:
             scale = math.lcm(1, *(value.denominator for _, value, _ in contributions),
                              *(value.denominator for value in raw_prior.values()))
@@ -454,14 +464,16 @@ def add_balance_goals(model, data, choices, participants, overtime_choices, pair
         counted = {}
         for pid in who:
             check()
+            planned_terms = planned.get(pid)
+            planned_sum = cp_model.LinearExpr.sum(planned_terms) if planned_terms else 0
             counted[pid] = model.new_int_var(0, bound.get(pid, 0), 'goal_planned')
-            model.add(counted[pid] == sum(planned.get(pid, [])))
+            model.add(counted[pid] == planned_sum)
             if score is not None:
-                score.record(counted[pid], 'linear', [sum(planned.get(pid, []))])
+                score.record(counted[pid], 'linear', [planned_sum])
         top = sum(bound.values())
         if score is not None:
             actual = {pid: counted[pid] + prior[pid] for pid in who}
-            total = score.var(sum(actual.values()), 0, sum(prior.values()) + top, 'goal_actual_total')
+            total = score.var(cp_model.LinearExpr.sum(list(actual.values())), 0, sum(prior.values()) + top, 'goal_actual_total')
             equal = rule.get('share_by', 'available_days') == 'equal'
             offered = rule.get('share_by') == 'offered' and rule['aim'] != 'target'
             avail = ({pid: _quantity(rows[pid]['overtime_offered_hours']) for pid in who} if offered else
@@ -649,7 +661,7 @@ def _report_cost(score, numerator, denominator):
     if program is not None:
         # Preserve the fraction discarded before canonical goal_cost suppresses floating noise.
         program.setdefault('goal_cost_checks', []).append(
-            [score_expression(value) for value in (numerator, denominator, cost)])
+            [score.score_expr(value) for value in (numerator, denominator, cost)])
     return cost
 
 

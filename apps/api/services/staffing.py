@@ -2805,11 +2805,11 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                   progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
-    from packages.domain.time import aware, zone_info
+    from packages.domain.time import aware, week_start_of, zone_info
     from packages.domain.validation import (qualification_failures, is_trainee, PERSON_ROWS, index_person_rows,
         trainee_intervals, attendance_blockers, policy_group_tiers, rotation_blocks, available_for_coverage, blocking_restrictions, policy_applies,
         pair_scope, forbidden_transition_concerns, forbidden_transition_pairs, named_people, rest_required_hours, shortest_rest_hours,
-        workload_selected, workload_gaps, workload_weekend_violations, exception_for,
+        workload_selected, workload_gaps, workload_weekend_violations, deciding, exception_for,
         effective_type_definition, joining_fields, NOT_PERSON_RULES)
     from packages.domain.date_sets import prepare_date_sets
     from packages.domain.validation import supervision_commitments
@@ -2843,7 +2843,10 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
     near = {row['id'] for row in live if times[row['id']][0] < end and start < times[row['id']][1]}
     zone = ZoneInfo(source['organisation']['timezone'])
     local = start.astimezone(zone)
-    week_lo = (local - timedelta(days=(local.weekday() - source['organisation'].get('week_start', 0)) % 7)).replace(hour=0, minute=0, second=0, microsecond=0)
+    week_offset = (local.weekday() - week_start_of(source)) % 7
+    week_lo = (local - timedelta(days=week_offset)).replace(
+        hour=0, minute=0, second=0, microsecond=0,
+    )
     week_hi = week_lo + timedelta(days=7)
     definition = effective_type_definition(source, shift)
     quota_lo = (start.astimezone(zone) - timedelta(days=1)).date().isoformat()
@@ -3281,7 +3284,9 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
                 continue
             _, cand_entries = candidate_entries()
             selected, _ = workload_selected(index['fast'], policy, pid, cand_entries)
-            proposed = list(workload_weekend_violations(index['fast'], policy, pid, selected, {shift['id']}))
+            proposed = list(workload_weekend_violations(
+                index['fast'], policy, pid, selected, {shift['id']},
+                deciding(index['fast'], policy, pid, cand_entries)))
             if not proposed:
                 continue
             key = (pid, policy['id'], repr(policy.get('template_line')), counting_key(policy),
@@ -3290,7 +3295,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
             if key not in known:
                 selected, _ = workload_selected(index['fast'], policy, pid, mine)
                 known[key] = {window for window in workload_weekend_violations(
-                    index['fast'], policy, pid, selected, {row['id'] for row, _, _, _ in mine})
+                    index['fast'], policy, pid, selected, {row['id'] for row, _, _, _ in mine},
+                    deciding(index['fast'], policy, pid, mine))
                     if not exception_for(index['fast'], policy, pid, window[0], window[1])}
             if any(window not in known[key] and not exception_for(index['fast'], policy, pid, window[0], window[1])
                    for window in proposed):

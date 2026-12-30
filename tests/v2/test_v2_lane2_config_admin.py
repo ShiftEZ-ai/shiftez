@@ -26,3 +26,19 @@ def test_lane2_uses_shared_api_and_component_primitives():
         assert 'fetch(' not in source
     assert 'disabledWhy' in (FEATURE / 'configuration.tsx').read_text()
     assert '<Bdi>' in (FEATURE / 'access.tsx').read_text()
+
+
+def test_lane2_permission_literals_are_contract_permissions():
+    import re
+
+    from packages.contracts.schemas import PERMISSIONS
+
+    literals = set()
+    for path in FEATURE.glob('*.ts*'):
+        source = path.read_text()
+        literals.update(re.findall(r"can\(session,\s*'([^']+)'", source))
+        if path.name == 'descriptors.ts':
+            literals.update(re.findall(r"(?:read|write):\s*'([^']+)'", source))
+
+    assert literals
+    assert literals <= set(PERMISSIONS)

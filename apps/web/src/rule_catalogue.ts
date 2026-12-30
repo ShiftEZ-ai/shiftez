@@ -3479,17 +3479,17 @@ export const unlistedRules=(ctx:Context,data:Catalogue):Row[]=>{
 export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||labelOf(p);
 /** The rules that count but have no row here, in short: "3 more rules in force: …" (each opens its page), and those
  *  waiting (each opens its detail, where it is reviewed); '' when there is none. */
-export function unlistedNote(ctx:Context,rules:Row[],o:Options):HTMLElement|''{
+export function unlistedNote(_ctx:Context,rules:Row[],o:Options):HTMLElement|''{
   if(!rules.length||!o.openSheet)return '';
-  // Active v2 rows are rendered inline in the Rules list.  Only pending rows
+  // Active v2 rows are rendered inline in the Rules list. Only pending rows
   // belong in this supplementary note, so no active rule is hidden behind a
   // "more rules in force" count.
-  const inForce:Row[]=[],waiting=rules.filter(p=>p.status!=='active'),box=note('');
-  // Someone who may not read the rule's page keeps the detail.
-  const names=(list:Row[],page:boolean)=>list.flatMap((p,i)=>[i?', ':'',page?button(unlistedName(p),()=>o.navigate(`rules/${encodeURIComponent(p.definition.rule.id)}`),'',{class:'link-button'})
-    :button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);
-  if(inForce.length)box.append(`${plural(inForce.length,'more rule')} in force: `,...names(inForce,readsRules(ctx)&&o.parts[0]!==inForce[0].definition.rule.id),'.');
-  if(waiting.length)box.append(inForce.length?' ':'',waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting,false),` (${WAITING.toLowerCase()}).`);
+  const waiting=rules.filter(p=>p.status!=='active');
+  if(!waiting.length)return '';
+  const box=note('');
+  const names=(list:Row[])=>list.flatMap((p,i)=>[i?', ':'',
+    button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);
+  box.append(waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting),` (${WAITING.toLowerCase()}).`);
   return box;}
 const recordName=(ctx:Context)=>(kind:string,id:string)=>{const r=(ctx.catalogues[kind]||[]).find(r=>r.id===id);return r?labelOf(r):tagLabel(ctx,id)||labelOf(r);};
 /** What an older rule does, in words (its Effect in Other pending rules). */

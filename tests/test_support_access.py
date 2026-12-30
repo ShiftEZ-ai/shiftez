@@ -77,6 +77,14 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_platform_support_projection_redacts_requester_and_free_text(harbour):
+    h, organisation, _ = harbour
+    grant = ask(h, organisation)
+    shown = h.get("operator", f"{PATH}/{organisation}/support")["grants"][0]
+    assert shown["id"] == grant["id"] and shown["requested_by"] is None and shown["reason"] is None
+    assert shown["decided_by"] is None
+
+
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     h, organisation, admin, grant, client = inside
     me = client.get("/api/me").json()

@@ -1090,8 +1090,14 @@ def sized_by_working_days(policy, moved):
     if rule["kind"] != "catalogue":
         return sized(rule, {"minimum", "maximum"} if rule["comparison"] == "range" else {rule["comparison"]})
     sides = {"min": "minimum", "max": "maximum"}
-    return any(sized((line.get("settings") or {}).get("block_quota") or {}, {sides[key] for key in line.get("numbers") or {} if key in sides})
-               for line in rule.get("lines") or ())
+    def block_quota_settings(line):
+        settings = line.get("settings") if isinstance(line, dict) else None
+        block = settings.get("block_quota") if isinstance(settings, dict) else None
+        return block if isinstance(block, dict) else {}
+
+    return any(sized(block_quota_settings(line),
+                     {sides[key] for key in (line.get("numbers") if isinstance(line.get("numbers"), dict) else ()) if key in sides})
+               for line in (rule.get("lines") if isinstance(rule.get("lines"), list) else ()) if isinstance(line, dict))
 
 
 def _needs_todays_lists(policy, memberships, changes, tag_views):
@@ -1313,10 +1319,15 @@ def _destination_referenced(workspace, current, target_ids):
         return True
 
     def references_target(line):
-        pins = (line.get("source_bindings") or {}).values()
-        settings = (line.get("settings") or {}).values()
-        return (any(pin.get("policy_id") in target_ids for pin in pins)
-                or any(target_ids.intersection(rule.get("required_policy_ids") or ()) for rule in settings))
+        if not isinstance(line, dict):
+            return False
+        raw_pins = line.get("source_bindings")
+        pins = raw_pins.values() if isinstance(raw_pins, dict) else ()
+        raw_settings = line.get("settings")
+        settings = raw_settings.values() if isinstance(raw_settings, dict) else ()
+        return (any(isinstance(pin, dict) and pin.get("policy_id") in target_ids for pin in pins)
+                or any(isinstance(rule, dict) and target_ids.intersection(rule.get("required_policy_ids") or ())
+                       for rule in settings))
 
     for fact in current.get("scheduling_facts", ()):
         if fact.get("status") != "active" or not fact.get("on", True):
@@ -2161,13 +2172,14 @@ def clear_baseline_rows(db, workspace_id=None, *, evicted_key=None):
     state = db.info.get('_verified_baseline_state')
     if workspace_id is None and evicted_key is None:
         db.info.pop('_baseline_rows', None)
+        db.info.pop('_baseline_meta_rows', None)
         db.info.pop('_verified_baselines', None)
         db.info.pop('_verified_baseline_keys', None)
         db.info.pop('_verified_baseline_state', None)
         return
     dropped_row_ids = set()
     if workspace_id is not None:
-        for name in ('_baseline_rows', '_baseline_hints'):
+        for name in ('_baseline_rows', '_baseline_meta_rows', '_baseline_hints'):
             rows = db.info.get(name, {})
             for key in [k for k in rows if k[0] == workspace_id]:
                 value = rows.pop(key, None)
@@ -2215,6 +2227,17 @@ def latest(db, workspace_id, *, include_payload=True):
     if not include_payload:
         query = query.options(defer(m.WorkspaceBaseline.canonical_payload, raiseload=True))
     return db.scalar(query.order_by(*_latest_ordering()).limit(1))
+
+
+def latest_metadata(db, workspace_id):
+    """Read only baseline identity columns without touching `canonical_payload` or the ORM identity map."""
+    B = m.WorkspaceBaseline
+    return db.execute(
+        select(B.id, B.workspace_id, B.payload_hash, B.workspace_revision)
+        .where(B.workspace_id == workspace_id)
+        .order_by(*_latest_ordering())
+        .limit(1)
+    ).first()
 
 
 def captured_type(db, baseline, organisation_id, type_id):
@@ -2438,6 +2461,11 @@ def baseline_rows(db):
         db.info['_verified_baseline_transaction'] = transaction
         clear_baseline_rows(db)
     return db.info.setdefault('_baseline_rows', {})
+
+
+def baseline_metadata_rows(db):
+    baseline_rows(db)
+    return db.info.setdefault('_baseline_meta_rows', {})
 
 
 def verified_baseline_keys(db):

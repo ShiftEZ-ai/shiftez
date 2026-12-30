@@ -14,7 +14,7 @@ from .cp_sat import runs, session_reach
 
 from .conditions import counting_views, has_session_lines, safety_scope_inputs, scope_tree
 from .draft_assignment_rules import LIMIT_CODES
-from .time import aware, local_midnight, overlaps
+from .time import aware, local_midnight, overlaps, week_start_of
 from .validation import (ancestor_ids, exception_for, named_people, pair_scope, policy_applies, week_parts,
                          workload_focal_entries,
                          workload_matches, workload_windows, person_rows, workload_gap_blockers,
@@ -49,6 +49,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
     check = data.get('_check_budget', lambda: None)
     original_penalise = penalise
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
+    week_start = week_start_of(data)
     editable = set(data.get('_generation_editable', focus))
 
     def fixed(row):
@@ -71,7 +72,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
 
     @cache
     def windows_of(a, b, window, days):
-        return workload_windows(a, b, {'window': window, 'window_days': days}, zone, data['organisation']['week_start'])
+        rule = {'window': window, 'window_days': days}
+        return workload_windows(a, b, rule, zone, week_start)
     pairs_by_trainee = defaultdict(list)
     for (sid, pid, supervisor), pair in sorted(pairings.items()):
         pairs_by_trainee[sid, pid].append((supervisor, pair))
@@ -390,11 +392,12 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             settled = [(row[2], row[3]) for row in selected if row[4].domain.min() > 0] if movable else []
             for (a, b), origins in sorted(windows.items()):
                 nearby = [row for row in selected[bisect_left(starts, a - longest):bisect_left(starts, b)] if a < row[3]]
-                focal_here = [row[4] for row in nearby if id(row) in focal_ids]
+                # Hours count every duty touching the window. Calendar duty limits count duties by their start.
+                window_rows = (nearby if rule['kind'] == 'max_hours'
+                               else selected[bisect_left(starts, a):bisect_left(starts, b)])
+                focal_here = [row[4] for row in window_rows if id(row) in focal_ids]
                 if not focal_here or exception_for(data, policy, pid, a, b):
                     continue
-                # Hours count every duty touching the window; duties are counted where they start.
-                window_rows = nearby if rule['kind'] == 'max_hours' else selected[bisect_left(starts, a):bisect_left(starts, b)]
                 plain = (movable and all(id(row) in focal_ids for row in window_rows)
                          and not any(c < b + (b - a) and a - longest < d for c, d in settled))
                 if plain and a not in own_starts:

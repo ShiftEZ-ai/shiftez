@@ -31,7 +31,7 @@ from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import defer, load_only, undefer
 from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError, TimeoutError as PoolTimeout
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.datastructures import UploadFile
@@ -291,7 +291,8 @@ def create_app(settings: Settings | None = None, engine=None):
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
     # Large rotas are megabytes of repetitive JSON; compressed they are a small fraction. CSRF tokens travel in cookies, not bodies.
     # Calendar validators describe the ICS bytes, so do not transform that representation.
-    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
+    from .read_io import AcceptAwareGZipMiddleware
+    app.add_middleware(AcceptAwareGZipMiddleware, minimum_size=1024, compresslevel=4, exclude_content_types=(*DEFAULT_EXCLUDED_CONTENT_TYPES, "text/calendar"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"] if not secure else [urlparse(settings.public_origin).hostname])
 
     session_header = "X-Session-Id"
@@ -3477,6 +3478,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 detail = workspace_detail.compact(db, actor, workspace, current=current_fingerprint,
                                                   review_progress=review_progress, etag_meta=etag_meta)
                 return conditional_json(request, s.WorkspaceCompactDetail.model_validate(detail), actor, tag=tag)
+            from .read_io import accepted_encodings
+            from .serialization import cached_workspace_json_response, workspace_cache_key
+            cache_key = workspace_cache_key(db, actor, workspace.id, view, tag)
+            gzip_accepted = "gzip" in accepted_encodings(request.headers.get("accept-encoding", ""))
+            warm = cached_workspace_json_response(
+                cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
+            if warm is not None:
+                return warm
             # Resolve fingerprints while validation is still deferred so stored_checks uses its compact projection.
             outdated = set()
             if review_progress is None:
@@ -3609,8 +3618,8 @@ def create_app(settings: Settings | None = None, engine=None):
         if view == "schedule":
             from .serialization import schedule_projection
             data = schedule_projection(data)
-        from .serialization import fast_json_response
-        return fast_json_response(data, headers=cached)
+        from .serialization import workspace_json_response
+        return workspace_json_response(data, cache_key=cache_key, headers=cached, gzip_accepted=gzip_accepted)
 
     @app.get("/api/publications")
     def publications(request: Request):
@@ -6194,8 +6203,9 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope='leave-file-check')
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
-            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
-                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
+            from .services import bulk_settings
+            maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
+            require(len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose at most {maximum} lines to check.')
             return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
@@ -6275,14 +6285,17 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import bulk_settings
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return {"settings": bulk_settings.limits(db, actor, settings),
+            effective = bulk_settings.limits(db, actor, settings)
+            return {"settings": effective, "limits": bulk_settings.guardrails(effective),
                     "department_revision": db.get(m.Department, actor.department_id).revision}
 
     @app.get("/api/bulk/staged")
-    def bulk_staged_list(request: Request):
+    def bulk_staged_list(request: Request, offset: int = Query(0, ge=0, le=s.BULK_RESOLVE_MAX),
+                         limit: int | None = Query(None, ge=1, le=5_000)):
         from .services import bulk_staged
         admit_before_writer(request)
-        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings))
+        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings,
+                                                                    offset=offset, limit=limit))
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")
     def bulk_staged_reopen(staged_id: s.ID, request: Request):

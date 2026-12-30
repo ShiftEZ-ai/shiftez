@@ -202,6 +202,8 @@ def ordered_fixes(action, scope, evidence, *, safety, session_locks, adjust_unav
     cover = any((row.get('cause') or {}).get('eligible_people_basis') == 'potential_cover_known_records' for row in evidence)
     if scope.get('classification') == DUTIES_DURING_APPROVED_LEAVE:
         add('choose_cover')
+    if action == 'open_programmes':
+        add('open_programmes')
     if action == 'open_line':
         add('open_line')
     # A lead gap is a role decision on an existing seat.  It must open the

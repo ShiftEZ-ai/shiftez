@@ -1,14 +1,67 @@
 """Source-linked candidate exclusions; never an overall feasibility proof."""
 
+from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from .recurrence import inactive, series_definition, series_placement_allowed
 from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
-from .validation import (_effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
-                          capabilities_for, is_trainee, person_rows, is_open_extra_cover,
-                          coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people)
+from .validation import (_effective_type_definition_view, _midnight, _qualification_key, _qualification_points,
+                         _qualification_setup, qualification_failures, qualified, within_dates, blocking_restrictions,
+                         capabilities_for, is_trainee, named_people, participation_for, person_rows, is_open_extra_cover,
+                         coverage_boundaries, coverage_boundary_inputs, effective_type_definition, rule_coverage_people,
+                         every_day_all_day, policy_session_scope, restricted_intervals, scope_intervals,
+                         session_matches, type_department)
 from datetime import date, timedelta
 from collections import Counter
+
+_DEFAULT_BLOCKING_RESTRICTIONS = blocking_restrictions
+
+
+def _copy_failure(row):
+    """Return a detached copy of a qualification failure dict without deepcopy overhead on flat values."""
+    copied = {}
+    for key, value in row.items():
+        value_type = type(value)
+        if value_type is list:
+            copied[key] = list(value)
+        elif value_type is dict or value_type is set:
+            copied[key] = deepcopy(value)
+        else:
+            copied[key] = value
+    return copied
+
+
+def _qualification_failures_cached(data, person_id, shift, definition, a, b, *, setup=None):
+    """Return cached tuple of qualification failure dicts using interval-indexed keys when safe, else None."""
+    failures_cache = data.get('_qualification_failures_cache')
+    if failures_cache is None:
+        return None
+    dates_cache = data.get('_person_dates_cache')
+    person = data.get('people', {}).get(person_id) if dates_cache is not None else None
+    if person is not None and person.get('active', True) and a < b:
+        points = _qualification_points(data, person_id, dates_cache)
+        idx_a = bisect_right(points, a)
+        if idx_a == bisect_left(points, b):
+            duty_cats, duty_progs = data.get('_duty_categories'), data.get('_duty_programmes')
+            try:
+                ikey = ('q_interval', person_id, *(setup if setup is not None else _qualification_setup(data, shift, definition)), idx_a)
+                entry = failures_cache.get(ikey)
+            except (KeyError, TypeError):
+                entry = None
+                ikey = None
+            if ikey is not None:
+                if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
+                    entry = failures_cache[ikey] = (
+                        duty_cats, duty_progs,
+                        tuple(qualification_failures(data, person_id, shift, definition, a, b)),
+                    )
+                return entry[2]
+    qkey = _qualification_key(data, person_id, shift, definition, a, b)
+    cached = failures_cache.get(qkey)
+    if cached is None:
+        cached = tuple(qualification_failures(data, person_id, shift, definition, a, b))
+        failures_cache[qkey] = cached
+    return cached
 
 
 def focused_candidate_people(data, shift):
@@ -28,7 +81,8 @@ def _booked_cover(data, shift, people, inputs):
         data, shift, a, b, overlap_pairs=data.get('_kept_double_booked'))}) for a, b in zip(points, points[1:])]
 
 
-def direct_coverage_shortages(data, evidence, editable):
+def direct_coverage_shortages(data, evidence, editable, *, definitions=None, population_filter=None,
+                              capabilities_reader=None, trainee_checker=None):
     """Prove distinct headcount/capability upper bounds, never full feasibility.
 
     A booked person covers as the check counts them, part by part: during leave with a stored reason, or on one side of a
@@ -40,76 +94,167 @@ def direct_coverage_shortages(data, evidence, editable):
     checked_at = clock_now().isoformat()
     rule_names = {p['id']: p['name'] for p in data['policies']}
     capabilities = data.get('_duty_capabilities') or data.get('capabilities', {})
+    zone = data['organisation']['timezone']
+    people_ids = tuple(data['people'])
+    focus_ids = data['focus_ids'] if isinstance(data['focus_ids'], (set, frozenset)) else set(data['focus_ids'])
+    # Precompute sorted authority cutpoints once across all grants and capabilities.
+    cutpoint_dates = set()
+    for row in data['grants']:
+        if row.get('starts_on'):
+            cutpoint_dates.add(row['starts_on'])
+        if row.get('ends_on'):
+            cutpoint_dates.add(row['ends_on'])
+    for row in capabilities.values():
+        if row.get('starts_on'):
+            cutpoint_dates.add(row['starts_on'])
+        if row.get('ends_on'):
+            cutpoint_dates.add(row['ends_on'])
+    authority_cutpoints = sorted({_midnight(day_text, zone) for day_text in cutpoint_dates})
+    if population_filter is None:
+        pop_cache = {}
+
+        def allowed_pop(shift, pid):
+            key = (shift['id'], pid)
+            ans = pop_cache.get(key)
+            if ans is None:
+                ans = pop_cache[key] = population_allows(data, shift, pid)
+            return ans
+    else:
+        allowed_pop = population_filter
+    cap_for = capabilities_reader or (lambda pid, shift, a, b: capabilities_for(data, pid, shift, a, b))
+    trainee_fn = trainee_checker or (lambda supervision, pid, a, b: is_trainee(
+        data, supervision, {'person_id': pid, 'participation': 'staff'}, a, b))
     boundary_inputs = None
     for shift in data['shifts']:
         if check is not None:
             check()
-        if inactive(shift) or shift['id'] not in data['focus_ids']:
+        if inactive(shift) or shift['id'] not in focus_ids:
             continue
         sid = shift['id']
         start, end = aware(shift['start']), aware(shift['end'])
         existing = {p['person_id'] for p in shift['participants']}
+        is_editable = sid in editable
         candidates = []
-        for pid in data['people']:
+        available = []
+        partial = set()
+        for pid in people_ids:
             if check is not None:
                 check()
             row = indexed.get((sid, pid))
             if row is None:
                 row = candidate_evidence(data, pid, shift)
-            reasons = placement_exclusions(row, retained=pid in existing)
-            if pid not in existing and not population_allows(data, shift, pid):
-                reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION', 'shift_id': sid})
-            if sid not in editable and pid not in existing:
-                reasons.append({'code': 'DUTY_NOT_EDITABLE', 'shift_id': sid})
-            candidates.append({'person_id': pid, 'exclusions': reasons})
-        definition = effective_type_definition(data, shift)
+            in_existing = pid in existing
+            raw_exclusions = row['exclusions']
+            if not raw_exclusions:
+                reasons = []
+            elif in_existing:
+                reasons = [r for r in raw_exclusions if r['code'] != 'OVERTIME_NOT_ALLOWED']
+            else:
+                reasons = list(raw_exclusions)
+            if not in_existing:
+                if not allowed_pop(shift, pid):
+                    reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION', 'shift_id': sid})
+                if not is_editable:
+                    reasons.append({'code': 'DUTY_NOT_EDITABLE', 'shift_id': sid})
+            cand = {'person_id': pid, 'exclusions': reasons}
+            candidates.append(cand)
+            if not reasons:
+                available.append(cand)
+            elif in_existing:
+                partial.add(pid)
+        definition = definitions[sid] if definitions is not None and sid in definitions else _effective_type_definition_view(data, shift)
         supervision = definition.get('supervision')
         parts = [(start, end, frozenset())]
-        partial = {c['person_id'] for c in candidates if c['exclusions'] and c['person_id'] in existing}
         if partial:
             boundary_inputs = boundary_inputs or coverage_boundary_inputs(data)
             parts = _booked_cover(data, shift, partial, boundary_inputs)
-        covering = frozenset().union(*(people for _, _, people in parts))
-        available = [c for c in candidates if not c['exclusions'] or c['person_id'] in covering]
+            covering = frozenset().union(*(people for _, _, people in parts))
+            if covering:
+                available = [c for c in candidates if not c['exclusions'] or c['person_id'] in covering]
         # A pool containing only whole-duty trainees cannot supervise itself.
         # Keep this necessary condition conservative when ranks change mid-duty.
-        if supervision and available and all(
-                is_trainee(data, supervision, {'person_id': c['person_id'], 'participation': 'staff'}, start, end)
-                for c in available):
+        if supervision and available and all(trainee_fn(supervision, c['person_id'], start, end) for c in available):
+            sup_reason = {'code': 'SUPERVISION_UNAVAILABLE',
+                          'capability_id': supervision['capability_id'],
+                          'assignment_type_id': shift['assignment_type_id'], 'type_revision': shift['type_revision']}
             for candidate in available:
-                candidate['exclusions'].append({'code': 'SUPERVISION_UNAVAILABLE',
-                    'capability_id': supervision['capability_id'],
-                    'assignment_type_id': shift['assignment_type_id'], 'type_revision': shift['type_revision']})
+                candidate['exclusions'].append(dict(sup_reason))
+            if not partial:
+                available = []
         # Optional type floors cannot prove infeasibility: the model may leave this session empty.
         if is_open_extra_cover(definition):
             continue
+        unexcluded_ids = None if partial else [c['person_id'] for c in candidates if not c['exclusions']]
         for position, requirement in enumerate(definition['requirements']):
             a = start + timedelta(minutes=requirement['from_minute'])
             b = start + timedelta(minutes=requirement['to_minute']) if requirement.get('to_minute') is not None else end
             if not start <= a < b <= end:
                 continue
             checks = [(a, b, requirement['minimum'], None, f'definition.requirements.{position}.minimum')]
-            # Grants and capabilities can change at local midnight during overnight
-            # duties. Check each authority interval instead of intersecting people
-            # across the whole duty and falsely declaring a shortage.
-            boundaries = {a, b}
-            for row in [*data['grants'], *capabilities.values()]:
-                for field in ('starts_on', 'ends_on'):
-                    if row.get(field):
-                        point = local_midnight(date.fromisoformat(row[field]), data['organisation']['timezone'])
-                        if a < point < b:
-                            boundaries.add(point)
-            points = sorted(boundaries)
-            for clause_index, clause in enumerate(requirement['capabilities']):
-                checks.extend((lo, hi, clause['minimum'], clause['capability_id'],
-                    f'definition.requirements.{position}.capabilities.{clause_index}.minimum')
-                    for lo, hi in zip(points, points[1:]))
+            req_caps = requirement['capabilities']
+            if req_caps:
+                # Grants and capabilities can change at local midnight during overnight
+                # duties. Check each authority interval instead of intersecting people
+                # across the whole duty and falsely declaring a shortage.
+                lo_idx = bisect_right(authority_cutpoints, a)
+                hi_idx = bisect_left(authority_cutpoints, b)
+                points = [a, *authority_cutpoints[lo_idx:hi_idx], b]
+                for clause_index, clause in enumerate(req_caps):
+                    checks.extend((lo, hi, clause['minimum'], clause['capability_id'],
+                        f'definition.requirements.{position}.capabilities.{clause_index}.minimum')
+                        for lo, hi in zip(points, points[1:]))
             for lo, hi, minimum, capability, path in checks:
-                # The part with the fewest people bounds the whole interval. Different people may cover different parts.
+                if check is not None:
+                    check()
+                # Fast path: prove count >= minimum without allocating per-candidate explanation dicts.
+                if not partial:
+                    if capability is None:
+                        if len(unexcluded_ids) >= minimum:
+                            continue
+                    else:
+                        matched = 0
+                        for pid in unexcluded_ids:
+                            if check is not None:
+                                check()
+                            if capability in cap_for(pid, shift, lo, hi):
+                                matched += 1
+                                if matched >= minimum:
+                                    if check is not None:
+                                        check()
+                                    break
+                        if matched >= minimum:
+                            continue
+                else:
+                    all_met = True
+                    for part_a, part_b, covers in parts:
+                        seg_a, seg_b = max(part_a, lo), min(part_b, hi)
+                        if seg_a >= seg_b:
+                            continue
+                        matched = 0
+                        for candidate in candidates:
+                            if check is not None:
+                                check()
+                            pid = candidate['person_id']
+                            ex = candidate['exclusions']
+                            if ex and (pid not in covers or any(r['code'] == 'SUPERVISION_UNAVAILABLE' for r in ex)):
+                                continue
+                            if capability and capability not in cap_for(pid, shift, seg_a, seg_b):
+                                continue
+                            matched += 1
+                            if matched >= minimum:
+                                if check is not None:
+                                    check()
+                                break
+                        if matched < minimum:
+                            all_met = False
+                            break
+                    if all_met:
+                        continue
+                # Slow path: a real shortage exists; build full per-candidate diagnostics verbatim.
                 considered = eligible = None
-                for a, b, covers in parts:
-                    a, b = max(a, lo), min(b, hi)
-                    if a >= b:
+                for part_a, part_b, covers in parts:
+                    part_a, part_b = max(part_a, lo), min(part_b, hi)
+                    if part_a >= part_b:
                         continue
                     judged = []
                     for candidate in candidates:
@@ -118,10 +263,10 @@ def direct_coverage_shortages(data, evidence, editable):
                         pid = candidate['person_id']
                         reasons = [r for r in candidate['exclusions']
                                    if pid not in covers or r['code'] == 'SUPERVISION_UNAVAILABLE']
-                        if capability and capability not in capabilities_for(data, pid, shift, a, b):
+                        if capability and capability not in cap_for(pid, shift, part_a, part_b):
                             reasons.append({'code': 'CAPABILITY_NOT_GRANTED', 'capability_id': capability,
-                                'existing_record_ids': [g['id'] for g in data['grants']
-                                    if g['person_id'] == pid and g['capability_id'] == capability]})
+                                'existing_record_ids': [g['id'] for g in person_rows(data, 'grants', pid)
+                                    if g['capability_id'] == capability]})
                         judged.append({'person_id': pid, 'exclusions': reasons})
                     here = [p['person_id'] for p in judged if not p['exclusions']]
                     if eligible is None or len(here) < len(eligible):
@@ -180,10 +325,29 @@ def candidate_eligible(data, person_id, shift):
     """Boolean audience checks need no detailed evidence for a disallowed fixed outsider."""
     if not series_placement_allowed(data, shift, person_id):
         return False
+    a, b = aware(shift['start']), aware(shift['end'])
+    if candidate_evidence is not _CANDIDATE_EVIDENCE_IMPL:
+        definition = _effective_type_definition_view(data, shift)
+        return (qualified(data, person_id, shift, definition, a, b)
+                and candidate_evidence(data, person_id, shift)['eligible_and_available'])
+    evidence_cache = (data.get('_candidate_evidence_cache')
+                      if '_candidate_evidence_policy_source' in data else None)
+    if evidence_cache is not None:
+        policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
+        cache_key = (id(policy_source), shift['id'], person_id, a, b)
+        known = evidence_cache.get(cache_key)
+        if known is not None and known[0] is policy_source:
+            return bool(known[1]['eligible_and_available'])
     definition = _effective_type_definition_view(data, shift)
-    return (qualified(data, person_id, shift, definition,
-                      aware(shift['start']), aware(shift['end']))
-            and candidate_evidence(data, person_id, shift)['eligible_and_available'])
+    if not qualified(data, person_id, shift, definition, a, b):
+        return False
+    if definition.get('extra_cover', False):
+        from .generation import allocation_overtime_allowed
+        if not allocation_overtime_allowed(data, shift, person_id):
+            return False
+    if _absence_exclusions(data, person_id, a, b):
+        return False
+    return next(blocking_restrictions(data, person_id, shift, a, b), None) is None
 
 
 def _absence_exclusions(data, person_id, a, b):
@@ -232,26 +396,23 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
     if evidence_cache is not None:
         known = evidence_cache.get(cache_key)
         if known is not None and known[0] is policy_source:
-            return {**known[1], 'exclusions': list(known[1]['exclusions'])}
+            return {**known[1], 'exclusions': [_copy_failure(row) for row in known[1]['exclusions']]}
     qualification_cache = data.get('_qualification_evidence_cache')
     known = False
-    qualification_key = _qualification_key(data, person_id, shift, definition, a, b)
     if qualification_cache:
         try:
+            qualification_key = _qualification_key(data, person_id, shift, definition, a, b)
             known = qualification_cache.get(qualification_key) is True
         except (KeyError, TypeError):
             pass  # Canonical evidence below retains malformed-input validation and errors.
-    failures_cache = data.get('_qualification_failures_cache')
     if known:
         reasons = []
-    elif failures_cache is not None:
-        cached = failures_cache.get(qualification_key)
-        if cached is None:
-            cached = tuple(qualification_failures(data, person_id, shift, definition, a, b))
-            failures_cache[qualification_key] = cached
-        reasons = [deepcopy(row) for row in cached]
     else:
-        reasons = qualification_failures(data, person_id, shift, definition, a, b)
+        cached = _qualification_failures_cached(data, person_id, shift, definition, a, b)
+        if cached is not None:
+            reasons = [_copy_failure(row) for row in cached]
+        else:
+            reasons = qualification_failures(data, person_id, shift, definition, a, b)
     reasons.extend(admission_exclusions(data, person_id, shift, definition))
     reasons.extend(_absence_exclusions(data, person_id, a, b))
     for policy in blocking_restrictions(data, person_id, shift, a, b):
@@ -265,3 +426,225 @@ def candidate_evidence(data, person_id, shift, *, definition=None):
         # Retain the policy list beside its address so a later list cannot reuse a dead address.
         evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
     return result
+
+
+_CANDIDATE_EVIDENCE_IMPL = candidate_evidence
+
+
+class PrepareCandidateEvidence:
+    """Internal read-only candidate evidence index for one immutable `cp_sat._prepare` build.
+
+    Reuses pre-resolved duty definitions, pre-indexed per-person absences, and interval-indexed
+    qualification failure tuples without deepcopying cached exclusion dicts. Public callers keep
+    `candidate_evidence()` with detached mutable copies."""
+
+    def __init__(self, data):
+        self.data = data
+        zone = data['organisation']['timezone']
+        self.zone = zone
+        self.evidence_cache = (data.get('_candidate_evidence_cache')
+                               if '_candidate_evidence_policy_source' in data else None)
+        self.policy_source = data.get('_candidate_evidence_policy_source', data.get('policies'))
+        self.policy_source_id = id(self.policy_source)
+        self.qualification_cache = data.get('_qualification_evidence_cache')
+        self.failures_cache = data.get('_qualification_failures_cache')
+        self.dates_cache = data.get('_person_dates_cache')
+        self.people = data.get('people', {})
+        self.duty_cats = data.get('_duty_categories')
+        self.duty_progs = data.get('_duty_programmes')
+        # Pre-index external rotations and availability once per immutable preparation snapshot.
+        ext_rotations = {}
+        for row in data.get('rotations') or ():
+            if row.get('department_available', True):
+                continue
+            if 'active' in row and not row['active']:
+                continue
+            pid = row['person_id']
+            start_dt = _midnight(row['starts_on'], zone) if row.get('starts_on') else None
+            end_dt = _midnight(row['ends_on'], zone) if row.get('ends_on') else None
+            rec = {'code': 'EXTERNAL_ROTATION', 'record_id': row['id'],
+                   'starts_on': row['starts_on'], 'ends_on': row.get('ends_on')}
+            ext_rotations.setdefault(pid, []).append((start_dt, end_dt, rec))
+        self.ext_rotations = {pid: tuple(rows) for pid, rows in ext_rotations.items()}
+        availability = {}
+        for row in data.get('availability') or ():
+            pid = row['person_id']
+            rec = {'code': 'UNAVAILABLE', 'record_id': row['id'],
+                   'start': row['start'], 'end': row['end']}
+            availability.setdefault(pid, []).append((aware(row['start']), aware(row['end']), rec))
+        self.availability = {pid: tuple(rows) for pid, rows in availability.items()}
+        # Pre-fetch per-person qualification change points once for all active people.
+        self.points_by_person = {}
+        if self.dates_cache is not None:
+            for pid, person in self.people.items():
+                if person.get('active', True):
+                    self.points_by_person[pid] = _qualification_points(data, pid, self.dates_cache)
+        # Intern identical mandatory restriction policy lists across shifts so blocking_restrictions reuses its index.
+        self._restriction_lists = {}
+
+    def intern_restrictions(self, policies):
+        key = tuple(id(p) for p in policies)
+        entry = self._restriction_lists.get(key)
+        if entry is None:
+            entry = self._restriction_lists[key] = list(policies)
+        return entry
+
+    def shift_reader(self, shift, definition, a, b, *, existing_people=None):
+        """Return a per-shift read-only evidence evaluator sharing shift-invariant setup facts."""
+        sid = shift['id']
+        start_str, end_str = shift['start'], shift['end']
+        q_setup = _qualification_setup(self.data, shift, definition)
+        extra_cover = bool(definition.get('extra_cover', False))
+        series_def = series_definition(shift)
+        usual_fixed = bool(series_def.get('usual_assignees_fixed'))
+        has_supervision = bool(definition.get('supervision'))
+        if usual_fixed:
+            allowed_series = set(series_def.get('default_person_ids') or ())
+            if existing_people is not None:
+                allowed_series.update(existing_people)
+            else:
+                allowed_series.update(p['person_id'] for p in shift.get('participants', ()))
+            fixed_reason = {'code': 'USUAL_ASSIGNEES_FIXED', 'series_id': shift.get('series_id')}
+        else:
+            allowed_series = None
+            fixed_reason = None
+        ot_reason = {'code': 'OVERTIME_NOT_ALLOWED', 'assignment_type_id': shift['assignment_type_id']} if extra_cover else None
+        overtime_fn = None
+        if extra_cover:
+            from .generation import allocation_overtime_allowed
+            overtime_fn = allocation_overtime_allowed
+        boundary = 'Other assignments, rest, workload and supervision are not checked here.'
+        evidence_cache = self.evidence_cache
+        policy_source = self.policy_source
+        policy_source_id = self.policy_source_id
+        qualification_cache = self.qualification_cache
+        failures_cache = self.failures_cache
+        dates_cache = self.dates_cache
+        people = self.people
+        duty_cats = self.duty_cats
+        duty_progs = self.duty_progs
+        ext_rotations = self.ext_rotations
+        availability = self.availability
+        base_data = self.data
+        points_by_person = self.points_by_person
+        use_fast_restrictions = blocking_restrictions is _DEFAULT_BLOCKING_RESTRICTIONS
+        has_span = a < b
+        zone = self.zone
+        intern_restrictions = self.intern_restrictions
+        shift_restriction_cache = {}
+
+        def _filtered_restrictions(restriction_filter):
+            wildcard, named_set, interned_policies = restriction_filter
+            fkey = id(interned_policies)
+            cached_filter = shift_restriction_cache.get(fkey)
+            if cached_filter is not None and cached_filter[0] is interned_policies:
+                return cached_filter[1]
+            if not interned_policies or shift.get('_date_projection'):
+                result_filter = (wildcard, named_set, interned_policies)
+                shift_restriction_cache[fkey] = (interned_policies, result_filter)
+                return result_filter
+            dept = type_department(base_data, shift)
+            active_here = []
+            has_wild = False
+            active_named = set()
+            for policy in interned_policies:
+                if (policy['status'] != 'active' or not policy.get('active', True)
+                        or policy['definition']['rule']['kind'] != 'restriction'
+                        or policy['definition']['severity'] != 'mandatory'):
+                    continue
+                if dept is None or policy['department_id'] != dept:
+                    continue
+                if not within_dates(policy, a, b, zone):
+                    continue
+                if not session_matches(base_data, policy['definition']['scope'], shift):
+                    continue
+                if not (policy['definition']['rule'].get('leave_buffer_days')
+                        or restricted_intervals(base_data, policy, a, b)):
+                    continue
+                sel = policy_session_scope(base_data, policy)
+                if not (every_day_all_day(sel) or scope_intervals(base_data, sel, None, a, b)):
+                    continue
+                active_here.append(policy)
+                named = named_people(policy['definition']['scope'])
+                if named is None:
+                    has_wild = True
+                else:
+                    active_named.update(named)
+            filtered_policies = intern_restrictions(active_here) if active_here else ()
+            result_filter = (has_wild, active_named if active_named else None, filtered_policies)
+            shift_restriction_cache[fkey] = (interned_policies, result_filter)
+            return result_filter
+
+        def evaluate(evidence_data, person_id, restriction_filter=None):
+            if evidence_cache is not None:
+                cache_key = (policy_source_id, sid, person_id, a, b)
+                known_entry = evidence_cache.get(cache_key)
+                if known_entry is not None and known_entry[0] is policy_source:
+                    return {**known_entry[1], 'exclusions': list(known_entry[1]['exclusions'])}
+            reasons = None
+            if failures_cache is not None:
+                points = points_by_person.get(person_id)
+                if points is not None and has_span:
+                    if not points:
+                        idx_a = 0
+                        same_interval = True
+                    else:
+                        idx_a = bisect_right(points, a)
+                        same_interval = idx_a == bisect_left(points, b)
+                    if same_interval:
+                        ikey = ('q_interval', person_id, *q_setup, idx_a)
+                        entry = failures_cache.get(ikey)
+                        if entry is None or entry[0] is not duty_cats or entry[1] is not duty_progs:
+                            entry = failures_cache[ikey] = (
+                                duty_cats, duty_progs,
+                                tuple(qualification_failures(evidence_data, person_id, shift, definition, a, b)),
+                            )
+                        cached = entry[2]
+                        reasons = list(cached) if cached else []
+                if reasons is None:
+                    qkey = _qualification_key(base_data, person_id, shift, definition, a, b)
+                    if qualification_cache and qualification_cache.get(qkey) is True:
+                        reasons = []
+                    else:
+                        cached = failures_cache.get(qkey)
+                        if cached is None:
+                            cached = tuple(qualification_failures(evidence_data, person_id, shift, definition, a, b))
+                            failures_cache[qkey] = cached
+                        reasons = list(cached) if cached else []
+            else:
+                reasons = qualification_failures(evidence_data, person_id, shift, definition, a, b)
+            if usual_fixed and person_id not in allowed_series:
+                if not (has_supervision and participation_for(evidence_data, person_id, shift, a, b) == 'trainee'):
+                    reasons.append(fixed_reason)
+            if extra_cover and not overtime_fn(evidence_data, shift, person_id):
+                reasons.append(ot_reason)
+            rots = ext_rotations.get(person_id)
+            if rots:
+                for r_start, r_end, rec in rots:
+                    if (r_start is None or r_start < b) and (r_end is None or a < r_end):
+                        reasons.append(rec)
+            avails = availability.get(person_id)
+            if avails:
+                for av_start, av_end, rec in avails:
+                    if a < av_end and av_start < b:
+                        reasons.append(rec)
+            if not use_fast_restrictions or restriction_filter is None:
+                if evidence_data.get('policies'):
+                    for policy in blocking_restrictions(evidence_data, person_id, shift, a, b):
+                        reasons.append({'code': 'RESTRICTION', 'rule_id': policy['id'],
+                                        'rule_revision': policy['revision']})
+            else:
+                wildcard, named_set, filtered_policies = _filtered_restrictions(restriction_filter)
+                if filtered_policies and (wildcard or (named_set is not None and person_id in named_set)):
+                    for policy in blocking_restrictions(base_data, person_id, shift, a, b, policies=filtered_policies):
+                        reasons.append({'code': 'RESTRICTION', 'rule_id': policy['id'],
+                                        'rule_revision': policy['revision']})
+            result = {'person_id': person_id, 'shift_id': sid,
+                      'start': start_str, 'end': end_str,
+                      'eligible_and_available': not reasons, 'exclusions': reasons,
+                      'boundary': boundary}
+            if evidence_cache is not None:
+                evidence_cache[cache_key] = (policy_source, {**result, 'exclusions': tuple(reasons)})
+            return result
+
+        return evaluate

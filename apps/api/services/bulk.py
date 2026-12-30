@@ -251,7 +251,7 @@ def prepare(db, actor, payload, settings, *, fingerprint=None):
         # The catalogue is part of a selection's type, never supplied by an individual row.
         collection = resolved["collection"]
         records = resolved["records"]
-        if collection in CATALOGUES:
+        if collection in CATALOGUES or collection in s.TAG_KINDS:
             value["common"] = {**value.get("common", {}), "catalogue": collection}
         if collection == "policy_lines":
             items = _rule_items(db, actor, value, resolved["records"])
@@ -495,14 +495,16 @@ def _commands(item, value):
 def _source_model(kind, payload, changes):
     if payload.get("catalogue") == "policies" and kind in {"catalogue.update", "catalogue.bulk_update", "catalogue.create"}:
         return m.Policy
-    if kind == "tag.members" and payload.get("catalogue") in s.TAG_KINDS:
-        return {**CATALOGUES, "policies": m.Policy}[payload["catalogue"]]
+    catalogue = payload.get("catalogue")
+    if catalogue in s.TAG_KINDS and (kind == "tag.members" or any(_tag_change(change, payload) for change in changes)):
+        return CATALOGUES.get(catalogue) or (m.Policy if catalogue == "policies" else None)
     model = _model(kind or "", payload)
     if model or kind:
         return model
     registry = s.BULK_COLLECTIONS.get(payload.get("catalogue"), {}).get("actions", {})
-    actions = [registry.get(name, {}).get("kind", name) for change in changes
-               if (name := change.get("item_kind") or change.get("action"))]
+    actions = [action for change in changes
+               if (name := change.get("item_kind") or change.get("action"))
+               if (action := registry.get(name, {}).get("kind", name)) is not None]
     if not actions:
         actions = [
             next((descriptor["kind"] for collection in s.BULK_COLLECTIONS.values()
@@ -510,8 +512,9 @@ def _source_model(kind, payload, changes):
                   descriptor["kind"] == change.get("item_kind") or name == change.get("action") or
                   descriptor["kind"] == change.get("action")), change.get("item_kind") or change.get("action"))
             for change in changes
+            if (change.get("item_kind") or change.get("action")) is not None
         ]
-    if any(action.startswith("planning_group.") for action in actions):
+    if any(isinstance(action, str) and action.startswith("planning_group.") for action in actions):
         return m.PlanningGroupVersion
     if any(action in {"membership.create", "eligibility.create", "grant.create", "availability.record"} for action in actions):
         return m.Person
@@ -627,7 +630,8 @@ def _source_row(db, actor, item, value, checked=None):
     for action, part in intended:
         other = _model(action, part)
         require(not cls or not other or cls is other or cls is m.Person and action in child_creates
-                or action == "tag.members" and any(_tag_change(change, payload) for change in changes),
+                or action == "tag.members" and (payload.get("catalogue") in s.TAG_KINDS or
+                                                 any(_tag_change(change, payload) for change in changes)),
                 "NOT_FOUND", "Record not found", 404)
         if target and cls is m.RequestRecord:
             if action == "request.decide_many":

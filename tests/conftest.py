@@ -193,6 +193,15 @@ class Harness:
             response = client.post("/auth/login", json={"username": role, "password": TEST_PASSWORD})
             assert response.status_code == 200, response.text
             client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
+            if role == INSTALLATION_ADMIN_ROLE:
+                # Platform-write fixtures model an operator who completed the required phishing-resistant step-up.
+                from apps.api.auth import digest
+                from apps.api.services.auth_assurance import PHISHING_RESISTANT
+                with transaction(self.app.state.engine, write=True) as db:
+                    session = db.scalar(select(m.Session).where(
+                        m.Session.token_hash == digest(client.cookies["rota_session"])))
+                    session.auth_assurance = PHISHING_RESISTANT
+                    session.auth_assurance_at = m.now()
             self.clients[role] = client
         return self.clients[role]
 

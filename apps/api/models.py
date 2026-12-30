@@ -637,6 +637,9 @@ class OIDCFlow(Record, Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
     config_revision: Mapped[int | None] = mapped_column(Integer)
+    # Verified provider assurance is held server-side while a multi-department sign-in awaits its choice.
+    auth_assurance: Mapped[str | None] = mapped_column(String(32))
+    auth_assurance_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Effective:

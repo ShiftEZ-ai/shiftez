@@ -430,12 +430,14 @@ def finish_flow(db, settings, claims, *, user_agent=None, peer=None, correlation
             accounts.adopt(db, settings, identity, username)
     require(identity is not None, "UNPROVISIONED_IDENTITY", "Ask your admin to add your institutional sign-in and give you an access role", 403)
     allowed = allowed_departments(db, identity)
+    assurance, assurance_at = claim_from_oidc_claims(claims, now=m.now())
     if flow is not None:
         flow.verified_identity_id = identity.id
         if len(allowed) > 1:
             # Exchange remains consumed; only this browser can redeem its verified result.
+            flow.auth_assurance = assurance
+            flow.auth_assurance_at = assurance_at
             return {"department_required": True}
-    assurance, assurance_at = claim_from_oidc_claims(claims, now=m.now())
     values = issue_session(db, identity, None, settings, user_agent=user_agent, peer=peer,
                            correlation_id=correlation_id, id_token=id_token,
                            assurance=assurance, assurance_at=assurance_at,
@@ -470,6 +472,7 @@ def choose_department(db, settings, continuation, browser, department_id, *, rea
     flow, identity, _ = pending_choice(db, settings, continuation, browser, lock=True)
     require(not reauthenticate or flow.force_login, "OIDC_REAUTHENTICATION",
             "Fresh institutional authentication is required; restart sign-in", 401)
-    values = issue_session(db, identity, department_id, settings, remember_me=flow.remember_me, **session_options)
+    values = issue_session(db, identity, department_id, settings, remember_me=flow.remember_me,
+                           assurance=flow.auth_assurance, assurance_at=flow.auth_assurance_at, **session_options)
     flow.completed_session_id = values["session_id"]
     return {**values, "display_name": identity.display_name}

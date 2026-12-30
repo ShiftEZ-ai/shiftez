@@ -4275,6 +4275,15 @@
             "default": true,
             "title": "Block When Mandatory Cover Affected",
             "type": "boolean"
+          },
+          "mandatory_cover_block_scope": {
+            "default": "external_only",
+            "enum": [
+              "external_only",
+              "all_mandatory"
+            ],
+            "title": "Mandatory Cover Block Scope",
+            "type": "string"
           }
         },
         "required": [
@@ -21857,6 +21866,15 @@
             "default": true,
             "title": "Block When Mandatory Cover Affected",
             "type": "boolean"
+          },
+          "mandatory_cover_block_scope": {
+            "default": "external_only",
+            "enum": [
+              "external_only",
+              "all_mandatory"
+            ],
+            "title": "Mandatory Cover Block Scope",
+            "type": "string"
           }
         },
         "required": [

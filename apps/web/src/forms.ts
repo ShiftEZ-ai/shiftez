@@ -2367,10 +2367,15 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const autoClose=check('Automatically close eligible draft sessions',given.auto_close??false);
         const excludeTargets=check('Exclude closed sessions from workload targets',given.exclude_from_workload_targets??true);
         const blockCover=check('Block auto-closure when mandatory cover is affected',given.block_when_mandatory_cover_affected??true);
+        const blockScope=select('Mandatory cover scope for auto-closure',[
+          {value:'external_only',label:'External obligations only'},
+          {value:'all_mandatory',label:'All mandatory obligations'},
+        ],given.mandatory_cover_block_scope??'external_only');
         const syncAuto=()=>{if(!allow.input.checked)autoClose.input.checked=false;autoClose.input.disabled=!allow.input.checked;};
         allow.input.addEventListener('change',syncAuto);syncAuto();
-        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap));
-        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked});
+        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap,blockScope.wrap));
+        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked,
+          ...(blockScope.input.value==='all_mandatory'?{mandatory_cover_block_scope:blockScope.input.value}:{})});
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
         const own=departmentWeekend(),first=select('Weekend starts',weekdayOptions(),String(own.weekend_start));

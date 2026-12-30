@@ -409,7 +409,9 @@ def test_rule_line_selection_groups_changes_into_governed_rule_proposal(h):
     payload = {"item_kind": "rule.propose", "selection": {"collection": "policy_lines",
         "where": {"filters": {"status": ["active"], "policy_id": [active["id"]]}}}, "changes": [{"field": "numbers", "value": {"max": {"value": 7}}}], "reason": REASON}
     check = preview(h, "coordinator", payload)
+    s.BulkPreview.model_validate(check)
     assert check["count"] == 1 and check["counts"]["waiting"] == 1
+    assert check["items"][0]["leavers"]["complete"] is True
     response = h.client("coordinator").post("/api/commands", headers={"idempotency-key": str(uuid.uuid4())},
         json={"kind": "bulk.apply", "payload": payload, "expected_fingerprint": check["source_fingerprint"]})
     assert response.status_code == 200, response.text

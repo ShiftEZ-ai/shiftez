@@ -82,18 +82,34 @@ def _in_organisation(organisation_id):
     return G.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id))
 
 
-def platform_view(db, actor, organisation_id, settings, *, search=None, cursor=None, limit=None):
+def _department_page(db, organisation_id, settings, *, search, cursor, limit):
+    department_query = select(m.Department.id, m.Department.name).where(m.Department.organisation_id == organisation_id)
+    if search:
+        department_query = department_query.where(func.lower(m.Department.name).contains(search.casefold()))
+    bound = decode_cursor(cursor, kind='support-departments', search=search.casefold(), settings=settings) if settings else None
+    if bound:
+        last_name, last_id = bound
+        department_query = department_query.where(or_(func.lower(m.Department.name) > last_name,
+                                                      (func.lower(m.Department.name) == last_name)
+                                                      & (m.Department.id > last_id)))
+    rows = db.execute(department_query.order_by(func.lower(m.Department.name), m.Department.id)
+                      .limit(limit + 1)).all()
+    page, more = rows[:limit], len(rows) > limit
+    next_cursor = (encode_cursor(kind='support-departments', search=search.casefold(),
+                                 key=(page[-1].name.casefold(), page[-1].id), settings=settings)
+                   if more and settings else None)
+    return [dict(row._mapping) for row in page], next_cursor
+
+
+def platform_view(db, actor, organisation_id, settings, *, search=None, cursor=None, department_cursor=None, limit=None):
     """The operator's side. The caller has checked the operator; this transaction is bound to the organisation."""
     require_permission(actor, PERMISSION)
     bind_organisation(db, organisation_id)
     _found(db, organisation_id)
     search = (search or '').strip()
     require(len(search) <= s.PLATFORM_ORGANISATION_LIMITS['max_search'], 'SEARCH_TOO_LONG', 'Search is too long', 422)
-    department_query = select(m.Department.id, m.Department.name).where(m.Department.organisation_id == organisation_id)
-    if search:
-        department_query = department_query.where(func.lower(m.Department.name).contains(search.casefold()))
-    departments = db.execute(department_query.order_by(m.Department.name, m.Department.id)
-                             .limit(s.PLATFORM_ORGANISATION_LIMITS['page'])).all()
+    departments, departments_next_cursor = _department_page(
+        db, organisation_id, settings, search=search, cursor=department_cursor, limit=limit or s.SUPPORT_LIMITS['rows'])
     grant_scope = _in_organisation(organisation_id)
     if search:
         grant_scope = and_(grant_scope, G.department_id.in_(select(m.Department.id).where(
@@ -101,7 +117,8 @@ def platform_view(db, actor, organisation_id, settings, *, search=None, cursor=N
             func.lower(m.Department.name).contains(search.casefold()))))
     grants, next_cursor = _views(db, actor, grant_scope, redact=True, settings=settings,
                                  cursor=cursor, search=search, limit=limit, return_page=True)
-    return {'departments': [dict(row._mapping) for row in departments], 'grants': grants, 'next_cursor': next_cursor}
+    return {'departments': departments, 'departments_next_cursor': departments_next_cursor,
+            'grants': grants, 'next_cursor': next_cursor}
 
 
 def _reachable(actor):

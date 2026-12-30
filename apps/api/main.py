@@ -5648,6 +5648,7 @@ def create_app(settings: Settings | None = None, engine=None):
     def platform_support(organisation_id: s.ID, request: Request,
                          search: str | None = Query(None, max_length=s.PLATFORM_ORGANISATION_LIMITS['max_search']),
                          cursor: str | None = Query(None, max_length=1000),
+                         department_cursor: str | None = Query(None, max_length=1000),
                          limit: int = Query(s.SUPPORT_LIMITS['rows'], ge=1, le=s.SUPPORT_LIMITS['rows'])):
         from .services import platform_organisations, support_access
         with transaction(engine) as db:
@@ -5655,7 +5656,8 @@ def create_app(settings: Settings | None = None, engine=None):
             require_permission(actor, platform_organisations.PERMISSION)
         # A second transaction: this one is bound to the organisation it is about.
         with transaction(engine) as db:
-            return support_access.platform_view(db, actor, organisation_id, settings, search=search, cursor=cursor, limit=limit)
+            return support_access.platform_view(db, actor, organisation_id, settings, search=search, cursor=cursor,
+                                                department_cursor=department_cursor, limit=limit)
 
     @app.post("/api/platform/organisations/{organisation_id}/support", response_model=s.SupportGrantList)
     def request_support(organisation_id: s.ID, data: s.SupportRequest, request: Request):

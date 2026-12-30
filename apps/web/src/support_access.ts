@@ -19,12 +19,16 @@ const ours='/api/support-access';
 const PAGE_SIZE=50;
 const send=<T,>(path:string,body?:unknown)=>request<T>(path,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
 async function allPlatformSupport(path:string):Promise<PlatformSupport>{
-  const grants:SupportGrantView[]=[];let cursor:string|undefined;let departments:PlatformSupport['departments']=[];
+  const grants:SupportGrantView[]=[];let cursor:string|undefined;let departmentCursor:string|undefined;
+  const departments:PlatformSupport['departments']=[];
   do{
     const query=new URLSearchParams({limit:String(PAGE_SIZE)});if(cursor)query.set('cursor',cursor);
-    const page=await request<PlatformSupport>(`${path}?${query}`,{method:'GET',cache:'no-store'});grants.push(...page.grants);departments=page.departments;cursor=page.next_cursor||undefined;
-  }while(cursor);
-  return {grants,departments,next_cursor:null};
+    if(departmentCursor)query.set('department_cursor',departmentCursor);
+    const page=await request<PlatformSupport>(`${path}?${query}`,{method:'GET',cache:'no-store'});
+    grants.push(...page.grants);departments.push(...page.departments);
+    cursor=page.next_cursor||undefined;departmentCursor=page.departments_next_cursor||undefined;
+  }while(cursor||departmentCursor);
+  return {grants,departments,next_cursor:null,departments_next_cursor:null};
 }
 
 /** The operator's side, in an organisation's panel. `moved`: the browser now holds another session. */

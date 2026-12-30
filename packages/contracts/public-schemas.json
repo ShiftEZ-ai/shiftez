@@ -129386,6 +129386,18 @@
         "default": null,
         "title": "Next Cursor"
       },
+      "departments_next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Departments Next Cursor"
+      },
       "departments": {
         "items": {
           "$ref": "#/$defs/SupportDepartment"

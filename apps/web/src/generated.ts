@@ -5312,6 +5312,7 @@ export type PlatformOrganisationList = {
 export type PlatformSupport = {
   "grants": Array<SupportGrantView>;
   "next_cursor"?: string | null;
+  "departments_next_cursor"?: string | null;
   "departments": Array<SupportDepartment>;
 };
 

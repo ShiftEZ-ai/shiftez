@@ -124,17 +124,23 @@ def test_platform_support_follows_cursor_pages(harbour, browser, live_server):  
             query = route.request.url.split("?", 1)[1] if "?" in route.request.url else ""
             requests.append(query)
             start = 50 if "cursor=next" in query else 0
+            department_page = "department_cursor=departments-next" in query
             grants = [{"id": str(uuid4()), "department": f"Synthetic department {n}", "requested_by": None, "mine": True,
                        "reason": None, "hours": 4, "state": "ended", "created_at": "2026-01-01T00:00:00Z",
                        "decided_by": None, "decided_at": None, "expires_at": None, "ended_at": "2026-01-01T01:00:00Z"}
                       for n in range(start + 1, min(start + 50, 51) + 1)]
-            route.fulfill(json={"departments": [{"id": str(uuid4()), "name": "Synthetic department"}], "grants": grants,
-                                "next_cursor": "next" if start == 0 else None})
+            departments = [{"id": str(uuid4()), "name": "Synthetic department 51" if department_page
+                            else "Synthetic department"}]
+            route.fulfill(json={"departments": departments, "grants": grants,
+                                "next_cursor": "next" if start == 0 else None,
+                                "departments_next_cursor": "departments-next" if not department_page else None})
 
         page.route(re.compile(r"/api/platform/organisations/.*/support"), support)
         navigate(page, "console/organisations")
         page.get_by_role("button", name="Harbour Logistics (test)", exact=True).click()
         expect(page.get_by_text("Synthetic department 51", exact=False)).to_be_visible()
+        page.get_by_role("button", name="Request access", exact=True).click()
+        expect(page.get_by_label("Department", exact=True).locator("option").filter(has_text="Synthetic department 51")).to_have_count(1)
         assert len(requests) == 2 and "cursor=next" in requests[1], requests
     finally:
         context.close()

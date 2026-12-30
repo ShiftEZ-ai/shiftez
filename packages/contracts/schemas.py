@@ -9697,6 +9697,7 @@ class SupportDepartment(Schema):
 
 class PlatformSupport(SupportGrantList):
     next_cursor: str | None = None
+    departments_next_cursor: str | None = None
     departments: list[SupportDepartment]
 
 

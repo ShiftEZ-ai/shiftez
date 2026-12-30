@@ -90,6 +90,28 @@ def test_platform_support_projection_redacts_requester_and_free_text(harbour):
     assert shown["decided_by"] is None
 
 
+def test_platform_support_paginates_departments_beyond_the_first_page(harbour):
+    h, organisation, _ = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add_all(m.Department(organisation_id=organisation, name=f"Synthetic department {number:03d}")
+                   for number in range(1, 52))
+
+    first = h.client("operator").get(f"{PATH}/{organisation}/support", params={"limit": 50})
+    assert first.status_code == 200, first.text
+    first_page = first.json()
+    assert first_page["departments_next_cursor"]
+    assert not any(row["name"] == "Synthetic department 051" for row in first_page["departments"])
+
+    second = h.client("operator").get(f"{PATH}/{organisation}/support", params={
+        "limit": 50, "department_cursor": first_page["departments_next_cursor"]})
+    assert second.status_code == 200, second.text
+    second_page = second.json()
+    target = next(row for row in second_page["departments"] if row["name"] == "Synthetic department 051")
+    requested = post(h, f"/{organisation}/support", {
+        "department_id": target["id"], "hours": 4, "reason": REASON})
+    assert requested["grants"][0]["department"] == "Synthetic department 051"
+
+
 def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     h, organisation, admin, grant, client = inside
     me = client.get("/api/me").json()

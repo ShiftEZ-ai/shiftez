@@ -158,6 +158,7 @@ UNPROBED = {
     ("/api/fairness/sessions", "goal_id"): "As above",
     ("/api/platform/organisations", "cursor"): "Signed platform organisation-selector cursor; test_platform_organisations.py",
     ("/api/platform/organisations/{organisation_id}/support", "cursor"): "Signed platform support cursor; test_support_access.py",
+    ("/api/platform/organisations/{organisation_id}/support", "department_cursor"): "Signed support department cursor; test_support_access.py",
 }
 # What a probed parameter needs beside it before its id is looked at.
 BESIDE = {

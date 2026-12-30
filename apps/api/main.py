@@ -747,8 +747,14 @@ def create_app(settings: Settings | None = None, engine=None):
     def change_auth_config(data, request, action):
         request.state.database.write_intent = True
         admit_before_writer(request, csrf=True)
-        return retry_write(engine, lambda db: auth_configuration.change(
-            db, actor_for(request, db, write=True), data, settings, action=action))
+        def change(db):
+            actor = actor_for(request, db, write=True)
+            configured = auth_configuration.current(db, settings)
+            if configured.institutional_enabled and configured.mode != "password_only":
+                from .services.auth_assurance import require_recent_phishing_resistant_step_up
+                require_recent_phishing_resistant_step_up(actor, settings)
+            return auth_configuration.change(db, actor, data, settings, action=action)
+        return retry_write(engine, change)
 
     @app.put("/api/admin/auth-config", response_model=s.AuthConfigStatus)
     def save_auth_config(data: s.AuthConfigInput, request: Request):
@@ -5554,6 +5560,9 @@ def create_app(settings: Settings | None = None, engine=None):
         def save(db):
             actor = actor_for(request, db, write=True)
             if sensitive:
+                from .services import releases
+                # Check route authority first so unauthorized callers cannot learn the privileged-write kill-switch state.
+                releases._require_manager(actor)
                 from .services.auth_assurance import require_recent_phishing_resistant_step_up
                 require_recent_phishing_resistant_step_up(actor, settings)
             return operation(db, actor)

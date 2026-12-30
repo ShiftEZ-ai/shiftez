@@ -3,7 +3,7 @@
 - a quota, and hours or duties a week where a rank changes: the number of the last work in a week counts all work there that has
   a number, one that held only before counts its own;
 - hours or duties a week where only the dates of lines differ, as they always did: a number of their own counts all work of a week
-  that a duty with some of its days touches, the number for everybody its own days;
+  anchored by a duty with some of its days (for hours, touching the week; for duties, starting in it per #5097), the number for everybody its own days;
 - a run of days or weekends: a number of their own with a date counts all of it, that of a rank ends with it;
 - a duty of a quota belongs to the day it starts, its hours to the days on which they are worked: a night can be the last work of
   two numbers. For hours or duties a week and for runs it is work on both sides of a midnight."""
@@ -51,8 +51,9 @@ def weekly(kind, duties, touched, number, own, last):
             its_own = [duty for duty in work if n in of[duty]]
             if last:
                 counted = work if work and n in of[max(work, key=lambda duty: duty[not quota])] else its_own
-            elif n in own:  # its week is one that is touched by a duty with some of its days, also a night from the week before
-                counted = list(of) if any(number(day) == n for duty in duties if set(touched[duty]) & set(days) for day in touched[duty]) else []
+            elif n in own:  # hours: any duty touching the week; duties: any duty starting in the week (#5097)
+                anchors = (duty for duty in duties if set(touched[duty]) & set(days)) if hours else of
+                counted = list(of) if any(number(day) == n for duty in anchors for day in touched[duty]) else []
             else:
                 counted = its_own
             broken |= {(monday + 6, n)} if sum(amount[duty] for duty in counted) > n else set()

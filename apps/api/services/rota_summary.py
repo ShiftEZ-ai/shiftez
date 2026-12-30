@@ -23,14 +23,20 @@ def _check_status(db):
 
 def validation_job_stamp(db, *, department_id=None, workspace_id=None):
     """Bounded validation-only stamp; the general job stamp is job_reads.job_stamp."""
+    from sqlalchemy import literal, union_all
     scope = m.Job.department_id == department_id if department_id is not None else m.Job.workspace_id == workspace_id
-    in_flight = tuple((job_id, status) for job_id, status in db.execute(
-        select(m.Job.id, _check_status(db)).where(
-            scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
-        .order_by(m.Job.id)))
-    newest = db.scalar(select(m.Job.id).where(
-        scope, m.Job.kind == 'validation').order_by(
-            m.Job.created_at.desc(), m.Job.seq.desc()).limit(1))
+    in_flight_q = select(
+        literal(0).label('part'), m.Job.id.label('job_id'), _check_status(db).label('status'),
+    ).where(scope, m.Job.kind == 'validation', m.Job.status.in_(('queued', 'running')))
+    newest_sub = select(
+        literal(1).label('part'), m.Job.id.label('job_id'), literal(None).label('status'),
+    ).where(scope, m.Job.kind == 'validation').order_by(
+        m.Job.created_at.desc(), m.Job.seq.desc()).limit(1).subquery()
+    combined = union_all(in_flight_q, select(newest_sub.c.part, newest_sub.c.job_id, newest_sub.c.status)).subquery()
+    rows = db.execute(select(combined.c.part, combined.c.job_id, combined.c.status)
+                      .order_by(combined.c.part, combined.c.job_id)).all()
+    in_flight = tuple((job_id, status) for part, job_id, status in rows if part == 0)
+    newest = next((job_id for part, job_id, _ in rows if part == 1), None)
     return in_flight, newest
 
 

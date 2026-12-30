@@ -522,20 +522,21 @@ form:has([data-not-loaded]) [data-list-failed]{display:none}
 @media(max-width:600px){.empty-state{flex-wrap:wrap}.empty-state>.button,.empty-state>.actions{margin-left:0;max-width:100%}.empty-state>.button{white-space:normal;text-align:left}}
 /* Loading (loading.ts): skeletons in the page's own layout, invisible for their first 300 ms; the
    2 px bar under the top bar; busy buttons; content fading in. Reduced motion keeps every state, without movement. */
-@keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+@keyframes shimmer{0%,100%{opacity:.55}50%{opacity:1}}
 /* Keep fixed action bars viewport-relative when the reveal animation retains its final state. */
 /* No entrance starts invisible: a browser may go on painting its first frame, and that must still be read. Content in
    its place starts pale; what floats over other content only moves, or both would show (tests/test_web_design.py). */
 @keyframes fade-in{from{opacity:.4}}
-@keyframes top-progress{0%{left:-35%}60%,100%{left:100%}}
+@keyframes top-progress{0%{transform:translateX(0)}60%,100%{transform:translateX(386%)}}
 .loading{display:block;position:relative;padding:var(--space-2) 0;transition:opacity .15s var(--ease)}
 /* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never overflowing past it. */
 .loading.sk-fill{height:var(--sk-room,calc(100dvh - var(--top-h) - var(--status-footer-height,var(--space-9)) - var(--space-16)));overflow:hidden}
 .page:not(.page-planner):has(.page-sk){padding-bottom:var(--space-4)}
 .loading.sk-wait{opacity:0}
+.loading.sk-wait .sk,.loading.sk-wait .sk::after{animation:none}
 .sk-grid{display:flex;flex-direction:column;gap:var(--space-2-5)}
 .sk-item{display:flex;align-items:center;gap:var(--space-4);min-width:0}
-.sk{display:block;height:12px;border-radius:var(--r-sm);background:linear-gradient(100deg,color-mix(in srgb,var(--ink) 6%,transparent) 30%,color-mix(in srgb,var(--ink) 11%,transparent) 50%,color-mix(in srgb,var(--ink) 6%,transparent) 70%);background-size:200% 100%;animation:shimmer 1.6s linear infinite}
+.sk{display:block;height:12px;border-radius:var(--r-sm);background:color-mix(in srgb,var(--ink) 11%,transparent);animation:shimmer 1.6s ease-in-out infinite}
 .sk-table .sk-tools{height:30px;width:min(420px,60%);border-radius:var(--r);margin-bottom:var(--space-1-5)}
 .sk-table .sk-grid{gap:0}
 .sk-table .sk-item{padding:var(--space-3) 0;border-top:1px solid var(--line-soft)}
@@ -587,7 +588,7 @@ form:has([data-not-loaded]) [data-list-failed]{display:none}
 .sk-boot .sk::after{content:'';position:absolute;top:0;bottom:0;left:-35%;width:35%;border-radius:inherit;background:var(--accent);animation:top-progress 1.4s ease-in-out infinite}
 /* Under the bar, it gives back its own height: the emblem and name never move when it appears. */
 .loading.sk-boot>.sk-slow{justify-content:center;flex-wrap:nowrap;white-space:nowrap;height:24px;margin:var(--space-3-5) 0 calc(-1 * var(--space-9) - var(--space-0-5))}
-@media (prefers-reduced-motion:reduce){.sk-boot .sk::after{left:0;width:100%;opacity:.7}}
+@media (prefers-reduced-motion:reduce){.sk-boot .sk::after{transform:none;left:0;width:100%;opacity:.7}}
 .fade-in{animation:fade-in .2s var(--ease)}
 .top-progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;pointer-events:none;opacity:0;transition:opacity .15s var(--ease)}
 .top-progress.on{opacity:1}
@@ -599,7 +600,7 @@ button[aria-busy=true]:disabled{cursor:progress}
 .button.is-busy .spinner{width:14px;height:14px;border-color:color-mix(in srgb,currentColor 30%,transparent);border-top-color:currentColor}
 @keyframes fade-out{to{opacity:0}}
 .fade-out{position:fixed;inset:0;z-index:3000;animation:fade-out .15s var(--ease) forwards;pointer-events:none}
-@media (prefers-reduced-motion:reduce){.top-progress::after{left:0;width:100%;opacity:.7}.fade-out{display:none}}
+@media (prefers-reduced-motion:reduce){.top-progress::after{transform:none;left:0;width:100%;opacity:.7}.fade-out{display:none}}
 #toast-tray{position:fixed;right:20px;bottom:max(20px,calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px) + 8px));width:min(420px,calc(100% - 40px));z-index:2600;display:flex;flex-direction:column;gap:var(--space-2)}
 dialog #toast-tray{bottom:20px}
 /* On a phone what scrolls under the messages ends with room for them (dom.ts makeRoom). */
@@ -947,6 +948,17 @@ html:has(>body>dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .duty-rank10{--duty-bg:var(--rank10-bg);--duty:var(--rank10);--duty-ink:var(--rank10-ink)}
 .duty-rank11{--duty-bg:var(--rank11-bg);--duty:var(--rank11);--duty-ink:var(--rank11-ink)}
 .duty-rank12{--duty-bg:var(--rank12-bg);--duty:var(--rank12);--duty-ink:var(--rank12-ink)}
+/* Organisation policy blueprints (org_blueprints.ts, blueprint_drift.ts) */
+.bp-list{display:flex;flex-direction:column;gap:var(--space-2-5)}
+.bp-row{display:flex;flex-direction:column;gap:var(--space-1-5);padding:var(--space-3);border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
+.bp-row.is-focused{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-ring)}
+.bp-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}
+.bp-title{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap;min-width:0}
+.bp-actions{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
+.bp-desc{font-size:var(--text-xs)}
+.bp-preview{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-2-5);border-radius:var(--r-sm);background:var(--subtle);border:1px solid var(--line)}
+.bp-preview-meta{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;font-size:var(--text-xs)}
+.bp-issues{margin:0;padding-left:var(--space-4);font-size:var(--text-xs);color:var(--err-text)}
 }
 
 @layer screens {
@@ -5369,6 +5381,10 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-panel [data-may-be-old]{margin:var(--space-2) var(--space-4);flex:none}
 .env-badge{background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs)}
 .env-badge.production{background:var(--sub);color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line-2)}
+.version-pill{display:inline-flex;align-items:center;gap:var(--space-1-5);height:24px;padding:0 var(--space-2);border:1px solid var(--line-2);border-radius:var(--r-full);background:var(--sub);color:var(--ink-2);font-size:var(--text-xs);font-weight:550;line-height:1;white-space:nowrap;flex:none}
+.version-pill:hover{background:var(--hover);border-color:var(--control-line);color:var(--ink)}
+.version-pill[aria-current=page]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text)}
+.version-pill-dot{width:7px;height:7px;flex:none;border-radius:var(--r-full);background:var(--accent);border:1px solid var(--accent)}
 .footer-key{display:inline-flex;align-items:center;gap:var(--space-1);height:24px;padding:0 var(--space-1-5);border:0;border-radius:var(--r-sm);background:transparent;color:var(--muted);font:inherit;font-size:var(--text-xs);cursor:pointer;flex:none}
 .footer-key:hover,.footer-key.is-open{background:var(--hover);color:var(--ink)}
 .footer-key .icon{width:14px;height:14px}
@@ -8132,8 +8148,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
      given to the row head under the key stuck to the window's foot, and land on the key's background. */
   :root .view-legend .lg-more>.pill-more{min-width:calc(var(--target) + 7px);height:var(--target);margin-block:0;margin-inline-start:calc(var(--space-px) - var(--space-2));padding-inline-start:calc(var(--space-2) - var(--space-px));border-radius:0}
   :root .view-legend li:first-child{max-width:calc(100% - var(--target) - 14px)}
-  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),.app-footer :is(button,a[href])),:root .side-panel .pchip.person-link{position:relative}  /* an absolute mark already holds its ::after */
-  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,.app-footer :is(button,a[href]))::after,:root .side-panel .pchip.person-link::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
+  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark:not(.cov-cell>*),button.version-pill,.app-footer :is(button,a[href])),:root .side-panel .pchip.person-link{position:relative}  /* an absolute mark already holds its ::after */
+  :root :is(button.health-pill,button.rp,.dt-chip,.iss-chip,button.iss-mark,button.version-pill,.app-footer :is(button,a[href]))::after,:root .side-panel .pchip.person-link::after{content:'';position:absolute;inset:min(0px,calc(50% - var(--target)/2))}
+  :root .topbar .version-pill{padding:0 var(--space-1-5);gap:var(--space-1)}
   :root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}  /* a week cell's marker sits at its end: its tap area grows inwards, never past the last day's edge into the grid's scroll */
   :root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}  /* so the first line clears that whole inward tap area, and its own marker stays tappable */
   :root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}
@@ -8184,7 +8201,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .ops-dot,.status-dot.off::before,.ct-status.off::before,.rc-dot.none,.rc-dot.unchecked{forced-color-adjust:none;background:Canvas;border:1.5px solid GrayText;box-shadow:none}
   .ops-tile.ok .ops-dot{forced-color-adjust:none;background:CanvasText;border:1px solid CanvasText;box-shadow:none}
   .ops-tile.warn .ops-dot,.rc-dot.warn,.dirty-dot{forced-color-adjust:none;background:Canvas;border:2px solid Highlight;box-shadow:none}
-  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .ops-tile.err .ops-dot,.rc-dot.err,.connection.offline::before,.nav-dot,.shell[data-nav=rail] .sidebar:not(.peek) .nav button.has-badge::after,.auto-button.has-proposal::after,.note-item:not(.read)::before,.version-pill-dot{forced-color-adjust:none;background:Highlight;border:1px solid CanvasText;box-shadow:none}
+  .version-pill{border:1px solid ButtonText;color:ButtonText}
   .badge,.role-chip,.tag-chip,.code-chip,.rp{border:1px solid CanvasText}
   .rp.except,.tag-chip.rc-not{border:1px dashed CanvasText}
   .badge.rc-level[data-level=mandatory],.rc-strength[data-level=mandatory]{forced-color-adjust:none;background:Highlight;border:1px solid ButtonText;color:HighlightText}

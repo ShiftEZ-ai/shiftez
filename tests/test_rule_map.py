@@ -881,6 +881,9 @@ def test_large_department_mapping_latency(department_map_measurement):
 
 def test_large_department_is_fast_and_right(department_map_measurement):
     data, result, _, _ = department_map_measurement
+    before = copy.deepcopy(data)
+    assert rule_map(data) == result
+    assert data == before
     assert len({p['id'] for p in data['policies']}) == 974 and len(data['shifts']) == 17 * 31 + 4
     index = {sid: i for i, sid in enumerate(result['shifts'])}
     worked = lambda p: sorted(index[s['id']] for s in data['shifts'] if any(x['person_id'] == p for x in s['participants']))

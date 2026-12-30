@@ -340,7 +340,9 @@ def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str, ma
 def within_duty_duration_limit(start: datetime, end: datetime, maximum_minutes: int, zone: str) -> bool:
     """Whether a duty is within its type's maximum: by its times on the wall or by its real length. A 12-hour night
     therefore stays a 12-hour night when the clocks change. Hours worked, rest and pay always count the real length."""
-    return aware(end) - aware(start) <= timedelta(minutes=maximum_minutes) + repeated_time(start, end, zone)
+    elapsed = aware(end) - aware(start)
+    limit = timedelta(minutes=maximum_minutes)
+    return elapsed <= limit or elapsed <= limit + repeated_time(start, end, zone)
 
 
 def duration_refusal(name: str, start: datetime, end: datetime, maximum_minutes: int, zone: str) -> str:

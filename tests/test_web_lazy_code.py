@@ -37,7 +37,7 @@ def test_the_sign_in_form_and_the_first_page_load_no_code_of_other_pages(client_
         'settings_pages', 'autoschedule_settings', 'scheduling_groups', 'branding_settings', 'integrations',
         'wb_schedule', 'wb_page', 'wb_rules', 'wb_dims', 'schedule_two', 'schedule_layouts', 'schedule_year',
         'details_records', 'details_rules', 'platform_organisations',
-        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection'})
+        'events', 'receipts', 'email', 'email_settings', 'closures', 'monitor_connection', 'org_blueprints'})
 
 
 def test_all_code_that_comes_later_comes_through_lazy():
@@ -51,7 +51,7 @@ def test_all_code_that_comes_later_comes_through_lazy():
 def test_code_that_does_not_come_is_asked_for_again_and_nobody_warms_on_a_saving_connection(client_modules):
     got = node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
 globalThis.window=globalThis;globalThis.addEventListener=()=>{};globalThis.dispatchEvent=()=>true;
-globalThis.location={hash:'',href:'http://x/'};globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
+globalThis.location={hash:'',href:'http://x/',reload(){}};globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
 const net={saveData:true,effectiveType:'4g'};Object.defineProperty(globalThis,'navigator',{value:{connection:net},configurable:true});
 globalThis.requestIdleCallback=run=>setTimeout(run,0);
 let pages=0;globalThis.fetch=async()=>{pages++;return new Response('<script type="module" src="/assets/'+'b'.repeat(64)+'/start.js">');};
@@ -78,7 +78,7 @@ console.log(JSON.stringify({failed,came,now,asked,pages,newer:stale.serverBuild=
 def test_what_a_page_uses_at_once_is_never_a_promise(client_modules):
     """A page's own functions (page_code.ts `on`) give their value once the page's code is here, and throw before."""
     got = node(f"const base={json.dumps(client_modules.as_uri() + '/')};" + r"""
-globalThis.location={hash:'',href:'http://x/'};globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
+globalThis.location={hash:'',href:'http://x/',reload(){}};globalThis.document={cookie:'',addEventListener(){},querySelector:()=>null,querySelectorAll:()=>[]};
 const {lazy}=await import(base+'lazy.js'),code=lazy(async()=>({words:()=>'Everyone'})),words=code.on('words');
 let early='';try{early='Applies to '+words();}catch(e){early=e.message;}
 await code.load();console.log(JSON.stringify([early,'Applies to '+words()]));process.exit(0);""")

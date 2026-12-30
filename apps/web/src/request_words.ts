@@ -5,7 +5,7 @@ import {get,command} from './api.js';
 import {lastIncludedDate} from './date_picker.js';
 import {catalogueEntryOf} from './form_facts.js';
 import {daysText,overtimeCapWords,numbersText,numberLabel,noNumberText,amountWords} from './rule_words.js';
-import {wishKindLabel,wishWhenParts} from './wishes.js';
+import {wishKindLabel,wishWhenParts} from './wish_words.js';
 import {swapDeclinedBy} from './review_facts.js';
 import {fullName} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_KIND_WORDS,isAbsenceReport,requestTypeWord} from './terms.js';

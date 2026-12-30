@@ -1,5 +1,5 @@
 import {abortSlot, latestSignal, request} from './api.js';
-import {byLabel, el, readFailed, select, type Choice} from './dom.js';
+import {byLabel, distinct, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
 import {selectSearch} from './picker.js';
@@ -73,10 +73,23 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       return;
     }
     const frag = document.createDocumentFragment();
-    const proto = select('', choices, '', true, undefined, false).input;
-    for (const child of Array.from(proto.children)) {
-      if (child instanceof HTMLOptionElement && child.value === '' && (child.hidden || child.getAttribute('hidden') !== null) && child.disabled) continue;
-      frag.append(child);
+    const groups = new Map<string, HTMLOptGroupElement>();
+    for (const c of distinct(choices)) {
+      const placed = !!(c.group && c.groupOrder !== undefined);
+      const option = document.createElement('option');
+      option.value = c.value;
+      option.textContent = c.label;
+      if (c.disabled) option.disabled = true;
+      if (c.hint) option.setAttribute('data-hint', c.hint);
+      if (c.divider) option.setAttribute('data-divider', '');
+      if (placed) {
+        option.setAttribute('data-group', c.group!);
+        option.setAttribute('data-group-order', String(c.groupOrder));
+      }
+      if (!c.group || placed) { frag.append(option); continue; }
+      let g = groups.get(c.group);
+      if (!g) { g = document.createElement('optgroup'); g.label = c.group; groups.set(c.group, g); frag.append(g); }
+      g.append(option);
     }
     optionsTemplate = frag;
   }

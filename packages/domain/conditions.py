@@ -56,16 +56,26 @@ def _fact_token(data):
 class EvaluationSnapshot(dict):
     """The working copy one validation.evaluate() call owns. Its facts are fixed for that call, so their token and
     the session answers below are worked out once and end with it. A copy ({**data}) is a plain dict without them."""
-    __slots__ = ('fact_token', 'session_selectors', 'scope_answers', 'session_kinds', 'safety_view')
+    __slots__ = ('fact_token', 'has_current_safety', 'session_selectors', 'scope_answers', 'session_kinds',
+                 'safety_view', 'location_ancestors', 'scope_person_answers', 'universal_scopes', 'interval_meta',
+                 'person_change_points', 'session_match_meta', 'session_sigs', 'clock_boundaries', 'clock_matches',
+                 'policy_meta', 'avail_people', 'away_rot_people')
 
     def __init__(self, facts, *, fact_token=None):
         super().__init__(facts)
         self.fact_token = _fact_token(self) if fact_token is None else fact_token
+        self.has_current_safety = bool(self.get('_current_safety_scope_inputs'))
+        self.avail_people = None
+        self.away_rot_people = None
         self.forget_answers()
 
     def forget_answers(self):
         """Start again without the session answers and the safety view; the facts and their token stay."""
         self.session_selectors, self.scope_answers, self.session_kinds = {}, {}, {}
+        self.location_ancestors, self.scope_person_answers = {}, {}
+        self.universal_scopes, self.interval_meta, self.person_change_points = {}, {}, {}
+        self.session_match_meta, self.session_sigs = {}, {}
+        self.clock_boundaries, self.clock_matches, self.policy_meta = {}, {}, {}
         self.safety_view = None
 
     def __reduce_ex__(self, protocol):
@@ -76,8 +86,18 @@ class EvaluationSnapshot(dict):
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
         view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
+        view.has_current_safety = self.has_current_safety
+        view.avail_people = self.avail_people
+        view.away_rot_people = self.away_rot_people
         view.session_selectors, view.scope_answers, view.session_kinds = (
             self.session_selectors, self.scope_answers, self.session_kinds)
+        view.location_ancestors, view.scope_person_answers = (
+            self.location_ancestors, self.scope_person_answers)
+        view.universal_scopes, view.interval_meta, view.person_change_points = (
+            self.universal_scopes, self.interval_meta, self.person_change_points)
+        view.session_match_meta, view.session_sigs = self.session_match_meta, self.session_sigs
+        view.clock_boundaries, view.clock_matches, view.policy_meta = (
+            self.clock_boundaries, self.clock_matches, self.policy_meta)
         return view
 
 
@@ -101,10 +121,11 @@ def bound_fact_cache(cache, data):
     owner = cache.get('__fact_owner__')
     if owner is None:
         if not cache:
-            cache['__fact_owner__'] = tok
+            # Keep every fact container alive with its address so a later copy cannot reuse a dead object's id.
+            cache['__fact_owner__'] = (tok, tuple(data.get(k) for k in _SNAPSHOT_FACT_KEYS))
             return cache
         return None
-    return cache if owner == tok else None
+    return cache if owner[0] == tok else None
 
 
 def is_universal_scope(scope) -> bool:
@@ -467,6 +488,8 @@ def policy_rule_ids(policy):
 
 def safety_scope_inputs(data, selector):
     """Resolve one safety copy with its department definitions and its own lookup caches."""
+    if type(data) is EvaluationSnapshot and not data.has_current_safety:
+        return data
     current = data.get('_current_safety_scope_inputs')
     if not current or not selector.get('_current_safety_scope'):
         return data
@@ -554,19 +577,47 @@ def with_tags(data, *, explain=False):
             return {**p, 'definition': {**d, 'rule': {**d['rule'],
                 'settings': {kind: _tagged_rule(binding, values, kind) for kind, values in (d['rule'].get('settings') or {}).items()},
                 'lines': [_tagged_line(binding, line, explain=explain) for line in d['rule'].get('lines') or []]}}}
-        rows = [{k: _named(tags, k, v) if k in TAG_FIELDS and isinstance(v, list) else v for k, v in r.items()}
-                for r in d.get('per_person') or []]
-        scope = tag_scope(binding, d['scope'])
-        return {**p, **({'_authored_scope': d['scope']} if explain and scope != d['scope'] else {}),
+        orig_rows = d.get('per_person')
+        rows = None
+        rows_changed = False
+        if orig_rows:
+            rows = []
+            for r in orig_rows:
+                nr = {k: _named(tags, k, v) if k in TAG_FIELDS and isinstance(v, list) else v for k, v in r.items()}
+                if nr != r:
+                    rows_changed = True
+                rows.append(nr)
+        orig_scope = d['scope']
+        scope = tag_scope(binding, orig_scope)
+        orig_rule = d.get('rule')
+        new_rule = _tagged_rule(binding, orig_rule) if 'rule' in d else None
+        has_v2_lines = '_v2_source_lines' in p
+        has_v2_variants = '_v2_base_variants' in p
+        if (scope is orig_scope and new_rule is orig_rule and not rows_changed
+                and not has_v2_lines and not has_v2_variants):
+            return p
+        return {**p, **({'_authored_scope': orig_scope} if explain and scope != orig_scope else {}),
                 **({'_v2_source_lines': {n: _tagged_line(binding, line, explain=explain)
                                         for n, line in p['_v2_source_lines'].items()}}
-                      if '_v2_source_lines' in p else {}),
+                      if has_v2_lines else {}),
                 **({'_v2_base_variants': [{**variant, 'line': _tagged_line(binding, variant['line'], explain=explain)}
                                          for variant in p['_v2_base_variants']]}
-                   if '_v2_base_variants' in p else {}),
-                'definition': {**d, **({'rule': _tagged_rule(binding, d['rule'])} if 'rule' in d else {}), 'scope': scope,
-                               **({'per_person': rows} if 'per_person' in d else {})}}
-    data['policies'] = [policy(p) for p in data.get('policies') or [] if not unreadable_history(p)]
+                   if has_v2_variants else {}),
+                'definition': {**d, **({'rule': new_rule} if 'rule' in d else {}), 'scope': scope,
+                               **({'per_person': rows if rows_changed else orig_rows} if 'per_person' in d else {})}}
+    orig_policies = data.get('policies') or []
+    new_policies = []
+    changed = False
+    for p in orig_policies:
+        if unreadable_history(p):
+            changed = True
+            continue
+        np = policy(p)
+        if np is not p:
+            changed = True
+        new_policies.append(np)
+    if changed:
+        data['policies'] = new_policies
     return data
 
 
@@ -594,13 +645,20 @@ def _tagged_line(data, line, *, explain=False):
 
 def _tagged_rule(data, rule, kind=None):
     """Embedded selectors use the same tag expansion as the rule's scope."""
-    out = dict(rule)
-    for key, many in PRIMITIVE_CONDITION_FIELDS.get(kind or rule.get('kind'), {}).items():
+    fields = PRIMITIVE_CONDITION_FIELDS.get(kind or rule.get('kind'))
+    if not fields:
+        return rule
+    out = None
+    for key, many in fields.items():
         if rule.get(key):
             trees = rule[key] if many else [rule[key]]
             resolved = [tag_scope(data, {'conditions': tree})['conditions'] for tree in trees]
-            out[key] = resolved if many else resolved[0]
-    return out
+            new_val = resolved if many else resolved[0]
+            if new_val != rule[key]:
+                if out is None:
+                    out = dict(rule)
+                out[key] = new_val
+    return rule if out is None else out
 
 
 def tag_scope(data, scope):
@@ -610,20 +668,43 @@ def tag_scope(data, scope):
         return scope
 
     def tree(t):
-        def line(c):
-            operand = c.get('value')
-            values = absolute_values(c)
-            if operand is None:
-                return {**c, 'values': _named(tags, c['field'], values or [], replace=has_each(c) or c.get('op') == 'all')}
-            if values is not None and c['field'] in TAG_FIELDS | {'tags': ''}:
-                return {**c, 'value': {'kind': 'absolute', 'value': _named(tags, c['field'], values,
-                                                                        replace=c.get('op') == 'all')}}
-            return c
-        return {**t, 'conditions': [tree(c) if 'conditions' in c else line(c) for c in t['conditions']]}
-    out = {k: _named(tags, k, v) if (k in TAG_FIELDS or k == 'tags') and isinstance(v, list) else v for k, v in scope.items()}
-    if scope.get('conditions'):
-        out['conditions'] = tree(scope['conditions'])
-    return out
+        changed = False
+        out_conds = []
+        for c in t['conditions']:
+            if 'conditions' in c:
+                nc = tree(c)
+            else:
+                operand = c.get('value')
+                values = absolute_values(c)
+                if operand is None:
+                    nv = _named(tags, c['field'], values or [], replace=has_each(c) or c.get('op') == 'all')
+                    nc = c if nv is values or nv == (values or []) and 'values' in c else {**c, 'values': nv}
+                elif values is not None and c['field'] in TAG_FIELDS | {'tags': ''}:
+                    nv = _named(tags, c['field'], values, replace=c.get('op') == 'all')
+                    nc = c if nv is values or nv == values else {**c, 'value': {'kind': 'absolute', 'value': nv}}
+                else:
+                    nc = c
+            if nc is not c:
+                changed = True
+            out_conds.append(nc)
+        return {**t, 'conditions': out_conds} if changed else t
+
+    out = None
+    for k, v in scope.items():
+        if (k in TAG_FIELDS or k == 'tags') and isinstance(v, list):
+            nv = _named(tags, k, v)
+            if nv is not v and nv != v:
+                if out is None:
+                    out = dict(scope)
+                out[k] = nv
+    conds = scope.get('conditions')
+    if conds:
+        nconds = tree(conds)
+        if nconds is not conds:
+            if out is None:
+                out = dict(scope)
+            out['conditions'] = nconds
+    return scope if out is None else out
 
 
 def _named(tags, field, values, replace=False):
@@ -752,14 +833,29 @@ def evaluate(tree, holds, context=None, *, row=None, match_line=None, all_of=all
     SQL readers supply leaf/combine operations, retaining this same group traversal before paging."""
     if 'field' in tree and 'conditions' not in tree:
         return _line_values(tree, holds, context, row)[0] if match_line is None else match_line(tree, holds)
+    children = tree.get('conditions') or []
+    if not children:
+        return False
+    match_all = tree.get('match', 'all') == 'all'
+    if all_of is all and any_of is any:
+        for c in children:
+            val = (evaluate(c, holds, context, row=row, match_line=match_line)
+                   if 'conditions' in c
+                   else (_line_values(c, holds, context, row)[0] if match_line is None else match_line(c, holds)))
+            if match_all:
+                if not val:
+                    return False
+            elif val:
+                return True
+        return match_all
     results = []
-    for c in tree.get('conditions') or []:
+    for c in children:
         if 'conditions' in c:
             results.append(evaluate(c, holds, context, row=row, match_line=match_line,
                                     all_of=all_of, any_of=any_of))
             continue
         results.append(_line_values(c, holds, context, row)[0] if match_line is None else match_line(c, holds))
-    return bool(results) and (all_of(results) if tree.get('match', 'all') == 'all' else any_of(results))
+    return all_of(results) if match_all else any_of(results)
 
 
 def evaluate_candidates(tree, holds, candidates, context=None, *, person_fields=PERSON_FIELDS, row=None, match_line=None):
@@ -1279,7 +1375,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             outrank_window = shift.get('_outrank_window') if shift is not None else None
             date_a, date_b = outrank_window or (line_a, line_b)
             scope_a, scope_b = outrank_window or (a, b)
-            return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, date_a, date_b, zone)
+            return {key for key, c, level in (*by_person.get(person_id, ()), *others)
+                    if valid_dates(c, date_a, date_b, zone)
                     and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, scope_a, scope_b,
                                                  rotation_at=None if outrank_window else rotation_at,
                                                  at_start=NOTHING if outrank_window else PERSON if at_start else NOTHING,
@@ -1319,8 +1416,10 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
     holds.date_sets = date_sets
     holds.overridden = overridden
     holds.bucket_cache = data.get('_bucket_keys_cache')
-    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b,
-                           duty_bounds) if rotation_at is not None else (person_id, shift, a, b)
+    holds.bucket_context = (
+        (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b, duty_bounds)
+        if (rotation_at is not None or duty_bounds is not None) else (person_id, shift, a, b)
+    )
     holds.relative_context = (data, shift, a)
     return holds
 
@@ -2000,7 +2099,11 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         matched = [s for s in sources if valid_dates(s, *((start, start + timedelta(microseconds=1)) if start else (lo, hi)), zone)
                     and scope_matches_throughout(data, s['definition']['scope'], person, duty, lo, hi, rotation_at=start, at_start=PERSON if start else NOTHING)]
         nearest = max((s['tier'] for s in matched), default=0)
-        resolved = max((strength_of(_number_of(s, number) or {}) for s in matched if s['tier'] == nearest),
+        nearest_matched = [s for s in matched if s['tier'] == nearest]
+        if len(nearest_matched) > 1 and (narrower := setting.get('narrower')):
+            matched_keys = {s['key'] for s in nearest_matched}
+            nearest_matched = [s for s in nearest_matched if not matched_keys.intersection(narrower.get(s['key'], ()))]
+        resolved = max((strength_of(_number_of(s, number) or {}) for s in nearest_matched),
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
@@ -2076,8 +2179,13 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
     return wanted == resolved
 
 
-def conditions_match(data, tree, person_id, shift, a, b):
-    return tree is None or evaluate(tree, rule_holds(data, person_id, shift, a, b))
+def conditions_match(data, tree, person_id, shift, a, b, *, duty_bounds=None):
+    if tree is None:
+        return True
+    holds = (rule_holds(data, person_id, shift, a, b)
+             if duty_bounds is None
+             else rule_holds(data, person_id, shift, a, b, duty_bounds=duty_bounds))
+    return evaluate(tree, holds)
 
 
 def cover_trigger_ids(data, rule, shift, person_ids):
@@ -2173,20 +2281,38 @@ def scope_applies(data, scope, person_id, shift, a, b):
     """An obligation applies if its complete scope holds at any moment (None shift: person-side reach)."""
     if not scope and a is not None and b is not None:
         return a < b
-    line_cache = data.get('_line_index_cache')
-    if line_cache is not None and a is not None and b is not None:
-        univ = line_cache.get('universal_scopes')
-        if univ is None:
-            univ = line_cache['universal_scopes'] = {}
-        entry = univ.get(id(scope))
-        if entry is None or entry[0] is not scope:
-            u = is_universal_scope(scope)
-            if len(univ) < MAX_CONDITION_MEMO:
-                univ[id(scope)] = (scope, u)
+    is_snap = type(data) is EvaluationSnapshot
+    if a is not None and b is not None:
+        if is_snap:
+            univ = data.universal_scopes
+            uentry = univ.get(id(scope))
+            if uentry is None or uentry[0] is not scope:
+                u = is_universal_scope(scope)
+                if len(univ) < MAX_CONDITION_MEMO:
+                    univ[id(scope)] = (scope, u)
+            else:
+                u = uentry[1]
+            if u:
+                return a < b
         else:
-            u = entry[1]
-        if u:
-            return a < b
+            line_cache = data.get('_line_index_cache')
+            if line_cache is not None:
+                univ = line_cache.get('universal_scopes')
+                if univ is None:
+                    univ = line_cache['universal_scopes'] = {}
+                entry = univ.get(id(scope))
+                if entry is None or entry[0] is not scope:
+                    u = is_universal_scope(scope)
+                    if len(univ) < MAX_CONDITION_MEMO:
+                        univ[id(scope)] = (scope, u)
+                else:
+                    u = entry[1]
+                if u:
+                    return a < b
+    if is_snap and shift is not None and a is not None and b is not None and a < b:
+        answer = _snapshot_scope_answer(data, scope, person_id, shift, a, b)
+        if answer is not None:
+            return answer
     return any(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b))
 
 
@@ -2426,14 +2552,20 @@ def _session_answer(data, scope, shift, a, b):
         any_time = {k: v for k, v in scope.items() if k not in _CLOCK_KEYS}
         clock = {k: scope[k] for k in _CLOCK_KEYS if k in scope}
         timed = clock.get('weekdays', _ALL_WEEKDAYS) is None or not every_day_all_day(clock)
+        if timed and clock.get('weekdays', _ALL_WEEKDAYS) is not None:
+            ckey = (tuple(clock.get('weekdays', range(7))), clock.get('start_time', '00:00'),
+                    clock.get('end_time', '24:00'))
+            clock_dict = data.clock_matches.setdefault(ckey, {})
+        else:
+            clock_dict = None
         entry = data.scope_answers[id(scope)] = (  # Holds the scope, so its id cannot be reused meanwhile.
-            scope, any_time, timed, every_day_all_day(any_time), _reads_only_setup(scope_tree(scope)), {})
-    _, any_time, timed, enrolment_free, setup_only, answers = entry
+            scope, any_time, timed, every_day_all_day(any_time), _reads_only_setup(scope_tree(scope)), {}, clock, clock_dict)
+    _, any_time, timed, enrolment_free, setup_only, answers, clock, clock_dict = entry
     if not enrolment_free:
         return None
     kind = data.session_kinds.get(id(shift))
     if kind is None:
-        if not shift.get('start') or shift.get('_date_projection') or len(data.session_kinds) >= _SCOPE_CACHE_LIMIT:
+        if not shift.get('start') or ('_date_projection' in shift and shift['_date_projection']) or len(data.session_kinds) >= _SCOPE_CACHE_LIMIT:
             return None
         kind = data.session_kinds[id(shift)] = (
             shift, (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')))
@@ -2441,29 +2573,237 @@ def _session_answer(data, scope, shift, a, b):
     answer = answers.get(key)
     if answer is None:
         answer = answers[key] = all(matched for _, _, matched in scope_segments(data, any_time, None, shift, a, b))
+    if not answer or not timed:
+        return answer
     # The clock is all that is left to ask: a scope with no programme or rotation reads its windows from the time alone.
-    return bool(_val().scope_intervals(data, scope, None, a, b)) if answer and timed else answer
+    if clock_dict is not None:
+        span_key = (a, b)
+        c_ans = clock_dict.get(span_key)
+        if c_ans is None:
+            c_ans = bool(_val().scope_intervals(data, clock, None, a, b))
+            if len(clock_dict) < _SCOPE_CACHE_LIMIT:
+                clock_dict[span_key] = c_ans
+        return c_ans
+    return bool(_val().scope_intervals(data, scope, None, a, b))
 
 
 def setup_excludes(data, policy, shift):
     """Whether the duty's clinics, place and type alone rule this rule out: then every duty with the same setup is out,
     at any time and for anyone. False also means unknown, so callers still ask the complete question."""
-    if type(data) is not EvaluationSnapshot or shift.get('_date_projection'):
+    if type(data) is not EvaluationSnapshot or ('_date_projection' in shift and shift['_date_projection']):
         return False
     v = _val()
     scope = v.policy_session_scope(data, policy)  # Without the people it names, who would each need their own answer.
     type_id = scope.get('assignment_type_id')
-    if type_id and type_id != shift['assignment_type_id'] or not v.service_scope_matches(scope, shift):
+    if type_id and type_id != shift['assignment_type_id']:
         return True
-    entry, kind = data.scope_answers.get(id(scope)), data.session_kinds.get(id(shift))
-    if entry is None or kind is None or entry[4] and kind[1] not in entry[5]:
-        if is_universal_scope(scope) or not shift.get('start') or not shift.get('end'):
+    if ('service_ids' in scope or 'service_id' in scope) and not v.service_scope_matches(scope, shift):
+        return True
+    entry = data.scope_answers.get(id(scope))
+    kind = data.session_kinds.get(id(shift))
+    if entry is not None and kind is not None:
+        if not entry[4]:
             return False
-        a, b = aware(shift['start']), aware(shift['end'])
-        if a >= b or _session_answer(data, scope, shift, a, b) is not False:
-            return False
-        entry, kind = data.scope_answers[id(scope)], data.session_kinds[id(shift)]
-    return entry[4] and entry[5].get(kind[1]) is False  # Not a clock that misses this duty's own time.
+        ans = entry[5].get(kind[1])
+        if ans is not None:
+            return ans is False
+    if is_universal_scope(scope) or not shift.get('start') or not shift.get('end'):
+        return False
+    a, b = aware(shift['start']), aware(shift['end'])
+    if a >= b or _session_answer(data, scope, shift, a, b) is not False:
+        return False
+    entry = data.scope_answers.get(id(scope))
+    kind = data.session_kinds.get(id(shift))
+    return bool(entry and kind and entry[4] and entry[5].get(kind[1]) is False)  # Not a clock that misses this duty's own time.
+
+
+_DISALLOWED_INTERVAL_FIELDS = frozenset({
+    'date', 'date_set_ids', 'usual_assignee_ids', COUNT_BUCKET, INHERITED_LEVEL, 'roles',
+})
+
+
+def _scan_interval_tree(tree):
+    """Return (ok, uses_type, uses_services, uses_location) for *tree*."""
+    uses_type = uses_services = uses_location = False
+    for c in (tree or {}).get('conditions') or ():
+        if 'conditions' in c:
+            ok, ut, us, ul = _scan_interval_tree(c)
+            if not ok:
+                return False, False, False, False
+            uses_type |= ut
+            uses_services |= us
+            uses_location |= ul
+        else:
+            field = c.get('field')
+            if field in _DISALLOWED_INTERVAL_FIELDS or _has_relative(c.get('value')):
+                return False, False, False, False
+            if field == 'assignment_type_ids':
+                uses_type = True
+            elif field in ('service_ids', 'capability_ids'):
+                uses_services = True
+            elif field == 'location_ids':
+                uses_location = True
+    return True, uses_type, uses_services, uses_location
+
+
+def _clock_all_day(scope):
+    """True when the scope has no weekday or clock restriction (dated programme/rotation keys stay allowed)."""
+    weekdays = scope.get('weekdays', _ALL_WEEKDAYS)
+    return (len(weekdays) == 7 and set(weekdays) == _ALL_WEEKDAYS
+            and scope.get('start_time', '00:00') == '00:00' and scope.get('end_time', '24:00') == '24:00')
+
+
+def _interval_invariant_meta(data, scope):
+    """Classify *scope* for single-evaluation interval reuse: 'person_free', ('interval', ...), or 'dynamic'."""
+    if type(data) is EvaluationSnapshot:
+        snap_cache = data.interval_meta
+        hit = snap_cache.get(id(scope))
+        if hit is not None and hit[0] is scope:
+            return hit[1]
+    else:
+        snap_cache = None
+    v = _val()
+    policies = data.get('policies', ())
+    zone = data['organisation']['timezone']
+    line_cache = data.get('_line_index_cache')
+    meta_cache = (line_cache.setdefault('interval_invariant_meta', {})
+                  if snap_cache is None and line_cache is not None else None)
+    key = (id(scope), id(policies), len(policies), zone) if meta_cache is not None else None
+    if meta_cache is not None:
+        hit = meta_cache.get(key)
+        if hit is not None and hit[0] is scope and hit[1] is policies:
+            return hit[2]
+    if v.person_free(scope):
+        result = ('person_free', None, 0)
+    elif not _clock_all_day(scope):
+        result = ('dynamic', None, 0)
+    else:
+        want_safety = bool(scope.get('_current_safety_scope'))
+        queue = [(scope, scope_tree(scope))]
+        seen = {id(scope)}
+        source_dates = set()
+        uses_type = uses_services = uses_location = False
+        ok = True
+        while queue:
+            sc, tr = queue.pop()
+            if not _clock_all_day(sc) or bool(sc.get('_current_safety_scope')) != want_safety:
+                ok = False
+                break
+            if sc.get('assignment_type_id'):
+                uses_type = True
+            if sc.get('service_id') or sc.get('service_ids') or sc.get('capability_ids'):
+                uses_services = True
+            if sc.get('location_id'):
+                uses_location = True
+            tree_ok, ut, us, ul = _scan_interval_tree(tr)
+            if not tree_ok:
+                ok = False
+                break
+            uses_type |= ut
+            uses_services |= us
+            uses_location |= ul
+            sources, inherited = selector_dependencies(policies, tr, line_cache)
+            if inherited:
+                ok = False
+                break
+            for src in sources:
+                for field in ('starts_on', 'ends_on'):
+                    if src.get(field):
+                        source_dates.add(local_midnight(str(src[field]), zone))
+                src_scope = (src.get('definition') or {}).get('scope')
+                if src_scope is not None and id(src_scope) not in seen:
+                    seen.add(id(src_scope))
+                    queue.append((src_scope, scope_tree(src_scope)))
+        mask = (1 if uses_type else 0) | (2 if uses_services else 0) | (4 if uses_location else 0)
+        result = ('interval', tuple(sorted(source_dates)), mask) if ok else ('dynamic', None, 0)
+    if snap_cache is not None and len(snap_cache) < MAX_CONDITION_MEMO:
+        snap_cache[id(scope)] = (scope, result)
+    elif meta_cache is not None and len(meta_cache) < MAX_CONDITION_MEMO:
+        meta_cache[key] = (scope, policies, result)
+    return result
+
+
+def _snapshot_scope_answer(data, scope, person_id, shift, a, b):
+    """Reuse an EvaluationSnapshot scope answer when [a, b) lies strictly between dated change points.
+
+    Never outlives this EvaluationSnapshot and never crosses any dated person or selector-source boundary.
+    """
+    if person_id is None:
+        return _session_answer(data, scope, shift, a, b)
+    if (('_date_projection' in shift and shift['_date_projection'])
+            or ('_quota_subject_context' in shift and shift['_quota_subject_context'])
+            or ('_outrank_window' in shift and shift['_outrank_window'])
+            or COUNTED in shift or '_override_target_scope' in data):
+        return None
+    scope_data = data if not data.has_current_safety else safety_scope_inputs(data, scope)
+    if type(scope_data) is not EvaluationSnapshot:
+        return None
+    meta_hit = scope_data.interval_meta.get(id(scope))
+    if meta_hit is not None and meta_hit[0] is scope:
+        mode, s_points, setup_mask = meta_hit[1]
+    else:
+        mode, s_points, setup_mask = _interval_invariant_meta(scope_data, scope)
+    if mode == 'person_free':
+        return _session_answer(data, scope, shift, a, b)
+    if mode != 'interval':
+        return None
+    if s_points:
+        idx_s = bisect_right(s_points, a)
+        if idx_s != bisect_left(s_points, b):
+            return None
+    else:
+        idx_s = 0
+    p_cache = scope_data.person_change_points
+    p_points = p_cache.get(person_id)
+    if p_points is None:
+        dates_cache = scope_data.get('_person_dates_cache')
+        if dates_cache is not None:
+            p_points = dates_cache.get(('points', person_id))
+            if p_points is None:
+                p_points = dates_cache[('points', person_id)] = _change_points(scope_data, person_id)
+        else:
+            p_points = _change_points(scope_data, person_id)
+        p_cache[person_id] = p_points
+    if p_points:
+        idx_p = bisect_right(p_points, a)
+        if idx_p != bisect_left(p_points, b):
+            return None
+    else:
+        idx_p = 0
+    if setup_mask == 0:
+        setup = None
+    else:
+        kind = scope_data.session_kinds.get(id(shift))
+        if kind is None:
+            full_setup = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
+            if len(scope_data.session_kinds) < _SCOPE_CACHE_LIMIT:
+                scope_data.session_kinds[id(shift)] = (shift, full_setup)
+        else:
+            full_setup = kind[1]
+        if setup_mask == 7:
+            setup = full_setup
+        elif setup_mask == 2:
+            setup = full_setup[1]
+        elif setup_mask == 1:
+            setup = full_setup[0]
+        elif setup_mask == 4:
+            setup = full_setup[2]
+        elif setup_mask == 3:
+            setup = (full_setup[0], full_setup[1])
+        elif setup_mask == 5:
+            setup = (full_setup[0], full_setup[2])
+        else:
+            setup = (full_setup[1], full_setup[2])
+    pkey = (id(scope), person_id, setup, idx_p, idx_s)
+    answers = scope_data.scope_person_answers
+    hit = answers.get(pkey)
+    if hit is not None and hit[0] is scope:
+        return hit[1]
+    result = all(matched for _, _, matched in scope_segments(
+        scope_data, scope, person_id, shift, a, b, _constant_interval=True))
+    if len(answers) < _SCOPE_CACHE_LIMIT:
+        answers[pkey] = (scope, result)
+    return result
 
 
 def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING,
@@ -2474,27 +2814,43 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
     """
     if not scope and a is not None and b is not None:
         return a < b
-    line_cache = data.get('_line_index_cache')
-    if line_cache is not None and a is not None and b is not None:
-        univ = line_cache.get('universal_scopes')
-        if univ is None:
-            univ = line_cache['universal_scopes'] = {}
-        uentry = univ.get(id(scope))
-        if uentry is None or uentry[0] is not scope:
-            u = is_universal_scope(scope)
-            if len(univ) < MAX_CONDITION_MEMO:
-                univ[id(scope)] = (scope, u)
+    is_snap = type(data) is EvaluationSnapshot
+    if a is not None and b is not None:
+        if is_snap:
+            univ = data.universal_scopes
+            uentry = univ.get(id(scope))
+            if uentry is None or uentry[0] is not scope:
+                u = is_universal_scope(scope)
+                if len(univ) < MAX_CONDITION_MEMO:
+                    univ[id(scope)] = (scope, u)
+            else:
+                u = uentry[1]
+            if u:
+                return a < b
         else:
-            u = uentry[1]
-        if u:
-            return a < b
-    if (person_id is None and shift is not None and rotation_at is None and type(data) is EvaluationSnapshot
+            line_cache = data.get('_line_index_cache')
+            if line_cache is not None:
+                univ = line_cache.get('universal_scopes')
+                if univ is None:
+                    univ = line_cache['universal_scopes'] = {}
+                uentry = univ.get(id(scope))
+                if uentry is None or uentry[0] is not scope:
+                    u = is_universal_scope(scope)
+                    if len(univ) < MAX_CONDITION_MEMO:
+                        univ[id(scope)] = (scope, u)
+                else:
+                    u = uentry[1]
+                if u:
+                    return a < b
+    if (is_snap and shift is not None and rotation_at is None and duty_bounds is None
             and a is not None and b is not None and a < b):
-        answer = _session_answer(data, scope, shift, a, b)
+        answer = _snapshot_scope_answer(data, scope, person_id, shift, a, b)
         if answer is not None:
             return answer
+    line_cache = data.get('_line_index_cache')
     cache = bound_fact_cache(data.get('_scope_matches_cache'), data)
     if (cache is not None and rotation_at is not None and person_id is not None
+            and duty_bounds is None
             and a is not None and b is not None and a < b and rotation_at == a):
         _, _, _, _, dated_scope, _, pure_person = _scope_meta(scope, True, line_cache)
         if pure_person and safety_scope_inputs(data, scope) is data:
@@ -2542,7 +2898,7 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
 
 
 def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHING, extra_points=(),
-                   duty_bounds=None):
+                   duty_bounds=None, _constant_interval=False):
     """Yield (start, end, matched) using the one complete scope evaluator on each dated segment.
 
     Reach readers may add transitive rule boundaries without preparing the same scope again per segment.
@@ -2565,6 +2921,22 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
             yield a, b, False
             return
 
+    if rotation_at is None:
+        p_ids = person_scope_ids(scope)
+        if duty_bounds is None and ((p_ids and person_id not in p_ids) or (
+                shift is not None and not shift.get('_date_projection') and not session_matches(data, scope, shift))):
+            if not extra_points:
+                yield a, b, False
+                return
+            points = sorted({a, *(point for point in extra_points if a < point < b)})
+            yield from ((lo, hi, False) for lo, hi in zip(points, points[1:] + [b]))
+            return
+        all_day = every_day_all_day(scope)
+        clock_all_day = all_day or _clock_all_day(scope)
+        cat_ids = category_scope_ids(scope)
+        cat_set = set(cat_ids) if cat_ids else None
+        is_date_proj = shift is None or shift.get('_date_projection')
+
     def matches(lo, hi):
         sub_bounds = (
             (duty_bounds[0] if lo == a else lo, duty_bounds[1] if hi == b else hi)
@@ -2577,17 +2949,33 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
             return not tree['conditions'] or evaluate(tree, rule_holds(
                 data, person_id, shift, lo, hi, rotation_at=rotation_at, at_start=at_start,
                 duty_bounds=sub_bounds))
-        if (person_scope_ids(scope) and person_id not in person_scope_ids(scope)
-                or category_scope_ids(scope) and not set(category_scope_ids(scope)) & categories_for(data, person_id, lo, hi)
-                or not conditions_match(data, tree, person_id, shift, lo, hi)):
+        if duty_bounds is not None:
+            if p_ids and person_id not in p_ids:
+                return False
+            if not is_date_proj and not session_matches(data, scope, shift):
+                return False
+        if not is_date_proj and not all_day:
+            if sub_bounds is not None and not clock_all_day:
+                clock_scope = {k: scope[k] for k in _CLOCK_KEYS if k in scope}
+                if not scope_intervals(data, clock_scope, person_id, *sub_bounds):
+                    return False
+                if not all(scope_intervals_exist(data, {k: scope[k]}, person_id, lo, hi)
+                           for k in ('programme_id', 'rotation_type_id') if scope.get(k)):
+                    return False
+            elif not (scope_intervals_exist(data, scope, person_id, lo, hi) if clock_all_day
+                      else scope_intervals(data, scope, person_id, lo, hi)):
+                return False
+        if (cat_set and not cat_set & categories_for(data, person_id, lo, hi)
+                or not (conditions_match(data, tree, person_id, shift, lo, hi)
+                        if sub_bounds is None
+                        else conditions_match(data, tree, person_id, shift, lo, hi, duty_bounds=sub_bounds))):
             return False
-        if shift is None or shift.get('_date_projection'):
+        if is_date_proj:
             return all(scope_intervals_exist(data, {k: scope[k]}, person_id, lo, hi)
                        for k in ('programme_id', 'rotation_type_id') if scope.get(k))
-        return session_matches(data, scope, shift) and (
-            lo < hi if every_day_all_day(scope) else bool(scope_intervals(data, scope, person_id, lo, hi)))
+        return lo < hi if all_day else True
 
-    dated = person_id is not None and dated_scope
+    dated = person_id is not None and dated_scope and not _constant_interval
     if not dated and not extra_points:
         yield a, b, matches(a, b)
         return
@@ -3236,8 +3624,6 @@ def _narrowed(policy, lines, **dates):
 def tagged_rule_inputs(data):
     """Expand tags on private copies of the person rows that with_tags updates."""
     context = dict(data)
-    if data.get('tags') and 'people' in data:
-        context['people'] = {pid: dict(row) for pid, row in data['people'].items()}
     live = data.get('_current_safety_scope_inputs') or {}
     if live.get('tags') and '_safety_person_tags' in live:
         context['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': {
@@ -3247,9 +3633,35 @@ def tagged_rule_inputs(data):
 
 def resolved_rule_context(data):
     """The complete runtime rule context, including catalogue lines, facts and mandatory caps."""
+    if type(data) is EvaluationSnapshot:
+        sig = (id(data.get('policies')), id(data.get('tags')), id(data.get('people')),
+               id(data.get('_current_safety_scope_inputs')),
+               bool(data.get('_catalogue_v2_materialized') or not (data.get('source_bindings') or data.get('scheduling_facts'))))
+        hit = data.policy_meta.get('_resolved_rule_ctx')
+        if (hit is not None and hit[0] == sig and hit[1] is data.get('policies')
+                and data.get('_active_policies') is data.get('policies')):
+            return data if '_overtime_originals' in data else data.view(_overtime_originals={p['id']: p for p in data['policies']})
     context = tagged_rule_inputs(data)
+    active = context.get('_active_policies')
+    if (type(data) is EvaluationSnapshot
+            and active is not None and active is context.get('policies')
+            and context.get('people') is data.get('people')
+            and context.get('policies') is data.get('policies')
+            and context.get('_current_safety_scope_inputs') is data.get('_current_safety_scope_inputs')):
+        data.policy_meta['_resolved_rule_ctx'] = (
+            (id(data.get('policies')), id(data.get('tags')), id(data.get('people')),
+             id(data.get('_current_safety_scope_inputs')),
+             bool(data.get('_catalogue_v2_materialized') or not (data.get('source_bindings') or data.get('scheduling_facts')))),
+            data.get('policies'),
+        )
+        if '_overtime_originals' in data:
+            return data
+        return data.view(_overtime_originals={p['id']: p for p in data['policies']})
     context.setdefault('_overtime_originals', {p['id']: p for p in context.get('policies') or []})
-    context['policies'] = active_rules(context.get('policies', []), context=context)
+    if active is None or active is not context.get('policies'):
+        active = active_rules(context.get('policies', []), context=context)
+    context['policies'] = active
+    context['_active_policies'] = active
     return context
 
 

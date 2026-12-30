@@ -36,6 +36,7 @@ from .settings import Settings
 
 # Security/integrity primitive, not a departmental operational setting.
 WRITE_LOCK_KEY = 704391602
+ORGANISATION_WRITE_LOCK_SCOPE = "organisation"
 log = logging.getLogger("rota.db")
 
 @dataclass
@@ -1683,7 +1684,7 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
             savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
 
 
-def _advisory_blockers(db, settings=None):
+def _advisory_blockers(db, settings=None, key=WRITE_LOCK_KEY):
     # Never select raw query text: even pg_stat_activity can contain private literal values.
     settings = _diagnostic_settings(db, settings)
     return _describe_blockers(db, settings, """
@@ -2025,6 +2026,17 @@ def organisation_engine(engine, organisation_id):
     return engine.execution_options(rota_organisation_id=organisation_id)
 
 
+def organisation_write_lock_key(organisation_id):
+    """Return a stable positive PostgreSQL advisory key for one organisation's publications."""
+    return int(sha256(f"shiftez:publication:{organisation_id}".encode("utf-8")).hexdigest()[:15], 16)
+
+
+def publication_engine(engine, organisation_id):
+    """Bind publication transactions to one organisation's advisory lock scope."""
+    return organisation_engine(engine, organisation_id).execution_options(
+        rota_write_lock_scope=ORGANISATION_WRITE_LOCK_SCOPE)
+
+
 _DRIVER_CONNECTION = "_rota_driver_connection"
 
 
@@ -2220,13 +2232,24 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                 # Liveness writes use row locks only; they never join the global queue.
                 pass
             else:
+                lock_scope = engine.get_execution_options().get("rota_write_lock_scope")
+                if lock_scope == ORGANISATION_WRITE_LOCK_SCOPE:
+                    organisation_id = engine.get_execution_options().get("rota_organisation_id")
+                    if not organisation_id:
+                        raise OrganisationContextError("Organisation-scoped writes require an organisation context")
+                    state["lock_scope"] = lock_scope
+                    state["lock_key"] = organisation_write_lock_key(organisation_id)
+                else:
+                    state["lock_scope"] = "installation"
+                    state["lock_key"] = WRITE_LOCK_KEY
                 acquired, state["backend_pid"] = session.execute(
-                    text("SELECT pg_try_advisory_xact_lock(:key), pg_backend_pid()"), {"key": WRITE_LOCK_KEY}).one()
+                    text("SELECT pg_try_advisory_xact_lock(:key), pg_backend_pid()"), {"key": state["lock_key"]}).one()
                 if not acquired and engine.get_execution_options().get('rota_defer_busy_writer'):
                     raise DatabaseWriteDeferred()
                 if not acquired:
                     log.warning("write_lock_wait", extra={**state["context"], "backend_pid": state["backend_pid"],
-                                "blockers": _advisory_blockers(session, settings)})
+                                "lock_scope": state["lock_scope"],
+                                "blockers": _advisory_blockers(session, settings, state["lock_key"])})
                     waiting = engine.get_execution_options().get('rota_write_wait_callback')
                     if waiting:
                         # A worker retaining a completed result can report liveness only
@@ -2235,9 +2258,9 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                             waiting()
                             time.sleep(min(settings.worker_poll_seconds,
                                            _remaining(deadline or state['lock_deadline']) / 1000))
-                            acquired = session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
+                            acquired = session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": state["lock_key"]})
                     else:
-                        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": WRITE_LOCK_KEY})
+                        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": state["lock_key"]})
             if writer_slot is not None:
                 writer_slot.acquired()
             state["serializing"] = False

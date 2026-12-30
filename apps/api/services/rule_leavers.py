@@ -174,6 +174,19 @@ class _Side:
             known[person] = _joined(self._matched(number['scope'], person, lo, hi)) if lo < hi else ()
         return known[person]
 
+    def trigger(self, number, person):
+        """[(from, to)]: when this minimum-cover line protects this person as its trigger."""
+        counts = json.loads(number['measure'])[2]
+        named = counts.get('when_person_ids') or ()
+        if named:
+            return (self.window(number),) if person in named else ()
+        tree = counts.get('when_conditions')
+        if not tree:
+            return (self.window(number),)
+        lo, hi = self.window(number)
+        scope = {'conditions': tree}
+        return _joined((x, y) for x, y, matched in scope_segments(self.data, scope, person, None, lo, hi) if matched)
+
     def _matched(self, scope, person, lo, hi):
         from packages.domain.rule_map import scope_and_sources
         from .rule_catalogue import _reach_scope_needs_duty_witness
@@ -212,6 +225,20 @@ def _meet(xs, ys):
     return _joined([(max(a, c), min(b, d)) for a, b in xs for c, d in ys if max(a, c) < min(b, d)])
 
 
+def _eligibility_spans(data, person, services, lo, hi):
+    """Dated eligibility intervals for one of the named services."""
+    zone = data['organisation']['timezone']
+    spans = []
+    for row in person_rows(data, 'eligibilities', person):
+        if row.get('active', True) is False or row.get('service_id') not in services:
+            continue
+        start = local_midnight(date.fromisoformat(str(row['starts_on'])), zone) if row.get('starts_on') else lo
+        end = local_midnight(date.fromisoformat(str(row['ends_on'])), zone) if row.get('ends_on') else hi
+        if (start := max(start, lo)) < (end := min(end, hi)):
+            spans.append((start, end))
+    return _joined(spans)
+
+
 def _gone(mine, theirs, measures, people, belongs):
     """{(line, number, what holds instead, those numbers, days): {people}}: whom a mandatory number of `mine` holds and `theirs` does not.
     The days are named when the person keeps the number on others.
@@ -225,10 +252,25 @@ def _gone(mine, theirs, measures, people, belongs):
             continue
         news = [new for new in theirs.all if new['key'] == old['key'] and (new['measure'] == old['measure'] or new['line'] == old['line'])
                 and max(lo, theirs.window(new)[0]) < min(hi, theirs.window(new)[1])]  # one on other days holds nobody on these
+        # A line id is the durable identity of an authored line. An unchanged sibling with the same measure can
+        # replace a deleted line, but it must never replace a line that still exists and was edited in place.
+        same_line = [new for new in news if new['line'] == old['line']]
+        service_scope_changed = bool(same_line) and any(
+            old['scope'].get('service_ids') != new['scope'].get('service_ids') for new in same_line)
+        if service_scope_changed:
+            news = same_line
+        new_services = set().union(*(new['scope'].get('service_ids') or () for new in news))
+        removed_services = set(old['scope'].get('service_ids') or ()) - new_services
         if any(new['line'] == old['line'] and theirs.window(new) == (lo, hi) and _twin(old, new) for new in news):
             continue
         for person in people if old['who'] is None else [p for p in people if p in old['who']]:
             held = _meet(mine.held(old, person), belongs[person])
+            if old['kind'] == 'minimum_cover':
+                held = _meet(held, mine.trigger(old, person))
+            # A service-scoped AT_EACH_DUTY line only loses people eligible for a service it dropped.
+            # Older non-clinical snapshots may not carry eligibility rows, so retain their historical scope-only behavior.
+            if old['kind'] in AT_EACH_DUTY and removed_services and mine.data.get('eligibilities'):
+                held = _meet(held, _eligibility_spans(mine.data, person, removed_services, lo, hi))
             if not held:
                 continue
             spans = [(new, theirs.held(new, person)) for new in news]

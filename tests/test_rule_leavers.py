@@ -52,6 +52,10 @@ def most(value, level='mandatory'):
     return {'max': {'value': value, 'level': level}}
 
 
+def minimum(value, level='mandatory'):
+    return {'min': {'value': value, 'level': level}}
+
+
 def line(ident, numbers, **fields):
     return {'id': ident, 'numbers': numbers, **fields}
 
@@ -162,6 +166,56 @@ def test_lines_judged_at_each_duty_add_up_over_the_week():
     assert compare(whole, split)['leave'] == []
     gone = compare(whole, rule(line('rest', rest, weekdays=[0, 1, 2, 3, 4]), entry='duty_spacing'))['leave']
     assert said(gone) == [('rest', 'partly', ALL, [])]
+
+
+def test_companion_cover_service_narrowing_is_keyed_to_the_changed_line_and_trigger():
+    broad = line('broad', minimum(1), where=clinics('a', 'b', 'other'))
+    conditional = line('conditional', minimum(1), where=clinics('a', 'b'),
+                       settings={'minimum_cover': {'when_person_ids': ['ana']}})
+    before = rule(broad, conditional, entry='companion_cover')
+    after = rule(broad, {**conditional, 'where': clinics('a')}, entry='companion_cover')
+    snapshot = copy.deepcopy(before)
+
+    found = compare(before, after)
+
+    assert said(found['leave']) == [('conditional', 'partly', ['ana'], [])]
+    assert before == snapshot
+
+
+def test_companion_cover_broad_sibling_with_many_clinicians_stays_out_of_diff():
+    people_ids = [f'{n + 1:08x}-0000-4000-8000-000000000000' for n in range(24)]
+    facts = data(people={pid: {'id': pid, 'active': True} for pid in people_ids},
+                 memberships=[{'person_id': pid, 'department_id': DEPARTMENT, 'category_id': SENIOR,
+                               'starts_on': '2026-01-01', 'ends_on': None, 'active': True} for pid in people_ids])
+    services = [f'{n + 41:08x}-0000-4000-8000-000000000000' for n in range(3)]
+    broad = line('00000031-0000-4000-8000-000000000000', minimum(1),
+                 where={'conditions': [{'field': 'service_ids', 'values': services}]})
+    conditional = line('00000032-0000-4000-8000-000000000000', minimum(1),
+                       where={'conditions': [{'field': 'service_ids', 'values': services[:2]}]},
+                       settings={'minimum_cover': {'when_person_ids': [people_ids[0]]}})
+    before = rule(broad, conditional, entry='companion_cover')
+    after = rule(broad, {**conditional, 'where': {'conditions': [{'field': 'service_ids', 'values': services[:1]}]}}, entry='companion_cover')
+    before['id'] = after['id'] = '00000033-0000-4000-8000-000000000000'
+    found = leavers(facts, [before], after,
+                    local_midnight(date.fromisoformat(TODAY), ZONE), local_midnight(date.fromisoformat(LATER), ZONE))
+    assert said(found['leave']) == [(conditional['id'], 'partly', [people_ids[0]], [])]
+
+
+def test_companion_cover_condition_trigger_is_used_for_service_narrowing():
+    conditional = line('conditional', minimum(1), where=clinics('a', 'b'),
+                       settings={'minimum_cover': {'when_conditions': rank(SENIOR)}})
+    found = compare(rule(conditional, entry='companion_cover'),
+                    rule({**conditional, 'where': clinics('a')}, entry='companion_cover'))
+    assert said(found['leave']) == [('conditional', 'partly', ['ana', 'ben'], [])]
+
+
+def test_service_narrowing_only_warns_eligible_people_for_the_removed_service():
+    facts = data(eligibilities=[{'id': 'eligibility-ana-b', 'person_id': 'ana', 'service_id': 'b',
+                                'starts_on': TODAY, 'ends_on': None}])
+    broad = line('cover', minimum(1), where=clinics('a', 'b'))
+    found = compare(rule(broad, entry='people_per_session'),
+                    rule({**broad, 'where': clinics('a')}, entry='people_per_session'), facts)
+    assert said(found['leave']) == [('cover', 'partly', ['ana'], [])]
 
 
 def test_a_blank_strength_is_read_for_each_person():

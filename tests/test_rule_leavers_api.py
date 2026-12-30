@@ -1,7 +1,10 @@
 """The check of a rule change and the approver's review say who leaves a mandatory line, counted by the server."""
+from copy import deepcopy
+
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser_rule_catalogue_v2 import line, v2_rule
+from .test_rule_catalogue_api import approve, propose
 from .test_rule_catalogue_conflicts import person, rank
 
 WEEK = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
@@ -48,6 +51,32 @@ def test_who_leaves_a_rank_line_that_ends_earlier_is_told_with_the_day(h):
     v2_rule(h, 'workload_limit', [seniors])
     [row] = check(h, [{**seniors, 'ends_on': '2027-06-01'}])['leave']
     assert row['after'] == 'nothing' and row['days'] == [{'starts_on': '2027-06-01', 'ends_on': None}]
+
+
+def test_companion_cover_preview_changes_one_line_and_persists_siblings_unchanged(h):
+    alice, s1, s2 = h.seed['people'][0], *h.seed['services'][:2]
+    services = list(dict.fromkeys([s1, s2, *h.seed['services'][2:3]]))
+    broad = line(numbers={'min': {'value': 1, 'level': 'mandatory'}},
+                 where={'conditions': [{'field': 'service_ids', 'values': services}]})
+    conditional = line(numbers={'min': {'value': 1, 'level': 'mandatory'}},
+                       where={'conditions': [{'field': 'service_ids', 'values': [s1, s2]}]},
+                       settings={'minimum_cover': {'when_person_ids': [alice]}})
+    current = v2_rule(h, 'companion_cover', [broad, conditional])
+    before = deepcopy(current['definition']['rule']['lines'])
+    narrowed = [before[0], {**before[1], 'where': {'conditions': [{'field': 'service_ids', 'values': [s1]}]}}]
+
+    response = h.client('coordinator').post('/api/rules/catalogue/companion_cover/check',
+                                            json={'catalogue_version': 2, 'lines': narrowed})
+    assert response.status_code == 200, response.text
+    found = response.json()['leavers']
+    assert found['complete']
+    assert [(row['line_id'], row['person_ids']) for row in found['leave']] == [(before[1]['id'], [alice])]
+
+    proposed = propose(h, 'companion_cover', narrowed, revision=current['revision'], policy_id=current['id'], catalogue_version=2)
+    saved = approve(h, proposed['record'])
+    after = saved['definition']['rule']['lines']
+    assert after[0] == before[0]
+    assert after[1]['where'] == narrowed[1]['where']
 
 
 def test_a_line_with_an_error_is_answered_with_its_issue_and_says_nothing_of_leavers(h, monkeypatch):

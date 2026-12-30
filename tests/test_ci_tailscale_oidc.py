@@ -244,6 +244,7 @@ def test_release_workflow_image_permissions_and_action_allowlist(workflow):
     assert workflow["env"]["IMAGE_NAME"] == "ghcr.io/shiftez-ai/shiftez-public"
     assert workflow["permissions"] == {"contents": "read"}
     assert workflow["jobs"]["dispatch-deploy"]["permissions"] == {"contents": "read"}
+    assert workflow["jobs"]["agent_access"]["permissions"] == {"contents": "read"}
     # Only provenance attestation may use the OIDC identity; a deploy login could use it too.
     assert {name for name, job in workflow["jobs"].items() if "id-token" in job["permissions"]} == {"build-and-publish"}
     for name, job in workflow["jobs"].items():
@@ -312,15 +313,33 @@ def test_metadata_step_hashes_database_roles_or_fails_closed(workflow, tmp_path,
 
 def test_public_release_never_reaches_a_host_or_holds_deploy_settings(workflow):
     text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-    for word in ("ssh", "scp", "rsync", "tailscale", "tailscaled", "ci_tailscale_oidc", "deploy_digest", "environment:"):
+    for word in ("ssh", "scp", "rsync", "tailscale", "tailscaled", "ci_tailscale_oidc", "deploy_digest"):
         assert not re.search(rf"(?<![A-Za-z]){re.escape(word)}(?![A-Za-z])", text, re.IGNORECASE), word
+
+    # The one deliberate environment exception is a read-only staging agent qualification. It has no deploy token,
+    # no host access, and checks out only a trusted pushed commit or the default branch.
+    agent = workflow["jobs"]["agent_access"]
+    assert agent["environment"] == "stg"
+    assert agent["permissions"] == {"contents": "read"}
+    assert set(agent["env"]) == {
+        "AGENT_ACCESS_BASE_URL", "AGENT_ACCESS_ENABLED", "AGENT_ACCESS_CLIENT_ID", "AGENT_ACCESS_REDIRECT_URI",
+        "AGENT_ACCESS_USERNAME", "AGENT_ACCESS_PASSWORD", "AGENT_ACCESS_SCHEDULE_START", "AGENT_ACCESS_SCHEDULE_END",
+    }
+    assert "github.event_name == 'push'" in agent["steps"][0]["with"]["ref"]
+    assert "github.event.repository.default_branch" in agent["steps"][0]["with"]["ref"]
+    assert all("PRIVATE_DEPLOY" not in value and "DEPLOY_TAILSCALE" not in value for value in agent["env"].values())
     for name, job in workflow["jobs"].items():
-        assert "environment" not in job, name
+        if name != "agent_access":
+            assert "environment" not in job, name
+
     # Any other secret or variable would be a deploy setting that belongs in the private repository.
     assert "secrets[" not in text and "vars[" not in text and "toJSON(" not in text
     assert set(re.findall(r"\bsecrets\.(\w+)", text)) == {
-        "PRIVATE_DEPLOY_REPO", "PRIVATE_DEPLOY_DISPATCH_TOKEN", "SHIFTEZ_LKGR_VAR_TOKEN"}
-    assert set(re.findall(r"\bvars\.(\w+)", text)) == {"PRIVATE_DEPLOY_EVENT_TYPE", "SHIFTEZ_LKGR_STATE"}
+        "PRIVATE_DEPLOY_REPO", "PRIVATE_DEPLOY_DISPATCH_TOKEN", "SHIFTEZ_LKGR_VAR_TOKEN",
+        "AGENT_ACCESS_USERNAME", "AGENT_ACCESS_PASSWORD"}
+    assert set(re.findall(r"\bvars\.(\w+)", text)) == {
+        "PRIVATE_DEPLOY_EVENT_TYPE", "SHIFTEZ_LKGR_STATE", "AGENT_ACCESS_BASE_URL", "AGENT_ACCESS_ENABLED",
+        "AGENT_ACCESS_CLIENT_ID", "AGENT_ACCESS_REDIRECT_URI", "AGENT_ACCESS_SCHEDULE_START", "AGENT_ACCESS_SCHEDULE_END"}
 
 
 def test_delivery_guide_documents_image_and_tailscale_variables():

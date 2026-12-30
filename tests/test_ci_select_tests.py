@@ -1979,7 +1979,7 @@ def test_workflow_gates_every_job_with_pinned_actions():
     source = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     workflow = yaml.safe_load(source)
     jobs = workflow["jobs"]
-    assert set(jobs["ci-gate"]["needs"]) == {"static", "web-build", "plan", "tests", "browser"}
+    assert set(jobs["ci-gate"]["needs"]) == {"static", "web-build", "plan", "tests", "browser", "agent_access"}
     assert workflow["permissions"] == {"contents": "read"}
     # PyYAML reads the "on" key as True. Pushes verify main and hotfix branches, and are never cancelled.
     assert workflow[True]["push"]["branches"] == ["main", "release/*"]
@@ -2175,12 +2175,16 @@ def gate_passes(event, *results, web_build="success", draft=False):
     step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
     assert report["continue-on-error"] is True  # Speed never decides the gate.
     names = ("EVENT_NAME", "DRAFT", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
-    assert set(step["env"]) == {*names, "WEB_BUILD_RESULT"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    assert set(step["env"]) == {*names, "WEB_BUILD_RESULT", "AGENT_ACCESS_RESULT"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     assert {name: value for name, value in step["env"].items() if name.endswith("_RESULT")} == {
-        f"{job.upper().replace('-', '_')}_RESULT": f"${{{{ needs.{job}.result }}}}"
-        for job in ("static", "web-build", "plan", "tests", "browser")}
+        f"{job.upper().replace('-', '_')}_RESULT": (
+            f"${{{{ needs.{job}.result }}}}"
+        )
+        for job in ("static", "web-build", "plan", "tests", "browser", "agent_access")}
+    agent_access = "skipped" if event in ("pull_request", "merge_group") else "success"
     return subprocess.run(["bash", "-e", "-c", step["run"]],
                           env={**dict(zip(names, (event, str(draft).lower(), *results), strict=True)),
+                               "AGENT_ACCESS_RESULT": agent_access,
                                "WEB_BUILD_RESULT": web_build},
                           capture_output=True).returncode == 0
 

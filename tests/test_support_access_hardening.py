@@ -3,8 +3,7 @@ from pydantic import ValidationError
 
 from apps.api import models as m
 from apps.api.settings import Settings
-from packages.contracts.schemas import SupportRequest
-
+from packages.contracts.schemas import SUPPORT_LIMITS, SUPPORT_MINUTES, SupportRequest
 
 DEPARTMENT = '00000000-0000-0000-0000-000000000001'
 
@@ -51,9 +50,13 @@ def test_support_request_duration_is_bounded(minutes):
 
 
 def test_support_contract_minimum_is_fifteen_minutes():
-    from packages.contracts import schemas as s
+    assert SUPPORT_LIMITS['minimum_minutes'] == 15
 
-    assert s.SUPPORT_LIMITS['minimum_minutes'] == 15
+
+def test_support_duration_options_end_at_the_enforced_ceiling():
+    assert SUPPORT_MINUTES[-1] == SUPPORT_LIMITS['minutes']
+    assert all(SUPPORT_LIMITS['minimum_minutes'] <= minutes <= SUPPORT_LIMITS['minutes']
+               for minutes in SUPPORT_MINUTES)
 
 
 @pytest.mark.parametrize('minutes', [14, 31])

@@ -33,6 +33,11 @@ NON_SERIALIZED_COMMANDS = frozenset({"department_content.seen"})
 # Generation cancellation coordinates through the job row itself. Other job kinds can mutate shared swap/outbox
 # state, so they must enter the shared writer queue before taking the job row lock.
 COMMAND_PERMISSIONS = {
+    "organisation.export": "organisation.export",
+    "organisation.restore": "organisation.restore",
+    "person.dsar.export": "person.dsar.export",
+    "person.dsar.verify": "person.dsar.verify",
+    "person.dsar.erase": "person.dsar.erase",
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
@@ -80,6 +85,14 @@ def logged_command_kind(kind):
 
 def command_roles(command):
     kind = command.kind
+    if kind in {"organisation.export", "organisation.restore"}:
+        return ["admin", "operator"]
+    if kind == "person.dsar.export":
+        return ["staff", "admin", "operator"]
+    if kind == "person.dsar.verify":
+        return ["admin", "operator"]
+    if kind == "person.dsar.erase":
+        return ["admin"]
     if duty_staffing.handles(kind, command.payload):
         if kind == 'rule.propose':
             return list(s.PERMISSIONS['catalogue.update'])
@@ -358,6 +371,24 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == 'organisation.settings':
         from .services import organisation_settings
         return organisation_settings.change(db, actor, command)
+    if kind == "organisation.export":
+        from .services.organisation_export import create_export_artifact
+        return {"artifact": create_export_artifact(db, actor, settings,
+                                                     reason=command.payload.get("reason", "Organisation export"),
+                                                     correlation_id=db.info.get("correlation_id"))}
+    if kind == "organisation.restore":
+        from .services.organisation_export import (
+            open_export_artifact,
+            restore_organisation,
+        )
+        artifact = command.payload.get("artifact")
+        require(isinstance(artifact, dict), "INVALID_EXPORT_ARTIFACT", "Provide an organisation export artifact")
+        # An operator may restore a source organisation beside its current tenant,
+        # but the target is always explicit and must be empty.
+        source = open_export_artifact(db, actor, settings, artifact, correlation_id=db.info.get("correlation_id"))
+        return restore_organisation(db, source, target_organisation_id=command.target_id or actor.organisation_id,
+                                    actor=actor, reason=command.payload.get("reason", "Organisation restore"),
+                                    correlation_id=db.info.get("correlation_id"))
     if kind == 'department.settings':
         return access.department_settings(db, actor, command, settings)
     if kind in {'score.settings', 'score.settings.rollback'}:
@@ -379,6 +410,16 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind == 'person.anonymise':
         from .services import leavers
         return leavers.anonymise(db, actor, command, settings)
+    if kind == "person.dsar.export":
+        from .services.organisation_export import export_person_data
+        return export_person_data(db, actor, command.target_id or actor.person_id)
+    if kind == "person.dsar.verify":
+        from .services.organisation_export import verify_person_erasure
+        return verify_person_erasure(db, actor, command.target_id)
+    if kind == "person.dsar.erase":
+        require(not command.payload.get("legal_hold"), "LEGAL_HOLD", "Erasure is blocked while a legal hold is active", 409)
+        from .services import leavers
+        return leavers.anonymise(db, actor, command.model_copy(update={"kind": "person.anonymise"}), settings)
     if kind.startswith("planner_view."):
         return planner_tools.view_command(db, actor, command)
     if kind.startswith("review_route."):

@@ -16,21 +16,21 @@ the requested organisation.  It never deletes or updates an existing row.
 from __future__ import annotations
 
 import base64
-from copy import deepcopy
-from datetime import date, datetime, time
-from decimal import Decimal
 import hashlib
 import json
-from typing import Any, Mapping
-from uuid import UUID
+from collections.abc import Mapping
+from copy import deepcopy
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any
+from uuid import UUID, uuid4
 
-from sqlalchemy import and_, false, select, tuple_
+from sqlalchemy import and_, false, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql.schema import MetaData, Table
 
 from apps.api import models as m
 from packages.contracts import tenancy
-
 
 EXPORT_FORMAT = 1
 _BYTES = "bytes"
@@ -44,6 +44,37 @@ _TAG = "__shiftez_export_type__"
 
 class OrganisationExportError(ValueError):
     """The bundle or its requested target is unsafe to export or restore."""
+
+
+def _file_parts(files, *, organisation_id):
+    """Canonicalise declared object-store files and refuse unscoped paths."""
+    result = []
+    for item in files or ():
+        if not isinstance(item, Mapping) or not isinstance(item.get("path"), str):
+            raise OrganisationExportError("Declared organisation file has no path")
+        path = item["path"]
+        if not path or path.startswith("/") or ".." in path.split("/") or not path.startswith(f"{organisation_id}/"):
+            raise OrganisationExportError("Declared organisation file is outside its organisation prefix")
+        raw = item.get("content", b"")
+        if not isinstance(raw, bytes):
+            raise OrganisationExportError("Declared organisation file content must be bytes")
+        result.append({"path": path, "sha256": hashlib.sha256(raw).hexdigest(), "content": _json_value(raw)})
+    result.sort(key=lambda value: value["path"])
+    return result
+
+
+def _validate_files(files, organisation_id):
+    seen = set()
+    for item in files:
+        if not isinstance(item, dict) or set(item) != {"path", "sha256", "content"}:
+            raise OrganisationExportError("Organisation export has an invalid file section")
+        path = item["path"]
+        if path in seen:
+            raise OrganisationExportError("Organisation export contains a duplicate file")
+        seen.add(path)
+        expected = hashlib.sha256(_from_json_value(item["content"])).hexdigest()
+        if not path.startswith(f"{organisation_id}/") or item["sha256"] != expected:
+            raise OrganisationExportError("Checksum mismatch for exported organisation file")
 
 
 def _json_value(value: Any) -> Any:
@@ -152,26 +183,28 @@ def _owned_rows(db, metadata: MetaData, inventory: Mapping[str, tenancy.Table], 
     return {name: cache[name] for name in metadata.tables if inventory[name].owner.kind == "organisation"}
 
 
-def _bundle_from_rows(organisation_id: str, rows: Mapping[str, list[dict[str, Any]]]) -> dict[str, Any]:
+def _bundle_from_rows(organisation_id: str, rows: Mapping[str, list[dict[str, Any]]], files=()) -> dict[str, Any]:
     tables: dict[str, Any] = {}
     for name in sorted(rows):
         encoded = [{key: _json_value(value) for key, value in row.items()} for row in rows[name]]
         encoded.sort(key=_canonical)
         tables[name] = {"rows": encoded, "count": len(encoded), "sha256": _digest(encoded)}
-    content = {"organisation_id": organisation_id, "tables": tables, "files": []}
+    declared_files = _file_parts(files, organisation_id=organisation_id)
+    content = {"organisation_id": organisation_id, "tables": tables, "files": declared_files}
     return {
         "format": EXPORT_FORMAT,
         "organisation_id": organisation_id,
         "created_at": datetime.now().astimezone().isoformat(),
         "tables": tables,
-        "files": [],
+        "files": declared_files,
         "content_sha256": _digest(content),
     }
 
 
 def export_organisation_bundle(db, organisation_id: str, *, metadata: MetaData | None = None,
                               inventory: Mapping[str, tenancy.Table] | None = None,
-                              actor=None, reason: str = "Organisation export", correlation_id: str | None = None) -> dict[str, Any]:
+                              actor=None, reason: str = "Organisation export", correlation_id: str | None = None,
+                              files=()) -> dict[str, Any]:
     """Build one canonical organisation bundle from an authorised transaction."""
     metadata = metadata or m.Base.metadata
     inventory = inventory or tenancy.TABLES
@@ -179,7 +212,7 @@ def export_organisation_bundle(db, organisation_id: str, *, metadata: MetaData |
     rows = _owned_rows(db, metadata, inventory, organisation_id)
     if not rows.get("organisations"):
         raise OrganisationExportError("Organisation not found")
-    bundle = _bundle_from_rows(organisation_id, rows)
+    bundle = _bundle_from_rows(organisation_id, rows, files)
     if actor is not None:
         _audit(db, actor, "organisation.export", organisation_id, bundle, reason, correlation_id)
     return bundle
@@ -209,6 +242,7 @@ def _load_bundle(payload: bytes | bytearray | str | Mapping[str, Any]) -> dict[s
             raise OrganisationExportError("Organisation export has an invalid table section")
         if part.get("count") != len(part["rows"]) or part.get("sha256") != _digest(part["rows"]):
             raise OrganisationExportError(f"Checksum mismatch for exported table {name}")
+    _validate_files(bundle["files"], bundle["organisation_id"])
     content = {"organisation_id": bundle["organisation_id"], "tables": tables, "files": bundle["files"]}
     if bundle.get("content_sha256") != _digest(content):
         raise OrganisationExportError("Organisation export content checksum mismatch")
@@ -422,7 +456,7 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
 
 def _audit(db, actor, action: str, organisation_id: str, bundle: Mapping[str, Any], reason: str,
            correlation_id: str | None) -> None:
-    if getattr(actor, "organisation_id", None) != organisation_id:
+    if getattr(actor, "organisation_id", None) != organisation_id and not actor.permits("operator"):
         raise OrganisationExportError("Audit actor is outside the exported organisation")
     from .audit_log import record_event
     counts = {name: part["count"] for name, part in bundle["tables"].items()}
@@ -446,7 +480,8 @@ def _target_is_empty(db, metadata: MetaData, inventory: Mapping[str, tenancy.Tab
 
 def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any], *, target_organisation_id: str | None = None,
                          metadata: MetaData | None = None, inventory: Mapping[str, tenancy.Table] | None = None,
-                         actor=None, reason: str = "Organisation restore", correlation_id: str | None = None) -> dict[str, Any]:
+                         actor=None, reason: str = "Organisation restore", correlation_id: str | None = None,
+                         file_writer=None) -> dict[str, Any]:
     """Restore a validated bundle into an empty organisation slot in ``db``.
 
     The surrounding transaction owns commit or rollback.  Existing rows are
@@ -465,6 +500,14 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
         raise OrganisationExportError(f"Export ownership inventory mismatch: missing={missing}, unknown={unknown}")
     _validate_bundle_ownership(bundle, metadata, inventory)
     _validate_foreign_keys(db, bundle, metadata, inventory)
+    if bundle["files"] and file_writer is None:
+        raise OrganisationExportError("Restore requires an organisation-scoped file writer")
+    written_files = []
+    if file_writer is not None:
+        for item in bundle["files"]:
+            content = _from_json_value(item["content"])
+            file_writer(item["path"], content)
+            written_files.append({"path": item["path"], "content": content})
 
     try:
         _hold_restore_revisions(db, target_id)
@@ -475,7 +518,7 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
         raise OrganisationExportError("Organisation restore failed; transaction must be rolled back") from exc
 
     result = {"organisation_id": target_id, "source_content_sha256": bundle["content_sha256"], "table_counts": counts}
-    readback = export_organisation_bundle(db, target_id, metadata=metadata, inventory=inventory)
+    readback = export_organisation_bundle(db, target_id, metadata=metadata, inventory=inventory, files=written_files)
     readback_digest = (_content_digest(readback, replace_from=target_id, replace_to=source_id)
                        if target_id != source_id else readback["content_sha256"])
     if readback_digest != bundle["content_sha256"]:
@@ -484,4 +527,96 @@ def restore_organisation(db, payload: bytes | bytearray | str | Mapping[str, Any
     if actor is not None:
         _audit(db, actor, "organisation.restore", target_id, bundle, reason, correlation_id)
     return result
+
+
+def create_export_artifact(db, actor, settings, *, expires_in=timedelta(days=7), files=(), reason="Organisation export",
+                           correlation_id=None):
+    """Create an encrypted, expiring artifact in the command receipt's durable result."""
+    from apps.api.auth import require_role
+    require_role(actor, "admin", "operator")
+    if not isinstance(expires_in, timedelta) or not timedelta(minutes=5) <= expires_in <= timedelta(days=30):
+        raise OrganisationExportError("Export expiry must be between five minutes and thirty days")
+    bundle = export_organisation_bundle(db, actor.organisation_id, actor=actor, reason=reason,
+                                        correlation_id=correlation_id, files=files)
+    artifact_id = str(uuid4())
+    created = datetime.now(UTC)
+    expires = created + expires_in
+    from apps.api.data_crypto import encrypt_secret
+    context = f"organisation-export:{actor.organisation_id}:{artifact_id}"
+    envelope = encrypt_secret(_canonical(bundle).decode("utf-8"), context, settings)
+    return {"artifact_id": artifact_id, "organisation_id": actor.organisation_id,
+            "created_at": created.isoformat(), "expires_at": expires.isoformat(),
+            "content_sha256": bundle["content_sha256"], "envelope": envelope}
+
+
+def open_export_artifact(db, actor, settings, artifact, *, correlation_id=None):
+    """Decrypt and audit an artifact access, refusing expiry or organisation mismatch."""
+    from apps.api.auth import require_role
+    require_role(actor, "admin", "operator")
+    if not isinstance(artifact, Mapping) or (artifact.get("organisation_id") != actor.organisation_id
+                                             and not actor.permits("operator")):
+        raise OrganisationExportError("Export artifact belongs to another organisation")
+    try:
+        expires = datetime.fromisoformat(artifact["expires_at"])
+        if expires <= datetime.now(UTC):
+            raise OrganisationExportError("Export artifact has expired")
+        from apps.api.data_crypto import decrypt_secret
+        context = f"organisation-export:{actor.organisation_id}:{artifact['artifact_id']}"
+        bundle = _load_bundle(decrypt_secret(artifact["envelope"], context, settings))
+    except (KeyError, TypeError, ValueError, RuntimeError) as exc:
+        if isinstance(exc, OrganisationExportError):
+            raise
+        raise OrganisationExportError("Export artifact cannot be opened") from exc
+    if bundle["content_sha256"] != artifact.get("content_sha256"):
+        raise OrganisationExportError("Export artifact checksum mismatch")
+    _audit(db, actor, "organisation.export.access", actor.organisation_id, bundle, "Organisation export accessed", correlation_id)
+    return bundle
+
+
+def export_person_data(db, actor, person_id, *, metadata: MetaData | None = None):
+    """Return a self-service DSAR snapshot limited to one person and organisation."""
+    metadata = metadata or m.Base.metadata
+    person = db.scalar(select(m.Person).where(m.Person.id == person_id, m.Person.organisation_id == actor.organisation_id))
+    if person is None or (actor.person_id != person_id and not actor.permits("admin", "operator")):
+        raise OrganisationExportError("Person data is unavailable")
+    identity_ids = set(db.scalars(select(m.Identity.id).where(m.Identity.person_id == person_id)))
+    selected = {}
+    for name, table in metadata.tables.items():
+        columns = {column.name for column in table.c}
+        predicates = []
+        if "person_id" in columns:
+            predicates.append(table.c.person_id == person_id)
+        if identity_ids and "identity_id" in columns:
+            predicates.append(table.c.identity_id.in_(identity_ids))
+        if name == "people":
+            predicates.append(table.c.id == person_id)
+        if predicates:
+            selected[name] = _table_rows(db, table, or_(*predicates))
+    payload = {"format": 1, "organisation_id": actor.organisation_id, "person_id": person_id,
+               "tables": {name: [{key: _json_value(value) for key, value in row.items()} for row in rows]
+                          for name, rows in sorted(selected.items())}}
+    payload["content_sha256"] = _digest(payload)
+    return payload
+
+
+def verify_person_erasure(db, actor, person_id):
+    """Verify the existing leaver anonymisation contract without exposing old values."""
+    person = db.scalar(select(m.Person).where(m.Person.id == person_id, m.Person.organisation_id == actor.organisation_id))
+    if person is None:
+        raise OrganisationExportError("Person data is unavailable")
+    from .leavers import ANONYMISED_FIELDS
+    if any(getattr(person, field) for field in ANONYMISED_FIELDS):
+        raise OrganisationExportError("Person erasure is incomplete")
+    identity_ids = list(db.scalars(select(m.Identity.id).where(m.Identity.person_id == person_id)))
+    identities = db.scalars(select(m.Identity).where(m.Identity.id.in_(identity_ids))) if identity_ids else ()
+    if any(not identity.disabled or not identity.display_name.startswith("Former staff member")
+           for identity in identities):
+        raise OrganisationExportError("Person erasure is incomplete")
+    accounts = db.scalars(select(m.Account).where(m.Account.identity_id.in_(identity_ids))) if identity_ids else ()
+    if any(account.email for account in accounts):
+        raise OrganisationExportError("Person erasure is incomplete")
+    contacts = db.scalars(select(m.PersonContact).where(m.PersonContact.person_id == person_id))
+    if any(contact.value or contact.visibility_override is not None for contact in contacts):
+        raise OrganisationExportError("Person erasure is incomplete")
+    return {"person_id": person_id, "verified": True, "organisation_id": actor.organisation_id}
 

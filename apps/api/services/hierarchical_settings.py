@@ -16,9 +16,9 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
-from apps.api.auth import has_installation_admin
+from apps.api.auth import Actor
 from apps.api.errors import require
-from packages.contracts.schemas import EffectiveHierarchicalSetting, valid_timezone
+from packages.contracts.schemas import EffectiveHierarchicalSetting, PERMISSIONS, valid_timezone
 from packages.domain.time import now
 
 SYSTEM_SCOPE_ID = "system"
@@ -299,9 +299,14 @@ def platform_upsert(db: Session, **kwargs) -> m.HierarchicalSetting:
     """
     require(kwargs.get("organisation_id") is None and _canonical_scope(kwargs.get("scope_type", "")) == "system",
             "SETTING_SCOPE_INVALID", "Platform writes are only for system settings", 422)
+    actor = db.info.get("authenticated_actor")
     actor_id = kwargs.get("updated_by")
-    require(isinstance(actor_id, str) and has_installation_admin(db, actor_id),
-            "SETTING_AUTH_REQUIRED", "An installation administrator is required for platform writes", 403)
+    require(isinstance(actor, Actor), "SETTING_AUTH_REQUIRED",
+            "Platform writes require an authenticated platform actor", 403)
+    require(isinstance(actor_id, str) and actor.identity_id == actor_id,
+            "SETTING_AUTH_REQUIRED", "Platform writes must name the authenticated actor", 403)
+    require(actor.permits(*PERMISSIONS["platform.organisations"]), "SETTING_AUTH_REQUIRED",
+            "The authenticated actor lacks platform setting permission", 403)
     require(db.info.get("rota_organisation_id") is None, "SETTING_AUTH_REQUIRED",
             "A tenant-bound transaction cannot use the platform write path", 403)
     if db.get_bind().dialect.name == "postgresql":

@@ -34,7 +34,7 @@ from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_a
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps, zone_info
-from .conditions import (COUNTED, EvaluationSnapshot, counting_views, cover_trigger_ids, is_universal_scope, policy_rule_ids, reads_count_buckets, reported_rule_id,
+from .conditions import (COUNTED, EvaluationSnapshot, counting_views, cover_trigger_ids, eligible_supervisors, is_universal_scope, policy_rule_ids, reads_count_buckets, reported_rule_id,  # noqa: E501
                          safety_scope_inputs, scope_matches_throughout, scope_tree, with_older_limits)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, person_free, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, type_department, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
 from .validation import validate_session_setup, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
@@ -1030,7 +1030,7 @@ def _proposal_checks(data, selected, tolerated, gap_before, *, editable=None):
         detail = f.get('detail') or {}
         if f['code'] == leadership.LEAD_COUNT_CONFLICT:
             return not selected.isdisjoint(detail['affected_shift_ids'])
-        if f['code'] == 'SUPERVISION_LEVEL' and detail.get('within') == 'calendar_week':
+        if f['code'] == 'SUPERVISION_LEVEL' and detail.get('within') in {'calendar_week', 'week', 'rota'}:  # noqa: E501
             return not selected.isdisjoint(detail['affected_shift_ids'])
         if f.get('shift_id') in by_id:
             return f['shift_id'] in selected
@@ -1415,7 +1415,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         if f['code'] != 'SUPERVISION_LEVEL':
             return False
         detail = f.get('detail') or {}
-        if detail.get('within') == 'calendar_week':
+        if detail.get('within') in {'calendar_week', 'week', 'rota'}:
             return not editable.isdisjoint(detail['affected_shift_ids'])
         return f['shift_id'] in editable
 
@@ -3199,7 +3199,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         continue
                     gap = spread_gap(spread)
                     name = policy_name(spread, data=data, person_ids=members, session_ids=[sid], start=a, end=b)
-                    pairs_by_supervisor = {supervisor: [] for supervisor in supervisors}
+                    spread_supervisors = list(supervisors)
+                    spread_rule = spread['definition']['rule']
+                    if spread_rule.get('supervisor_conditions') is not None:
+                        spread_supervisors = sorted(eligible_supervisors(data, spread_rule, shift, spread_supervisors))  # noqa: E501
+                    pairs_by_supervisor = {supervisor: [] for supervisor in spread_supervisors}  # noqa: E501
                     for member in members:
                         if pairs_by_trainee.get((sid, member)):
                             for supervisor, pair in pairs_by_trainee[sid, member].items():
@@ -3214,8 +3218,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         constraint = model.add(sum(loads.values()) == sum(choices[sid, pid] for pid in members))
                         strict_constraints.add(constraint.with_name(name).index)
                         if len(loads) > 1:
-                            # One common window over attending supervisors, including those with zero pairs.
-                            floor = model.new_int_var(0, len(members) if _round_check else min(cap, len(members)), 'session_spread_floor')
+                            # One common window over attending supervisors, including those with zero pairs.  # noqa: E501
+                            floor = model.new_int_var(0, len(members) if _round_check else min(cap, len(members)), 'session_spread_floor')  # noqa: E501
                             for supervisor, load in loads.items():
                                 limits = limits_by_supervisor[supervisor]
                                 eligible = [choices[sid, pid] for pid in members
@@ -3253,7 +3257,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                           else [])
                                 )
                             ])
-                            for supervisor in supervisors
+                            for supervisor in spread_supervisors
                         }
                         paired_total = cp_model.LinearExpr.sum(list(eligible_pairs.values()))
                         unpaired_diff = total_members - paired_total
@@ -3266,7 +3270,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             model.add(unpaired_diff <= 0).only_enforce_if(unpaired.Not())
                             breach_flags.append(unpaired)
                         if len(eligible_pairs) > 1:
-                            max_load, min_load, _ = _session_spread_bounds(members, eligible_pairs, supervisors)
+                            max_load, min_load, _ = _session_spread_bounds(members, eligible_pairs, spread_supervisors)
                             if max_load is not None:
                                 spread_diff = max_load - min_load
                                 if isinstance(spread_diff, int):
@@ -3405,7 +3409,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             _add_period_supervision_spread(rota_loads, rota_uppers, rota_worked, 'rota_supervision_spread_tiebreak')
 
     weekly_policies = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'spread_evenly'
-                       and p['definition']['rule'].get('within') == 'calendar_week'
+                       and p['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'}  # noqa: E501
                        and (p['definition']['severity'] == 'mandatory' or not feasibility_only)]
     if weekly_policies:
         def spread_people(shift, definition, a, b):

@@ -59,7 +59,8 @@ DEFINITION = frozenset('''
     duty_type_ids location_ids target_rank_id
     selection_order selection_period sequence_starts_on series_length service_id service_ids session_priority settings
     severity shape share_adjustment share_bound share_by slot source_bindings source_default source_history_id
-    source_manifest_hash source_order sources start_time starts_on strength strict_weekly_group supervisor_conditions
+    source_manifest_hash source_order sources start_time starts_on strength
+    strict_weekly_group supervisor_conditions tie_breaker
     supervisor_ids supervisor_relationship tags target_amount target_share target_strength tiers to_location_id to_start
     to_type_id to_type_ids token tolerance_percent tolerance_units trainee_category_ids trainee_place turn_period
     type_id type_order type_revision unit value values volunteer_required weekdays weekend_days weekend_start weight

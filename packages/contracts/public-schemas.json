@@ -6373,7 +6373,8 @@
               {
                 "enum": [
                   "levelled",
-                  "maximum_gap"
+                  "maximum_gap",
+                  "round_robin"
                 ],
                 "type": "string"
               },
@@ -6402,7 +6403,9 @@
               {
                 "enum": [
                   "session",
-                  "calendar_week"
+                  "calendar_week",
+                  "week",
+                  "rota"
                 ],
                 "type": "string"
               },
@@ -6412,6 +6415,23 @@
             ],
             "default": null,
             "title": "Within"
+          },
+          "tie_breaker": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person_id",
+                  "display_name",
+                  "short_code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tie Breaker"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -8476,7 +8496,9 @@
             "default": "session",
             "enum": [
               "session",
-              "calendar_week"
+              "calendar_week",
+              "week",
+              "rota"
             ],
             "title": "Within",
             "type": "string"
@@ -8485,7 +8507,8 @@
             "default": "levelled",
             "enum": [
               "levelled",
-              "maximum_gap"
+              "maximum_gap",
+              "round_robin"
             ],
             "title": "Mode",
             "type": "string"
@@ -8496,6 +8519,37 @@
             "minimum": 0,
             "title": "Maximum Gap",
             "type": "integer"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "tie_breaker": {
+            "default": "person_id",
+            "enum": [
+              "person_id",
+              "display_name",
+              "short_code"
+            ],
+            "title": "Tie Breaker",
+            "type": "string"
           }
         },
         "required": [
@@ -23511,7 +23565,8 @@
               {
                 "enum": [
                   "levelled",
-                  "maximum_gap"
+                  "maximum_gap",
+                  "round_robin"
                 ],
                 "type": "string"
               },
@@ -23540,7 +23595,9 @@
               {
                 "enum": [
                   "session",
-                  "calendar_week"
+                  "calendar_week",
+                  "week",
+                  "rota"
                 ],
                 "type": "string"
               },
@@ -23550,6 +23607,23 @@
             ],
             "default": null,
             "title": "Within"
+          },
+          "tie_breaker": {
+            "anyOf": [
+              {
+                "enum": [
+                  "person_id",
+                  "display_name",
+                  "short_code"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tie Breaker"
           },
           "trainee_category_ids": {
             "anyOf": [
@@ -25372,7 +25446,9 @@
             "default": "session",
             "enum": [
               "session",
-              "calendar_week"
+              "calendar_week",
+              "week",
+              "rota"
             ],
             "title": "Within",
             "type": "string"
@@ -25381,7 +25457,8 @@
             "default": "levelled",
             "enum": [
               "levelled",
-              "maximum_gap"
+              "maximum_gap",
+              "round_robin"
             ],
             "title": "Mode",
             "type": "string"
@@ -25392,6 +25469,37 @@
             "minimum": 0,
             "title": "Maximum Gap",
             "type": "integer"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "tie_breaker": {
+            "default": "person_id",
+            "enum": [
+              "person_id",
+              "display_name",
+              "short_code"
+            ],
+            "title": "Tie Breaker",
+            "type": "string"
           }
         },
         "required": [

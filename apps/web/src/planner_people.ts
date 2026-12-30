@@ -1,4 +1,4 @@
-import {type Legend,tagChip,rankColour,legend,LEGEND_ORDER,el,icon,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
+import {type Legend,bidi,tagChip,rankColour,legend,LEGEND_ORDER,el,icon,hoverCard,formatDate,formatTime,toLocal,labelOf,empty,button,plural,CAPABILITY,hostLegend,readFailed,overflowMore,note,departmentToday} from './dom.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {describePerson,fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
@@ -329,7 +329,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
       const shut=state.collapsed.has(name),total=list.reduce((a,p)=>a+hoursIn(p.id),0);
       if(state.group!=='none'){
         const rank=groupRank.get(name)||'',hue=rank?rankColour(rank):'';
-        const t=el('button',{type:'button',class:'wk-toggle','aria-expanded':String(!shut)},icon(shut?'chevronRight':'chevronDown'),hue?el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}):null,el('strong',{class:'truncate'},nameOfGroup(name)),el('span',{class:'wk-count'},`${plural(list.length,'person','people')}${withHours?` · ${Math.round(total)} h`:''}`));
+        const t=el('button',{type:'button',class:'wk-toggle','aria-expanded':String(!shut)},icon(shut?'chevronRight':'chevronDown'),hue?el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}):null,el('strong',{class:'truncate'},bidi(nameOfGroup(name))),el('span',{class:'wk-count'},`${plural(list.length,'person','people')}${withHours?` · ${Math.round(total)} h`:''}`));
         t.addEventListener('click',()=>{shut?state.collapsed.delete(name):state.collapsed.add(name);refocus=name;draw();});
         const head=el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),weekView.colourBy==='role'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.75):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
         jobs.push(()=>{rows.push(head);if(refocus===name){refocus='';want=t;}});
@@ -341,8 +341,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         const part=!!only&&only.size<(byPerson.get(person.id)||[]).length;
         // Colour by person: the dot is that hue's mark (Colour by person reads no session).
         const dot=weekView.colourBy==='person'?el('span',{class:'person-dot','aria-hidden':'true'}):null;dot?.classList.add('duty-'+colours.seenChip({} as Row,person.id,dot));
-        const row=el('div',{class:'pg-row person-group'+(name.startsWith('team:')&&name!=='team:'+person.id?' pg-under':''),role:'row','data-row-person':person.id},attachMenu(tag(el('div',{class:'pg-name',role:'rowheader'},describePerson(el('strong',{class:'truncate'},dot,named(person)),person.id,fullNameOf(person)),
-          el('small',{class:'truncate'},breaches.has(person.id)?breachMark(breaches.get(person.id)!):'',hooks.code(person),...tagChips(person))),{kind:'person',person:person.id,label:fullNameOf(person),sub:[rankOf(person.id),hooks.code(person)].join(' · '),days,shifts:mine.map(x=>x.shift.id)},{pin:true}),hooks.menu,{person_id:person.id,day:days[0]},'Actions for '+fullNameOf(person)));
+        const row=el('div',{class:'pg-row person-group'+(name.startsWith('team:')&&name!=='team:'+person.id?' pg-under':''),role:'row','data-row-person':person.id},attachMenu(tag(el('div',{class:'pg-name',role:'rowheader'},describePerson(el('strong',{class:'truncate'},dot,bidi(named(person))),person.id,fullNameOf(person)),
+          el('small',{class:'truncate'},breaches.has(person.id)?breachMark(breaches.get(person.id)!):'',hooks.code(person)?bidi(hooks.code(person)):'',...tagChips(person))),{kind:'person',person:person.id,label:fullNameOf(person),sub:[rankOf(person.id),hooks.code(person)].join(' · '),days,shifts:mine.map(x=>x.shift.id)},{pin:true}),hooks.menu,{person_id:person.id,day:days[0]},'Actions for '+fullNameOf(person)));
         const onDay=new Map<string,typeof mine>();for(const x of mine){const d=dayOf(x.shift);onDay.set(d,[...(onDay.get(d)||[]),x]);}
         for(const d of days){
           const items=onDay.get(d)||[],more=uniform&&items.length>1;
@@ -358,7 +358,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             const chip=el('button',{type:'button','data-session':shift.id,'data-person':person.id,class:`pg-chip${shift.cancelled?' cancelled':''}${shift.context?' sd-greychip':''}${trainee&&!lead?' alone':''}`,
               'aria-label':`${fullNameOf(person)} · ${shift.type_snapshot.name}${shift.cancelled?' · cancelled':''}${shift.locked&&!shift.context?' · locked':''}${parts.some(x=>x.key==='location')?'':' · '+labelOf(placeOf.get(shift.location_id))} · ${formatDate(shift.start,zone)} ${formatTime(p.start,zone)}–${formatTime(p.end,zone)}${lead?' · with '+fullNameOf(lead):trainee?' · without their supervisor':''}${words.length?' · '+words.join(' · '):''}${problem.length?' · '+issueLabel(problem):''}`},
               // The view's properties in its order and form (TL and OT as the key's tags by default); the head in bold.
-              ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),...(lead&&pairs?[key.mark(el('span',{class:'pr'},'↳ '+(weekView.forPrint?leadName(lead):hooks.code(lead))),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1)]:[]));
+              ...itemNodes(parts,key,x=>x===itemHead(parts)?'pg-chip-head':x.key==='time'?'pg-chip-time':'pg-chip-meta',{head:true}),...(lead&&pairs?[key.mark(el('span',{class:'pr'},'↳ ',bidi(weekView.forPrint?leadName(lead):hooks.code(lead))),'pair',el('span',{class:'vs-pair','aria-hidden':'true'},'↳'),'On the same session as their supervisor',1)]:[]));
             // The chip is the drawn mark of its code, its hue and each state it shows (dom.ts legend `mark`).
             chip.classList.add('duty-'+stampChip(chip,shift,person.id));
             // The shared issue marker (D78) at the chip's end, drawn inside it (the chip says the words); its key entry is

@@ -63,7 +63,7 @@ def test_question_group_partition_keeps_inactive_rows_only_in_not_in_force():
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/rules_tree.ts').read_text(encoding='utf-8')
     assert "rows:rows.filter(x=>inForce(x)&&summaries.get(x.e.id)?.question_group===g.key)" in source
     assert "const notInForce=rows.filter(x=>!inForce(x))" in source
-    assert "ruleIsInForce(x.e,linesOf(x.e).map(({line})=>line as RuleLine),effective)" in source
+    assert "ruleIsInForce(x.e,linesOf(x.e),effective)" in source
     assert "const unplaced=rows.filter(x=>inForce(x)&&!asked.some" in source
     assert "const notInForce=rows.filter(x=>!inForce(x))" in source
 

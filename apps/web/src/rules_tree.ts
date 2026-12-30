@@ -811,7 +811,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // "Not in force" is a state group, never a catch-all for missing
     // explanation metadata. Active rules without a question answer get a
     // distinct fallback so they remain visible and are not misreported as off.
-    const inForce=(x:Shown)=>ruleIsInForce(x.e,linesOf(x.e).map(({line})=>line as RuleLine),effective);
+    const inForce=(x:Shown)=>ruleIsInForce(x.e,linesOf(x.e),effective);
     const unplaced=rows.filter(x=>inForce(x)&&!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group));
     const notInForce=rows.filter(x=>!inForce(x));
     return by==='question'

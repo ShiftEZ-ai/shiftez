@@ -264,6 +264,35 @@ def _normalize_pg_indexdef(defn: str) -> str:
     )
 
 
+def _normalize_pg_policy_expr(expr: str | None) -> str | None:
+    """Normalize equivalent PostgreSQL policy deparsing of array literals.
+
+    pg_get_expr may retain redundant parentheses around individual ARRAY
+    elements after pg_dump/pg_restore. They do not change the policy predicate,
+    so compare the canonical expression while preserving all operators and casts.
+    """
+    if expr is None:
+        return None
+
+    def normalize_array(match: re.Match[str]) -> str:
+        body = re.sub(
+            r"\((('[^']*'(?:::[^()\],]+)*)|[A-Za-z_][A-Za-z0-9_.]*)\)",
+            r"\1", match.group(1),
+        )
+        return f"ARRAY[{body}]"
+
+    return re.sub(r"ARRAY\[([^\[\]]*)\]", normalize_array, expr)
+
+
+
+def test_policy_expression_normalization_accepts_parenthesized_array_elements():
+    plain = ("setting_key = ANY (ARRAY['timezone'::character varying, "
+             "'default_timezone'::character varying])")
+    restored = ("setting_key = ANY (ARRAY[('timezone'::character varying), "
+                "('default_timezone'::character varying)])")
+    assert _normalize_pg_policy_expr(restored) == _normalize_pg_policy_expr(plain)
+
+
 def _catalog_snapshot(engine) -> dict:
     with engine.connect() as db:
         rls_flags = {
@@ -279,7 +308,8 @@ def _catalog_snapshot(engine) -> dict:
             ).all()
         }
         policies = sorted(
-            tuple(row)
+            (row[0], row[1], row[2], row[3], row[4],
+             _normalize_pg_policy_expr(row[5]), _normalize_pg_policy_expr(row[6]))
             for row in db.execute(
                 text(
                     "SELECT tablename, policyname, permissive, array_to_string(roles, ','), cmd, qual, with_check "

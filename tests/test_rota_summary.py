@@ -665,3 +665,30 @@ def test_remember_fix_list_reset_since_runs_rota_summary_once_and_matches_two_pa
         'at': next_at, 'day': '2026-10-04', 'ids': [c['id'] for c in first_causes],
     }
     assert submitted_check['fix_list_delta']['summary']['since'] == {'at': next_at, 'cleared': 0, 'new': 0}
+
+
+def test_fix_list_context_derives_scope_for_scope_less_fact_projection(monkeypatch):
+    from packages.domain import conditions
+    from packages.domain.rota_summary import fix_list_context
+
+    rule_id = 'fact-rule'
+    line = {'who': {'match': 'all', 'conditions': [
+        {'field': 'person_ids', 'op': 'any', 'values': ['person-1']},
+    ]}}
+    source = {
+        'id': rule_id, 'name': 'Approved fact', 'revision': 1,
+        'status': 'active', 'active': True,
+        'definition': {'rule': {'kind': 'minimum_cover'}},
+    }
+    expanded = {**source, 'template_line': line}
+    monkeypatch.setattr(conditions, 'active_rules', lambda policies, context=None: [expanded])
+    data = {
+        'policies': [source],
+        'people': {'person-1': {'display_name': 'Synthetic Person'}},
+        'focus_ids': [], 'shifts': [], 'organisation': {'timezone': 'UTC'},
+    }
+
+    context = fix_list_context(data)
+
+    assert context['sources']
+    assert next(iter(context['sources'].values()))['who_label'] == 'Synthetic Person'

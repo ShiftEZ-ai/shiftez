@@ -2862,6 +2862,13 @@ _refused_offers_resumed = WeakKeyDictionary()
 _refused_offers_waiting = WeakKeyDictionary()  # the organisations a round has still to ask
 
 
+def _worker_organisation_ids(engine):
+    """Discover tenant IDs under the narrow queue scope before opening tenant data."""
+    with transaction(engine) as db:
+        bind_worker_queue_scope(db)
+        return list(db.scalars(select(m.Organisation.id)))
+
+
 def prune_security_state(engine, batch=500, *, settings=None):
     """Remove bounded batches of expired sessions, counters and stream leases, and old login attempts, at most
     every 10 minutes. Login attempts are kept for the sign-in rate-limit window plus one day.
@@ -2876,28 +2883,44 @@ def prune_security_state(engine, batch=500, *, settings=None):
     if time.monotonic() - _pruned.get(engine, -3600.0) < 600:
         return 0
     moment = m.now()
+    removed = 0
+    from apps.api.auth import pending_activity_clause
+    from apps.api.services import mailboxes
+    from apps.api.session_activity import prune_orphans
+    cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
+    consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
+    # Discovery is the only cross-tenant operation. Every customer row is then read or
+    # changed in a transaction whose connection is bound to that organisation.
+    for organisation_id in _worker_organisation_ids(engine):
+        tenant_engine = organisation_engine(engine, organisation_id)
+        with transaction(tenant_engine, write=True) as conn:
+            mailboxes.prune(conn, settings)
+            sessions = select(m.Session.id).where(
+                or_(m.Session.expiry_unlimited.is_(False), m.Session.revoked.is_(True)),
+                m.Session.expires_at < cutoff, ~consent,
+                or_(m.Session.revoked.is_(True), ~pending_activity_clause(conn, cutoff))).limit(batch)
+            expired_calls = select(m.AgentCall.id).where(
+                m.AgentCall.created_at < moment - timedelta(days=agent_days)).order_by(
+                m.AgentCall.created_at, m.AgentCall.id).limit(batch)
+            removed += conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
+            removed += conn.execute(delete(m.AgentCall).where(
+                m.AgentCall.id.in_(expired_calls.scalar_subquery()))).rowcount
+        with transaction(tenant_engine) as conn:
+            removed += prune_orphans(conn, batch)
+
+    # Platform-only disposable state has no organisation policy and can be pruned once.
     with transaction(engine, write=True) as conn:
         from apps.api import stream_leases
-        from apps.api.auth import pending_activity_clause
-        from apps.api.services import agent_oauth, mailboxes
-        mailboxes.prune(conn, settings)
-        cutoff = moment - timedelta(days=EXPIRED_SESSION_DAYS)
-        consent = select(m.MailboxOAuthFlow.id).where(m.MailboxOAuthFlow.session_id == m.Session.id).exists()
-        sessions = select(m.Session.id).where(or_(m.Session.expiry_unlimited.is_(False), m.Session.revoked.is_(True)),
-            m.Session.expires_at < cutoff, ~consent,
-            or_(m.Session.revoked.is_(True), ~pending_activity_clause(conn, cutoff))).limit(batch)
+        from apps.api.services import agent_oauth
         attempts = select(m.LoginAttempt.id).where(m.LoginAttempt.created_at < moment - timedelta(
             seconds=settings.password_login_window_seconds) - timedelta(days=1)).limit(batch)
         expired_limits = select(m.RateLimit.key_hash).where(m.RateLimit.expires_at < moment).limit(batch)
-        removed = (conn.execute(delete(m.Session).where(m.Session.id.in_(sessions.scalar_subquery()))).rowcount
-                   + conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
-                   + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
-                   + agent_oauth.prune_expired_consents(conn, moment, batch)
-                   + stream_leases.prune_expired(conn, batch))
-    # Commit disposable state even if separately privileged audit retention is unavailable.
-    from apps.api.session_activity import prune_orphans
-    with transaction(engine) as conn:
-        removed += prune_orphans(conn, batch)
+        removed += (conn.execute(delete(m.LoginAttempt).where(m.LoginAttempt.id.in_(attempts.scalar_subquery()))).rowcount
+                    + conn.execute(delete(m.RateLimit).where(m.RateLimit.key_hash.in_(expired_limits.scalar_subquery()))).rowcount
+                    + agent_oauth.prune_expired_consents(conn, moment, batch)
+                    + stream_leases.prune_expired(conn, batch))
+
+    # Commit disposable audit state even if separately privileged retention is unavailable.
     with transaction(engine, write=True) as conn:
         if engine.dialect.name == "postgresql":
             removed += conn.scalar(text("SELECT prune_auth_login_events(:days, :batch)"),
@@ -2908,10 +2931,6 @@ def prune_security_state(engine, batch=500, *, settings=None):
                 m.AuthLoginEvent.created_at, m.AuthLoginEvent.id).limit(batch)
             removed += conn.execute(delete(m.AuthLoginEvent).where(
                 m.AuthLoginEvent.id.in_(expired_events.scalar_subquery()))).rowcount
-        expired_calls = select(m.AgentCall.id).where(
-            m.AgentCall.created_at < moment - timedelta(days=agent_days)).order_by(
-            m.AgentCall.created_at, m.AgentCall.id).limit(batch)
-        removed += conn.execute(delete(m.AgentCall).where(m.AgentCall.id.in_(expired_calls.scalar_subquery()))).rowcount
     _pruned[engine] = time.monotonic()
     return removed
 
@@ -2922,13 +2941,17 @@ def prune_feedback_screenshots(engine, batch=500):
         return 0
     _feedback_pruned[engine] = time.monotonic()
     moment = m.now()
-    expired = select(m.FeedbackReport.id).where(
-        m.FeedbackReport.screenshot.is_not(None),
-        m.FeedbackReport.created_at <= moment - timedelta(days=FEEDBACK_SCREENSHOT_DAYS),
-    ).order_by(m.FeedbackReport.created_at).limit(batch)
-    with engine.begin() as conn:
-        return conn.execute(update(m.FeedbackReport).where(m.FeedbackReport.id.in_(expired.scalar_subquery())).values(
-            screenshot=None, screenshot_media_type=None)).rowcount
+    removed = 0
+    for organisation_id in _worker_organisation_ids(engine):
+        expired = select(m.FeedbackReport.id).where(
+            m.FeedbackReport.screenshot.is_not(None),
+            m.FeedbackReport.created_at <= moment - timedelta(days=FEEDBACK_SCREENSHOT_DAYS),
+        ).order_by(m.FeedbackReport.created_at).limit(batch)
+        with transaction(organisation_engine(engine, organisation_id), write=True) as db:
+            removed += db.execute(update(m.FeedbackReport).where(
+                m.FeedbackReport.id.in_(expired.scalar_subquery())).values(
+                    screenshot=None, screenshot_media_type=None)).rowcount
+    return removed
 
 
 def prune_bulk_staged(engine):
@@ -2936,7 +2959,9 @@ def prune_bulk_staged(engine):
     if time.monotonic() - _bulk_staged_pruned.get(engine, -3600.0) < 600:
         return 0
     from apps.api.services.bulk_staged import EXPIRE_BATCH_SIZE, expire
-    count = retry_write(engine, expire)
+    count = 0
+    for organisation_id in _worker_organisation_ids(engine):
+        count += retry_write(organisation_engine(engine, organisation_id), expire)
     # Drain a full batch on the next pass instead of leaving a retention backlog for ten minutes.
     if count < EXPIRE_BATCH_SIZE:
         _bulk_staged_pruned[engine] = time.monotonic()
@@ -3191,6 +3216,7 @@ def fill_supersessions(engine, *, settings=None):
         from apps.api.services.jobs import (apply_supersession_backfill, prepare_supersession_backfill)
         # The potentially expensive JSON scan and supersession computation are read-only.
         with transaction(engine) as db:
+            bind_worker_queue_scope(db)
             if engine.dialect.name == 'postgresql':
                 timeout_ms = min(settings.command_statement_timeout_ms,
                                  max(1, settings.command_write_budget_ms - 1000))
@@ -3205,7 +3231,9 @@ def fill_supersessions(engine, *, settings=None):
             return 0
         if not records:
             raise RuntimeError('supersession backfill found pending rows without readable facts')
-        count = retry_write(engine, lambda db: apply_supersession_backfill(db, records), serialize=False)
+        organisation_id = records[0]['organisation_id']
+        count = retry_write(organisation_engine(engine, organisation_id),
+                            lambda db: apply_supersession_backfill(db, records), serialize=False)
     except Exception:
         failures = _supersessions_failures.get(engine, 0) + 1
         _supersessions_failures[engine] = failures
@@ -3234,14 +3262,15 @@ def prune_generation_state(engine, *, settings=None):
     if time.monotonic() - _generation_pruned.get(engine, -3600.0) < 600:
         return 0
     settings = settings or engine.get_execution_options().get('rota_write_settings') or Settings.from_env()
-    retry_write(engine, lambda db: prune_abandoned_feasibility_results(db, settings.worker_batch_size), serialize=False)
     with transaction(engine) as db:
         bind_worker_queue_scope(db)
         organisations = list(db.scalars(select(m.Department.organisation_id).join(
-            m.Job, m.Job.department_id == m.Department.id).where(m.Job.kind == 'generation',
-            or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None))).distinct()))
+            m.Job, m.Job.department_id == m.Department.id).where(m.Job.kind == 'generation').distinct()))
     count = 0
     for organisation_id in organisations:  # whether a rota is still a draft is read under its own organisation
+        retry_write(organisation_engine(engine, organisation_id),
+                    lambda db: prune_abandoned_feasibility_results(db, settings.worker_batch_size),
+                    serialize=False)
         count += retry_write(organisation_engine(engine, organisation_id), lambda db: prune_generation_resume(
             db, days=settings.generation_resume_days, limit=settings.worker_batch_size,
             organisation_id=organisation_id), serialize=False)

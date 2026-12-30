@@ -179,6 +179,25 @@ def test_starting_up_names_an_organisation_first(h, runtime):  # noqa: F811
 
 
 @pytest.mark.postgres
+def test_housekeeping_never_reads_forced_rls_rows_without_a_scope(h, runtime):  # noqa: F811
+    """Maintenance discovery may use the queue scope, but tenant rows stay tenant-bound."""
+    engine = runtime.worker_engine
+    guard_published_rotas(h.app.state.engine)
+    for marker in (worker._pruned, worker._feedback_pruned, worker._bulk_staged_pruned,
+                   worker._generation_pruned, worker._supersessions_filled):
+        marker.pop(engine, None)
+    with watched(engine) as seen:
+        worker.prune_security_state(engine, settings=h.settings)
+        worker.prune_feedback_screenshots(engine)
+        worker.prune_bulk_staged(engine)
+        worker.prune_generation_state(engine, settings=h.settings)
+        worker.fill_supersessions(engine, settings=h.settings)
+    early = sorted({(table, scope) for table, named, _, scope in seen.reads
+                    if not named and scope != 'worker.queue'})
+    assert not early
+
+
+@pytest.mark.postgres
 def test_email_recovery_names_its_organisation_first(h, runtime, monkeypatch):  # noqa: F811
     """Email recovery and the result-store probe run under the worker's organisation-bound login."""
     configuration(h)

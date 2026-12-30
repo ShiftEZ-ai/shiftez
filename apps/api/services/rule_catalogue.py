@@ -3050,7 +3050,9 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
             return {"duplicates": [], "overlaps": [], "line_overlaps": {}, "line_replaces": {}, "line_holds_again": {}, "warnings": [], "counting_attention": counting, "dated": dated, "block_years": [], "inherited": {},
                     "issues": [{"field": "rule.lines", "code": "INVALID_RULE_DEFINITION", "message": str(error)}]}
         [row] = _tagged(data, [row])  # a #tag who is a group, as every check reads it
-        would, held = _reach(data, [row], a, b, include_held=True)
+        reach_day = strength_day or today
+        same_reach_day = first == reach_day and last == reach_day + timedelta(days=1)
+        would, held = _reach(data, [row], a, b, include_held=same_reach_day)
         defaults_changed = False
         settings_available = definition['rule']['settings'] or any(line['settings'] for line in lines)
         levels = {number['level'] for line in lines for number in line['numbers'].values()}
@@ -3107,7 +3109,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                             refusals=reach_refusals)['details'].get(row['id'], {'lines': []})
         rule, tagged = row["definition"]["rule"], row["definition"]["rule"]["lines"]
         if defaults_changed:
-            would, held = _reach(data, [row], a, b, include_held=True)
+            would, held = _reach(data, [row], a, b, include_held=same_reach_day)
         if strength_day is not None:
             from packages.domain.time import local_midnight
             zone = data['organisation']['timezone']
@@ -3147,6 +3149,27 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_re
                      for line, said in line_relations(once, would, _include_subsumption=True).items() if line not in twice} if not issues else {}
         if relations_only:
             return {'relations': relations}
+        if not same_reach_day and not issues:
+            # Reach counts are for `reach_day` (matching GET /api/rules/catalogue), not the wider multi-day check
+            # window that covers future-starting or ended lines for warnings and overlap analysis.
+            from packages.domain.rule_lines import when
+            from packages.domain.time import local_midnight
+            reach_day_str = reach_day.isoformat()
+            if any((s_start is None or str(s_start) <= reach_day_str) and (s_end is None or str(s_end) > reach_day_str)
+                   for s_start, s_end in (when(definition['rule'], line) for line in lines)):
+                if first <= reach_day < last:
+                    zone = data['organisation']['timezone']
+                    today_a = local_midnight(reach_day, zone)
+                    today_b = local_midnight(reach_day + timedelta(days=1), zone)
+                    _, held = _reach(data, [row], today_a, today_b, include_held=True)
+                else:
+                    today_inputs, today_a, today_b = people_period(db, actor, reach_day, reach_day + timedelta(days=1))
+                    today_data = {k: v for k, v in today_inputs.items()
+                                  if k not in ('scheduling_facts', 'source_bindings', '_catalogue_v2_materialized')}
+                    [today_row] = _tagged(today_data, [{**row, 'definition': definition}])
+                    _, held = _reach(today_data, [today_row], today_a, today_b, include_held=True)
+            else:
+                held = {}
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         near = {'data': people_inputs, 'first': first, 'a': a, 'b': b, 'would': would}
         taken = winning_today(once, would, by_number)

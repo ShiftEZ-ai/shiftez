@@ -8238,3 +8238,17 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
 }
 }
+
+/* Security Center cards stay compact on desktop and stack cleanly on phones. */
+.security-card-body{display:grid;gap:1rem}
+.security-row{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.75rem 0;border-bottom:1px solid var(--line)}
+.security-row:last-child{border-bottom:0}
+.security-row small{display:block}
+.security-list{display:grid;gap:.25rem}
+.security-actions{display:flex;flex-wrap:wrap;gap:.5rem}
+.security-setup{display:grid;gap:.65rem;padding:.75rem;border:1px solid var(--line);border-radius:.5rem;background:var(--subtle)}
+.security-qr{width:180px;height:180px;image-rendering:auto;background:#fff;padding:.5rem}
+.security-secret code,.security-codes code{user-select:all;overflow-wrap:anywhere}
+.security-codes{display:grid;grid-template-columns:repeat(auto-fit,minmax(10rem,1fr));gap:.35rem}
+.security-codes code{padding:.35rem .5rem;background:var(--bg);border:1px solid var(--line);border-radius:.25rem}
+@media (max-width:720px){.security-row{align-items:flex-start}.security-row button{flex:0 0 auto}.security-actions>*{flex:1 1 auto}}

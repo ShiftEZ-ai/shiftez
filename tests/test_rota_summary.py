@@ -681,7 +681,7 @@ def test_fix_list_context_derives_scope_for_scope_less_fact_projection(monkeypat
         'definition': {'rule': {'kind': 'minimum_cover', 'lines': [line]}},
     }
     expanded = {**source, 'template_line': {'id': 'line-1', 'line': 0, 'slot': 'minimum'}}
-    monkeypatch.setattr(conditions, 'active_rules', lambda policies, context=None: [expanded])
+    monkeypatch.setattr(conditions, 'active_rules', lambda policies, context=None, **kwargs: [expanded])
     data = {
         'policies': [source],
         'people': {'person-1': {'display_name': 'Synthetic Person'}},

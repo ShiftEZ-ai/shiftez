@@ -6186,10 +6186,19 @@ class OpposingMaximum(Schema):
     text: str
 
 
+class LeadPoolBreakdown(Schema):
+    category: int = Field(ge=0)
+    service_eligibility: int = Field(ge=0)
+    duty_type: int = Field(ge=0)
+    tier: int = Field(ge=0)
+    availability: int = Field(ge=0)
+
+
 class FindingCause(Schema):
     code: FindingCauseCode
     maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
     eligible_people_basis: Literal['potential_cover_known_records'] | None = None
+    eligible_people_breakdown: LeadPoolBreakdown | None = Field(default=None, exclude_if=lambda value: value is None)
     sessions_found: int = Field(ge=0)
     eligible_people: int = Field(ge=0)
     places_available: int | None = Field(default=None, ge=0)
@@ -6218,8 +6227,8 @@ def _explanation_dropped(part, value, error):
     """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave.
     Each kind once per process: a check stored in an older shape is read again and again until its rota is rechecked."""
     code = value.get('code') if isinstance(value, dict) else None
-    known = {name for model in (FindingCause, QuotaProration, FindingFixHint, FindingFixPrefill, FindingSeriesMatch,
-                                FindingCauseGroup) for name in model.model_fields}
+    known = {name for model in (FindingCause, LeadPoolBreakdown, QuotaProration, FindingFixHint, FindingFixPrefill,
+                                FindingSeriesMatch, FindingCauseGroup) for name in model.model_fields}
     code = code if code in get_args(FindingCauseCode) else 'unknown'
     fields = sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str))
                      for e in error.errors(include_url=False, include_input=False)})
@@ -6303,6 +6312,12 @@ PublicFixHints = Annotated[list[FindingFixHint], _fitting_rows('fix_hints')]
 FailureClass = Literal['data', 'configuration', 'code']
 RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
 EvidenceState = Literal['unknown', 'confirmed_ineligible']  # No record at all, or a record that rules the person out.
+EffectiveRecordState = Literal['current', 'future', 'historical', 'inactive', 'missing']
+
+
+class EffectiveRecordInterval(Schema):
+    starts_at: datetime | None = None
+    ends_at: datetime | None = None
 
 
 class FindingSummary(Schema):
@@ -6739,6 +6754,7 @@ class RotaSummary(Schema):
     workspace_id: ID
     revision: int
     fingerprint: str
+    release_evidence: dict[str, Any] = Field(default_factory=dict)
     as_of: datetime
     checked: bool
     valid: bool | None
@@ -11548,6 +11564,9 @@ class PlanningRecordReference(Schema):
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
     evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_state: EffectiveRecordState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_interval: EffectiveRecordInterval | None = Field(default=None, exclude_if=lambda value: value is None)
     failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
@@ -11570,6 +11589,9 @@ class PlanningCandidate(Schema):
 
 class ReadinessGroup(SolverExclusionCount):
     evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_state: EffectiveRecordState | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    effective_interval: EffectiveRecordInterval | None = Field(default=None, exclude_if=lambda value: value is None)
     assignment_type_id: str
     start: datetime
     end: datetime
@@ -11583,6 +11605,10 @@ class ReadinessRecordIssue(Schema):
     code: PlanningExclusionCode
     finding_key: str | None = None
     evidence_state: EvidenceState | None = None
+    effective_state: EffectiveRecordState | None = None
+    effective_reason: str | None = None
+    effective_interval: EffectiveRecordInterval | None = None
+    effective_state_counts: dict[EffectiveRecordState, int] = Field(default_factory=dict)
     failure_class: FailureClass = 'data'
     remediation_type: RemediationType = 'data'
     service_id: str | None = None

@@ -52,7 +52,6 @@ BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/auth/logout"),
     ("POST", "/auth/refresh"),
     ("POST", "/api/account/password"),
-    ("POST", "/api/ui-preference"),
     ("POST", "/api/billing/checkout"),
     ("POST", "/api/billing/checkout/refresh"),
 })

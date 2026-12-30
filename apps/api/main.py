@@ -6470,8 +6470,10 @@ def create_app(settings: Settings | None = None, engine=None):
         options = {"secure": secure, "httponly": True, "samesite": "lax", "path": "/"}
         if value.ui == "auto":
             response.delete_cookie(name, **options)
+        elif value.ui == "v1":
+            response.set_cookie(name, "v1", **options)
         else:
-            response.set_cookie(name, value.ui, **options)
+            response.set_cookie(name, "v2", **options)
         response.headers["Cache-Control"] = "no-store"
         return response
 

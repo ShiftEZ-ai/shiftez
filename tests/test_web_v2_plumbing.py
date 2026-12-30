@@ -55,7 +55,7 @@ def test_authenticated_preference_requires_csrf_and_sets_cookie(h, monkeypatch, 
     without_csrf = TestClient(h.app, base_url=h.settings.public_origin)
     without_csrf.cookies.update(client.cookies)
     without_csrf.headers["origin"] = h.settings.public_origin
-    assert without_csrf.post("/api/ui-preference", json={"ui": "auto"}).status_code == 401
+    assert without_csrf.post("/api/ui-preference", json={"ui": "auto"}).status_code == 403
 
 
 def test_contract_generator_is_deterministic_and_check_detects_drift(tmp_path):

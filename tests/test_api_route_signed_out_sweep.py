@@ -161,6 +161,8 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
         "token": MISSING_TOKEN,
         "organisation_id": h.seed["organisation_id"],
         "workspace_id": workspace["id"],
+        "asset_path": "missing.js",
+        "rest": "missing",
     }
     queries = {
         **QUERY_SAMPLES,
@@ -190,7 +192,9 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
     with TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as client:
         for method, template, route in ordered:
             key = (method, template)
-            path = "/assets/sample.js" if isinstance(route, Mount) else template.format_map(samples)
+            path = "/assets/sample.js" if isinstance(route, Mount) else template.replace(
+                "{asset_path:path}", "{asset_path}"
+            ).replace("{rest:path}", "{rest}").format_map(samples)
             params = queries.get(template) if method == "GET" else None
             http_method = "GET" if method == "MOUNT" else method
 

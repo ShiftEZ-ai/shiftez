@@ -2,7 +2,7 @@ version: 1
 service: web-rum
 privacy: "Aggregates must retain metric names, bounded route buckets, build, and organisation scope only. Never alert on or retain request content or person identifiers."
 runbooks:
-  rum: "docs/runbooks/rum.md"
+  rum: "infra/service/rum-runbook.md"
 alerts:
   - name: web_lcp_p75_high
     metric: lcp

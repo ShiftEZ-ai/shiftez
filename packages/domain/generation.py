@@ -20,7 +20,10 @@ from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
-from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
+from .time import (
+    aware, duration_hours, local_midnight, union_hours, overlaps, dated_span,
+    week_start_of,
+)
 from .assignment_override import has_override_reason
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
@@ -69,7 +72,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 92: replaced minimum share covers the same days as counted work across dated dimension changes (#5105).
 # 93: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 95: both duties of an overlap count against limit excuses (#5283).
-ALGORITHM_VERSION = "bounded-greedy-95"
+# 97: weekly duty strength is anchored at the duty start (#5097).
+# 98: reserved engine tuple for PR #5372 after syncing origin/main.
+ALGORITHM_VERSION = "bounded-greedy-98"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -232,7 +237,7 @@ def unmet_requirements(validation):
 def preference_window(data, policy, shift):
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
     day = aware(shift['start']).astimezone(ZoneInfo(zone)).date()
-    first = (day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)
+    first = (day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)
              if rule.get('balance_window', 'week') == 'week'
              else day - timedelta(days=rule.get('balance_window_days', 28) - 1))
     last = first + timedelta(days=7) if rule.get('balance_window', 'week') == 'week' else day + timedelta(days=1)
@@ -903,7 +908,7 @@ def _required_overtime_limits(data, limits, policy):
         yield pairs
     for pairs in series.values():
         blocks = [(cap['starts_on'], cap['ends_on']) for _, cap in pairs]
-        if overtime_series(blocks, data['organisation'].get('week_start', 0)):
+        if overtime_series(blocks, week_start_of(data)):
             yield pairs
         else:
             yield from ([pair] for pair in pairs)

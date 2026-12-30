@@ -81,7 +81,9 @@ from .rule_serialization import stored_definition
 # 121: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 123: both duties of an overlap count against limit excuses (#5283).
 # 124: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
-COMPILER_VERSION = 'cp-sat-124'
+# 125: weekly duty strength is anchored at the duty start (#5097).
+# 127: reserved engine tuple for PR #5372 after syncing origin/main.
+COMPILER_VERSION = 'cp-sat-127'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

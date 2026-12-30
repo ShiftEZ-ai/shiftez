@@ -1,5 +1,5 @@
 import {openChange,sheetCode,stagedNotice} from './openers.js';
-import {readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,syncContainedLayout,toggleClass,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {bidi,readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,syncContainedLayout,toggleClass,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
@@ -22,6 +22,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {collator} from './dom.js';  // the one collator for every list's sort and value order
 import {groupToggle as sharedGroupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {focusQuietly,helpKeptShut} from './dom.js';  // help kept shut stays shut through a redraw
 import {panelSearch} from './dom.js';  // the one search box: Esc clears first (UX › controls S9)
 
 /**
@@ -2012,7 +2013,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const limited=(k:string,rows:T[],name:string):[T[],HTMLElement|null]=>{const n=spec.groupLimit;if(!n||unlimited.has(k)||rows.length<=n+1)return [rows,null];
     return [rows.slice(0,n),button(`Show ${rows.length-n} more`,()=>{unlimited.add(k);redraw();},'link-button',{'aria-label':`Show ${rows.length-n} more in ${name==='—'?'None':name}`})];};
   // The redraw replaces the toggle: keep keyboard focus on the same group instead of dropping it to the page.
-  const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':name),n,!closed,()=>{
+  const groupToggle=(k:string,n:string,closed:boolean,name=k)=>sharedGroupToggle(el('strong',name.length>56?{'data-tip':name}:{},name==='—'?'None':bidi(name)),n,!closed,()=>{
     v.collapsed=closed?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];redraw();[...body.querySelectorAll<HTMLElement>('.dt-group-toggle')].find(x=>x.dataset.group===k)?.focus({preventScroll:true});},
     {cls:'dt-group-toggle',attrs:{'data-group':k}});
   function grouped(items:T[],key:string){
@@ -2051,7 +2052,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     if(account!==tableAccount)return;  // a delayed search from a signed-out table cannot write into another account
     const scroller=body.querySelector<HTMLElement>(':scope>.table-scroll');
     const left=scroller?.isConnected?scroller.scrollLeft:v.scroll?.left||0,top=scroller?.isConnected?scroller.scrollTop:v.scroll?.top||0;
-    const active=document.activeElement as HTMLElement|null,focused=active&&root.contains(active)?active:null;
+    const active=document.activeElement as HTMLElement|null,focused=active&&root.contains(active)?active:null,quiet=helpKeptShut(focused);
     const focusKey=focused?.getAttribute('data-focus-key')||null;
     const row=focused?.closest<HTMLElement>('[data-row]'),cell=focused?.closest<HTMLElement>('[data-col]'),group=focused?.closest<HTMLElement>('[data-group]');
     const col=cell?`[data-col="${CSS.escape(cell.dataset.col!)}"]`:'';
@@ -2184,7 +2185,7 @@ export function dataTable<T>(spec:TableSpec<T>){
       body.replaceChildren(spec.timeline!.draw(groupKey?grouped(rows,groupKey).map(([k,items,name])=>({key:k,name:name==='—'?'None':name,rows:items})):[{key:'',name:'',rows}],
         {start:w.start,end:w.end,zoom:zoomNow(),settings:s,collapsed:v.collapsed,toggle:k=>{v.collapsed=v.collapsed.includes(k)?v.collapsed.filter(x=>x!==k):[...v.collapsed,k];draw();},
           sub:r=>shownCols().slice(1,4).map(c=>c.text?.(r)||'').filter(Boolean).join(' · ')}));}
-    else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items,name])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},name==='—'?'None':name),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
+    else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items,name])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},name==='—'?'None':bidi(name)),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
     }
     renderPager(pager,{
       show:pages>1&&layout!=='calendar'&&layout!=='timeline',
@@ -2200,12 +2201,13 @@ export function dataTable<T>(spec:TableSpec<T>){
     const next=body.querySelector<HTMLElement>(':scope>.table-scroll');if(next?.isConnected&&(v.scroll.top!==0||(inPlace?top:left)!==0)){next.scrollLeft=left;next.scrollTop=v.scroll.top;v.scroll.left=next.scrollLeft;v.scroll.top=next.scrollTop;}
     if(spec.id==='rule-line-db')syncContainedLayout(typeof root.closest==='function'?root.closest<HTMLElement>('#main.page-contained'):null);
     // Redrawn controls keep keyboard ownership; focusing must not undo the scroll position just restored.
-    if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});  // its row moved
+    const give=(n:HTMLElement)=>{if(quiet)focusQuietly(n);else n.focus({preventScroll:true});};
+    if(focused?.isConnected&&document.activeElement===document.body)give(focused);  // its row moved
     if(focused&&!focused.isConnected&&(focusKey||focusSelector)&&document.activeElement===document.body){
       const byKey=focusKey?root.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape(focusKey)}"]`):null;
       const host=focusSelector?root.querySelectorAll<HTMLElement>(focusSelector)[focusAt]:undefined;
       const target=byKey||(focusIndex<0?host:host?.querySelectorAll<HTMLElement>(focusables)[focusIndex]);
-      (target?.matches(':disabled')?pager.querySelector<HTMLElement>('button:not(:disabled)')||next:target||next)?.focus({preventScroll:true});}
+      const to=target?.matches(':disabled')?pager.querySelector<HTMLElement>('button:not(:disabled)')||next:target||next;if(to)give(to);}
   }
   // A pinned preset owns the layout, including when a default supplies the day.
   function apply(d:Definition,id:string,reset=false,preset=''){

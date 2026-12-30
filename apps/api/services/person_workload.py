@@ -1,6 +1,7 @@
 """Person workload from effective departmental publications and shared scheduled metrics."""
 
-from packages.domain.recurrence import inactive
+from contextvars import ContextVar
+from packages.domain.recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from collections import defaultdict
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -16,16 +17,20 @@ from apps.api.snapshots import (
     shift_records, workspace_shifts,
 )
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
-from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
+from packages.domain.conditions import (OWN_LINE, active_rules, change_points, freeze_key, read_once, replaced_people, scope_tree,
+                                        selector_sources, with_tags, scope_matches_throughout)
 from packages.domain.fairness import local_day, offered_amounts, offered_context
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
 from packages.domain.reports import workload
-from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
+from packages.domain.time import (
+    aware, duration_hours, local_midnight, now, overlaps, union_hours, week_start_of,
+)
 from packages.domain.weekends import participant_weekends, weekend_shape
 from packages.domain.validation import (
-    _policy_scope_key, ancestor_ids, evaluate, exception_for, index_person_rows, pair_scope, person_scope_ids,
-    within_dates, workload_day_runs, workload_gaps, workload_predecessors, workload_selected, workload_windows,
+    _policy_scope_key, ancestor_ids, counted_in, deciding, evaluate, exception_for, gives_number, index_person_rows,
+    pair_scope, person_scope_ids, within_dates, workload_day_runs, workload_gaps, workload_predecessors,
+    workload_selected, workload_windows,
 )
 from .common import local_date_span, scoped
 from .fairness import READERS, department_data, period_records, viewer
@@ -37,7 +42,23 @@ from apps.api.services.common import neutral_rota_name
 
 
 TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
+
+
+def _active_rules_cache():
+    """Return the request-local cache without exposing a process-wide tenant mapping."""
+    try:
+        return _active_rules_cache.value
+    except AttributeError:
+        _active_rules_cache.value = ContextVar('person_workload_active_rules_cache', default=None)
+        return _active_rules_cache.value
 TURNAROUND_CONTEXT_DAYS = 31
+
+
+def _person_workload_scope_key(policy):
+    """Stable workload cache identity for a resolved rule and its counted scope."""
+    return (freeze_key(policy['definition']['scope']),
+            freeze_key(policy['_counted_scope']) if '_counted_scope' in policy else None,
+            tuple(map(id, policy.get('_others', ()))))
 
 
 def longest_min_rest_hours(db, department_id: str) -> float | None:
@@ -116,6 +137,8 @@ def own_published_duties(db, department_id: str, person_id: str, start: date, en
     lo, hi = local_date_span(start, end, zone)
     reach = start - timedelta(days=3) if start > date.min + timedelta(days=3) else None  # a duty begun before the window
     counted = {pub.workspace_id: until(pub) for pub in counted_publications(db, [department_id], reach, end, light=True)}
+    if not counted:
+        return []
     query = (
         select(
             m.Assignment.id,
@@ -326,17 +349,17 @@ def _applies_during(data, policy, person_id, a, b):
 def _totals(data, person_id, first, last, offers=None):
     zone = data['organisation']['timezone']
     a, b = local_midnight(first, zone), local_midnight(last, zone)
-    snapshot = {'shifts': data['shifts'], 'people': data['people'], 'workspace': data['workspace'],
-                'timezone': zone, 'metric_version': 'scheduled-v2',
+    snapshot = {**data, 'timezone': zone, 'metric_version': 'scheduled-v2',
                 'input_revision': data['organisation']['input_revision'],
                 'availability_revision': data['organisation']['availability_revision']}
     rows = workload(snapshot, person_id, a, b)['rows']
     row = rows[0] if rows else {}
     policy = {'definition': {'scope': {}, 'rule': {'metric': 'session_units', 'assignment_type_ids': [],
                                                 'participation': [], 'overtime': 'include'}}}
+    closure_policies = active_absence_closure_policies(data)
     units = 0.0
     for shift in data['shifts']:
-        if inactive(shift):
+        if not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
         for participant in shift['participants']:
             if participant['person_id'] == person_id:
@@ -366,7 +389,9 @@ def _weekends(data, person_id, first, last):
     # Without a rule that counts weekends, the department's own weekend, as the fairness screens count it.
     own = weekend_shape(data['department'].get('weekend_days'))
     definitions = definitions or {(own['weekend_start'], own['weekend_days'])}
-    worked = [p for shift in data['shifts'] if not inactive(shift)
+    closure_policies = active_absence_closure_policies(data)
+    worked = [p for shift in data['shifts']
+              if counts_in_workload_targets(data, shift, policies=closure_policies)
               for p in shift['participants'] if p['person_id'] == person_id and first <= local_day(p['start'], zone) < last]
     return [{'weekend_start': start, 'weekend_days': length,
              'value': len(set().union(*(participant_weekends(p, zone, {'weekend_start': start, 'weekend_days': length})
@@ -374,25 +399,122 @@ def _weekends(data, person_id, first, last):
             for start, length in sorted(definitions)]
 
 
+def _scope_mentions_person(scope, person_id):
+    if scope.get('person_id') == person_id or person_id in (scope.get('person_ids') or ()):
+        return True
+    tree = scope_tree(scope)
+
+    def leaf_matches(node):
+        if node.get('field') not in {'person_id', 'person_ids'}:
+            return None
+        if node.get('op', 'any') in {'none', 'is_not'}:
+            return None
+        values = set(node.get('values') or ())
+        if node.get('field') == 'person_id' and node.get('value') is not None:
+            values.add(node['value'])
+        return person_id in values
+
+    def walk(node):
+        results = [walk(child) if 'conditions' in child else leaf_matches(child)
+                   for child in node.get('conditions', ())]
+        known = [result for result in results if result is not None]
+        if not known:
+            return None
+        return all(known) if node.get('match', 'all') == 'all' else any(known)
+
+    return bool(tree and walk(tree))
+
+
+def _scope_mentions_person_dimension(scope):
+    """Whether a scope positively restricts to named people (ignoring exclusions like `none`/`is_not`)."""
+    if scope.get('person_id') or scope.get('person_ids'):
+        return True
+    tree = scope_tree(scope)
+
+    def walk(node):
+        results = []
+        for child in node.get('conditions', ()):
+            if 'conditions' in child:
+                results.append(walk(child))
+            elif (child.get('field') in {'person_id', 'person_ids'}
+                  and child.get('op', 'any') not in {'none', 'is_not', 'empty', 'not_empty'}):
+                results.append(True)
+            else:
+                results.append(False)
+        if not results:
+            return False
+        return any(results) if node.get('match', 'all') == 'all' else all(results)
+
+    return bool(tree and walk(tree))
+
+
+def _scope_mentions_session(scope):
+    """Whether a scope names work-side facts that must filter counted duties."""
+    session_fields = {'service_id', 'service_ids', 'location_id', 'location_ids',
+                      'assignment_type_id', 'assignment_type_ids'}
+    if any(scope.get(field) for field in session_fields):
+        return True
+    tree = scope_tree(scope)
+
+    def walk(node):
+        return any(
+            child.get('field') in session_fields
+            or ('conditions' in child and walk(child)
+            )
+            for child in node.get('conditions', ())
+        )
+
+    return bool(tree and walk(tree))
+
+
+def _scope_field_values(scope, field):
+    values = set()
+    if field == 'person_id' and scope.get(field):
+        values.add(scope[field])
+    values.update(scope.get(field + 's', ()) if field.endswith('_id') else ())
+    tree = scope_tree(scope)
+
+    def walk(node):
+        for child in node.get('conditions', ()):
+            if child.get('field') == field:
+                values.update(child.get('values') or ())
+            if 'conditions' in child:
+                walk(child)
+
+    if tree:
+        walk(tree)
+    return values
+
+
 def _limit_usage(data, policy, person_id, entries, a, b):
+    decide = deciding(data, policy, person_id, entries)
+    if decide is not None:
+        definition = policy['definition']
+        policy = {**policy, 'definition': {**definition, 'scope': replaced_people(data, definition['scope'])}}
     if not _applies_during(data, policy, person_id, a, b):
         return
     rule = policy['definition']['rule']
     zone = data['organisation']['timezone']
-    week_start = data['organisation']['week_start']
+    week_start = week_start_of(data)
     selected, _ = workload_selected(data, policy, person_id, entries)
+    # A replacement or clinic/duty-type limit may count a broader period when
+    # deciding which number applies, while the workload page must still show
+    # only duties that satisfy the policy's session-side scope. Keep
+    # person-only rank changes on the broader counting path.
     windows = workload_windows(a, b, rule, zone, week_start) | {pair for _, _, c, d in selected
                for pair in workload_windows(c, d, rule, zone, week_start) if overlaps(a, b, *pair)}
     for start, end in sorted(windows):
-        if not _applies_during(data, policy, person_id, start, end):
+        if (not _applies_during(data, policy, person_id, start, end)
+                or not gives_number(rule, decide, start, end) and any(overlaps(start, end, c, d) for _, _, c, d in selected)):
             continue
+        counted = counted_in(rule, decide, selected, start, end)
         if rule['kind'] == 'max_hours':
-            yield start, end, None, union_hours([(max(start, c), min(end, d)) for _, _, c, d in selected
+            yield start, end, None, union_hours([(max(start, c), min(end, d)) for _, _, c, d in counted
                                                  if overlaps(start, end, c, d)])
         else:
             groups = defaultdict(set)
             group_by = rule.get('group_by', 'all')
-            for shift, participant, c, _ in selected:
+            for shift, participant, c, _ in counted:
                 if start <= c < end:
                     key = (participant.get('supervisor_person_id') if group_by == 'supervisor' else
                            c.astimezone(ZoneInfo(zone)).weekday() if group_by == 'weekday' else None)
@@ -403,7 +525,7 @@ def _limit_usage(data, policy, person_id, entries, a, b):
                 yield start, end, None, 0
 
 
-def _limits(data, person_id, first, last):
+def _limits(data, person_id, first, last, *, active_rules_cache=None):
     """Show the actual canonical limit windows; never scale a weekly ceiling to the displayed period.
     `data` holds the active rules, already resolved."""
     zone, result = data['organisation']['timezone'], []
@@ -412,17 +534,50 @@ def _limits(data, person_id, first, last):
                for p in s['participants'] if p['person_id'] == person_id]
     # Selector sources and rule adjustments can differ between periods.
     usage = {}
-    for policy in data['policies']:
+    # Callers that build a domain snapshot directly may provide stored rules,
+    # while the API path already supplies resolved copies. `active_rules` is
+    # idempotent for those copies and ensures replacement scopes are honored in
+    # both paths.
+    cache = active_rules_cache if active_rules_cache is not None else (_active_rules_cache().get() or {})
+    cache_key = (person_id, id(data['policies']))
+    resolved = cache.get(cache_key)
+    if resolved is None:
+        resolved = active_rules(data['policies'], context=data)
+        cache[cache_key] = resolved
+    # A session-side line must keep its own scope on the workload page. The
+    # broader counted scope belongs to quota accounting, while person-only
+    # dated lines retain it so their full-window limit is shown.
+    policies = []
+    person_specific_ids = {
+        policy['id'] for policy in resolved
+        if _scope_mentions_person_dimension(policy['definition']['scope'])
+        and _scope_mentions_person(policy['definition']['scope'], person_id)
+    }
+    for policy in resolved:
+        scope = policy['definition']['scope']
+        if (_scope_mentions_person_dimension(scope)
+                and not _scope_mentions_person(scope, person_id)):
+            continue
+        counted_scope = policy.get('_counted_scope')
+        if (_scope_mentions_session(scope)
+                and (counted_scope is None
+                     or _scope_mentions_session(counted_scope)
+                     or any(identifier in person_specific_ids
+                            for identifier in _scope_field_values(scope, OWN_LINE)))):
+            policy = {**policy, '_counted_scope': scope}
+        policies.append(policy)
+    limit_data = data if resolved is data['policies'] else {**data, 'policies': resolved}
+    for policy in policies:
         rule = policy['definition']['rule']
         if rule['kind'] not in {'max_hours', 'max_duties'}:
             continue
         people = person_scope_ids(policy['definition']['scope'])
         if people and person_id not in people:
             continue
-        key = (_policy_scope_key(policy), rule['kind'], rule.get('window'), rule.get('window_days'),
+        key = (_person_workload_scope_key(policy), rule['kind'], rule.get('window'), rule.get('window_days'),
                rule.get('group_by', 'all'), rule.get('include_overtime', True))
         if key not in usage:
-            usage[key] = list(_limit_usage(data, policy, person_id, entries, a, b))
+            usage[key] = list(_limit_usage(limit_data, policy, person_id, entries, a, b))
         for start, end, group, actual in usage[key]:
             result.append({'policy_id': policy['id'], 'policy_revision': policy['revision'],
                            'policy_name': policy['name'], 'kind': rule['kind'],
@@ -432,7 +587,7 @@ def _limits(data, person_id, first, last):
                            'actual': round(actual, 4), 'maximum': rule.get('hours', rule.get('maximum')),
                            'group_by': rule.get('group_by', 'all'), 'group': group,
                            'line_id': (policy.get('template_line') or {}).get('id')})
-    return result
+    return read_once(policies, result, lambda row: tuple(row[key] for key in ('policy_id', 'maximum', 'start', 'end', 'group')))
 
 
 def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
@@ -479,7 +634,7 @@ def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
         selected, _ = workload_selected(data, policy, person_id, entries)
         for _, _, start, end in selected:
             for window_start, window_end in workload_windows(
-                    start, end, rule, zone, data['organisation']['week_start']):
+                    start, end, rule, zone, week_start_of(data)):
                 if window_start < end and window_end > display:
                     display = window_end
     return display.astimezone(ZoneInfo(zone)).date()
@@ -577,7 +732,11 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
     counted = counted_with_archived(
         db, [actor.department_id], *overlap_dates(start, end, organisation.timezone), light=True,
     )
-    if own_shifts_from_rows and not has_quotas and not chosen:
+    has_counted_closures = any(
+        not p['definition']['rule'].get('exclude_from_workload_targets', True)
+        for p in active_absence_closure_policies(data)
+    )
+    if own_shifts_from_rows and not has_quotas and not chosen and not has_counted_closures:
         issued = _issued_publication_own_parts(db, counted, actor.department_id, organisation.id, person_id)
         if shared_context is not None:
             shared_context['own_published_shifts'] = {
@@ -644,7 +803,7 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
                 _scope_interval_cache={}, _line_index_cache={})
     # Totals, weekends and limits only inspect this person's duties.  Quotas below deliberately keep the full list,
     # because session size and countable department days depend on peers too.
-    own_sessions = [s for s in shifts if not inactive(s)
+    own_sessions = [s for s in shifts if (not inactive(s) or has_counted_closures)
                     and any(p['person_id'] == person_id for p in s['participants'])]
     # Resolving reads facts and bindings, never a period's dates: once for the department's rules, once for the rota's.
     resolved = {}
@@ -654,26 +813,36 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None, *, per
             continue
         rules = active_rules(policies, context={**data, 'policies': policies})
         resolved[name] = rules, offered_context({**data, 'policies': rules})
+    # Period snapshots are shallow copies. Seed their shared cache with the rules
+    # resolved above so each period reuses the page-level result.
+    active_rules_cache = {
+        (person_id, id(rules)): rules for rules, _ in resolved.values()
+    }
+    cache_token = _active_rules_cache().set(active_rules_cache)
     result = []
-    for key, first, last in periods:
-        period_data = _period_data(data, first, last)
-        if key != 'this_rota':
-            period_data['workspace']['target_overrides'] = []
-        period_data['policies'], offers = resolved['rota' if key == 'this_rota' else 'department']
-        if chosen and key == 'this_rota':
-            # The response exposes rule fingerprints on quota rows but no snapshot fingerprint.
-            draft = domain_snapshot(db, chosen, own_shifts=own_shifts, include_fairness=False,
-                                    include_objectives=False, include_manifest=False)
-            quota = evaluate({**draft, 'quota_subjects': {person_id}}, quota_only=True, explain_findings=False)['quota_report']
-        else:
-            period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
-            quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
-        own_period_data = {**period_data, 'shifts': own_sessions}
-        result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
-                       'totals': _totals(own_period_data, person_id, first, last, offers),
-                       'weekends': _weekends(own_period_data, person_id, first, last),
-                       'quotas': project_report(quota, person_id)['rows'] if quota else [],
-                       'limits': _limits(own_period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
+    try:
+        for key, first, last in periods:
+            period_data = _period_data(data, first, last)
+            if key != 'this_rota':
+                period_data['workspace']['target_overrides'] = []
+            period_data['policies'], offers = resolved['rota' if key == 'this_rota' else 'department']
+            if chosen and key == 'this_rota':
+                # The response exposes rule fingerprints on quota rows but no snapshot fingerprint.
+                draft = domain_snapshot(db, chosen, own_shifts=own_shifts, include_fairness=False,
+                                        include_objectives=False, include_manifest=False)
+                quota = evaluate({**draft, 'quota_subjects': {person_id}}, quota_only=True, explain_findings=False)['quota_report']
+            else:
+                period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
+                quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
+            own_period_data = {**period_data, 'shifts': own_sessions}
+            result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
+                           'totals': _totals(own_period_data, person_id, first, last, offers),
+                           'weekends': _weekends(own_period_data, person_id, first, last),
+                           'quotas': project_report(quota, person_id)['rows'] if quota else [],
+                           'limits': _limits(own_period_data, person_id, first, last),
+                           'complete': quota['complete'] if quota else True})
+    finally:
+        _active_rules_cache().reset(cache_token)
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
                      'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '

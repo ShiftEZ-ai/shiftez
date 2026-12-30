@@ -896,6 +896,14 @@ def native_default(policy, default_actor_id):
             and rule['id'] in {'fair_share', 'workload_limit'})
 
 
+def converted_v2(policy):
+    """A v2 destination created by an approved department conversion is trusted evidence."""
+    return policy.get('source') == 'Rule catalogue v2 department conversion'
+
+
+NATIVE_V2_MERGE_GUARDS = frozenset({'people_per_session', 'fair_share', 'workload_limit'})
+
+
 def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=(), default_actor_id=None,
             today=None, publication_start=None, orphaned_workspaces=()):
     """One deterministic department proposal. A blocker prevents every part of its activation."""
@@ -944,10 +952,15 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             continue
         if p['kind'] == 'catalogue' and p['definition']['rule'].get('catalogue_version', 1) == 2:
             v2_entry_id = p['definition']['rule'].get('id')
-            if v2_entry_id == 'team_leads' and v2_entry_id not in legacy_target_ids:
-                # Leadership can be authored before whole-department conversion; its receipts remain independent.
+            if converted_v2(p):
+                result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                          'classification': 'skipped_already_v2',
+                                          **_reason('already_converted')})
                 continue
-            if not native_default(p, default_actor_id) and v2_entry_id not in legacy_target_ids:
+            if not native_default(p, default_actor_id) and v2_entry_id not in legacy_target_ids \
+                    and v2_entry_id not in NATIVE_V2_MERGE_GUARDS:
+                # Existing v2 rows outside the guarded native targets are already
+                # usable and must remain idempotently untouched.
                 result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
                                           'classification': 'skipped_already_v2',
                                           **_reason('already_converted')})
@@ -973,6 +986,11 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                        'source': source, 'source_kind': original['kind'], 'destinations': []}
             if original['kind'] == 'catalogue':
                 entry_id = original['id']
+                if version != 1 and not native_default(p, default_actor_id):
+                    # Authored v2 scoring rows cannot be treated as converted input. A
+                    # non-scoring v2 row may still merge with its legacy counterpart.
+                    if entry_id not in legacy_target_ids or entry_id in NATIVE_V2_MERGE_GUARDS:
+                        raise Kept('already_converted')
                 binding['rule_shape'] = {k: deepcopy(v) for k, v in original.items() if k not in ('lines', 'settings')}
                 material = [(n, _source_line(original, line)) for n, line in enumerate(original.get('lines') or [])]
             else:

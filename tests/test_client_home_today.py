@@ -22,8 +22,8 @@ def today(client_modules, shifts, at, zone='UTC', day=DAY, coverage=None, findin
               "const t=m.todayModel(data,day,zone,Date.parse(at)),iso=x=>new Date(x).toISOString().slice(0,16);"
               "console.log(JSON.stringify({words:m.todayWords(t),onNow:t.onNow,open:t.open,other:t.otherGaps,from:iso(t.from),to:iso(t.to),"
               "ticks:t.ticks.map(x=>x.label),view:m.clinicsInView(t,false).map(c=>c.name),act:t.clinics.flatMap(c=>m.openGaps(c).map(g=>c.name+' '+g.label)),same:JSON.stringify(data)===before,"
-              "clinics:t.clinics.map(c=>({name:c.name,state:c.state,gap:c.gap,lanes:c.lanes,people:c.people.map(x=>x.p.person_id),"
-              "groups:c.groups.map(g=>({label:g.label,on:g.on,open:g.open,named:g.named,state:g.state,lane:g.lane}))}))}));")
+              "away:t.awayIds,clinics:t.clinics.map(c=>({name:c.name,state:c.state,gap:c.gap,away:c.awayIds,lanes:c.lanes,people:c.people.map(x=>x.p.person_id),"
+              "groups:c.groups.map(g=>({label:g.label,on:g.on,open:g.open,away:g.awayIds,named:g.named,state:g.state,lane:g.lane}))}))}));")
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps([data, day, zone, at])],
                          capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
@@ -75,6 +75,14 @@ def test_no_open_places_is_said_only_when_the_check_covers_every_session_ahead(c
     assert today(client_modules, shifts, f'{DAY}T09:00:00Z')['words']['gaps'] == 'No open places'
     unknown = today(client_modules, shifts, f'{DAY}T09:00:00Z', coverage=[{'shift_id': 'a', 'status': 'covered', 'required': 1, 'scheduled': 1}])
     assert unknown['words']['gaps'] == '' and unknown['words']['short'] is False
+
+
+def test_a_published_duty_with_somebody_recorded_away_says_away_and_never_no_open_places(client_modules):
+    shift = session('a', 'ENT', f'{DAY}T08:00:00Z', f'{DAY}T12:00:00Z', ('p1',))
+    shift['absence_reports'] = [{'person_id': 'p1', 'assignment_id': 'a1', 'request_id': 'r1', 'status': 'approved'}]
+    got = today(client_modules, [shift], f'{DAY}T09:00:00Z')
+    assert got['words']['gaps'] == '1 away' and got['away'] == ['p1']
+    assert got['clinics'][0]['away'] == ['p1'] and got['clinics'][0]['groups'][0]['away'] == ['p1']
 
 
 def test_a_gap_that_is_not_headcount_is_named_never_counted_as_a_place(client_modules):

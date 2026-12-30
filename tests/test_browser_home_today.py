@@ -37,6 +37,58 @@ SESSIONS = '**/api/schedule/sessions?**'
 UNAVAILABLE = json.dumps({'error': {'code': 'SERVER_ERROR', 'message': 'Unavailable'}})
 
 
+@pytest.mark.parametrize('size,rtl', [
+    (DESKTOP, False), (PHONE, False), (DESKTOP, True), (PHONE, True),
+], ids=['desktop-en', 'phone-en', 'desktop-ar-rtl', 'phone-ar-rtl'])
+def test_published_full_duty_recorded_away_after_publication_marks_home_today(browser, live_server, h, size, rtl):
+    """Home reuses the published-session #5014 away projection after leave is recorded, without disclosing its reason."""
+    person = h.seed['people'][0]
+    day = local_today()
+    start = f'{day}T08:00:00+02:00'
+    end = f'{day}T12:00:00+02:00'
+    workspace = h.workspace('Away after publication', day.isoformat(), (day + timedelta(days=2)).isoformat())
+    workspace = h.shift(workspace, start=start, end=end, people=[{'person_id': person, 'start': start, 'end': end}])['workspace']
+    h.publish(workspace)
+    h.command('coordinator', 'availability.record', {
+        'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': f'{day}T00:00:00+02:00', 'end': f'{day + timedelta(days=1)}T00:00:00+02:00',
+        'private_reason': 'Synthetic private reason that must stay hidden',
+    })
+    with home(browser, live_server, 'coordinator', size) as page:
+        if rtl:
+            page.evaluate("document.documentElement.lang='ar'; document.documentElement.dir='rtl'")
+        today = page.locator('#main .home-today')
+        expect(today.locator('.home-today-now')).to_contain_text('1 away')
+        expect(today).not_to_contain_text('No open places')
+        expect(today).not_to_contain_text('Synthetic private reason')
+        if size is DESKTOP:
+            expect(today.locator('.home-strip-row.away')).to_have_count(1)
+        else:
+            away_rows = today.locator('.home-today-row.away')
+            expect(away_rows.first).to_be_visible()
+            assert away_rows.count() >= 1
+        assert page.evaluate(CUT) == []
+
+
+@pytest.mark.parametrize('size,rtl', [
+    (DESKTOP, False), (PHONE, False), (DESKTOP, True), (PHONE, True),
+], ids=['desktop-en', 'phone-en', 'desktop-ar-rtl', 'phone-ar-rtl'])
+def test_published_full_duty_without_away_keeps_no_open_places(browser, live_server, h, size, rtl):
+    person = h.seed['people'][0]
+    day = local_today()
+    start = f'{day}T08:00:00+02:00'
+    end = f'{day}T12:00:00+02:00'
+    workspace = h.workspace('Filled today', day.isoformat(), (day + timedelta(days=2)).isoformat())
+    workspace = h.shift(workspace, start=start, end=end, people=[{'person_id': person, 'start': start, 'end': end}])['workspace']
+    h.publish(workspace)
+    with home(browser, live_server, 'coordinator', size) as page:
+        if rtl:
+            page.evaluate("document.documentElement.lang='ar'; document.documentElement.dir='rtl'")
+        today = page.locator('#main .home-today')
+        expect(today.locator('.home-today-now')).to_contain_text('No open places')
+        expect(today).not_to_contain_text('1 away')
+
+
 @contextmanager
 def home(browser, live_server, role, size=DESKTOP, *routes):
     """Home opened once, with its reads already routed: the sign-in lands on the Inbox, so no read is kept from before."""

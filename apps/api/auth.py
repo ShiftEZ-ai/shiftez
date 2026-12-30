@@ -23,7 +23,7 @@ from packages.contracts.schemas import CATALOGUE_READS, DEPARTMENT_MEMBER_ROLES,
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
-from .db import (DatabaseWriteTimeout, SESSION_TOKEN_SETTING, between_read_snapshots,
+from .db import (DatabaseWriteTimeout, between_read_snapshots,
                  bind_identity, bind_organisation, bind_session_token, clear_organisation,
                  bind_sign_in_departments,
                  current_request_parent, liveness_write, lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
@@ -731,7 +731,7 @@ def reconcile_session_limits(db, department_id, previous, current):
 def _session_activity_lookup():
     return (select(Session.id, Session.created_at, Session.expires_at, Session.expiry_unlimited, Session.remember_me,
                    Session.last_active_at, Session.revoked, Session.revision, Session.department_id,
-                   Department.revision.label("department_revision"), Department.session_idle_minutes,
+                   Department.organisation_id, Department.revision.label("department_revision"), Department.session_idle_minutes,
                    Department.session_max_hours, Department.session_idle_unlimited, Department.session_max_unlimited)
             .join(Department, Department.id == Session.department_id)
             .where(Session.revoked.is_(False)))
@@ -847,13 +847,16 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
         return
     try:
         moment = now() if moment is None else moment
+        token_hash = digest(token)
         with engine.begin() as conn:
-            if conn.dialect.name == "postgresql":
-                conn.execute(text("SELECT set_config(:name, :value, true)"),
-                             {"name": SESSION_TOKEN_SETTING, "value": digest(token)})
-            row = conn.execute(_session_activity_lookup().where(Session.token_hash == digest(token))).first()
-            if row is None:
-                return
+            with DatabaseSession(bind=conn) as db:
+                bind_session_token(db, token_hash)
+                row = db.execute(_session_activity_lookup().where(Session.token_hash == token_hash)).first()
+                if row is None:
+                    return
+                # The token-bound discovery row is the only source of tenant identity. Bind its stored organisation
+                # before any session UPDATE so forced RLS cannot turn a valid keep-alive into a swallowed rejection.
+                bind_organisation(db, row.organisation_id)
             limits = session_limits(row, settings)
             if not session_active(row, max(moment, now()), limits):
                 return

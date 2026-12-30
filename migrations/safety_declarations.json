@@ -869,7 +869,7 @@
   },
   "0191_rota_tenant_keys": {
     "class": "destructive",
-    "sha256": "7f1fb1ce7b263ddd7ff18d0a6ef303c03dfcb72593dd1982d8bb22328b044bb8",
+    "sha256": "b4e539533cf9ad02f30a40bd14583abe5e04e5cabd05592d73bc5ce3dc3728fd",
     "review": "Activates forced row security and validates tenant composite foreign keys after a fill-only backfill; the change is expand-only and requires the verified pre-deploy backup required by the release gate."
   }
 }

@@ -2224,7 +2224,8 @@ def cover_trigger_ids(data, rule, shift, person_ids):
 COMPANION_PREVIEW_DAYS = 31
 
 
-def companion_supervision_preview(data, rule, scope, department_id, people, a, b):
+def companion_supervision_preview(data, rule, scope, department_id, people, a, b, *,
+                                  equivalence_policy=None):
     """Authoring preview of one per-supervisor Companion cover line on its own dates [a, b), before any duty exists:
     (whether a duty type its where can reach has supervision set up, whether one of `people`, active that day, whom the
     trigger selects is a qualified supervisor on one in force that day). With no supervised duty type in reach,
@@ -2263,8 +2264,10 @@ def companion_supervision_preview(data, rule, scope, department_id, people, a, b
                     # Trigger fields are person facts (COMPANION_TRIGGER_FIELDS): one answer per day for every duty.
                     here = [pid for pid in people if person_active_for_interval(view, pid, lo, hi)]
                     triggers = sorted(cover_trigger_ids(view, rule, duty, here))
-                if any(qualified_supervisor(view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
-                                            definition=typ['definition']) for pid in triggers):
+                if any(qualified_supervisor(
+                        view, duty, {'person_id': pid, 'participation': 'supervisor'}, lo, hi,
+                        definition=typ['definition'],
+                        equivalence_policy=equivalence_policy) for pid in triggers):
                     return bool(reached), True
     return bool(reached), False
 

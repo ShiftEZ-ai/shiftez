@@ -2690,8 +2690,11 @@ def _companion_affected_sessions(data, rule, scope, a, b, *, limit=100):
     from packages.domain.validation import session_scope
     from packages.domain.role_equivalence import role_equivalence_applies
     from packages.domain.time import aware
+    from packages.domain.recurrence import inactive
     sessions = []
     for shift in data.get('shifts') or ():
+        if inactive(shift):
+            continue
         start, end = aware(shift['start']), aware(shift['end'])
         if start >= end or end <= a or b <= start:
             continue
@@ -2705,7 +2708,8 @@ def _companion_affected_sessions(data, rule, scope, a, b, *, limit=100):
         if not triggers:
             continue
         equivalence = any(
-            role_equivalence_applies(data, pid, shift, target, lo, hi)
+            role_equivalence_applies(data, pid, shift, target['target_rank_id'], lo, hi,
+                                     parent_policy=policy)
             for pid in triggers
             for policy in data.get('policies') or ()
             for target in ((policy.get('definition') or {}).get(
@@ -2731,7 +2735,7 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
     in the department may trigger cover (a line's who picks the companions it counts), on that line's own dates."""
     from types import SimpleNamespace
     from zoneinfo import ZoneInfo
-    from apps.api.snapshots import generation_role_bindings
+    from apps.api.snapshots import generation_role_bindings, UNPUBLISHED_ROTA_STATES
     from packages.domain.conditions import companion_supervision_preview, has_session_lines
     from packages.domain.rule_lines import expand
     from packages.domain.time import dated_span
@@ -2753,27 +2757,42 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
             period = SimpleNamespace(department_id=actor.department_id, starts_on=lo.astimezone(local).date(),
                                      ends_on=hi.astimezone(local).date())
             inputs = {**data, 'staffing_role_bindings': generation_role_bindings(db, period)}
-        preview_data = data
+        # The draft line is the authority during an unsaved check. Keep active
+        # policy rows beside it so scoped equivalence is evaluated with its owner.
+        draft_policy = {**row, 'status': 'active', 'active': True}
+        preview_data = {**inputs, 'policies': [
+            *[policy for policy in inputs.get('policies') or () if policy.get('id') != row.get('id')],
+            draft_policy]}
         if not data.get('shifts'):
             from apps.api.snapshots import shift_records
             preview_rows = db.scalars(
                 select(m.Shift).join(
                     m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
+                    shared_clause(),
                     m.Workspace.department_id == actor.department_id,
                     m.Workspace.archived_at.is_(None),
+                    m.Workspace.status.in_(UNPUBLISHED_ROTA_STATES),
+                    m.Shift.cancelled.is_(False),
+                    m.Shift.auto_closed.is_(False),
                     m.Shift.start < hi, m.Shift.end > lo).order_by(
                         m.Shift.start, m.Shift.id).limit(101))
-            preview_data = {**data, 'shifts': shift_records(db, preview_rows)}
+            preview_data = {**preview_data, 'shifts': shift_records(db, preview_rows)}
         affected_sessions = _companion_affected_sessions(
             preview_data, rule, copy['definition']['scope'], lo, hi)
-        supervised, qualified = companion_supervision_preview(inputs, rule, copy['definition']['scope'], actor.department_id,
-                                                              data['people'], lo, hi)
+        supervised, qualified = companion_supervision_preview(
+            preview_data, rule, copy['definition']['scope'], actor.department_id,
+            data['people'], lo, hi, equivalence_policy=draft_policy)
         for kind, message, applies in (('companion_no_supervised_duty', COMPANION_NO_SUPERVISED_DUTY, not supervised),
                                        ('companion_no_qualified_supervisor', COMPANION_NO_QUALIFIED_SUPERVISOR, not qualified)):
             if applies:
                 found.append({'kind': kind, 'line': position[line_id],
                               'line_id': line_id, 'message': message,
                               'affected_sessions': affected_sessions})
+        if not any(item['line_id'] == line_id for item in found):
+            found.append({'kind': 'companion_affected_sessions', 'line': position[line_id],
+                          'line_id': line_id,
+                          'message': 'Affected sessions shown before approval',
+                          'affected_sessions': affected_sessions})
     return found
 
 

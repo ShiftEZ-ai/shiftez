@@ -8,7 +8,8 @@ from packages.contracts.schemas import (
 )
 from packages.domain.cp_sat import _PrepareRoleIndex
 from packages.domain.role_equivalence import role_equivalence_applies
-from packages.domain.validation import is_trainee, qualification_failures
+from packages.domain.validation import (companion_population, is_trainee,
+                                        lead_qualified, qualification_failures)
 
 
 def ident(n):
@@ -106,13 +107,102 @@ def test_validation_and_trainee_role_share_equivalence_boundary():
     data, shift, person, _, target, service, duty = snapshot()
     a, b = interval()
     definition = {"allowed_category_ids": [target]}
-    assert qualification_failures(data, person, shift, definition, a, b) == []
-    assert is_trainee(
+    assert any(row["code"] == "RANK_NOT_ALLOWED" for row in qualification_failures(
+        data, person, shift, definition, a, b))
+    assert not is_trainee(
         data, {"trainee_category_ids": [target]},
         {"person_id": person, "_shift": shift}, a, b)
+    assert is_trainee(
+        data, {"trainee_category_ids": [target]},
+        {"person_id": person, "_shift": shift}, a, b,
+        equivalence_policy=data['policies'][0])
     shift["service_ids"] = [ident(99)]
     assert any(row["code"] == "RANK_NOT_ALLOWED" for row in qualification_failures(
         data, person, shift, definition, a, b))
     assert not is_trainee(
         data, {"trainee_category_ids": [target]},
         {"person_id": person, "_shift": shift}, a, b)
+
+
+def test_equivalence_never_leaks_into_safety_eligibility_or_global_supervision():
+    data, shift, person, _, target, _, _ = snapshot()
+    a, b = interval()
+    data['policies'][0]['definition']['rule'] = {
+        'kind': 'team_lead_requirement', 'category_ids': [target],
+        'capability_ids': [], 'conditions': None}
+    assert any(row['code'] == 'RANK_NOT_ALLOWED' for row in qualification_failures(
+        data, person, shift, {'allowed_category_ids': [target]}, a, b))
+    assert not is_trainee(data, {'trainee_category_ids': [target]},
+                          {'person_id': person, '_shift': shift}, a, b)
+    assert not lead_qualified(data, person, shift, {
+        'capability_ids': [], 'category_ids': [target], 'conditions': None}, a, b)
+
+
+def test_companion_cover_explicitly_consumes_equivalence_in_validator():
+    data, shift, person, _, target, _, _ = snapshot()
+    a, b = interval()
+    policy = data['policies'][0]
+    policy['definition']['rule'] = {
+        'kind': 'minimum_cover', 'companion_count': 'supervisor',
+        'when_person_ids': [person]}
+    available = {person: {'person_id': person, 'participation': 'staff'}}
+    shift['participants'] = []
+    data['shifts'] = [shift]
+    supervisors, trainees = companion_population(
+        data, policy['definition']['rule'], shift, a, b, available,
+        {'trainee_category_ids': [target], 'capability_id': ident(70)},
+        equivalence_policy=policy)
+    assert supervisors == set()
+    assert trainees == {person}
+
+
+def test_companion_preview_reports_a_real_affected_session():
+    data, shift, person, _, target, service, duty = snapshot()
+    from apps.api.services.rule_catalogue import _companion_affected_sessions
+    a, b = interval()
+    policy = data['policies'][0]
+    policy['definition']['rule'] = {
+        'kind': 'minimum_cover', 'companion_count': 'supervisor',
+        'when_person_ids': [person]}
+    shift['participants'] = [{'person_id': person, 'start': shift['start'],
+                             'end': shift['end']}]
+    data['shifts'] = [shift]
+    rows = _companion_affected_sessions(
+        data, policy['definition']['rule'], {}, a, b)
+    assert len(rows) == 1
+    assert rows[0]['session_id'] == shift['id']
+    assert rows[0]['equivalence_applies'] is True
+
+
+def test_role_index_cache_keeps_duty_and_effective_date_scopes_separate():
+    data, shift_a, person, _, target, service, duty_a = snapshot()
+    a, b = interval()
+    duty_b = ident(40)
+    shift_b = {**shift_a, 'id': ident(41), 'assignment_type_id': duty_b}
+    shift_early = {**shift_a, 'id': ident(42), 'start': '2026-01-15T09:00:00+00:00',
+                   'end': '2026-01-15T10:00:00+00:00'}
+    policy = data['policies'][0]
+    policy['definition']['rule'] = {
+        'kind': 'minimum_cover', 'companion_count': 'supervisor',
+        'when_person_ids': [person]}
+    row = policy['definition']['role_equivalence_policies'][0]
+    row['duty_type_ids'] = [duty_a]
+    row['starts_on'] = '2026-02-01'
+    index = _PrepareRoleIndex(data, [shift_a, shift_b, shift_early], {})
+    supervision = {'capability_id': ident(70), 'trainee_category_ids': [target]}
+    participant = {'person_id': person, 'participation': 'staff'}
+    assert not index.is_trainee(supervision, participant, a, b, shift_a,
+                               allow_equivalence=False)
+    assert index.is_trainee(supervision, participant, a, b, shift_a,
+                            equivalence_policy=policy)
+    # The owner scope is only consumed when explicitly supplied by companion cover.
+    row['starts_on'] = '2026-01-01'
+    assert index.is_trainee(supervision, participant, a, b, shift_a,
+                            equivalence_policy=policy)
+    assert not index.is_trainee(supervision, participant, a, b, shift_b,
+                                equivalence_policy=policy)
+    early_a = datetime(2026, 1, 15, 9, tzinfo=UTC)
+    early_b = datetime(2026, 1, 15, 10, tzinfo=UTC)
+    row['starts_on'] = '2026-02-01'
+    assert not index.is_trainee(supervision, participant, early_a, early_b,
+                                shift_early, equivalence_policy=policy)

@@ -765,7 +765,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     return !!a&&!!b&&setsSafety(e,a)&&setsSafety(e,b);
   };
   const savedWarnings=()=>editable&&!found&&!changes()&&o.bench&&e.warnings?.length?e.warnings:[];
-  const actionableWarnings=()=>(found?found.warnings:savedWarnings()).filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id))));
+  const actionableWarnings=()=>(found?found.warnings:savedWarnings()).filter(w=>w.kind!=='companion_affected_sessions'&&!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id))));
   /** The numbers of what covers a line, as their blocks say them; '' where a covering line has none of its own. */
   const coverOf=(w:Row)=>{const all=((w.behind as string[]|undefined)||[String(w.other_id||'')]).map(id=>numberParts(draft.lines.find(l=>l.id===id)).map(x=>x.text).join(''));
     return all.every(Boolean)?[...new Set(all)].join(' and '):'';};
@@ -2194,11 +2194,20 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     if(w.kind==='inherits')return `${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`;
     return `${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`;
   };
+  const affected=(w:Row):HTMLElement|null=>{
+    const rows=Array.isArray(w.affected_sessions)?w.affected_sessions as Row[]:[];
+    if(!rows.length)return null;
+    return el('details',{class:'rc-affected-sessions'},
+      el('summary',{},`${plural(rows.length,'affected session')} shown before approval`),
+      el('ul',{},...rows.map(row=>el('li',{},
+        el('span',{class:'rc-affected-session-time'},`${formatDate(String(row.start),departmentTimeZone())} · ${formatTime(String(row.start),departmentTimeZone())}–${formatTime(String(row.end),departmentTimeZone())}`),
+        el('span',{class:'muted'},` · ${String(row.duty_type_id||'Duty')} · ${String(row.session_id||'')}`)))));
+  };
   return {said,short,same:(d:Row)=>`${said(d.line_ids[0])} is there twice: what it counts, who, where, days and dates overlap`,
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today${x.holds_again_from?`; holds again from ${formatDate(String(x.holds_again_from))}`:''}`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}${x.holds_again_from?` (holds again from ${formatDate(String(x.holds_again_from))})`:''}`,
-    warn,
+    warn,affected,
   };
 }
 const LINE_GIVES_INLINE_MAX=2;
@@ -2792,14 +2801,17 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     n('removed')?`${plural(n('removed'),'line')} removed`:'',...extra,settings?'Settings':''].filter(Boolean).join(' · ')||'No change to its lines');
   // What the check says about the waiting version, as its proposer saw it: the approver decides on the same.
   const c=p.check as Check|undefined,words=checkWords(e,()=>now,names);
-  const said=c?[...c.duplicates.map(words.same),...c.issues.map(x=>String(x.message)),...c.warnings.map(words.warn)]:[];  // a winning exception is no warning; equal tiers come as warnings
+  const checkWarnings=c?.warnings.filter(w=>w.kind!=='companion_affected_sessions')||[];
+  const previews=c?.warnings.filter(w=>w.kind==='companion_affected_sessions')||[];
+  const said=c?[...c.duplicates.map(words.same),...c.issues.map(x=>String(x.message)),...checkWarnings.map(words.warn)]:[];  // a winning exception is no warning; equal tiers come as warnings
   // Which line each proposed line gives way to: the approver still sees it, as information (no alert, nothing to tick).
   const near=(x:Row)=>Number(touched.has(x.line_id)||(x.winner_ids as string[]).some(id=>touched.has(id))),gives=c?(brief?[...c.overlaps].sort((x,y)=>near(y)-near(x)):c.overlaps).map(words.gives):[];
   // The plain lines first, apart from the warnings' label and count, so they never read as warnings.
-  const checked=said.length||gives.length?el('div',{class:'rc-prop-check'},
+  const checked=said.length||gives.length||previews.length?el('div',{class:'rc-prop-check'},
     ...(gives.length?[(list=>brief?el('details',{},el('summary',{},`Which lines give way (${gives.length})`),list):list)(el('ul',{class:'rc-prop-gives'},...capped(gives.map(t=>el('li',{},t)),['line','lines'])))]:[]),
     ...(said.length?[el('p',{class:'dt-pop-label'},`The check · ${plural(said.length,'warning')}`),
-      el('ul',{class:'rc-prop-warnings'},...capped(said.map(t=>el('li',{},icon('alert'),el('span',{},t+'.'))),['warning','warnings']))]:[])):'';
+      el('ul',{class:'rc-prop-warnings'},...capped(checkWarnings.map(w=>el('li',{},icon('alert'),el('span',{},words.warn(w)+'.'),words.affected(w))),['warning','warnings']))]:[]),
+    ...(previews.length?[el('ul',{class:'rc-prop-affected'},...previews.map(w=>el('li',{},words.affected(w))))]:[])):'';
   const table=changes.length?changeTable(ctx,e,changes,unchanged,names,openTag,(rule.settings||{}) as Settings,key):'';
   const source=String(p.source||'').trim();
   const who=el('p',{class:'rc-prop-who muted'},mine?'You proposed it':`Proposed by ${p.created_by_name||'another person'}`,p.created_at?` · ${formatDate(String(p.created_at),departmentTimeZone())}`:'',  // the department's day, not UTC's

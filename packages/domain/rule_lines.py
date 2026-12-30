@@ -3361,6 +3361,8 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                   'balance_between_people': d.get('balance_between_people', True),
                   'exception_allowed': bool(d.get('exception_allowed')) and not advisory, 'rule': body,
                   'merged_ids': list(d.get('merged_ids') or []), 'calendar_entry_id': line.get('calendar_entry_id')}
+    if d.get('role_equivalence_policies'):
+        definition['role_equivalence_policies'] = deepcopy(d['role_equivalence_policies'])
     valid = _valid(json.dumps(definition, sort_keys=True, default=str), stored_goal)
     quota_window = None
     if kind == 'block_quota':

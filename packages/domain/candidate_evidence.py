@@ -124,7 +124,7 @@ def direct_coverage_shortages(data, evidence, editable, *, definitions=None, pop
     cap_for = capabilities_reader or (lambda pid, shift, a, b: capabilities_for(data, pid, shift, a, b))
     trainee_fn = trainee_checker or (lambda supervision, pid, a, b, shift: is_trainee(
         data, supervision,
-        {'person_id': pid, 'participation': 'staff', '_shift': shift}, a, b))
+        {'person_id': pid, 'participation': 'staff', '_shift': shift}, a, b, shift))
     boundary_inputs = None
     for shift in data['shifts']:
         if check is not None:

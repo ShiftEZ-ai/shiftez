@@ -94,7 +94,7 @@ def pool_reasons(context, target, supervisor, a, b, definition=None, *, pool_cac
     if any(sid != target['id'] and overlaps(a, b, lo, hi) for sid, lo, hi in commitments.get(pid, ())):
         codes.append('OVERLAPPING_DUTY')
     rule = definition.get('supervision') or {}
-    if rule and is_trainee(context, rule, supervisor, a, b):
+    if rule and is_trainee(context, rule, supervisor, a, b, target):
         codes.append('SUPERVISOR_IS_TRAINEE')
     elif rule:
         codes += [grant_gap(context, target, pid, rule['capability_id'], lo, hi)
@@ -117,7 +117,8 @@ def pairing_reasons(context, target, trainee, supervisor_id, a, b, definition=No
     if required and supervisor_id not in required:
         codes.append('ATTACHMENT_ELSEWHERE')
     if rule:
-        present = [p for p in target['participants'] if _present(p, a, b) and is_trainee(context, rule, p, a, b)]
+        present = [p for p in target['participants'] if _present(p, a, b)
+                   and is_trainee(context, rule, p, a, b, target)]
         cap = trainee_cap(rule['trainees_per_supervisor'], len(present) + 1)
         if sum(p.get('supervisor_person_id') == supervisor_id for p in present) + 1 > cap:
             codes.append('CAPACITY_FULL')

@@ -3945,7 +3945,8 @@ def _check_people(source, shift, replaced, candidates, best=False, index=None, *
         fills = False
         supervision = definition.get('supervision') or {}
         trainee = bool(supervision) and is_trainee(index['fast'], supervision,
-                                               {'person_id': pid, 'participation': 'staff'}, start, end)
+                                               {'person_id': pid, 'participation': 'staff', '_shift': mine},
+                                               start, end, mine)
         # Recheck session/global safety with coverage enabled: whoever can't take the duty also reads what stops everybody
         # (a full session). The best mode names no reasons, so it skips this expensive path for them.
         if (trainee or not best and strict_session_safety

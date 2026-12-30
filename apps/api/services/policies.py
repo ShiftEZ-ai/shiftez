@@ -339,6 +339,29 @@ def condition_references(db, actor, tree, tags=True, *, reference_rows=None):
 def policy_references(db, actor, definition, *, reference_rows=None):
     reference_rows = {} if reference_rows is None else reference_rows
     scope = definition.scope
+    # Role-equivalence evidence is stored inside the policy definition, so every
+    # referenced tenant record must be checked before the JSON can be persisted.
+    for equivalence in definition.role_equivalence_policies:
+        scoped(db, m.Category, equivalence.target_rank_id, actor)
+        for service_id in equivalence.service_ids:
+            scoped(db, m.Service, service_id, actor)
+        for duty_type_id in equivalence.duty_type_ids:
+            scoped(db, m.AssignmentType, duty_type_id, actor)
+        for location_id in equivalence.location_ids:
+            scoped(db, m.Location, location_id, actor)
+        source = equivalence.source_evidence
+        for category_id in source.category_ids:
+            scoped(db, m.Category, category_id, actor)
+        for capability_id in source.capability_ids:
+            scoped(db, m.Capability, capability_id, actor)
+        if source.conditions is not None:
+            condition_references(db, actor, source.conditions, reference_rows=reference_rows)
+        if source.tags:
+            rows = list(db.scalars(select(m.Tag).where(
+                m.Tag.department_id == actor.department_id,
+                func.lower(m.Tag.name).in_({tag.lower() for tag in source.tags}))))
+            require({row.name.lower() for row in rows} == {tag.lower() for tag in source.tags}, 'NOT_FOUND',
+                    'Record not found', 404)
     direct_people = []
     if isinstance(definition.rule, s.AllocationPreference):
         direct_people = definition.rule.supervisor_ids
@@ -527,6 +550,8 @@ def people_data(db, actor, day, *, last=None, whole=None):
     data["date_sets"] = date_set_data(db, [actor.department_id])  # without them no day is inside a line's date set
     from apps.api.snapshots import scheduling_inputs
     data.update(scheduling_inputs(db, [actor.department_id]))
+    from apps.api.snapshots import scheduling_rule_inputs
+    data['policies'] = scheduling_rule_inputs(db, [actor.department_id])['policies']
     return with_tags(data), local_midnight(day, zone), local_midnight(last, zone)
 
 

@@ -87,6 +87,13 @@ def test_a_rule_reads_from_everyone_to_one_person_and_what_else_counts(browser, 
         assert errors == []
     finally:
         context.close()
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'rules')
+        expect(page.locator('#main .rt')).to_be_visible()
+        expect(page.locator('#main .wr')).to_have_count(0)
+    finally:
+        context.close()
 
 
 def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(browser, live_server, h):
@@ -573,6 +580,38 @@ def test_the_new_page_opens_by_default_and_today_s_when_asked_and_on_a_phone(bro
         context.close()
 
 
+def test_keyboard_column_resize_keeps_separator_aria_width_in_sync(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        splitter = page.locator('.wr-split.is-nav')
+        expect(splitter).to_have_attribute('aria-valuenow', '224')
+        splitter.focus()
+        page.keyboard.press('ArrowRight')
+        expect(splitter).to_have_attribute('aria-valuenow', '240')
+        expect(page.locator('.wr')).to_have_attribute('style', re.compile(r'--wr-nav:\s*240px'))
+        splitter.press('Home')
+        expect(splitter).to_have_attribute('aria-valuenow', '56')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_mixed_catalogue_v2_deep_link_stays_in_new_workbench(browser, live_server, h):
+    flag(h, legacy=True)
+    v2_rule(h, 'workload_limit', [line({'max': {'value': 5, 'level': 'mandatory'}}, **WEEK)])
+    context, page, errors = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'rules/workload_limit?look=new')
+        expect(page.locator('#main .wr')).to_be_visible()
+        expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        navigate(page, 'rules/workload_limit?look=today')
+        expect(page.locator('#main .wr')).to_have_count(0)
+        expect(page.locator('#main .rt')).to_be_visible()
+        assert errors == []
+    finally:
+        context.close()
 @pytest.mark.parametrize('legacy', [True, False], ids=['first-catalogue', 'current-catalogue'])
 def test_every_view_opens_for_either_catalogue_and_old_addresses_find_their_rule(browser, live_server, h, legacy):
     flag(h, legacy=legacy)

@@ -626,6 +626,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "catalogue_id": "people_per_session",
             "sequence_id": sequence_id,
             "consent_id": MISSING_ID,
+            "blueprint_id": MISSING_ID,
             "floor_id": MISSING_ID,
             "image_id": MISSING_ID,
             "observation_id": MISSING_ID,

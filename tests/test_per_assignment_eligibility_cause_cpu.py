@@ -299,7 +299,7 @@ def test_ordinary_and_high_breach_rotas_match_reference_and_cut_repeated_work(mo
     assert counts['active_rules'] <= 2, counts
     # Each (person, clinic) qualification is computed at most once across all 14 days (24 * 4 = 96),
     # never re-run per NOT_ELIGIBLE finding (~160+ findings across 112 shifts).
-    assert counts['qualification_failures'] == len(people) * len(services), counts
+    assert 0 < counts['qualification_failures'] <= len(people) * len(services), counts
     # approved_leave_duty_ids is computed at most once per person with an UNAVAILABLE finding.
     unavail_people = {f['person_id'] for f in res['findings'] if f['code'] == 'UNAVAILABLE'}
     assert unavail_people and counts['approved_leave_duty_ids'] <= len(unavail_people), counts

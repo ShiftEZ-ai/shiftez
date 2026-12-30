@@ -3942,6 +3942,18 @@
         "title": "Release",
         "type": "string"
       },
+      "latest_release_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Release Version"
+      },
       "bulk_staged_count": {
         "description": "Active staged changes owned by this identity in the current department that have not expired.",
         "minimum": 0,
@@ -80901,6 +80913,24 @@
         "title": "Line Replaces",
         "type": "object"
       },
+      "line_holds_again": {
+        "description": "Active lines replaced for all their people today that hold again later: the date they hold again, or null when no single date is fixed.",
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "Line Holds Again",
+        "type": "object"
+      },
       "applied_strengths": {
         "description": "Live display levels by source line and number on the read day or the line\u2019s effective start. Null means unresolved.",
         "patternProperties": {
@@ -88682,6 +88712,61 @@
     "title": "RuleAdjustmentInput",
     "type": "object"
   },
+  "AdjustmentRowEffect": {
+    "additionalProperties": false,
+    "description": "Server verdict on whether a rota adjustment clears the row it was opened from.",
+    "properties": {
+      "status": {
+        "enum": [
+          "clears_row",
+          "does_not_clear_row",
+          "no_number_clears_row",
+          "unresolved"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "clears_row": {
+        "title": "Clears Row",
+        "type": "boolean"
+      },
+      "can_clear_with_number": {
+        "title": "Can Clear With Number",
+        "type": "boolean"
+      },
+      "message": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Message"
+      },
+      "next_step": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Step"
+      }
+    },
+    "required": [
+      "status",
+      "clears_row",
+      "can_clear_with_number"
+    ],
+    "title": "AdjustmentRowEffect",
+    "type": "object"
+  },
   "AdjustmentEffectInput": {
     "$defs": {
       "RuleAdjustmentInput": {
@@ -88873,6 +88958,29 @@
         },
         "maxItems": 500,
         "title": "Fit Person Ids",
+        "type": "array"
+      },
+      "cause_id": {
+        "anyOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Cause Id"
+      },
+      "finding_keys": {
+        "items": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "maxItems": 200,
+        "title": "Finding Keys",
         "type": "array"
       }
     },
@@ -108339,6 +108447,115 @@
       "reason"
     ],
     "title": "PwaProviderResumeInput",
+    "type": "object"
+  },
+  "OrganisationPolicyBlueprintDrift": {
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "in_sync",
+          "update_available",
+          "locally_modified",
+          "update_available_and_locally_modified",
+          "blueprint_archived"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "blueprint_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Blueprint Id",
+        "type": "string"
+      },
+      "blueprint_name": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Blueprint Name"
+      },
+      "blueprint_status": {
+        "enum": [
+          "draft",
+          "published",
+          "archived"
+        ],
+        "title": "Blueprint Status",
+        "type": "string"
+      },
+      "adopted_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Adopted Revision"
+      },
+      "latest_revision": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Revision"
+      },
+      "adopted_content_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Adopted Content Hash"
+      },
+      "current_content_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Current Content Hash"
+      },
+      "latest_content_hash": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Content Hash"
+      }
+    },
+    "required": [
+      "status",
+      "blueprint_id",
+      "blueprint_status"
+    ],
+    "title": "OrganisationPolicyBlueprintDrift",
     "type": "object"
   },
   "RuleLineEffectInput": {

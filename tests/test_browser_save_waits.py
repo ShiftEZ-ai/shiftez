@@ -41,6 +41,7 @@ def test_one_press_while_the_people_list_is_on_its_way_saves_once(desk, rota):
         assert sent == []
         held.release(PEOPLE)
         expect(form).to_have_count(0)
+        expect(page.locator('#save-state.saving, .wk-saving')).to_have_count(0)
     assert sent == ['shift.update']
     assert [p['participation'] for p in participants(desk, rota)] == ['supervisor']
 
@@ -78,6 +79,7 @@ def test_a_failed_people_list_is_said_in_view_and_is_one_press_away(desk, rota):
     assert sent == []
     save.click()
     expect(form).to_have_count(0)
+    expect(page.locator('#save-state.saving, .wk-saving')).to_have_count(0)
     assert sent == ['shift.update']
 
 

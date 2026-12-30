@@ -1022,7 +1022,12 @@ def _date_reader(data, conditions, cache):
     if not conditions:
         return lambda day: True
     # One report reads advice with the draft's date sets and a mandatory limit with today's: each keeps its own answers.
-    known = cache.setdefault(('counts_on', id(data.get('date_sets')), json.dumps(conditions, sort_keys=True)), {})
+    date_sets = data.get('date_sets')
+    key = ('counts_on', id(date_sets), json.dumps(conditions, sort_keys=True))
+    entry = cache.get(key)
+    if entry is None or entry[0] is not date_sets:
+        entry = cache[key] = (date_sets, {})
+    known = entry[1]
 
     def read(day):
         if day not in known:

@@ -152,18 +152,43 @@ def covers_actor_person(db, actor, permission):
 
 
 def permission_for(db, actor, action, *, context=None):
-    held = held_roles(db, actor.identity_id, actor.department_id) if context is None else context['held']
     permissions = active_permissions(db, actor.department_id) if context is None else context['permissions']
-    for p in permissions:
-        if action in p.actions and covers(p, actor.identity_id, held):
+    matching = [p for p in permissions if action in p.actions]
+    if not matching:
+        return None
+    for p in matching:
+        if p.identity_id == actor.identity_id:
+            return p
+    if not any(p.role for p in matching):
+        return None
+    if context is None:
+        held = held_roles(db, actor.identity_id, actor.department_id)
+    else:
+        held = context.get('held')
+        if held is None:
+            held = held_roles(db, actor.identity_id, actor.department_id)
+            context['held'] = held
+    for p in matching:
+        if covers(p, actor.identity_id, held):
             return p
     return None
 
 
 def my_actions(db, actor, *, context=None):
     """The actions this person may currently decide for themselves (the screens use it to offer the button)."""
-    held = held_roles(db, actor.identity_id, actor.department_id) if context is None else context['held']
     permissions = active_permissions(db, actor.department_id) if context is None else context['permissions']
+    if not permissions:
+        return []
+    if any(p.role for p in permissions):
+        if context is None:
+            held = held_roles(db, actor.identity_id, actor.department_id)
+        else:
+            held = context.get('held')
+            if held is None:
+                held = held_roles(db, actor.identity_id, actor.department_id)
+                context['held'] = held
+    else:
+        held = frozenset()
     mine = {a for p in permissions if covers(p, actor.identity_id, held) for a in p.actions}
     if not mine:
         return []

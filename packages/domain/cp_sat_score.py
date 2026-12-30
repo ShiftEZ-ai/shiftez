@@ -370,17 +370,41 @@ def coverage_component(model, rows, factor=0.25, *, check=None):
     rows = [row for row in rows if row[1] or any(row[2])]
     unit = gcd(*(duration for _, _, _, duration in rows)) or 1
     required, gaps, desired, wanted = 0, [], [], []
+    # Preserve each interval row and duration weight while sharing identical
+    # arithmetic nodes created for the same coverage expression.
+    shared_nodes = {}
+
+    def value_key(value):
+        expression = score_expression(value)
+        if isinstance(expression, int):
+            return ('constant', expression)
+        return ('expression', expression['offset'], tuple(map(tuple, expression['terms'])))
+
+    def shared_node(operation, values, bound=SCORE_SCALE):
+        key = (operation, tuple(value_key(value) for value in values), bound)
+        if key not in shared_nodes:
+            if operation == 'maximum':
+                shared_nodes[key] = q.maximum(values, bound)
+            elif operation == 'minimum':
+                shared_nodes[key] = q.minimum(values, bound)
+            elif operation == 'positive':
+                shared_nodes[key] = q.positive(values[0])
+            else:
+                raise AssertionError(operation)
+        return shared_nodes[key]
+
     for cover, minimum, targets, duration in rows:
         check()
         duration //= unit
         required += minimum * duration
         if minimum:
-            gaps.append(duration * q.maximum([0, minimum - cover], minimum))
+            gaps.append(duration * shared_node('maximum', [0, minimum - cover], minimum))
         for target in targets:
-            missing = q.maximum([0, target - cover], target)
+            missing = shared_node('maximum', [0, target - cover], target)
             # Headcount gaps retain target findings as derived details, outside the score.
-            active = q.minimum([q.positive(missing), q.positive(cover - minimum + 1)], 1)
-            desired.append(duration * q.minimum([missing, target * active], target))
+            active = shared_node('minimum', [shared_node('positive', [missing]),
+                                             shared_node('positive', [cover - minimum + 1])], 1)
+            desired.append(duration * shared_node('minimum', [missing, target * active], target))
             wanted.append(duration * target * active)
     unfilled = q.ratio(sum(gaps), required) if required else 0
     short = q.ratio(sum(desired), required or sum(wanted)) if desired else 0

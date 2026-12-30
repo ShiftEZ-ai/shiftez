@@ -30,10 +30,9 @@ def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=No
         workspace = scoped(db, m.Workspace, workspace_id, actor, options=UNREAD)
     else:
         from .schedule import current_publications
-        latest = db.scalar(current_publications(db, [actor.department_id], as_query=True)
-                           .with_only_columns(m.Publication.workspace_id).order_by(None)
-                           .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc()).limit(1))
-        workspace = db.get(m.Workspace, latest, options=UNREAD) if latest else None
+        workspace = db.scalar(current_publications(db, [actor.department_id], as_query=True)
+                              .with_only_columns(m.Workspace).options(*UNREAD).order_by(None)
+                              .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc()).limit(1))
     if workspace is None:
         return {'person_id': person_id, 'peers_visible': peers, 'workspace': None, 'goals': []}
     # As on the fairness dashboard, standing uses today's active goals; publication trends retain their recorded aims.

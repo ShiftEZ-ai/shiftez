@@ -11,6 +11,31 @@ from .test_client_app_fragments import node
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 
 
+def test_boot_shell_defers_runtime_without_importing_signed_in_or_signed_out_helpers():
+    """The first module remains a tiny routing boundary. Its helper code belongs to the lazy runtime entry."""
+    shell = (SRC / 'start.ts').read_text(encoding='utf-8')
+    assert "import {lazy} from './boot_lazy.js';" in shell
+    assert "const runtime=lazy(()=>import('./start_runtime.js'));" in shell
+    assert "import './app.js'" not in shell and "import './sign_in.js'" not in shell
+    assert "import './brand.js'" not in shell and "from './api.js'" not in shell
+
+
+def test_start_runtime_keeps_signed_out_signed_in_and_failure_routes():
+    """The deferred runtime must retain every startup branch while the shell split changes only when it is loaded."""
+    runtime = (SRC / 'start_runtime.ts').read_text(encoding='utf-8')
+    for marker in (
+        "if(e instanceof ApiError&&[401,403].includes(e.status))",
+        "if(ownPage)void open();",
+        "else if(runProviderRecoveryTab())endEarlyReads();",
+        "else void (hasSessionCookie()?open():signIn());",
+        "clearOfflineDuties();setBadge(0);",
+        "signInFor({boot:card=>appInTime().then(m=>m.boot(card),appFailed),",
+        "void Promise.resolve(early).then(v=>v||fetch('/api/branding'",
+        "setTimeout(bundledLogos,Math.max(0,SLOW_AFTER-performance.now()));",
+    ):
+        assert marker in runtime, marker
+
+
 def reached(edges, entry):
     seen, todo = set(), [entry]
     while todo:

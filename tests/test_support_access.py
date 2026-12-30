@@ -211,7 +211,7 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
                and row.scope == "read_only" and row.justification == REASON for row in evidence)
     assert evidence[1].approver == admin.get("/api/me").json()["identity_id"]
     assert evidence[2].opener == h.seed["identities"]["operator"]
-    assert evidence[-1].revoker == admin.get("/api/me").json()["identity_id"]
+    assert evidence[-1].revoker == h.seed["identities"]["operator"]
 
 
 def test_opening_does_not_extend_the_sign_in(harbour):

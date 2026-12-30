@@ -83,14 +83,21 @@ def test_cached_evidence_and_eligibility_match_uncached(case, monkeypatch):
         raise AssertionError('candidate_eligible() should not thaw cached reasons')
 
     monkeypatch.setattr(candidates, '_thaw_reasons', _fail_thaw)
-    assert candidates.candidate_eligible(cached_snapshot, 'a', session) is uncached_eligible
+    assert (
+        candidates.candidate_eligible(cached_snapshot, 'a', session)
+        is uncached_eligible
+    )
 
 
-def test_nested_qualification_payload_round_trips_and_isolates_caller_mutations(monkeypatch):
+def test_nested_qualification_payload_round_trips_and_isolates_mutations(monkeypatch):
     nested_reason = {
         'code': 'QUALIFICATION_CUSTOM',
         'existing_record_ids': ['rec-1', 'rec-2'],
-        'details': {'nested_list': [1, 2, {'flag': True}], 'empty_list': [], 'empty_dict': {}},
+        'details': {
+            'nested_list': [1, 2, {'flag': True}],
+            'empty_list': [],
+            'empty_dict': {},
+        },
         'pair': ('x', 'y'),
     }
     monkeypatch.setattr(
@@ -155,9 +162,15 @@ def test_distinct_policy_sources_and_same_address_guard(monkeypatch):
         '_candidate_evidence_policy_source': policies_b,
     }
 
-    assert candidates.candidate_evidence(snap_a, 'a', session)['eligible_and_available'] is True
+    assert (
+        candidates.candidate_evidence(snap_a, 'a', session)['eligible_and_available']
+        is True
+    )
     assert candidates.candidate_eligible(snap_a, 'a', session) is True
-    assert candidates.candidate_evidence(snap_b, 'a', session)['eligible_and_available'] is False
+    assert (
+        candidates.candidate_evidence(snap_b, 'a', session)['eligible_and_available']
+        is False
+    )
     assert candidates.candidate_eligible(snap_b, 'a', session) is False
 
     # Same-address guard: even if id() collides for a new policy_source object,
@@ -177,14 +190,24 @@ def test_distinct_policy_sources_and_same_address_guard(monkeypatch):
         '_candidate_evidence_cache': collision_cache,
         '_candidate_evidence_policy_source': policies_b,
     }
-    assert candidates.candidate_evidence(snap_first, 'a', session)['eligible_and_available'] is True
+    assert (
+        candidates.candidate_evidence(snap_first, 'a', session)[
+            'eligible_and_available'
+        ]
+        is True
+    )
     assert candidates.candidate_eligible(snap_second, 'a', session) is False
-    assert candidates.candidate_evidence(snap_second, 'a', session)['eligible_and_available'] is False
+    assert (
+        candidates.candidate_evidence(snap_second, 'a', session)[
+            'eligible_and_available'
+        ]
+        is False
+    )
 
 
 def test_compact_cache_uses_substantially_less_memory_than_full_result_dicts():
-    """Deterministic tracemalloc proof comparing compact frozen tuples vs legacy 7-key dicts."""
-    from datetime import datetime, timezone
+    """Tracemalloc proof comparing compact frozen tuples vs legacy 7-key dicts."""
+    from datetime import UTC, datetime
 
     n_shifts = 200
     n_people = 30  # 6,000 entries: 3,000 eligible + 3,000 with exclusions
@@ -193,8 +216,8 @@ def test_compact_cache_uses_substantially_less_memory_than_full_result_dicts():
     person_ids = [f'p-{j}' for j in range(n_people)]
     start_str = '2026-10-05T08:00:00+00:00'
     end_str = '2026-10-05T16:00:00+00:00'
-    a = datetime(2026, 10, 5, 8, 0, tzinfo=timezone.utc)
-    b = datetime(2026, 10, 5, 16, 0, tzinfo=timezone.utc)
+    a = datetime(2026, 10, 5, 8, 0, tzinfo=UTC)
+    b = datetime(2026, 10, 5, 16, 0, tzinfo=UTC)
 
     def _build_legacy():
         cache = {}
@@ -202,7 +225,8 @@ def test_compact_cache_uses_substantially_less_memory_than_full_result_dicts():
         for i, sid in enumerate(shift_ids):
             for j, pid in enumerate(person_ids):
                 reasons = (
-                    [{'code': 'RESTRICTION', 'rule_id': f'r-{j % 5}', 'rule_revision': 1}]
+                    [{'code': 'RESTRICTION', 'rule_id': f'r-{j % 5}',
+                      'rule_revision': 1}]
                     if (i + j) % 2
                     else []
                 )
@@ -215,7 +239,10 @@ def test_compact_cache_uses_substantially_less_memory_than_full_result_dicts():
                     'exclusions': reasons,
                     'boundary': candidates._CANDIDATE_EVIDENCE_BOUNDARY,
                 }
-                cache[(pid_addr, sid, pid, a, b)] = (policy_source, {**result, 'exclusions': tuple(reasons)})
+                cache[(pid_addr, sid, pid, a, b)] = (
+                    policy_source,
+                    {**result, 'exclusions': tuple(reasons)},
+                )
         return cache
 
     def _build_compact():
@@ -227,7 +254,8 @@ def test_compact_cache_uses_substantially_less_memory_than_full_result_dicts():
         for i, sid in enumerate(shift_ids):
             for j, pid in enumerate(person_ids):
                 reasons = (
-                    [{'code': 'RESTRICTION', 'rule_id': f'r-{j % 5}', 'rule_revision': 1}]
+                    [{'code': 'RESTRICTION', 'rule_id': f'r-{j % 5}',
+                      'rule_revision': 1}]
                     if (i + j) % 2
                     else []
                 )
@@ -255,8 +283,10 @@ def test_compact_cache_uses_substantially_less_memory_than_full_result_dicts():
 
     # Compact representation must cut retained memory by >50%.
     assert compact_current < legacy_current * 0.5, (
-        f'Expected >50% current memory reduction: compact={compact_current:,}B vs legacy={legacy_current:,}B'
+        f'Expected >50% current reduction: '
+        f'compact={compact_current:,}B vs legacy={legacy_current:,}B'
     )
     assert compact_peak < legacy_peak * 0.5, (
-        f'Expected >50% peak memory reduction: compact={compact_peak:,}B vs legacy={legacy_peak:,}B'
+        f'Expected >50% peak reduction: '
+        f'compact={compact_peak:,}B vs legacy={legacy_peak:,}B'
     )

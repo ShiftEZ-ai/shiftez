@@ -65,6 +65,7 @@ def fix_list_context(data):
     from packages.contracts.rule_catalogue import catalogue_entry, RULE_CATALOGUE_V2, entry_kinds
     from packages.contracts.schemas import NEVER_OVERRIDDEN, safety_rule
     from .rule_map import adjustable as rule_adjustable
+    from .rule_lines import scope_of
     from .fix_list_facts import who_words, session_context
     policies = {}
     for p in data['policies']:
@@ -82,8 +83,19 @@ def fix_list_context(data):
         line = policy.get('template_line') or {}
         if entry is None:
             entry = next((e for e in RULE_CATALOGUE_V2 if rule['kind'] in entry_kinds(e)), None)
+        # Approved scheduling facts are valid catalogue sources whose definition has no
+        # top-level scope. Expanded copies retain the authoritative line in
+        # ``template_line``. Derive presentation scope from that line without changing
+        # validation or rule matching.
+        definition = policy.get('definition') or {}
+        scope = definition.get('scope')
+        if not isinstance(scope, dict):
+            source_definition = original.get('definition') or {}
+            scope = source_definition.get('scope')
+        if not isinstance(scope, dict):
+            scope = scope_of(line) if line else {}
         who = line.get('who') or {'match': 'all', 'conditions': [node for node in
-            _requirements(policy['definition']['scope']) if 'conditions' in node or node['field'] in PERSON_FIELDS]}
+            _requirements(scope) if 'conditions' in node or node['field'] in PERSON_FIELDS]}
         words = who_words(data, who) or (None, None)
         source_kind = 'fact' if (policy.get('_fact_source') or original.get('_fact_source')) else 'policy'
         is_safe = safety_rule(original['definition']) or policy['definition']['rule']['kind'] in NEVER_OVERRIDDEN

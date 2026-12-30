@@ -101,7 +101,7 @@ def _oauth_token(config: CheckConfig, http: httpx.Client) -> str:
         raise AgentAccessCheckError(f"Protected-resource metadata returned HTTP {resource_metadata.status_code}")
     metadata = resource_metadata.json()
     expected_resource = metadata.get("resource")
-    if not isinstance(expected_resource, str) or not expected_resource.startswith(config.origin + AGENT_PATH):
+    if expected_resource != config.origin + AGENT_PATH:
         raise AgentAccessCheckError("Protected-resource metadata does not name this MCP origin")
     verifier, challenge = _pkce()
     state = secrets.token_urlsafe(24)

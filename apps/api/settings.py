@@ -420,6 +420,7 @@ class Settings:
     worker_email_max_per_pass: int = 10
     worker_email_budget_seconds: int = 5
     monitor_events_per_minute: int = 60
+    public_status_intake_per_hour: int = 5
     status_directory: str = "/data/status"
     # The storage prefix of the previous web bundle while a deployment's tabs move off it (issue 1269); empty after.
     legacy_client_prefix: str = ""
@@ -462,6 +463,7 @@ class Settings:
             worker_email_max_per_pass=int_env_alias("WORKER_EMAIL_MAX_PER_PASS", 10),
             worker_email_budget_seconds=int_env_alias("WORKER_EMAIL_BUDGET_SECONDS", 5),
             monitor_events_per_minute=int_env_alias("MONITOR_EVENTS_PER_MINUTE", 60),
+            public_status_intake_per_hour=int_env_alias("PUBLIC_STATUS_INTAKE_PER_HOUR", 5),
             status_directory=env_alias("STATUS_DIRECTORY", "/data/status"),
             legacy_client_prefix=os.getenv("ROTA_LEGACY_CLIENT_PREFIX", "").strip(),
             **{name: int(os.getenv("ROTA_" + name.upper(), getattr(cls, name)))
@@ -580,6 +582,8 @@ class Settings:
             raise RuntimeError("FMUC_WORKER_EMAIL_BUDGET_SECONDS must be from 1 to 60")
         if not 1 <= self.monitor_events_per_minute <= 10000:
             raise RuntimeError("FMUC_MONITOR_EVENTS_PER_MINUTE must be from 1 to 10000")
+        if not 1 <= self.public_status_intake_per_hour <= 1000:
+            raise RuntimeError("ROTA_PUBLIC_STATUS_INTAKE_PER_HOUR must be from 1 to 1000")
         if not (Path(self.status_directory).is_absolute() or self.status_directory.startswith("/")):
             raise RuntimeError("FMUC_STATUS_DIRECTORY must be an absolute directory")
         if self.memory_reclaim_threshold_mb < 0:

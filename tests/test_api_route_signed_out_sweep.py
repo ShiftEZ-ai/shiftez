@@ -51,6 +51,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/health/live"): "health_live",
     ("GET", "/health/ready"): "health_ready",
     ("GET", "/health/service"): "health_service",
+    ("GET", "/api/status"): "public_status",
+    ("POST", "/api/status/intake"): "public_intake",
     # Public installation config & branding
     ("GET", "/auth/config"): "auth_config",
     ("GET", "/api/branding"): "branding",
@@ -144,7 +146,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
         **dict.fromkeys((
             "batch_id", "blueprint_id", "closure_id", "consent_id", "content_id", "conversion_id", "credential_id", "entry_id",
             "event_id", "exception_id", "fact_id", "floor_id", "grant_id", "image_id", "import_id", "job_id", "notification_id",
-            "observation_id", "occurrence_id", "policy_id", "publication_id", "report_id", "request_id",
+            "notice_id", "observation_id", "occurrence_id", "policy_id", "publication_id", "report_id", "request_id",
             "result_id", "sequence_id", "series_id", "staged_id", "swap_id", "tag_id",
         ), MISSING_ID),
         "catalogue_id": "people_per_session",
@@ -259,6 +261,10 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
                 assert response.status_code == 200 and response.json() == {"status": "ready"}, key
             elif kind == "health_service":
                 assert response.status_code == 503 and response.json() == {"status": "unavailable"}, key
+            elif kind == "public_status":
+                assert response.status_code == 200 and not s.PublicStatus.model_validate(response.json()).notices
+            elif kind == "public_intake":
+                assert response.status_code == 422 and response.json()["error"]["code"] == "SCHEMA_INVALID"
             elif kind == "auth_config":
                 assert response.status_code == 200
                 s.AuthConfig.model_validate(response.json())

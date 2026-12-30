@@ -901,5 +901,10 @@
     "class": "destructive",
     "review": "Creates only the empty accounting calendars table, its indexes, range guards and forced tenant policies. No existing rows change. Forward-only recovery retains all calendar revisions.",
     "sha256": "ebc4ab10f6747b72fddcef072b2dfca695b7668a25f38de91f64ba89a4a34f2b"
+  },
+  "0202_public_status": {
+    "class": "additive",
+    "sha256": "963b76cff27056ec761ba3f9560cec8027b2201696047fe0bd03c556aff103a3",
+    "review": "Creates empty platform-owned status notice and structured intake tables without changing existing rows."
   }
 }

@@ -31,6 +31,7 @@ _KINDS = {
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
     'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
     'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
+    'status_notice': ('status notice', 'status notices', 'system', 'neutral', 'create update'),
     'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
     'billing.settings': ('invoice setting', 'invoice settings', 'system', 'warn', 'save'),
     'billing.details': ('billing detail', 'billing details', 'organisation', 'warn', 'save'),

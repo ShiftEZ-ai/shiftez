@@ -453,7 +453,7 @@ def _(h, kind):
         saved = h.command('billing', kind, {'name': 'Synthetic reminder', 'delay_seconds': 3600,
                                             'target_state': 'past_due', 'channel': 'in_app'})['schedule']
         return Change('billing', {'name': 'Synthetic reminder', 'delay_seconds': 7200,
-                                  'target_state': 'restricted', 'channel': 'in_app'}, bare(saved['revision']))
+                                  'target_state': 'restricted', 'channel': 'in_app'}, saved)
     if kind == 'billing.subscription.resume':
         row = h.command('billing', 'billing.subscription.end', {'reason': REASON}, row['id'], row['revision'])['subscription']
     return Change('billing', {'reason': REASON}, row)

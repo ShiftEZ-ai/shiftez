@@ -116,15 +116,18 @@ def transition_result(item):
 
 
 def configure_schedule(db, organisation_id: str, *, name: str, delay_seconds: int, target_state="past_due",
-                       channel="in_app", enabled=True, expected_revision=None):
+                       channel="in_app", enabled=True, expected_revision=None, target_id=None):
     require(name and len(name) <= 80, "DUNNING_SCHEDULE_NAME", "A schedule name is required", 422)
-    require(isinstance(delay_seconds, int) and 0 <= delay_seconds <= 31_536_000,
+    require(isinstance(delay_seconds, int) and not isinstance(delay_seconds, bool)
+            and 0 <= delay_seconds <= 31_536_000,
             "DUNNING_SCHEDULE_DELAY", "Choose a delay of at most one year", 422)
     require(target_state in {"past_due", "restricted", "read_only", "suspended"}, "DUNNING_SCHEDULE_STATE", "Invalid dunning target", 422)
     require(channel in {"in_app", "email"}, "DUNNING_SCHEDULE_CHANNEL", "Invalid dunning channel", 422)
     row = db.scalar(select(m.SubscriptionDunningSchedule).where(
         m.SubscriptionDunningSchedule.organisation_id == organisation_id,
         m.SubscriptionDunningSchedule.name == name).with_for_update())
+    if target_id is not None:
+        require(row is not None and row.id == target_id, "DUNNING_SCHEDULE_NOT_FOUND", "Dunning schedule not found", 404)
     if row is None:
         require(expected_revision is None, "STALE_REVISION", "Schedule changed; reload and save again", 409)
         row = m.SubscriptionDunningSchedule(id=m.uid(), organisation_id=organisation_id, name=name,
@@ -208,8 +211,7 @@ def process_due(db, *, now=None, limit=100, organisation_id=None):
         created = enqueue_due(db, organisation_id, now=current_time)
         return created + process_outbox(db, now=current_time, limit=limit, organisation_id=organisation_id)
     query = select(m.Organisation.id).join(
-        m.OrganisationSubscription, m.OrganisationSubscription.organisation_id == m.Organisation.id).where(
-            m.OrganisationSubscription.lifecycle_state.in_(("trialing", "past_due", "restricted", "read_only", "suspended")))
+        m.OrganisationSubscription, m.OrganisationSubscription.organisation_id == m.Organisation.id
+    ).order_by(m.Organisation.id)
     organisations = db.scalars(query.limit(limit)).all()
-    created = sum(enqueue_due(db, ident, now=current_time) for ident in organisations)
-    return created + process_outbox(db, now=current_time, limit=limit)
+    return sum(process_due(db, now=current_time, limit=limit, organisation_id=ident) for ident in organisations)

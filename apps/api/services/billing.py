@@ -126,7 +126,7 @@ def command(db, actor, command, settings):
             db, actor.organisation_id, name=payload.get('name', ''),
             delay_seconds=payload.get('delay_seconds'), target_state=payload.get('target_state', 'past_due'),
             channel=payload.get('channel', 'in_app'), enabled=payload.get('enabled', True),
-            expected_revision=command.expected_revision)
+            expected_revision=command.expected_revision, target_id=command.target_id)
         return {'schedule': {'id': row.id, 'name': row.name, 'delay_seconds': row.delay_seconds,
                              'target_state': row.target_state, 'channel': row.channel, 'enabled': row.enabled,
                              'revision': row.revision}}

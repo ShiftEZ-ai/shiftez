@@ -12,7 +12,7 @@ from apps.api.services import subscription_lifecycle as lifecycle
 from migrations import safety
 
 
-def seeded_subscription(h, *, state="active", activated=True):
+def seeded_subscription(h, *, state="active", activated=True, trial_ends_on=None, ends_on=None):
     with transaction(h.app.state.engine, write=True) as db:
         plan = m.BillingPlan(name="Synthetic lifecycle plan", currency="USD", interval="month", price_minor=0,
                              trial_days=14, limits={})
@@ -23,7 +23,8 @@ def seeded_subscription(h, *, state="active", activated=True):
             organisation_id=h.seed["organisation_id"], plan_id=plan.id, terms={},
             started_on=today,
             activated_on=today if activated else None,
-            trial_ends_on=None if activated else today + timedelta(days=14),
+            trial_ends_on=None if activated else (trial_ends_on or today + timedelta(days=14)),
+            ends_on=ends_on,
             lifecycle_state=state,
         )
         db.add(row)
@@ -81,3 +82,35 @@ def test_migration_0191_is_additive_and_declared():
     assert safety.classification(path) == "additive"
     assert safety.declaration_errors(path) == []
     assert not safety.needs_confirmation(path)
+
+
+def test_global_due_processing_expires_legacy_trial_rows(h):
+    seeded_subscription(h, state=None, activated=False, trial_ends_on=m.now().date() - timedelta(days=1))
+    with transaction(h.app.state.engine, write=True) as db:
+        assert lifecycle.process_due(db, now=m.now()) == 0
+        row = lifecycle.subscription(db, h.seed["organisation_id"])
+        assert lifecycle.effective_state(row) == "past_due"
+        assert row.lifecycle_sequence == 1
+
+
+def test_schedule_target_id_is_tenant_scoped_and_required_for_updates(h):
+    seeded_subscription(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        schedule = lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=3600)
+        with pytest.raises(Problem) as error:
+            lifecycle.configure_schedule(db, h.seed["organisation_id"], name="hour", delay_seconds=7200,
+                                         target_id="synthetic-neighbour-schedule")
+        assert error.value.code == "DUNNING_SCHEDULE_NOT_FOUND"
+        assert schedule.delay_seconds == 3600
+
+
+def test_transition_rejects_stale_sequence_and_terminal_recovery(h):
+    seeded_subscription(h, state="active")
+    with transaction(h.app.state.engine, write=True) as db:
+        lifecycle.transition(db, h.seed["organisation_id"], "closed", "synthetic-close")
+        with pytest.raises(Problem) as error:
+            lifecycle.transition(db, h.seed["organisation_id"], "active", "synthetic-reopen")
+        assert error.value.code == "INVALID_SUBSCRIPTION_TRANSITION"
+        with pytest.raises(Problem) as error:
+            lifecycle.transition(db, h.seed["organisation_id"], "closed", "synthetic-stale", source_sequence=1)
+        assert error.value.code == "STALE_TRANSITION"

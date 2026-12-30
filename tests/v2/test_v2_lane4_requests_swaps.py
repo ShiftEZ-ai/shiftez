@@ -1,5 +1,8 @@
 """Static and contract checks for the Lane 4 Requests hub."""
+import re
 from pathlib import Path
+
+from packages.contracts.schemas import PERMISSIONS
 
 ROOT = Path(__file__).parents[2]
 FEATURE = ROOT / "apps" / "web-v2" / "src" / "features" / "requests-swaps"
@@ -37,3 +40,15 @@ def test_lane4_form_contracts_are_accessible_and_non_native_dates():
     assert 'private_reason' in source and 'availability_pattern.propose' in source
     assert 'swap.offer' in source and 'overtime_availability' in source
     assert '<Bdi' not in source  # dynamic record text is guarded in the hub, not in form labels
+
+
+def test_lane4_uses_only_canonical_permissions():
+    source = read("index.tsx")
+    assert "requests:create" not in source
+    assert "requests:decide" not in source
+    permission_literals = set(
+        re.findall(r"(?:createPermission|decisionPermission)\s*=\s*['\"]([^'\"]+)", source)
+    )
+    permission_literals.update(re.findall(r"\b(?:wish\.create|availability_pattern\.propose|request\.decide|availability_pattern\.decide)\b", source))
+    assert permission_literals
+    assert permission_literals <= set(PERMISSIONS)

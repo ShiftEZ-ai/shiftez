@@ -835,14 +835,13 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
             directions = SAFETY_STRICTNESS.get(kind, {})
             if kind == 'spread_evenly':
                 # Both spread modes enforce the same gap bound.
-                rule = {key: value for key, value in rule.items() if key != 'mode'}
-                rule['maximum_gap'] = spread_gap(copy)
+                rule = {**rule, 'maximum_gap': spread_gap(copy)}
                 directions = {'maximum_gap': 'min'}
             first = max(str(copy.get('starts_on') or ''), from_day or '')
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:
                 required = [rule]
-                if also_session and kind == 'spread_evenly' and rule.get('within') in {'calendar_week', 'week', 'rota'}:
+                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':  # noqa: E501
                     required.append({**rule, 'within': 'session'})
                 for obligation in required:
                     # A transition preference has no bearing on the safety obligation.

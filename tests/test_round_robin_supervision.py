@@ -4,13 +4,13 @@ import pytest
 from pydantic import ValidationError
 
 from packages.contracts.schemas import SpreadEvenly
-from packages.domain.supervision_levelling import round_robin_finding, round_robin_pairing
+from packages.domain.supervision_levelling import round_robin_finding, round_robin_pairing  # noqa: E501
 
 
 def test_round_robin_contract_supports_week_rota_filters_and_tie_breaker():
     rule = SpreadEvenly.model_validate({
         'kind': 'spread_evenly', 'within': 'rota', 'mode': 'round_robin',
-        'supervisor_conditions': {'conditions': [{'field': 'category_ids', 'values': ['senior']}]},
+        'supervisor_conditions': {'conditions': [{'field': 'category_ids', 'values': ['senior']}]},  # noqa: E501
         'tie_breaker': 'display_name',
     })
     assert rule.within == 'rota'
@@ -20,7 +20,7 @@ def test_round_robin_contract_supports_week_rota_filters_and_tie_breaker():
 
 def test_round_robin_rejects_a_non_unit_gap():
     with pytest.raises(ValidationError, match='maximum gap of 1'):
-        SpreadEvenly.model_validate({'kind': 'spread_evenly', 'mode': 'round_robin', 'maximum_gap': 2})
+        SpreadEvenly.model_validate({'kind': 'spread_evenly', 'mode': 'round_robin', 'maximum_gap': 2})  # noqa: E501
 
 
 def test_round_robin_assigns_first_round_before_second_round_deterministically():
@@ -39,3 +39,27 @@ def test_round_robin_reports_exact_infeasibility_and_eligible_set():
     assert finding['eligible_supervisors'] == ['s1', 's2']
     assert finding['actual'] == {'s1': 2, 's2': 0}
     assert finding['expected'] == {'s1': 2, 's2': 0}
+
+
+def test_round_robin_finding_scopes_none_and_uses_tie_breaker():
+    finding = round_robin_finding(['in', 'missing'], ['s2', 's1'], {'in': 's2', 'outside': None},
+                                  tie_breaker={'s1': ('a',), 's2': ('z',)})
+    assert finding['reason'] == 'unpaired'
+    assert finding['assigned'] == 1
+    result = round_robin_pairing(['t1', 't2'], ['s2', 's1'], tie_breaker={'s1': ('a',), 's2': ('z',)})
+    assert result['assignment']['t1'] == 's1'
+
+
+def test_round_robin_weekly_model_deduplicates_occurrences_and_rejects_no_supervisor():
+    from ortools.sat.python import cp_model
+    from packages.domain.cp_sat_weekly_spread import add_weekly_spread
+
+    policy = {'id': 'p', 'revision': 1, 'name': 'p', 'definition': {'rule': {'mode': 'round_robin'}}}
+    model = cp_model.CpModel()
+    add_weekly_spread(model, {}, policy, ('s',), [(1, {}, ('s', 't'))], {}, None, None, lambda: None)
+    assert cp_model.CpSolver().solve(model) == cp_model.INFEASIBLE
+    model = cp_model.CpModel()
+    add_weekly_spread(model, {}, policy, ('s',), [(1, {'a': ((), 1)}, ('s', 't')),
+                                                  (1, {'a': ((), 1)}, ('s', 't'))],
+                       {'a': {('s', 't'): 1}}, None, None, lambda: None)
+    assert cp_model.CpSolver().solve(model) == cp_model.OPTIMAL

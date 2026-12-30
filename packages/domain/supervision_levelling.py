@@ -25,7 +25,7 @@ def session_spread_policies(policies, applies, member_id, shift, a, b):
         if (policy.get('status', 'active') != 'active' or not policy.get('active', True)
                 or policy['definition']['rule'].get('kind') != 'spread_evenly'
                 or policy['definition']['rule'].get('holder', 'supervisors') != 'supervisors'
-                or policy['definition']['rule'].get('within', 'session') not in {'session', 'calendar_week', 'week', 'rota'}
+                or policy['definition']['rule'].get('within', 'session') not in {'session', 'calendar_week'}  # noqa: E501
                 or not applies(policy, member_id, shift, a, b)):
             continue
         result.setdefault(spread_policy_key(policy), policy)
@@ -46,7 +46,7 @@ def spread_gap(policy):
     rule = policy['definition']['rule']
     configured = int(rule.get('maximum_gap', 1))
     return 1 if rule.get('mode', 'levelled') == 'round_robin' else (
-        min(1, configured) if rule.get('mode', 'levelled') == 'levelled' else configured)
+        min(1, configured) if rule.get('mode', 'levelled') == 'levelled' else configured)  # noqa: E501
 
 
 def spread_tie_key(policy, person):
@@ -54,13 +54,13 @@ def spread_tie_key(policy, person):
     rule = (policy.get('definition') or {}).get('rule') or {}
     field = rule.get('tie_breaker', 'person_id')
     if field == 'display_name':
-        return (str(person.get('display_name') or '').casefold(), str(person.get('person_id') or person.get('id') or ''))
+        return (str(person.get('display_name') or '').casefold(), str(person.get('person_id') or person.get('id') or ''))  # noqa: E501
     if field == 'short_code':
-        return (str(person.get('short_code') or '').casefold(), str(person.get('person_id') or person.get('id') or ''))
+        return (str(person.get('short_code') or '').casefold(), str(person.get('person_id') or person.get('id') or ''))  # noqa: E501
     return (str(person.get('person_id') or person.get('id') or ''),)
 
 
-def round_robin_pairing(trainees, supervisors, *, eligible=None, capacities=None, tie_breaker=None):
+def round_robin_pairing(trainees, supervisors, *, eligible=None, capacities=None, tie_breaker=None):  # noqa: E501
     """Assign every trainee in deterministic rounds, proving a max-min band of one.
 
     The helper is shared by previews, validation and greedy callers.  Eligibility is
@@ -68,8 +68,8 @@ def round_robin_pairing(trainees, supervisors, *, eligible=None, capacities=None
     no complete round-robin assignment exists under those facts.
     """
     ordered = sorted(set(supervisors), key=(tie_breaker if callable(tie_breaker)
-                                           else lambda sid: (tie_breaker or {}).get(sid, sid)) )
-    result = levelled_pairing(trainees, ordered, eligible=eligible, capacities=capacities, tie_breaker=tie_breaker)
+                                           else lambda sid: (tie_breaker or {}).get(sid, sid)) )  # noqa: E501
+    result = levelled_pairing(trainees, ordered, eligible=eligible, capacities=capacities, tie_breaker=tie_breaker)  # noqa: E501
     if result['reason'] is not None:
         return {**result, 'reason': 'infeasible_' + result['reason']}
     counts = result['counts']
@@ -78,36 +78,38 @@ def round_robin_pairing(trainees, supervisors, *, eligible=None, capacities=None
     return result
 
 
-def round_robin_finding(trainees, supervisors, assignments, *, eligible=None, capacities=None, tie_breaker=None):
+def round_robin_finding(trainees, supervisors, assignments, *, eligible=None, capacities=None, tie_breaker=None):  # noqa: E501
     """Return a structured mandatory round-robin violation, or ``None`` when met."""
     supervisors = sorted(set(supervisors), key=(tie_breaker if callable(tie_breaker)
-                                               else lambda sid: (tie_breaker or {}).get(sid, sid)))
+                                               else lambda sid: (tie_breaker or {}).get(sid, sid)))  # noqa: E501
     trainees = sorted(set(trainees))
-    eligible = {tid: set((eligible or {}).get(tid, supervisors)) & set(supervisors) for tid in trainees}
-    counts = Counter(assignments.get(tid) for tid in trainees)
+    eligible = {tid: set((eligible or {}).get(tid, supervisors)) & set(supervisors) for tid in trainees}  # noqa: E501
+    scoped_assignments = {tid: assignments.get(tid) for tid in trainees}
+    counts = Counter(scoped_assignments.values())
     actual = {sid: counts[sid] for sid in supervisors}
     assigned = sum(actual.values())
-    expected = round_robin_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,
+    expected = round_robin_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,  # noqa: E501
                                    tie_breaker=tie_breaker)
     maximum = max(actual.values(), default=0)
     minimum = min(actual.values(), default=0)
-    invalid = {tid for tid, sid in assignments.items() if sid not in eligible.get(tid, set())}
+    invalid = {tid for tid, sid in scoped_assignments.items()
+               if sid is not None and sid not in eligible.get(tid, set())}
     if assigned == len(trainees) and not invalid and maximum - minimum <= 1:
         return None
     reason = 'unpaired' if assigned < len(trainees) else 'imbalance'
     if invalid:
         reason = 'ineligible_assignment'
-    if expected['reason'] is not None:
+    if expected['reason'] is not None and reason != 'unpaired':
         reason = expected['reason']
-    return {'trainees': len(trainees), 'supervisors': len(supervisors), 'assigned': assigned,
-            'missing': len(trainees) - assigned, 'actual': actual, 'eligible_supervisors': supervisors,
+    return {'trainees': len(trainees), 'supervisors': len(supervisors), 'assigned': assigned,  # noqa: E501
+            'missing': len(trainees) - assigned, 'actual': actual, 'eligible_supervisors': supervisors,  # noqa: E501
             'maximum': maximum, 'minimum': minimum, 'maximum_gap': 1, 'reason': reason,
             'ineligible_trainee_ids': sorted(invalid),
-            'expected': expected.get('counts', {}), 'expected_maximum': expected.get('maximum', 0),
+            'expected': expected.get('counts', {}), 'expected_maximum': expected.get('maximum', 0),  # noqa: E501
             'expected_minimum': expected.get('minimum', 0)}
 
 
-def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, tie_breaker=None):
+def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, tie_breaker=None):  # noqa: E501
     """Return a deterministic min-max trainee assignment for one session.
 
     ``eligible`` maps each trainee to the supervisors they may use.  Empty or
@@ -118,8 +120,8 @@ def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, t
     possible.
     """
     trainees = sorted(set(trainees))
-    supervisors = sorted(set(supervisors), key=(tie_breaker if callable(tie_breaker)
-                                               else lambda sid: (tie_breaker or {}).get(sid, sid)))
+    order_key = tie_breaker if callable(tie_breaker) else lambda sid: (tie_breaker or {}).get(sid, sid)  # noqa: E501
+    supervisors = sorted(set(supervisors), key=order_key)
     capacities = {sid: len(trainees) for sid in supervisors} | (capacities or {})
     allowed = {tid: set((eligible or {}).get(tid, supervisors)) & set(supervisors) for tid in trainees}
     if not trainees:
@@ -139,7 +141,7 @@ def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, t
             if not choices:
                 return {'assignment': {}, 'counts': dict.fromkeys(supervisors, 0), 'maximum': 0, 'minimum': 0,
                         'reason': 'capacity'}
-            sid = min(choices, key=lambda candidate: (counts[candidate], candidate))
+            sid = min(choices, key=lambda candidate: (counts[candidate], order_key(candidate)))  # noqa: E501
             assignment[tid] = sid
             counts[sid] += 1
         return {'assignment': assignment, 'counts': counts, 'maximum': max(counts.values(), default=0),
@@ -180,7 +182,7 @@ def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, t
 
         def move_trainee(tid, seen):
             old = assigned.get(tid)
-            for sid in sorted(allowed[tid]):
+            for sid in sorted(allowed[tid], key=order_key):
                 for slot in range(min(limit, capacities[sid])):
                     key = sid, slot
                     if key in seen or old in required_set and key not in required_set:
@@ -234,7 +236,7 @@ def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, t
 
 
 def levelled_finding(trainees, supervisors, assignments, *, eligible=None, capacities=None, maximum_gap=1,
-                     mandatory=False):
+                     mandatory=False, tie_breaker=None):
     """Check named loads for a hard line, or explain attainable loads for advice."""
     supervisors = set(supervisors)
     counts = Counter(assignments.get(tid) for tid in trainees)
@@ -249,7 +251,8 @@ def levelled_finding(trainees, supervisors, assignments, *, eligible=None, capac
         if missing or imbalance:
             return {**detail, 'reason': 'unpaired' if missing else 'imbalance'}
         return None
-    result = levelled_pairing(trainees, supervisors, eligible=eligible, capacities=capacities)
+    result = levelled_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,  # noqa: E501
+                              tie_breaker=tie_breaker)
     unavoidable = result['reason'] is None and result['maximum'] - result['minimum'] > maximum_gap
     if result['reason'] or missing or unavoidable or imbalance:
         reason = result['reason'] or ('unpaired' if missing else

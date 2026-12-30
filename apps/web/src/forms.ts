@@ -1609,9 +1609,9 @@ export function spreadFields(given:Record<string,unknown>={},ctx?:Context){
       settingChoices(settingOptions(spread.id,key)!),String(given[key]??defaults[key]))] as const;
   });
   const mode=fields.find(([key])=>key==='mode')![1].input;
-  const gap=field(lineLabel(spread.id,lineField(spread.id)),'number',Number(given.maximum_gap??spread.default_line.numbers!.max.value),
+  const gap=field(lineLabel(spread.id,lineField(spread.id)),'number',mode.value==='round_robin'?1:Number(given.maximum_gap??spread.default_line.numbers!.max.value),
     {required:true,...gapLimits(mode.value)});
-  mode.addEventListener('change',()=>{gap.input.max=String(gapLimits(mode.value).max);});
+  mode.addEventListener('change',()=>{gap.input.max=String(gapLimits(mode.value).max);if(mode.value==='round_robin')gap.input.value='1';});
   return {wrap:el('div',{class:'span-2 form-grid'},...fields.map(([,f])=>f.wrap),gap.wrap,note(spread.setting_help!.maximum_gap)),
     read:()=>({...Object.fromEntries(fields.map(([k,f])=>[k,k==='supervisor_conditions'?f.read():f.input.value])),maximum_gap:Number(gap.input.value)})};
 }
@@ -2344,7 +2344,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         attachEmptySetup(ctx,from,'locations','',false);attachEmptySetup(ctx,to,'locations','',false);
         minutes.wrap.classList.add('span-2');config.append(el('div',{class:'form-grid'},from.wrap,to.wrap,minutes.wrap));readRule=()=>({kind:value,from_location_id:from.input.value,to_location_id:to.input.value,minutes:Number(minutes.input.value)});
       }else if(value===spread.id){
-        const fields=spreadFields(scope.rule);config.append(fields.wrap);readRule=()=>({kind:value,...fields.read()});
+        const fields=spreadFields(scope.rule,ctx);config.append(fields.wrap);readRule=()=>({kind:value,...fields.read()});
       }else if(value==='min_rest'||value==='max_consecutive_days'){
         const amount=field(value==='min_rest'?'Minimum rest hours':'Maximum consecutive duty days','number',value==='min_rest'?11:6,{min:1,max:value==='min_rest'?168:31,required:true,step:value==='min_rest'?'any':1});config.append(amount.wrap);readRule=()=>({kind:value,[value==='min_rest'?'hours':'maximum']:Number(amount.input.value)});
       }else{

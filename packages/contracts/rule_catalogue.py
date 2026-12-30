@@ -550,14 +550,14 @@ _V2_ENTRIES['spread_evenly'] = _entry(
 _V2_ENTRIES['spread_evenly'].update(
     default_line=_line('max', _MODELS['spread_evenly'].model_fields['maximum_gap'].default, level='medium'),
     default_settings={'spread_evenly': _MODELS['spread_evenly'](kind='spread_evenly').model_dump(exclude={'kind', 'maximum_gap'})},
-    setting_labels={'holder': 'Across', 'within': 'Within', 'mode': 'How even', 'maximum_gap': 'Maximum gap',
-                    'supervisor_conditions': 'Eligible supervisors', 'tie_breaker': 'Tie-breaker'},
-    setting_help={'maximum_gap': 'Levelled means a maximum gap of one; round-robin assigns one trainee to each eligible supervisor before any receives a second.'},
+    setting_labels={'holder': 'Across', 'within': 'Within', 'mode': 'How even', 'maximum_gap': 'Maximum gap',  # noqa: E501
+                    'supervisor_conditions': 'Eligible supervisors', 'tie_breaker': 'Tie-breaker'},  # noqa: E501
+    setting_help={'maximum_gap': 'Levelled means a maximum gap of one; round-robin assigns one trainee to each eligible supervisor before any receives a second.'},  # noqa: E501
     setting_option_labels={'holder': {'supervisors': 'Supervisors in each session'},
-                           'within': {'session': 'Each session', 'calendar_week': 'Each session and calendar week',
-                                      'week': 'Each calendar week', 'rota': 'Whole rota'},
-                           'mode': {'levelled': 'Levelled', 'maximum_gap': 'Maximum gap', 'round_robin': 'Round-robin'},
-                           'tie_breaker': {'person_id': 'Stable person ID', 'display_name': 'Person name', 'short_code': 'Short code'}})
+                           'within': {'session': 'Each session', 'calendar_week': 'Each session and calendar week',  # noqa: E501
+                                      'week': 'Each calendar week', 'rota': 'Whole rota'},  # noqa: E501
+                           'mode': {'levelled': 'Levelled', 'maximum_gap': 'Maximum gap', 'round_robin': 'Round-robin'},  # noqa: E501
+                           'tie_breaker': {'person_id': 'Stable person ID', 'display_name': 'Person name', 'short_code': 'Short code'}})  # noqa: E501
 _V2_ENTRIES['supervision_continuity'] = _entry(
     'supervision_continuity', 'staffing', 'Supervision continuity',
     'Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.',

@@ -129072,18 +129072,6 @@
         },
         "title": "Grants",
         "type": "array"
-      },
-      "next_cursor": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Next Cursor"
       }
     },
     "required": [

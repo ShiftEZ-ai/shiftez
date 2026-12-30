@@ -8425,7 +8425,6 @@ export type SupportDepartment = {
 
 export type SupportGrantList = {
   "grants": Array<SupportGrantView>;
-  "next_cursor"?: string | null;
 };
 
 export type SupportGrantView = {

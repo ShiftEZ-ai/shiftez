@@ -23,6 +23,7 @@ from apps.api.snapshots import shift_record, snapshot_hash
 from packages.domain.time import LocalTimeUnresolved, aware, local_stamp, repeated_ends, same_clock, zone_info
 from packages.domain.participation import on_another_day
 from . import common
+from .common import chunked_ids
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, is_department_content_write, scoped
 from .audit_log import NO_BULK_CHANGES_REASON, event_action, subject_detail, withdrawal_inverse
 from .workspace_access import audit_envelope
@@ -72,11 +73,6 @@ def _source_record(row, actor, db, kind=None):
         base = record(row, exclude=PRIVATE | LEGACY_FIELDS)
         if kind == 'catalogue.undo_create':
             return base
-        cache = (db.info.get('bulk') or {}).get('person_contacts')
-        if cache is None:
-            cache = db.info.get('bulk_relationship_references', {}).get(('_person_contacts', actor.identity_id, actor.department_id))
-        if cache is not None and row.id in cache:
-            return {**base, **cache[row.id]}
         contacts, _ = legacy_values(db, actor, {row.id: row})
         return {**base, **contacts[row.id]}
     # A batch that checks its rota once has no check per row to record.
@@ -204,7 +200,9 @@ def _limits(db, actor, settings):
     return limits(db, actor, settings)
 
 
-BULK_PAYLOAD_BYTES = 1_048_576
+# Keep the command envelope at the established one-megabyte boundary. The
+# message below derives from this value so it cannot drift from enforcement.
+BULK_PAYLOAD_BYTES = 1024 * 1024
 
 
 def _payload_fits(payload):
@@ -214,7 +212,7 @@ def _payload_fits(payload):
 def prepare(db, actor, payload, settings, *, fingerprint=None):
     """Resolve a selection once and preserve its exact record revisions for staging and execution."""
     require(_payload_fits(payload),
-            "BULK_PAYLOAD_LIMIT", "Bulk changes must fit within 1 MB", 413)
+            "BULK_PAYLOAD_LIMIT", f"Bulk changes must fit within {BULK_PAYLOAD_BYTES // (1024 * 1024)} MB", 413)
     validated = s.BulkApply.model_validate(payload)
     value = validated.model_dump(mode="json", exclude_none=True)
     if validated.selection is not None:
@@ -314,9 +312,10 @@ def _prepare_workspace_items(db, actor, value, items, collection=None, records=N
         found = records if collection == source else resolve_targets(db, actor, {
             "collection": source, "include_ids": [item["target_id"] for item in pending]})["records"]
         indexed = {row["id"]: row for row in found}
-        workspaces = {row.id: row for row in db.scalars(select(m.Workspace).where(
-            m.Workspace.department_id == actor.department_id,
-            m.Workspace.id.in_({row["workspace_id"] for row in found})))}
+        workspaces = {}
+        for batch in chunked_ids({row["workspace_id"] for row in found}, db=db):
+            workspaces.update({row.id: row for row in db.scalars(select(m.Workspace).where(
+                m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(batch)))})
         for item in pending:
             payload = dict(item.get("payload", {}))
             old = previous.get(id(item))
@@ -410,8 +409,10 @@ def _rule_items(db, actor, value, records):
     selected = defaultdict(set)
     for row in records:
         selected[row["policy_id"]].add(row["id"])
-    policies = list(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id,
-                                                      m.Policy.id.in_(selected))))
+    policies = []
+    for batch in chunked_ids(selected, db=db):
+        policies.extend(db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id,
+                                                          m.Policy.id.in_(batch))))
     from .scoring_defaults import seeded_rows
     definitions = {row["id"]: row["definition"] for row in seeded_rows(db, [record(policy) for policy in policies])}
     items = []
@@ -633,7 +634,7 @@ def _source_row(db, actor, item, value, checked=None):
                 "Another session changed this record; reload and reconcile", 409, {"current_revision": observed})
     if row is not None:
         for action, part in intended:
-            if _model(action, part) is cls and not (action == kind and part == payload):
+            if _model(action, part) is cls:
                 _target(db, actor, cls, target, action, part)
     if cls is m.Person and row is not None:
         for action, part in intended:
@@ -668,16 +669,11 @@ def _source_row(db, actor, item, value, checked=None):
 def _preload(db, actor, items, value):
     ids = defaultdict(set)
     reference_ids = defaultdict(set)
-    person_contact_ids = set()
-    tag_targets = defaultdict(set)
-    tag_ids_needed = set()
     for item in items:
         kind, payload, changes = _commands(item, value)
         source_model = _source_model(kind, payload, changes)
         if source_model and item.get("target_id"):
             ids[source_model].add(item["target_id"])
-            if source_model is m.Person and kind != "catalogue.undo_create":
-                person_contact_ids.add(item["target_id"])
         if (_workspace_source(item) or {}).get("collection") == "sessions":
             ids[m.Shift].add(item["target_id"])
         kinds = [kind] if kind else []
@@ -687,19 +683,6 @@ def _preload(db, actor, items, value):
             target = _target_id(name, payload, item.get("target_id"))
             if model and target:
                 ids[model].add(target)
-                if model is m.Person and name != "catalogue.undo_create":
-                    person_contact_ids.add(target)
-        for change in changes:
-            if _tag_change(change, payload) and item.get("target_id"):
-                tag_targets[payload["catalogue"]].add(item["target_id"])
-                supplied = change.get("value")
-                if supplied is None:
-                    supplied = change.get("payload", {}).get("tag_ids")
-                if isinstance(supplied, dict):
-                    supplied = supplied.get("tag_ids")
-                for tag_id in (supplied if isinstance(supplied, list) else [supplied] if isinstance(supplied, str) else ()):
-                    if isinstance(tag_id, str):
-                        tag_ids_needed.add(tag_id)
         try:
             refs = _policy_version_refs(kind, payload)
         except ValidationError:
@@ -711,11 +694,6 @@ def _preload(db, actor, items, value):
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
         for action, part in intended:
-            if action != "catalogue.undo_create":
-                action_model = _model(action, part)
-                action_target = _target_id(action, part, item.get("target_id"))
-                if action_model is m.Person and action_target:
-                    person_contact_ids.add(action_target)
             if action == 'catalogue.bulk_update' and part.get('catalogue') == 'people':
                 try:
                     people = s.CatalogueBulk.model_validate({**part, 'reason': value['reason']})
@@ -737,54 +715,36 @@ def _preload(db, actor, items, value):
                     multiple = part.get(field.removesuffix('_id') + '_ids')
                     if isinstance(multiple, list):
                         reference_ids[cls].update(ident for ident in multiple if isinstance(ident, str))
-    if tag_ids_needed:
-        ids[m.Tag].update(tag_ids_needed)
     loaded = []
     for model, targets in ids.items():
         if model is m.Person:
             reference_ids[m.Person].update(targets)
             continue
-        query = select(model).where(model.id.in_(targets))
-        if model is m.Shift:
-            query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)
-        elif model is not m.Identity:
-            query = query.where(model.department_id == actor.department_id)
-        loaded.extend(db.scalars(query))
+        for batch in chunked_ids(targets, size=common.sql_in_read_chunk_size(db), db=db):
+            query = select(model).where(model.id.in_(batch))
+            if model is m.Shift:
+                query = query.join(m.Workspace, m.Shift.workspace_id == m.Workspace.id).where(m.Workspace.department_id == actor.department_id)
+            elif model is not m.Identity:
+                query = query.where(model.department_id == actor.department_id)
+            loaded.extend(db.scalars(query))
     for cls, field in ((m.Person, "person_id"), (m.Service, "service_id"),
                        (m.Category, "category_id"), (m.Capability, "capability_id")):
         references = reference_ids[cls] | {getattr(row, field) for row in loaded if getattr(row, field, None)}
         if references:
-            query = select(cls).where(cls.id.in_(references))
+            people = []
+            for batch in chunked_ids(references, db=db):
+                query = select(cls).where(cls.id.in_(batch))
+                if cls is m.Person:
+                    from .test_classification import preload as preload_classification
+                    people.extend(db.scalars(query.where(department_person(actor.organisation_id, actor.department_id))))
+                else:
+                    loaded.extend(db.scalars(query.where(cls.department_id == actor.department_id)))
             if cls is m.Person:
-                from .contacts import legacy_values
-                from .test_classification import preload as preload_classification
-                people = list(db.scalars(query.where(department_person(actor.organisation_id, actor.department_id))))
-                people_by_id = {row.id: row for row in people}
-                db.info.setdefault('bulk_department_people', {})[actor.department_id] = people_by_id
+                db.info.setdefault('bulk_department_people', {})[actor.department_id] = {row.id: row for row in people}
                 # Person writes compare each target's explicit test flag: read them all in one query.
                 preload_classification(db, m.Person, [row.id for row in people],
                                        organisation_id=actor.organisation_id)
-                contact_people = {pid: people_by_id[pid] for pid in person_contact_ids if pid in people_by_id}
-                if contact_people:
-                    contacts, _ = legacy_values(db, actor, contact_people)
-                    db.info.setdefault('bulk_relationship_references', {})[
-                        ('_person_contacts', actor.identity_id, actor.department_id)] = contacts
                 loaded.extend(people)
-            else:
-                loaded.extend(db.scalars(query.where(cls.department_id == actor.department_id)))
-    if tag_targets:
-        tag_cache = {(cat, target_id): set() for cat, member_ids in tag_targets.items() for target_id in member_ids}
-        for cat, member_ids in tag_targets.items():
-            for member_id, tag_id in db.execute(select(m.TagMember.member_id, m.TagMember.tag_id).where(
-                    m.TagMember.department_id == actor.department_id,
-                    m.TagMember.kind == cat, m.TagMember.member_id.in_(member_ids))):
-                tag_cache[(cat, member_id)].add(tag_id)
-        db.info.setdefault('bulk_relationship_references', {})[('_tag_members', actor.department_id)] = tag_cache
-        # Preload existing Tag rows referenced in held tags (for remove/set) so scoped(Tag) never N+1s.
-        extra_tags = {tid for tids in tag_cache.values() for tid in tids} - ids.get(m.Tag, set())
-        if extra_tags:
-            loaded.extend(db.scalars(select(m.Tag).where(
-                m.Tag.department_id == actor.department_id, m.Tag.id.in_(extra_tags))))
     # SQLAlchemy's identity map is weak. Keep the preload graph alive for the
     # whole batch so scoped/reference checks do not re-read each target.
     db.info.setdefault('bulk_preloaded_rows', []).extend(loaded)
@@ -974,7 +934,9 @@ def _repeated_times(db, actor, value, items, rows):
                       for at in repeated_ends(zone, *(after[field] for field in fields))]
     people = {told["name"] for told in found if "availability_id" in told}
     if people:
-        names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(people))).all())
+        names = {}
+        for batch in chunked_ids(people, db=db):
+            names.update(dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(batch))).all()))
         found = [{**told, "name": names.get(told["name"], told["name"])} for told in found]
     return {"repeated_times": repeats_in_order(found)} if found else {}
 
@@ -1138,18 +1100,13 @@ def _expand(db, actor, item, value, *, include_leavers=False):
             supplied = supplied if isinstance(supplied, list) else [supplied]
             require(all(isinstance(tag_id, str) for tag_id in supplied), "BULK_TAGS", "Choose tags from this department")
             tag_ids = set(supplied)
-            preloaded_tags = (db.info.get("bulk") or {}).get("tag_members")
-            if preloaded_tags is None:
-                preloaded_tags = db.info.get("bulk_relationship_references", {}).get(("_tag_members", actor.department_id))
-            if preloaded_tags is not None and (catalogue, target) in preloaded_tags:
-                held = set(preloaded_tags[(catalogue, target)])
-            else:
-                held = {row.tag_id for row in tag_service.members(db, department_id=actor.department_id,
-                                                                kind=catalogue, member_id=target)}
+            held = {row.tag_id for row in tag_service.members(db, department_id=actor.department_id,
+                                                            kind=catalogue, member_id=target)}
             add = tag_ids - held if how in {"add", "set"} else set()
             remove = held - tag_ids if how == "set" else tag_ids & held if how == "remove" else set()
             require(len(add | remove) <= db.info["bulk"]["max_items"], "BULK_ITEM_LIMIT",
                     "The tag changes exceed the bulk record limit; narrow the selection")
+            _tags = tag_service.department_tags(db, actor.department_id)
             for tag_id in sorted(add | remove):
                 tag = scoped(db, m.Tag, tag_id, actor)
                 ref = {"kind": catalogue, "id": target}
@@ -1197,10 +1154,6 @@ def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_crea
     references.update((previous or {}).get("relationship_references", {}))
     if references:
         state["relationship_references"] = references
-        if (contacts := references.get(("_person_contacts", actor.identity_id, actor.department_id))) is not None:
-            state["person_contacts"] = dict(contacts)
-        if (tag_members := references.get(("_tag_members", actor.department_id))) is not None:
-            state["tag_members"] = {k: set(v) for k, v in tag_members.items()}
     db.info["bulk"] = state
     if session_creation:
         state['session_creation'] = {}
@@ -1953,10 +1906,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
                     if not result else current.get("revision")})
         cls = _model(command.kind, command.payload)
         source_id = _target_id(command.kind, command.payload, command.target_id)
-        if not result and before and cls and source_id and source_id == before.get("id") and command.kind != "catalogue.undo_create":
-            prior = before
-        else:
-            prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db, command.kind) if cls and source_id else {}
+        prior = _source_record(_target(db, actor, cls, source_id, command.kind, command.payload), actor, db, command.kind) if cls and source_id else {}
         if prior:
             state = db.info["bulk"]
             advanced = state.setdefault("advanced", {})
@@ -2035,30 +1985,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id, *, include_leaver
             state.setdefault("resolved_issue_sources", set()).update((after["id"], key)
                 for key in reply.get("issues", {}).get("removed", []))
         removed |= bool(before.get("id") and before["id"] in reply.get("removed_ids", []))
-        if command.kind == "tag.members":
-            if (preloaded_tags := state.get("tag_members")) is not None:
-                for ref in reply.get("added", ()):
-                    if (ref["kind"], ref["id"]) in preloaded_tags:
-                        preloaded_tags[(ref["kind"], ref["id"])].add(after["id"])
-                for ref in reply.get("removed", ()):
-                    if (ref["kind"], ref["id"]) in preloaded_tags:
-                        preloaded_tags[(ref["kind"], ref["id"])].discard(after["id"])
-            if reply.get("added") or reply.get("removed"):
-                related[command.kind] = {"tag_id": after["id"], "added": reply.get("added", []), "removed": reply.get("removed", [])}
-        if state.get("person_contacts") is not None:
-            if (command.kind in {"person.anonymise", "membership.create", "membership.end",
-                                 "membership.update_dates", "membership.bulk_create", "membership.undo_create"}
-                    or command.payload.get("catalogue") == "contact_types"
-                    or command.kind.startswith("contact")):
-                state.pop("person_contacts", None)
-            elif cls is m.Person and command.kind in {"catalogue.update", "catalogue.bulk_update"}:
-                from .contacts import LEGACY_FIELDS
-                touched = (command.payload.get("value") or {}) if command.kind == "catalogue.update" else (command.payload.get("set") or {})
-                if LEGACY_FIELDS & touched.keys():
-                    if command.kind == "catalogue.update":
-                        state["person_contacts"].pop(source_id, None)
-                    else:
-                        state.pop("person_contacts", None)
+        if command.kind == "tag.members" and (reply.get("added") or reply.get("removed")):
+            related[command.kind] = {"tag_id": after["id"], "added": reply.get("added", []), "removed": reply.get("removed", [])}
         # Reverse commands run in reverse order; each uses the revision produced by the forward command.
         pending_approval = bool(reply.get("approval") and not reply["approval"]["complete"])
         no_change = (pending_approval or (command.kind in {"eligibility.update_dates", "grant.update_dates", "membership.update_dates",
@@ -2701,8 +2629,10 @@ def _checks_each_duty(db, actor, value, items):
     named = {ident for item in items for _, payload in _intended_commands(item, value)
              for ident in ((_workspace_source(item) or {}).get('workspace_id'), item.get('target_id'), payload.get('workspace_id'))
              if isinstance(ident, str)}
-    rotas = db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
-        m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named))).all()
+    rotas = []
+    for batch in chunked_ids(named, db=db):
+        rotas.extend(db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(batch))))
     try:
         return not all(unrestricted(db, actor, access_record(db, rota)) for rota in rotas)
     except Problem:
@@ -2712,17 +2642,6 @@ def _checks_each_duty(db, actor, value, items):
 def _shares_checks(db, value, items):
     """Whether this batch writes and checks each rota once; `apply` and `preview` have asked `_checks_each_duty`."""
     return _session_edits(value, items) and not db.info.get('bulk_checks_each_duty')
-
-
-def _collect_strings(value, out):
-    if isinstance(value, str):
-        out.add(value)
-    elif isinstance(value, dict):
-        for part in value.values():
-            _collect_strings(part, out)
-    elif isinstance(value, list):
-        for part in value:
-            _collect_strings(part, out)
 
 
 def _references_id(value, target):
@@ -2795,7 +2714,8 @@ def _impact_sources(db, actor, value, items, *, cover=None):
         max_workspaces, max_sessions = catalogue_preview.limits(db)
         require(len(targets) <= max_workspaces, 'CONFIG_IMPACT_LIMIT',
                 'The complete batch impact exceeds the workspace limit; split the batch', 409)
-        count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id.in_([w.id for w in targets])))
+        count = sum(db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id.in_(batch))) or 0
+                    for batch in chunked_ids([w.id for w in targets], db=db))
         require(count <= max_sessions, 'CONFIG_IMPACT_LIMIT',
                 'The complete batch impact exceeds the session limit; split the batch', 409)
     org = db.get(m.Organisation, actor.organisation_id) if targets else None
@@ -2883,32 +2803,40 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     attribution = defaultdict(list)
     created_rows = defaultdict(list)
     potential = []
-    captured_shifts = {}
-    for snapshot in captured:
-        for shift in snapshot["after"]["shifts"]:
-            captured_shifts[shift["id"]] = shift
-    findings_by_ref = defaultdict(list)
-    findings_by_shift = defaultdict(list)
-    findings_by_service = defaultdict(list)
-    findings_by_location = defaultdict(list)
-    findings_by_type = defaultdict(list)
-    if not creation_only:
-        for finding in warnings:
-            refs = set()
-            _collect_strings(finding, refs)
-            for ref in refs:
-                findings_by_ref[ref].append(finding)
-            finding_shift_id = finding.get("shift_id")
-            if finding_shift_id is not None:
-                findings_by_shift[finding_shift_id].append(finding)
-                shift = captured_shifts.get(finding_shift_id)
-                if shift:
-                    for sid in shift.get("service_ids", ()):
-                        findings_by_service[sid].append(finding)
-                    if lid := shift.get("location_id"):
-                        findings_by_location[lid].append(finding)
-                    if tid := shift.get("assignment_type_id"):
-                        findings_by_type[tid].append(finding)
+    captured_shifts = [{shift["id"]: shift for shift in snapshot["after"]["shifts"]} for snapshot in captured]
+    warning_by_key = defaultdict(set)
+
+    def scalar_leaves(value):
+        if isinstance(value, dict):
+            for child in value.values():
+                yield from scalar_leaves(child)
+        elif isinstance(value, list):
+            for child in value:
+                yield from scalar_leaves(child)
+        else:
+            yield value
+
+    for warning_index, finding in enumerate(warnings):
+        for key in scalar_leaves(finding):
+            if key is None:
+                continue
+            warning_by_key[key].add(warning_index)
+        shift_id = finding.get("shift_id")
+        if shift_id is not None:
+            for shifts_by_id in captured_shifts:
+                shift = shifts_by_id.get(shift_id)
+                if not shift:
+                    continue
+                for key in (*shift.get("service_ids", ()), shift.get("location_id"), shift.get("assignment_type_id")):
+                    if key is not None:
+                        warning_by_key[key].add(warning_index)
+    shift_related = defaultdict(set)
+    for shifts_by_id in captured_shifts:
+        for shift_id, shift in shifts_by_id.items():
+            shift_related[shift_id].update(shift.get("service_ids", ()))
+            for field in ("location_id", "assignment_type_id"):
+                if shift.get(field) is not None:
+                    shift_related[shift_id].add(shift[field])
     for row in rows:
         if row["result"] != "ready":
             continue
@@ -2925,30 +2853,31 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
             for shift_id in shift_ids:
                 created_rows[shift_id].append(row)
             continue
-        matched = {}
-        if target:
-            for finding in findings_by_ref.get(target, ()):
-                matched[id(finding)] = finding
-            if cls is m.Service:
-                for finding in findings_by_service.get(target, ()):
-                    matched[id(finding)] = finding
-            elif cls is m.Location:
-                for finding in findings_by_location.get(target, ()):
-                    matched[id(finding)] = finding
-            elif cls is m.AssignmentType:
-                for finding in findings_by_type.get(target, ()):
-                    matched[id(finding)] = finding
-        for sid in shift_ids:
-            for finding in findings_by_shift.get(sid, ()):
-                matched[id(finding)] = finding
-        for fid in matched:
-            attribution[fid].append(row)
-    for finding in warnings:
+        row_keys = {target, *shift_ids}
+        for shift_id in shift_ids:
+            row_keys.update(shift_related.get(shift_id, ()))
+        candidate_indexes = set()
+        for key in row_keys:
+            if key is not None:
+                candidate_indexes.update(warning_by_key.get(key, ()))
+        for warning_index in candidate_indexes:
+            finding = warnings[warning_index]
+            finding_shift_id = finding.get("shift_id")
+            relevant = _references_id(finding, target) or finding_shift_id in shift_ids
+            if cls in {m.Service, m.Location, m.AssignmentType} and finding_shift_id is not None:
+                for shifts_by_id in captured_shifts:
+                    shift = shifts_by_id.get(finding_shift_id)
+                    if shift:
+                        relevant |= target in shift.get("service_ids", []) if cls is m.Service else shift.get(
+                            "location_id" if cls is m.Location else "assignment_type_id") == target
+            if relevant:
+                attribution[warning_index].append(row)
+    for warning_index, finding in enumerate(warnings):
         if creation_only:
-            attribution[id(finding)] = created_rows.get(finding.get('shift_id'), [])
+            attribution[warning_index] = created_rows.get(finding.get('shift_id'), [])
         # Some findings name the resulting session rather than the changed calendar/rank/pool.
         # Keep an unattributable new problem visible on every potentially relevant change.
-        for row in attribution[id(finding)] or potential:
+        for row in attribution[warning_index] or potential:
             row.setdefault("impact_findings", []).append(finding)
     for row in rows:
         own = row.pop("impact_findings", [])
@@ -3005,23 +2934,14 @@ def _simulate_rows(db, actor, value, items, settings, only=None, undo_source=Non
     return result
 
 
-_PREVIEW_READONLY_KEYS = frozenset({
-    "bulk_preloaded_rows", "bulk_relationship_references",
-    "bulk_department_people", "bulk_source_revisions", "bulk_workspace_sources",
-})
-
-
-def _copy_preview_metadata(value, *, _top=True):
+def _copy_preview_metadata(value):
     # Copy mutable bookkeeping and queued snapshots without cloning their ORM records.
     if isinstance(value, dict):
         copied = value.copy()
-        for key, part in value.items():
-            if _top and key in _PREVIEW_READONLY_KEYS:
-                continue
-            copied[key] = _copy_preview_metadata(part, _top=False)
+        copied.update((key, _copy_preview_metadata(part)) for key, part in value.items())
         return copied
     if isinstance(value, (list, tuple, set)):
-        return type(value)(_copy_preview_metadata(part, _top=False) for part in value)
+        return type(value)(_copy_preview_metadata(part) for part in value)
     return value
 
 
@@ -3477,8 +3397,10 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     undo = _retained_inverses(undo, anonymised)
     named = {ref["id"] for item in undo for ref in _policy_version_refs(item.get("item_kind") or item.get("kind"),
                                                                          item.get("payload"))}
-    versions = {row.id: row for row in db.scalars(select(m.Policy).where(
-        m.Policy.department_id == actor.department_id, m.Policy.id.in_(sorted(named))))} if named else {}
+    versions = {}
+    for version_batch in chunked_ids(named, db=db):
+        versions.update({row.id: row for row in db.scalars(select(m.Policy).where(
+            m.Policy.department_id == actor.department_id, m.Policy.id.in_(version_batch)))})
     for item in undo:
         kind = item.get("item_kind") or item.get("kind")
         cls = _model(kind, item.get("payload", {}))

@@ -54,7 +54,7 @@ def test_one_department_settings_write_and_undo_preserve_bulk_preferences_and_ev
                        department['id'], organisation['revision'])
     expected = {**controls, 'wish_settings': s.WishSettings.model_validate(controls['wish_settings']).model_dump()}
     assert {key: result['department'][key] for key in expected} == expected
-    assert result['department']['bulk_settings'] == values
+    assert result['department']['bulk_settings'] == {**effective_bulk, **values}
     assert result['previous']['bulk_settings'] == effective_bulk
     restored = h.command('admin', 'department.settings', {**result['previous'], 'reason': 'Undo combined settings'},
                          department['id'], result['organisation']['revision'])

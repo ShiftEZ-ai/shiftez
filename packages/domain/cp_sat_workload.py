@@ -14,7 +14,7 @@ from .cp_sat import runs, session_reach
 
 from .conditions import counting_views, has_session_lines, safety_scope_inputs, scope_tree
 from .draft_assignment_rules import LIMIT_CODES
-from .time import aware, local_midnight, overlaps
+from .time import aware, local_midnight, overlaps, week_start_of
 from .validation import (ancestor_ids, exception_for, named_people, pair_scope, policy_applies, week_parts,
                          workload_focal_entries,
                          workload_matches, workload_windows, person_rows, workload_gap_blockers,
@@ -49,6 +49,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
     check = data.get('_check_budget', lambda: None)
     original_penalise = penalise
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
+    week_start = week_start_of(data)
     editable = set(data.get('_generation_editable', focus))
 
     def fixed(row):
@@ -71,7 +72,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
 
     @cache
     def windows_of(a, b, window, days):
-        return workload_windows(a, b, {'window': window, 'window_days': days}, zone, data['organisation']['week_start'])
+        rule = {'window': window, 'window_days': days}
+        return workload_windows(a, b, rule, zone, week_start)
     pairs_by_trainee = defaultdict(list)
     for (sid, pid, supervisor), pair in sorted(pairings.items()):
         pairs_by_trainee[sid, pid].append((supervisor, pair))

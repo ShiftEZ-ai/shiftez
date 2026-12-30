@@ -877,9 +877,9 @@
     "sha256": "0c58599a18614460bc92536e1ac5c28f3dd5783e2a77b2ea287cf93b2b23d77f",
     "review": "Adds nullable/defaulted support grant scope fields and a new department-owned immutable support_audit_events relation with forced PostgreSQL row-level security. Existing rows remain readable but incomplete legacy grants fail closed before opening."
   },
-  "0192_merge_support_grants_and_rotation_service_scope": {
+  "0192_merge_support_rot_scope": {
     "class": "additive",
-    "sha256": "a2c03f8d5b2bd24ca56d9a9e904eb00cab54e6074acaca86a2e485d23de362b4",
+    "sha256": "5e3a4329962c1a9d77ace877aeb684b2b893560635eebda8fc0c3d9d7d10a7d0",
     "review": "Joins the support-grant and rotation-service-scope migration branches without schema or data operations."
   }
 }

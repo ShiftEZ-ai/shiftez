@@ -200,9 +200,10 @@ def export(db, actor):
 def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity_ids, owned):
     excluded = _CLOSURE_EVIDENCE_TABLES
     tables = [table for table in m.Base.metadata.tables.values() if table.name not in excluded]
-    counts, retries = {}, []
+    counts, errors = {}, []
     for _ in range(len(tables) + 1):
         progress = False
+        errors = []
         for table in tables:
             predicates = _tenant_predicates(table, organisation_id, department_ids, person_ids, identity_ids, owned)
             if not predicates:
@@ -220,7 +221,7 @@ def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity
                 with db.begin_nested():
                     result = db.execute(delete(table).where(or_(*identity_filters)))
             except IntegrityError:
-                retries.append(table.name)
+                errors.append(table.name)
                 continue
             deleted = result.rowcount or 0
             if deleted:
@@ -228,6 +229,8 @@ def _delete_owned_rows(db, organisation_id, department_ids, person_ids, identity
                 progress = True
         if not progress:
             break
+    if errors:
+        raise PurgeIncomplete(json.dumps({'integrity_errors': sorted(set(errors))}, sort_keys=True))
     return counts
 
 

@@ -1816,6 +1816,24 @@ def create_app(settings: Settings | None = None, engine=None):
                     person['configured_active'] = person['active']
                 person.update(current.get(person['id'], {}))
                 person['employee_number_redacted'] = employee_number_redacted
+            # ``tags`` is retained as the display-name field used by older
+            # clients.  Ordered staffing conditions are authored with tag IDs,
+            # so expose the canonical membership IDs beside it for clients that
+            # evaluate those conditions locally.
+            tag_names = dict(db.execute(select(m.Tag.id, m.Tag.name).where(m.Tag.department_id == actor.department_id)).all())
+            tag_ids_by_name = {name.lower(): ident for ident, name in tag_names.items()}
+            tag_ids_by_person = {}
+            if out:
+                for tag_id, person_id in db.execute(select(m.TagMember.tag_id, m.TagMember.member_id).where(
+                        m.TagMember.department_id == actor.department_id,
+                        m.TagMember.kind == 'people',
+                        m.TagMember.member_id.in_([person['id'] for person in out]))):
+                    tag_ids_by_person.setdefault(person_id, set()).add(tag_id)
+            for person in out:
+                person['tag_ids'] = sorted(tag_ids_by_person.get(person['id'], set()) | {
+                    tag_ids_by_name[name.lower()] for name in person.get('tags') or ()
+                    if name.lower() in tag_ids_by_name
+                })
             from .services.people import visible_people
             out = visible_people(db, actor, out)
         if kind == "tags":

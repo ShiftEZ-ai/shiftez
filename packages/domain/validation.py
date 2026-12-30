@@ -16,8 +16,12 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import (configured_duration_matches, aware, duration_hours, duration_refusal, duty_minutes, for_the_whole_duty, local_clock, local_midnight, overlaps, parse_date, union_hours,
-                   within_duty_duration_limit, zone_info)
+from .time import (
+    DEFAULT_WEEK_START, aware, configured_duration_matches, duration_hours,
+    duration_refusal, duty_minutes, for_the_whole_duty, local_clock,
+    local_midnight, overlaps, parse_date, union_hours, week_start_of,
+    within_duty_duration_limit, zone_info,
+)
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -91,7 +95,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 124: period-boundary post-midnight hours read dated person facts at counting-period start (#5104).
 # 126: submit, approve and publish check live room and area capacity (#5012).
 # 127: both duties of an overlap count against limit excuses (#5283).
-ENGINE_VERSION = "manual-core-127"
+# 129: weekly duty strength is anchored at the duty start (#5097).
+ENGINE_VERSION = "manual-core-129"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1162,6 +1167,61 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     return findings
 
 
+def required_programme_names(data, programme_ids, *, department_id=None):
+    """Resolve department-visible catalogue names for required programme IDs in stable order."""
+    if not programme_ids:
+        return []
+    primary = data.get('_duty_programmes') or {}
+    fallback = data.get('programmes') or {}
+    names = []
+    for pid in dict.fromkeys(programme_ids):
+        row = primary.get(pid)
+        fb = fallback.get(pid)
+        owner = row if isinstance(row, dict) and 'department_id' in row else fb
+        if department_id is not None and isinstance(owner, dict):
+            row_dept = owner.get('department_id')
+            if row_dept is not None and row_dept != department_id:
+                continue
+        name = ((row.get('name') if isinstance(row, dict) else None)
+                or (fb.get('name') if isinstance(fb, dict) else None))
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return list(dict.fromkeys(names))
+
+
+def programme_missing_message(programme_names=()):
+    """Canonical wording for PROGRAMME_MISSING, naming required programmes when the limit names them."""
+    from packages.contracts.schemas import FINDING_MESSAGES
+    base = FINDING_MESSAGES['PROGRAMME_MISSING']
+    names = list(dict.fromkeys(n.strip() for n in (programme_names or ()) if isinstance(n, str) and n.strip()))
+    if not names:
+        return base
+    if len(names) == 1:
+        listed = names[0]
+    elif len(names) == 2:
+        listed = f'{names[0]} or {names[1]}'
+    elif len(names) <= 4:
+        listed = f"{', '.join(names[:-1])} or {names[-1]}"
+    else:
+        listed = f"{', '.join(names[:3])}, or {len(names) - 3} more"
+    return f'{base}: {listed}'
+
+
+def not_eligible_message(detail):
+    """Canonical wording when NOT_ELIGIBLE involves PROGRAMME_MISSING; None otherwise so other reasons keep their text."""
+    if not isinstance(detail, dict):
+        return None
+    codes = list(dict.fromkeys(detail.get('qualification_failures') or ()))
+    if 'PROGRAMME_MISSING' not in codes:
+        return None
+    prog_msg = programme_missing_message(detail.get('required_programme_names'))
+    if codes == ['PROGRAMME_MISSING']:
+        return prog_msg
+    from packages.contracts.schemas import FINDING_MESSAGES
+    parts = [prog_msg if c == 'PROGRAMME_MISSING' else FINDING_MESSAGES.get(c, '') for c in codes]
+    return ' · '.join(p for p in parts if p) or prog_msg
+
+
 def qualification_evidence_state(data, person_id, shift, failure):
     """Whether records prove a qualification failure or are simply not there; None for any other reason.
 
@@ -1570,7 +1630,7 @@ def week_parts(data, policy, entries):
     if (rule['kind'] != 'max_hours' or rule['window'] != 'week'
             or not has_session_lines(scope_tree(policy['definition']['scope']), {OUTRANKED, INHERITED_LEVEL})):
         return entries
-    zone, week_start = data['organisation']['timezone'], data['organisation']['week_start']
+    zone, week_start = data['organisation']['timezone'], week_start_of(data)
     cache = data.get('_line_index_cache')
     kept = {} if cache is None else cache.setdefault('week_parts', {})
     rows, split = [], False
@@ -2376,9 +2436,12 @@ def workload_matches(data, policy, person_id, shift, a, b):
     return matched
 
 
-def workload_windows(a, b, rule, zone, week_start):
+def workload_windows(a, b, rule, zone, week_start=DEFAULT_WEEK_START):
     """Canonical limit windows contributed by one reserved duty."""
-    return _workload_windows(aware(a), aware(b), rule['window'], rule.get('window_days'), zone, week_start)
+    ws = DEFAULT_WEEK_START if week_start is None else week_start
+    return _workload_windows(
+        aware(a), aware(b), rule['window'], rule.get('window_days'), zone, ws,
+    )
 
 
 def outrank_window(data, rule, start, end):
@@ -2390,7 +2453,7 @@ def outrank_window(data, rule, start, end):
         last = _midnight(rule['ends_on'], zone) if rule.get('ends_on') else end
         return (first, last) if first < last else None
     if kind in {'max_duties', 'max_hours'}:
-        windows = workload_windows(start, end, rule, zone, data['organisation']['week_start'])
+        windows = workload_windows(start, end, rule, zone, week_start_of(data))
         if not windows:
             return None
         for first, last in windows:
@@ -2408,9 +2471,19 @@ def outrank_window(data, rule, start, end):
 
 
 def _focal_workload_windows(data, rule, selected, focal, zone):
-    week_start = data['organisation']['week_start']
+    week_start = week_start_of(data)
     windows = {window for _, _, a, b in selected
                for window in workload_windows(a, b, rule, zone, week_start)}
+    if rule.get('kind') == 'max_duties':
+        # Duty limits count work by start. Keep every selected duty as a window
+        # anchor, but only inspect a window when a focused duty starts inside it.
+        focal_starts = sorted(aware(a) for _, _, a, _ in focal)
+        index = 0
+        for a, b in sorted(windows):
+            index = bisect_left(focal_starts, a, index)
+            if index < len(focal_starts) and focal_starts[index] < b:
+                yield a, b
+        return
     intervals = iter(sorted((aware(a), aware(b)) for _, _, a, b in focal))
     interval = next(intervals, None)
     for a, b in sorted(windows):
@@ -2427,7 +2500,7 @@ def _focal_workload_windows(data, rule, selected, focal, zone):
 def _max_hours_observations(data, rule, selected, focal, zone, cache):
     if cache is not None:
         # Applicability and the selected duties are resolved afresh before reusing this arithmetic.
-        key = (zone, data['organisation']['week_start'], rule['window'], rule.get('window_days'),
+        key = (zone, week_start_of(data), rule['window'], rule.get('window_days'),
                tuple((a, b) for _, _, a, b in selected), tuple((a, b) for _, _, a, b in focal))
         if key in cache:
             return cache[key]
@@ -3256,7 +3329,7 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
     limits = [p for p in policies if p['definition']['rule']['kind'] == 'supervision_limit']
     zone = data['organisation']['timezone']
     local = zone_info(zone)
-    week_start = data['organisation']['week_start']
+    week_start = week_start_of(data)
 
     def week_of(shift):
         day = aware(shift['start']).astimezone(local).date()
@@ -5149,18 +5222,38 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     and has_override_reason(participant)
                     and assignment_reason_allowed(data, {'code': code, 'person_id': pid, 'start': lo, 'end': hi})
                 )
-                extra, evidence_state = {'override_applied': True} if overridden else None, None
+                extra, evidence_state, explanation = {'override_applied': True} if overridden else None, None, None
                 if code == 'NOT_ELIGIBLE':
                     q_failures = _cached_qualification_failures(data, pid, shift, definition, lo, hi)
                     if q_failures:
                         extra = {**(extra or {}), 'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures))}
+                        prog_failure = next((f for f in q_failures if f['code'] == 'PROGRAMME_MISSING'), None)
+                        if prog_failure:
+                            prog_ids = list(dict.fromkeys(prog_failure.get('programme_ids') or ()))
+                            if prog_ids:
+                                extra['programme_ids'] = prog_ids
+                                prog_names = required_programme_names(
+                                    data, prog_ids, department_id=prog_failure.get('department_id'))
+                                if prog_names:
+                                    extra['required_programme_names'] = prog_names
+                            if specific := not_eligible_message(extra):
+                                message = specific
+                            if causes:
+                                prefill = causes.prefill(None, lo, hi, pid, (shift,))
+                                prefill.update(assignment_type_ids=[shift['assignment_type_id']],
+                                               service_ids=list(shift['service_ids']),
+                                               location_id=shift.get('location_id'))
+                                if prog_ids:
+                                    prefill['programme_ids'] = prog_ids
+                                explanation = {'fix_hints': [{'action': 'open_programmes', 'prefill': prefill,
+                                                              'matching_series': []}]}
                         # One confirmed failure rules the person out, whatever else is still unrecorded.
                         evidence_state = ('confirmed_ineligible' if any(
                             qualification_evidence_state(data, pid, shift, f) == 'confirmed_ineligible'
                             for f in q_failures) else 'unknown')
                 add(code, message, sid, pid, lo, hi,
                     severity='warning' if overridden else 'error',
-                    extra=extra, evidence_state=evidence_state)
+                    extra=extra, explanation=explanation, evidence_state=evidence_state)
             had_mandatory_restriction = False
             for policy, named in shift_restrictions:
                 if named is None or pid in named:

@@ -7,7 +7,8 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 from apps.api.services.issues import issue_key
-from packages.domain.rota_summary import normalized_check
+from packages.contracts.schemas import INTERNAL_CHECK_KEYS
+from packages.domain.rota_summary import normalized_check, public_check
 
 
 @pytest.mark.parametrize('old_fingerprint', [False, True])
@@ -47,8 +48,11 @@ def test_historical_leave_check_agrees_in_detail_health_summary_and_resolution(h
     with transaction(h.app.state.engine) as db:
         stored = db.get(m.Workspace, workspace['id'])
         assert stored.validation == before
+        assert INTERNAL_CHECK_KEYS <= set(stored.validation)
         assert stored.revision == workspace['revision']
-    assert record(m.Publication(validation=historical))['validation'] == before
+    published_validation = record(m.Publication(validation=historical))['validation']
+    assert not (INTERNAL_CHECK_KEYS & set(published_validation))
+    assert published_validation == public_check(before)
 
 
 def test_historical_empty_workspace_projects_no_score_without_changing_its_verdict(h):

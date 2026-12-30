@@ -64,8 +64,6 @@ def require_recent_phishing_resistant_step_up(
     if getattr(settings, "privileged_writes_kill_switch", False):
         require(False, PRIVILEGED_WRITES_DISABLED,
                 "Privileged platform changes are temporarily disabled", 503)
-    if not getattr(settings, "privileged_step_up_required", True):
-        return
     assurance = getattr(actor, "auth_assurance", None)
     issued = getattr(actor, "auth_assurance_at", None)
     now = moment or m.now()

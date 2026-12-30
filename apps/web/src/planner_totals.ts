@@ -103,7 +103,21 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
     const row=m.row;if(!row||row.comparison==='minimum')continue;
     const beside=ofRule(row).filter(r=>r.comparison===row.comparison&&quotaMeasure(r)===key&&r.starts_on===row.starts_on&&r.ends_on===row.ends_on);
     // Everybody's number counts only its own days where a person's own begins or ends inside the period.
-    if(quotaOver(row)&&beside.some(r=>r.actual>row.actual&&!same(r,row))){delete m.row;m.over=true;continue;}
+    const ownLine=Array.isArray(row.scope?.person_ids)&&row.scope.person_ids.length>0;
+    const ownLines=beside.filter(r=>Array.isArray(r.scope?.person_ids)&&r.scope.person_ids.length>0);
+    const distinctOwnLines=new Set(ownLines.map(r=>r.line_id)).size>1;
+    const split=ownLine&&distinctOwnLines&&ownLines.some(r=>
+      r.amount<row.amount&&!same(r,row) || row.actual===0&&r.amount>row.amount);
+    const brokenPart=quotaOver(row)&&beside.some(r=>!same(r,row)&&(r.actual>row.actual||r.actual===0&&ownLine&&Array.isArray(r.scope?.person_ids)&&r.scope.person_ids.length>0));
+    if(split||brokenPart){
+      if(m.over||quotaOver(row)){delete m.row;m.over=true;}else measures.delete(key);
+      if(!m.over&&!quotaOver(row)){
+        const fallback=rows.find(r=>r.person_id===row.person_id&&r.policy_id!==row.policy_id&&quotaMeasure(r)===key
+          &&r.starts_on===first&&r.ends_on===until&&!quotaOver(r));
+        if(fallback)measures.set(key,{row:fallback,period:m.period,rank:m.rank});
+      }
+      continue;
+    }
     m.also=[...new Set(beside.filter(r=>r.amount>row.amount&&same(r,row)&&!settled(r)).map(r=>r.amount))].sort((a,b)=>a-b);
   }
   return lookup;

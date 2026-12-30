@@ -13,7 +13,10 @@ from decimal import Decimal
 from html import escape
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
-from .time import DEFAULT_TIME_ZONE, aware, duration_hours, union_hours, local_midnight
+from .time import (
+    DEFAULT_TIME_ZONE, aware, duration_hours, union_hours, local_midnight,
+    week_start_of,
+)
 from .participation import ABSENT_MARK, presence_intervals
 from .date_sets import date_set_markers, prepare_date_sets, resolve_date_sets
 from packages.contracts.schemas import ABSENT_WORD, PWA_DETAIL_LEVELS, TypeDefinition
@@ -186,7 +189,7 @@ def workload_breakdown(snapshot, person_id=None, grouping='week'):
         if grouping == 'month':
             boundary = (cursor.replace(day=28) + timedelta(days=4)).replace(day=1)
         else:
-            week_start = snapshot.get('week_start', begin.weekday())
+            week_start = week_start_of(snapshot)
             boundary = cursor + timedelta(days=7 - (cursor.weekday() - week_start) % 7)
         stop = min(boundary, finish)
         period = workload(snapshot, person_id, local_midnight(cursor, snapshot['timezone']), local_midnight(stop, snapshot['timezone']))
@@ -345,7 +348,7 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         start = start.replace(day=1)
         end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
     elif layout == 'week':
-        start -= timedelta(days=(start.weekday() - snapshot.get('week_start', start.weekday())) % 7)
+        start -= timedelta(days=(start.weekday() - week_start_of(snapshot)) % 7)
         end = start + timedelta(days=7)
     else:
         end = start + timedelta(days=1)

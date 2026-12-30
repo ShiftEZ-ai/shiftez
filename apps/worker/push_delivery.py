@@ -376,7 +376,9 @@ def _send_claimed(engine, settings, claim, asked):
     try:
         with trace_context(claim.get('trace')):
             endpoint, body, headers, timeout = prepared
-            status, retry_after = transport.post(endpoint, body, {**headers, **trace_headers()}, timeout)
+            status, retry_after = transport.post(
+                endpoint, body, {**headers, **trace_headers()}, timeout,
+            )
     except Exception:
         status, retry_after = None, None
     elapsed = int((time.monotonic() - started) * 1000)

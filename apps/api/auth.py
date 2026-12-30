@@ -856,7 +856,8 @@ def keep_alive(engine, token: str | None, settings, *, moment: datetime | None =
                     return
                 # The token-bound discovery row is the only source of tenant identity. Bind its stored organisation
                 # before any session UPDATE so forced RLS cannot turn a valid keep-alive into a swallowed rejection.
-                bind_organisation(db, row.organisation_id)
+                if authorize is None:
+                    bind_organisation(db, row.organisation_id)
             limits = session_limits(row, settings)
             if not session_active(row, max(moment, now()), limits):
                 return

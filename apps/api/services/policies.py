@@ -751,6 +751,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "scope": line_scope(c), "own_line": line, "overridden_by": [], "overrides": [],
+                               "source_surface": "org_floor" if policy.get("org_floor") else "catalogue",
                                **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
             if unknown(mine):
@@ -776,6 +777,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None, w
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
+                       "source_surface": "org_floor" if policy.get("org_floor") else "catalogue",
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, **(lifted(base) if hit is not None else {}), "why": why})
     response = {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}

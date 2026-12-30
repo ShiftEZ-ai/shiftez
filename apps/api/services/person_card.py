@@ -14,7 +14,7 @@ from packages.domain.conditions import with_tags
 from packages.domain.overlap import MAX_DUTY_DURATION, overlap_dates
 from packages.domain.people import current_people as project_people
 from packages.domain.recurrence import inactive
-from packages.domain.time import aware, local_midnight
+from packages.domain.time import aware, local_midnight, week_start_of
 from packages.domain.validation import person_active_on
 
 from . import schedule, schedule_view
@@ -90,7 +90,10 @@ def _rules_snapshot_from_shared(dept_data, period_rows, day, person_rec):
               and person_active_on(p['active'], date.fromisoformat(p['inactive_from']) if p.get('inactive_from') else None, first)}
     people[person_rec['id']] = person_rec
     return with_tags(DomainSnapshot({
-        'organisation': {'timezone': dept_data['organisation']['timezone'], 'week_start': dept_data['organisation']['week_start']},
+        'organisation': {
+            'timezone': dept_data['organisation']['timezone'],
+            'week_start': week_start_of(dept_data),
+        },
         'people': people, **{k: period_rows[k] for k in _PERIOD_KEYS}, **{k: dept_data[k] for k in _RULES_SHARED_KEYS},
     }))
 

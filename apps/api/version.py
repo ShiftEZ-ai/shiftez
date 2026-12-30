@@ -47,3 +47,9 @@ def build(*, full_commit=False):
             "release": __version__ + (f"+{commit}" if commit else ""),
             "deployed_release_id": deployed_release_id(),
             "deployed_release_commit": deployed_release_commit(full_commit=full_commit)}
+
+
+def release_evidence():
+    """Redacted release identity safe for response, audit, and validation evidence."""
+    value = build()
+    return {key: value[key] for key in ("release", "commit", "image_digest")}

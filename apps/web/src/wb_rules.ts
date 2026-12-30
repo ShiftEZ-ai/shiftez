@@ -169,7 +169,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     // To settle opens on the first rule that has something; All findings lists them all.
     if(v.mode==='attention'&&v.layout==='ladder'&&!kept.rule&&!kept.every&&!list.captured)kept.rule=list.groups(shown)[0]?.rows[0]?.e.id||'';
     root.dataset.layout=v.layout;root.dataset.density=v.size.density;
-    root.style.setProperty('--wr-nav',`${v.nav.width}px`);root.style.setProperty('--wr-side',`${v.side.width}px`);
+    root.style.setProperty('--wr-nav',`${v.nav.width}px`);root.style.setProperty('--wr-side',`${v.side.width}px`);root.querySelector<HTMLElement>('.wr-split.is-nav')?.setAttribute('aria-valuenow',String(v.nav.width));root.querySelector<HTMLElement>('.wr-split.is-side')?.setAttribute('aria-valuenow',String(v.side.width));
     if(v.size.text)root.style.setProperty('--wr-text',`${v.size.text}px`);else root.style.removeProperty('--wr-text');
     nav.classList.toggle('is-narrow',v.nav.width<110);
     // A letter typed in the search changes which rules and lines match and nothing beside them: the right side, with a choice of
@@ -195,7 +195,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
       const first=settle&&issues>0,said=[first?settled:'',on?'':'off',plural(count,'line'),e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,first?'':settled].filter(Boolean).join(', ');
       const name=changes&&!narrow?shownName([e.name,changes,first?issues:on?count:'Off'],said):`${e.name}, ${said}`;
       const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':name,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':name}:{})},
-        v.nav.icon||narrow?ruleIcon(e.id):'',...(narrow?[]:[el('span',{class:'wr-item-name'},e.name),' ']),
+        v.nav.icon||narrow?ruleIcon(e.id):'',...(narrow?[]:[el('span',{class:'wr-item-name'},el('bdi',{},e.name)),' ']),
         e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',changes&&!narrow?' ':'',
         fault?el('span',{class:'wr-warn','data-tip':narrow?undefined:fault},wbIcon('circle-alert',14)):'',
         v.nav.warn&&settled?el('span',{class:'wr-warn wr-item-count','data-tip':narrow?undefined:settled},settle&&!narrow&&issues?String(issues):'',wbIcon('triangle-alert',12)):'',v.nav.count&&!narrow&&!(settle&&issues)?el('span',{class:'wr-item-count'},on?String(count):'Off'):'');
@@ -204,7 +204,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
       const fold=store.meta.id+'|'+id,shut=(kept.folds.get(fold)??v.shut.includes(id))&&!v.search,b=name&&!narrow?el('button',{type:'button',class:'wr-group','aria-expanded':String(!shut),'data-key':'group:'+id,'data-focus-key':'wr-group:'+id},wbIcon(shut?'chevron-right':'chevron-down',12),el('span',{},name),...(shut?[' ',el('span',{class:'wr-item-count'},String(items.length))]:[])):null;
       b?.addEventListener('click',()=>{kept.folds.set(fold,!shut);drawNav();});
       return el('section',{'aria-label':name||undefined},b?ticks&&rules.length?el('div',{class:'wr-tick'},list.box(`Select ${name}`,rules,true),b):b:'',...(shut&&!narrow?[]:items));};
-    const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},String(p.name||p.definition?.name||'Older rule')));b.addEventListener('click',run);return b;};
+    const older=(p:Row,run:()=>void)=>{const b=el('button',{type:'button',class:'wr-item','data-key':'older:'+p.id,'data-tip':list.effect(p)},v.nav.icon||narrow?wbIcon('list',16):'',narrow?'':el('span',{class:'wr-item-name'},el('bdi',{},String(p.name||p.definition?.name||'Older rule'))));b.addEventListener('click',run);return b;};
     const groups=list.groups(rows),waiting=v.mode==='rules'?list.older():[],old=v.mode==='rules'?list.kept():[];
     const all=v.mode!=='rules'?(()=>{const n=v.mode==='acknowledged'?list.acknowledged():settling(),b=el('button',{type:'button',class:'wr-item wr-all','data-key':'all',...(!kept.rule?{'aria-current':'true'}:{})},wbIcon('list',16),narrow?'':el('span',{class:'wr-item-name'},v.mode==='acknowledged'?'All acknowledged':'All findings'),' ',el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',leave);return b;})():'';
     const top=was||kept.top.nav||0;
@@ -261,7 +261,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const [low,high]=which==='nav'?[56,340]:[270,520],value=()=>store.view[which].width,label=which==='nav'?'Width of the side list':'Width of the right side';
     const s=el('div',{class:`wr-split is-${which}`,role:'separator',tabindex:0,'aria-orientation':'vertical','aria-label':label,'aria-valuemin':low,'aria-valuemax':high});
     const show=(w:number)=>{root.style.setProperty(which==='nav'?'--wr-nav':'--wr-side',`${w}px`);s.setAttribute('aria-valuenow',String(w));},clamp=(w:number)=>Math.min(high,Math.max(low,Math.round(w)));
-    const keep=(w:number)=>{if(!store.change(v=>{v[which].width=w;}))show(value());};
+    const keep=(w:number)=>{show(w);if(!store.change(v=>{v[which].width=w;}))show(value());};
     s.addEventListener('pointerdown',ev=>{if(ev.button)return;ev.preventDefault();s.setPointerCapture(ev.pointerId);const from=ev.clientX,start=value(),dir=(which==='nav'?1:-1)*(getComputedStyle(root).direction==='rtl'?-1:1);let w=start;
       const move=(m:PointerEvent)=>{w=clamp(start+(m.clientX-from)*dir);show(w);},done=()=>{s.removeEventListener('pointermove',move);s.removeEventListener('pointerup',done);s.removeEventListener('pointercancel',done);if(w!==start)keep(w);};
       s.addEventListener('pointermove',move);s.addEventListener('pointerup',done);s.addEventListener('pointercancel',done);});

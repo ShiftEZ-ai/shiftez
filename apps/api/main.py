@@ -432,6 +432,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
             response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
             response.headers["X-Server-Time"] = m.now().isoformat()
+        # This is deliberately the redacted release name only. It lets operators bind a response to the
+        # immutable application release without exposing deployment URLs, credentials, or customer data.
+        response.headers["X-ShiftEZ-Release"] = build()["release"]
         response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
@@ -6207,8 +6210,9 @@ def create_app(settings: Settings | None = None, engine=None):
         bulk_read_limit(request, scope='leave-file-check')
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
-            require(len(value) <= s.BULK_MAX_ITEMS, 'BULK_ITEM_LIMIT',
-                    f'Choose at most {s.BULK_MAX_ITEMS} lines to check.')
+            from .services import bulk_settings
+            maximum = bulk_settings.limits(db, actor, settings)["bulk_max_items"]
+            require(len(value) <= maximum, 'BULK_ITEM_LIMIT', f'Choose at most {maximum} lines to check.')
             return leave_import.findings(db, actor, value)
 
     @app.get('/api/search/references')
@@ -6288,14 +6292,17 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import bulk_settings
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            return {"settings": bulk_settings.limits(db, actor, settings),
+            effective = bulk_settings.limits(db, actor, settings)
+            return {"settings": effective, "limits": bulk_settings.guardrails(effective),
                     "department_revision": db.get(m.Department, actor.department_id).revision}
 
     @app.get("/api/bulk/staged")
-    def bulk_staged_list(request: Request):
+    def bulk_staged_list(request: Request, offset: int = Query(0, ge=0, le=s.BULK_RESOLVE_MAX),
+                         limit: int | None = Query(None, ge=1, le=5_000)):
         from .services import bulk_staged
         admit_before_writer(request)
-        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings))
+        return retry_write(engine, lambda db: bulk_staged.list_mine(db, actor_for(request, db), settings,
+                                                                    offset=offset, limit=limit))
 
     @app.post("/api/bulk/staged/{staged_id}/reopen")
     def bulk_staged_reopen(staged_id: s.ID, request: Request):

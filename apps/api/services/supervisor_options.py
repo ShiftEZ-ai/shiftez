@@ -443,7 +443,7 @@ def pick_order(data, shift, trainee, supervisors):
     links = [attached_to(data, trainee['person_id'], shift, a, b) for a, b in presence_intervals(trainee)]
     taken = [p.get('supervisor_person_id') for p in shift['participants'] if p['person_id'] != trainee['person_id']]
     loads = {pid: 0 for pid in supervisors}
-    for row in data.get('shifts', ()):
+    for row in (data or {}).get('shifts', ()):
         if inactive(row):
             continue
         for participant in row.get('participants', ()):

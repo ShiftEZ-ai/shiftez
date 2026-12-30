@@ -77,6 +77,11 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert ask(h, organisation)["state"] == "pending"
 
 
+def test_organisation_support_keeps_the_legacy_list_shape(harbour):
+    _, _, admin = harbour
+    assert admin.get(OURS).json() == {"grants": []}
+
+
 def test_platform_support_projection_redacts_requester_and_free_text(harbour):
     h, organisation, _ = harbour
     grant = ask(h, organisation)

@@ -189,7 +189,7 @@ TABLES = {
     "organisation_settings": Table(DIRECT, "values"),
     "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
-    "outbox": Table(DEPARTMENT, "payload"),
+    "outbox": Table(DEPARTMENT, "payload trace_metadata"),
     "payment_provider_settings": Table(platform("The company that takes card payments, with its encrypted key")),
     "people": Table(DIRECT, "rota_aliases tags"),
     "person_test_classifications": Table(via("person_id", "people")),

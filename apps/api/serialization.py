@@ -315,6 +315,7 @@ def compact_reply(result):
 
 
 _RECORD_EXCLUSIONS = {
+    'outbox': ('trace_metadata',),
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
     'organisations': ('paused_at', 'paused_reason', 'pause_billed'),

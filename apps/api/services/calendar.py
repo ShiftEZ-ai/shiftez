@@ -21,7 +21,7 @@ from .catalogue import membership_covers
 from .training import catalogue_scope, led_programmes, span_scope
 
 
-def _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id):
+def _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode):
     """Validate the calendar request and resolve the people visible to it.
 
     This is deliberately shared by the projection and its validator. A conditional
@@ -33,6 +33,8 @@ def _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_
             "CALENDAR_RANGE", "Choose a period of 1–31 days")
     if start == end:
         end += timedelta(days=1)
+    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE',
+            'Choose a supported consultation mode')
     team = actor.permits("admin", "coordinator", "approver", "auditor", "programme_lead")
     restricted = led_programmes(db, actor) is not None
     if not team:
@@ -117,9 +119,7 @@ def _calendar_runtime_stamp(db, actor, context):
 def calendar_etag(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
                  service_id=None, location_id=None, mode=None):
     """Return a revision-backed validator after applying calendar access checks."""
-    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE',
-            'Choose a supported consultation mode')
-    context = _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id)
+    context = _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode)
     from .conditional_reads import revision_etag
     end = context['end']
     timezone = context['timezone']
@@ -140,8 +140,7 @@ def calendar_etag(db, actor, start, end, workspace_id=None, programme_id=None, c
 
 def calendar(db, actor, start, end, workspace_id=None, programme_id=None, category_id=None, person_id=None,
              service_id=None, location_id=None, mode=None):
-    require(mode in {None, 'physical', 'virtual', 'unspecified'}, 'CALENDAR_MODE', 'Choose a supported consultation mode')
-    context = _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id)
+    context = _calendar_scope(db, actor, start, end, workspace_id, programme_id, category_id, person_id, mode)
     team = context['team']
     restricted = context['restricted']
     person_id = context['person_id']

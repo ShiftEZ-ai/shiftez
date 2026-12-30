@@ -167,15 +167,24 @@ def test_calendar_validator_rejects_invalid_scope_before_projection(h, monkeypat
 
     monkeypatch.setattr(calendar_service, "calendar", projected)
     coordinator = h.client("coordinator")
-    assert coordinator.get("/api/calendar", params={
+    invalid_mode = coordinator.get("/api/calendar", params={
         "start": "2026-10-04", "end": "2026-10-05", "mode": "unsupported",
-    }).status_code == 422
-    assert coordinator.get("/api/calendar", params={
+    })
+    assert invalid_mode.status_code == 422 and invalid_mode.json()["error"]["code"] == "CALENDAR_MODE"
+    bad_range = coordinator.get("/api/calendar", params={
         "start": "2026-10-04", "end": "2026-11-05",
-    }).status_code == 422
-    assert h.client("staff").get("/api/calendar", params={
-        "start": "2026-10-04", "end": "2026-10-05", "workspace_id": workspace['id'],
-    }).status_code == 403
+    })
+    assert bad_range.status_code == 422 and bad_range.json()["error"]["code"] == "CALENDAR_RANGE"
+    unauthorized_invalid_mode = h.client("credentialer").get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-10-05", "workspace_id": workspace['id'], "mode": "unsupported",
+    })
+    assert unauthorized_invalid_mode.status_code == 403
+    assert unauthorized_invalid_mode.json()["error"]["code"] == "FORBIDDEN"
+    bad_range_invalid_mode = coordinator.get("/api/calendar", params={
+        "start": "2026-10-04", "end": "2026-11-05", "mode": "unsupported",
+    })
+    assert bad_range_invalid_mode.status_code == 422
+    assert bad_range_invalid_mode.json()["error"]["code"] == "CALENDAR_RANGE"
     assert projection_calls == []
 
 

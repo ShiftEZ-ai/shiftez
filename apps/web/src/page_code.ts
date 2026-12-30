@@ -283,6 +283,8 @@ export const integrationsPage=integrationsCode.here('integrationsPage');
 export const signInConfigCode=lazy(()=>import('./sign_in_config.js'));
 export const signInConfigPage=signInConfigCode.here('signInConfigPage');
 export const organisationsCode=lazy(()=>import('./platform_organisations.js'));
+export const activityHistoryCode=lazy(()=>import('./activity_history.js'));
+export const activityHistoryPage=activityHistoryCode.here('activityHistoryPage');
 export const membersCode=lazy(()=>import('./organisation_members.js'));
 
 /** One page, or what one press opens. */

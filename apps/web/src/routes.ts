@@ -42,6 +42,7 @@ export const ROUTE_ALIASES:Record<string,Alias>=withoutPrototype({
   setup:'configuration/setup',
   governance:'access/routes',
   data:'system/imports',operations:'system/operations',audit:'system/audit',
+  'activity-history':'system/audit?activity=1',
   // Department settings was one page of tabs; each tab's settings now have a section of their own.
   'configuration/department/general':'configuration/department',
   'configuration/department/swaps':'configuration/swaps',

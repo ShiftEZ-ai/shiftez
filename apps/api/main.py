@@ -5758,15 +5758,27 @@ def create_app(settings: Settings | None = None, engine=None):
     def audit_filters(start: s.date | None = Query(None, alias="from"), end: s.date | None = Query(None, alias="to"),
                       actor_id: str | None = Query(None, max_length=36), action: list[str] = Query([], max_length=40),
                       self_approved: bool = False, q: str | None = Query(None, max_length=200), person_id: s.ID | None = None,
-                      target_id: s.ID | None = None, group: s.AuditGroup | None = None,
+                      target_id: s.ID | None = None, target_type: str | None = Query(None, max_length=80),
+                      outcome: str | None = Query(None, max_length=80), impersonator_id: s.ID | None = None,
+                      support_grant_id: s.ID | None = None, department_id: s.ID | None = None,
+                      correlation_id: str | None = Query(None, max_length=128), group: s.AuditGroup | None = None,
                       collection_filter: s.CollectionFilter = Depends(parse_collection_filter("audit"))):
         """Decision-history filters shared by the page and its CSV; dates are department-local and inclusive.
         `group=organisation` reads the events that change the whole organisation, from any of its departments."""
         from .services.audit_log import validate_dates
         validate_dates(start, end)
         require(all(re.fullmatch(r"[a-z_]{1,40}", a) for a in action), "INVALID_ACTION", "Unknown kind of change")
+        for value, code in ((target_type, "INVALID_TARGET_TYPE"), (outcome, "INVALID_OUTCOME")):
+            require(value is None or re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", value), code,
+                    "Invalid audit filter")
+        if correlation_id:
+            require(re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", correlation_id), "INVALID_CORRELATION_ID",
+                    "Invalid request or trace ID")
         return {"start": start, "end": end, "actor_id": actor_id, "action": action, "self_approved": self_approved,
-                "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "group": group, "collection_filter": collection_filter}
+                "q": (q or "").strip(), "person_id": person_id, "target_id": target_id, "target_type": target_type,
+                "outcome": outcome, "impersonator_id": impersonator_id, "support_grant_id": support_grant_id,
+                "department_id": department_id, "correlation_id": correlation_id, "group": group,
+                "collection_filter": collection_filter}
 
     def audit_events(actor, group):
         """Every event this reader may see, newest first, with the name and person to show for its actor."""
@@ -5819,6 +5831,20 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.where(e.actor_id == f["actor_id"], person_acted)
         if f['target_id']:
             query = query.where(e.target_id == f['target_id'])
+        if f.get('department_id'):
+            query = query.where(e.department_id == f['department_id'])
+        if f.get('target_type'):
+            query = query.where(or_(e.detail['target_type'].as_string() == f['target_type'],
+                                    e.action.startswith(f['target_type'] + '.', autoescape=True)))
+        if f.get('outcome'):
+            query = query.where(or_(e.detail['outcome'].as_string() == f['outcome'],
+                                    e.action.endswith('.' + f['outcome'], autoescape=True)))
+        if f.get('impersonator_id'):
+            query = query.where(e.detail['impersonator_id'].as_string() == f['impersonator_id'])
+        if f.get('support_grant_id'):
+            query = query.where(e.detail['support_grant_id'].as_string() == f['support_grant_id'])
+        if f.get('correlation_id'):
+            query = query.where(e.correlation_id == f['correlation_id'])
         if f["action"]:
             query = query.where(or_(*(e.action.startswith(a + ".", autoescape=True) for a in f["action"])))
         if f["self_approved"]:
@@ -6065,6 +6091,95 @@ def create_app(settings: Settings | None = None, engine=None):
             projected = audit_log.name_departments(db, actor, projected)
             projected = audit_log.subjects(db, actor.department_id, projected)
             return projected[0]
+
+    def activity_history_filters(start: s.date | None = Query(None, alias="from"),
+                                 end: s.date | None = Query(None, alias="to"),
+                                 actor_id: s.ID | None = None, impersonator_id: s.ID | None = None,
+                                 support_grant_id: s.ID | None = None, action: list[str] = Query([], max_length=100),
+                                 target_type: str | None = Query(None, max_length=80),
+                                 outcome: str | None = Query(None, max_length=80),
+                                 department_id: s.ID | None = None,
+                                 correlation_id: str | None = Query(None, max_length=128),
+                                 cursor: str | None = Query(None, max_length=1000),
+                                 limit: int = Query(50, ge=1, le=100)):
+        from .services.audit_log import validate_dates
+        validate_dates(start, end)
+        require(all(re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", value) for value in action),
+                "INVALID_ACTION", "Unknown activity action")
+        for value, code in ((target_type, "INVALID_TARGET_TYPE"), (outcome, "INVALID_OUTCOME")):
+            require(value is None or re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", value), code,
+                    "Invalid activity filter")
+        if correlation_id:
+            require(re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", correlation_id), "INVALID_CORRELATION_ID",
+                    "Invalid request or trace ID")
+        return {"start": start, "end": end, "actor_id": actor_id, "impersonator_id": impersonator_id,
+                "support_grant_id": support_grant_id, "action": action, "target_type": target_type,
+                "outcome": outcome, "department_id": department_id, "correlation_id": correlation_id,
+                "cursor": cursor, "limit": limit}
+
+    @app.get("/api/platform/audit", response_model=s.ActivityHistoryPage)
+    def platform_activity_history(request: Request, f: dict = Depends(activity_history_filters)):
+        from .services import activity_history
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "platform.organisations")
+            cursor = activity_history.decode_cursor(f["cursor"], organisation_id=actor.organisation_id,
+                                                    settings=settings) if f["cursor"] else None
+            return activity_history.page(db, actor, settings, **{**f, "cursor": cursor})
+
+    @app.get("/api/platform/audit.jsonl")
+    def platform_activity_history_jsonl(request: Request, f: dict = Depends(activity_history_filters)):
+        from .services import activity_history
+        from .streaming import ClosingStreamingResponse as StreamingResponse
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "platform.organisations")
+            cursor = activity_history.decode_cursor(f["cursor"], organisation_id=actor.organisation_id,
+                                                    settings=settings) if f["cursor"] else None
+            page = activity_history.page(db, actor, settings, **{**f, "cursor": cursor})
+        lines = "".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in page["events"])
+        headers = {"Content-Disposition": 'attachment; filename="activity-history.jsonl"',
+                   "X-Audit-Count": str(len(page["events"]))}
+        if page["next_cursor"]:
+            headers["X-Audit-Next-Cursor"] = page["next_cursor"]
+        return StreamingResponse(iter((lines.encode("utf-8"),)), media_type="application/x-ndjson; charset=utf-8",
+                                   headers=headers)
+
+    @app.get("/api/platform/audit.csv")
+    def platform_activity_history_csv(request: Request, f: dict = Depends(activity_history_filters)):
+        from .services import activity_history
+        from .streaming import ClosingStreamingResponse as StreamingResponse
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "platform.organisations")
+            cursor = activity_history.decode_cursor(f["cursor"], organisation_id=actor.organisation_id,
+                                                    settings=settings) if f["cursor"] else None
+            page = activity_history.page(db, actor, settings, **{**f, "cursor": cursor})
+        rows = ["time,actor,action,target_type,outcome,department,request_or_trace_id\n"]
+        for event in page["events"]:
+            values = (event.get("created_at", ""), event.get("actor_display_name") or "Account not available",
+                      event.get("action", ""), event.get("kind", ""), event.get("outcome") or "",
+                      event.get("department") or "", event.get("correlation_id", ""))
+            rows.append(",".join('"' + str(value).replace('"', '""') + '"' for value in values) + "\n")
+        headers = {"Content-Disposition": 'attachment; filename="activity-history.csv"'}
+        return StreamingResponse(iter(("".join(rows).encode("utf-8"),)), media_type="text/csv; charset=utf-8",
+                                 headers=headers)
+
+    @app.get("/api/platform/audit/forwarding", response_model=s.AuditForwardingConfig)
+    def platform_audit_forwarding(request: Request):
+        from .services import activity_history
+        with transaction(engine) as db:
+            return activity_history.forwarding(db, actor_for(request, db))
+
+    @app.put("/api/platform/audit/forwarding", response_model=s.AuditForwardingConfig)
+    def update_platform_audit_forwarding(data: s.AuditForwardingUpdate, request: Request):
+        from .services import activity_history
+        request.state.database.write_intent = True
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: activity_history.save_forwarding(
+            db, actor_for(request, db, write=True), data.model_dump(mode="json")))
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)

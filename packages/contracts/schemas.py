@@ -2372,6 +2372,9 @@ class AuditRow(Schema):
     first_id: ID | None = None
     last_id: ID | None = None
     run_id: str | None = None
+    impersonator_id: ID | None = None
+    support_grant_id: ID | None = None
+    outcome: str | None = None
 
 
 class AuditActor(Schema):
@@ -2396,6 +2399,32 @@ class AuditPage(Schema):
     has_more: bool
     next_cursor: str | AuditCursor | None = None
     changes: int | None = None
+
+
+class ActivityHistoryDepartment(Schema):
+    id: ID
+    name: str
+
+
+class ActivityHistoryPage(Schema):
+    """Desktop Activity History projection. Cursor tokens are opaque and server-signed."""
+    events: list[AuditRow]
+    has_more: bool
+    next_cursor: str | None = None
+    limit: int
+    departments: list[ActivityHistoryDepartment] = Field(default_factory=list)
+
+
+class AuditForwardingConfig(Schema):
+    enabled: bool = False
+    endpoint: str = ""
+    format: Literal["jsonl"] = "jsonl"
+    last_test_at: datetime | None = None
+
+
+class AuditForwardingUpdate(Schema):
+    enabled: bool = False
+    endpoint: str = Field(default="", max_length=2048)
 
 
 class PersonInput(Schema):

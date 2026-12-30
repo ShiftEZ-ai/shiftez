@@ -132,21 +132,33 @@ def receipt_result(body):
 def receipt_reply(db, actor, body, *, receipt):
     """Only a currently visible, unexpired stage can restore its payload for an idempotent reply, and only while every
     rota its rows are bound to is readable by this reader and still at the bound revision."""
+    from .availability import _recorded_details
     from .planning import staged_drafts_current
     result = deepcopy(body)
-    for saved in [result.get("staged"), *result.get("reviews", [])]:
-        if not isinstance(saved, dict) or not saved.get("id"):
-            continue
-        row = db.get(m.BulkStaged, saved["id"])
-        if row is None or row.department_id != actor.department_id or not _readable(actor, row) or not (
-                row.owner_id == actor.identity_id or _reviewer(db, actor, row)):
-            saved["payload"] = {}
-            continue
-        current = record(row)
-        if (row.status not in {"active", "waiting"} or aware(row.expires_at) <= m.now()
-                or not staged_drafts_current(db, actor, row.payload)):
-            current["payload"] = {}
-        saved.update(_project(db, actor, row, current))
+    saved_entries = [saved for saved in [result.get("staged"), *result.get("reviews", [])]
+                     if isinstance(saved, dict) and saved.get("id")]
+    if saved_entries:
+        staged_ids = {saved["id"] for saved in saved_entries}
+        rows_by_id = {row.id: row for row in db.scalars(select(m.BulkStaged).where(m.BulkStaged.id.in_(staged_ids)))}
+        readable_rows = [row for row in rows_by_id.values()
+                         if row.department_id == actor.department_id and _readable(actor, row)]
+        waiting = [row for row in readable_rows if row.owner_id != actor.identity_id]
+        owners = dict(db.execute(select(m.Identity.id, m.Identity.person_id).where(
+            m.Identity.id.in_({row.owner_id for row in waiting}))).all()) if waiting and actor.person_id else {}
+        people = _target_people_many(db, waiting) if waiting and actor.person_id else {}
+        details = _recorded_details(db, actor) if waiting else False
+        now = m.now()
+        for saved in saved_entries:
+            row = rows_by_id.get(saved["id"])
+            if row is None or row.department_id != actor.department_id or not _readable(actor, row) or not (
+                    row.owner_id == actor.identity_id or _reviewer(db, actor, row, owners, people)):
+                saved["payload"] = {}
+                continue
+            current = record(row)
+            if (row.status not in {"active", "waiting"} or aware(row.expires_at) <= now
+                    or not staged_drafts_current(db, actor, row.payload)):
+                current["payload"] = {}
+            saved.update(_project(db, actor, row, current, details=row.owner_id == actor.identity_id or details))
     from .wishes import outcome_reasons
 
     def project_wishes(part):

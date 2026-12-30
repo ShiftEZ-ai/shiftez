@@ -18,7 +18,7 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, 
                                 preparation_stamp, prepared_event_currency_matches,
                                 publication_score_baseline, recorded_toolchain, snapshot_hash, workspace_content)
 from .common import scoped, expected
-from .job_slots import CHECK_NOT_STARTED, expire_validation
+from .job_slots import CHECK_NOT_STARTED, expire_validation, heavy_queue_admission, is_heavy_kind
 from .planning import draft, changed, chunks, assignment_source
 from .generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                 generation_created_at, resume_current, resume_expired,
@@ -63,6 +63,10 @@ def enqueue_catalogue_proof(db, actor, candidate):
     require(not candidate['blocked'], 'CONVERSION_BLOCKED', 'Resolve the department conversion blockers first',
             409, candidate['blocked'])
     require(candidate['bindings'], 'NOTHING_TO_MOVE', 'No legacy sources remain to convert', 409)
+    admission = heavy_queue_admission(db, actor.department_id)
+    require(admission['allowed'], 'HEAVY_QUEUE_CAP',
+            'This organisation has reached its heavy-job queue limit. Wait for a run to finish or ask an operator to raise the limit.',
+            429, {key: admission[key] for key in ('queued', 'queued_cap', 'running', 'running_cap')})
     rotas = list(db.scalars(select(m.Workspace.id).where(m.Workspace.department_id == actor.department_id,
         shared_clause(),
         m.Workspace.status.in_(['draft', 'submitted', 'approved'])).order_by(m.Workspace.id)))
@@ -248,6 +252,11 @@ def _legacy_proposal_engine(db, actor, workspace):
 
 def create_job(db, actor, command, settings):
     value, workspace = _job_request(db, actor, command)
+    if is_heavy_kind(value.kind):
+        admission = heavy_queue_admission(db, workspace.department_id)
+        require(admission['allowed'], 'HEAVY_QUEUE_CAP',
+                'This organisation has reached its heavy-job queue limit. Wait for a run to finish or ask an operator to raise the limit.',
+                429, {key: admission[key] for key in ('queued', 'queued_cap', 'running', 'running_cap')})
     if value.kind == 'generation':
         defaults, baseline = baseline_generation_context(db, workspace)
         options = resolve_generation_options(defaults, value.generation_options)

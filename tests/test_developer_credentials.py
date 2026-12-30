@@ -9,6 +9,8 @@ from apps.api.commands import require_developer_command_scope
 from apps.api.errors import Problem
 from apps.api.services import developer_credentials
 
+from .test_organisation_isolation import tenants
+
 
 class _Rows:
     def all(self):

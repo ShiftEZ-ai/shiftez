@@ -2,10 +2,13 @@
 from __future__ import annotations
 from functools import partial
 import http.server
+import logging
 import subprocess
 import threading
 from pathlib import Path
 import pytest
+
+log = logging.getLogger(__name__)
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
@@ -37,6 +40,7 @@ def test_csp_spike_all_browsers():
                 try:
                     browser = browser_type.launch()
                 except Exception:
+                    log.debug("csp_spike_browser_unavailable", exc_info=True, extra={"browser": name})
                     continue
                 try:
                     page = browser.new_page()

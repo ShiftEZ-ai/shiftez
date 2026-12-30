@@ -524,11 +524,12 @@ def test_every_manifest_reader_and_writer_refuses_a_corrupted_manifest(h, corrup
         assert baseline_manifest.baseline_manifest_summary(baseline) is not None
         _corrupt_dependency(db, baseline.id, corruption)
 
-    # Opening the list gets no rows and no numbers, whatever it is filtered by, and is told why.
-    for query in ("", "?mode=live", "?source_family=derived"):
+    # Opening the list or starting directly at a later page gets no rows and no numbers, and is told why.
+    for query in ("", "?mode=live", "?source_family=derived", "?offset=1", "?limit=1&offset=1&page_token=forged"):
         page = h.get("coordinator", dependencies + query)
         assert (page["items"], page["total"], page["has_more"], page["manifest"]) == ([], 0, False, None), query
         assert page["manifest_state"] == "damaged", query
+        assert "page_token" not in page, query
     preview = h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")
     assert (preview["manifest"], preview["manifest_state"]) == (None, "damaged")
 
@@ -653,9 +654,9 @@ def test_a_manifest_in_the_format_of_a_later_version_is_not_called_damaged(h):
         baseline = latest_baseline(db, draft["id"])
         _rewrite_manifest(db, _manifest(db, baseline.id), manifest_hash="7" * 64,
                           schema_version=baseline_manifest.MANIFEST_FORMAT + 1)
-        assert baseline_manifest.copy_manifest(db, baseline, baseline) is None
-    page = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/dependencies")
-    assert (page["items"], page["manifest"], page["manifest_state"]) == ([], None, "unknown_format")
+    for query in ("", "?offset=1"):
+        page = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/dependencies{query}")
+        assert (page["items"], page["manifest"], page["manifest_state"]) == ([], None, "unknown_format"), query
     assert h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")["manifest_state"] == "unknown_format"
 
     queued = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
@@ -681,13 +682,67 @@ def test_a_manifest_in_the_format_of_a_later_version_is_not_called_damaged(h):
             verify_generation_snapshot(db, db.get(m.Workspace, draft["id"]), run.input_snapshot)
 
 
+def test_undo_of_a_later_version_manifest_reports_unavailable_not_not_recorded(h):
+    """Restoring a baseline whose manifest used a later format must not report `not_recorded`."""
+    from tests.test_draft_config_items import step, take_all_defaults, two_department_changes
+
+    engine = h.app.state.engine
+    draft, *_ = two_department_changes(h)
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, draft["id"])
+        _rewrite_manifest(db, _manifest(db, baseline.id), manifest_hash="7" * 64,
+                          schema_version=baseline_manifest.MANIFEST_FORMAT + 1)
+
+    draft = take_all_defaults(h, draft)
+    draft = step(h, draft, "undo")
+    for query in ("", "?offset=1"):
+        page = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/dependencies{query}")
+        assert (page["items"], page["total"], page["has_more"], page["manifest"], page["manifest_state"]) == (
+            [], 0, False, None, "unavailable"), query
+        assert "page_token" not in page, query
+    preview = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/refresh-preview")
+    assert (preview["manifest"], preview["manifest_state"]) == (None, "unavailable")
+
+    draft = h.shift(draft, people=[])["workspace"]
+    queued = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
+                       revision=draft["revision"])["job"]
+    assert worker.process_one(engine)
+    listed = next(row for row in h.get("coordinator", f"/api/jobs?workspace_id={draft['id']}")["jobs"]
+                  if row["id"] == queued["id"])
+    for run in (listed, h.get("coordinator", f"/api/jobs/{queued['id']}")["job"]):
+        assert run["status"] == "succeeded"
+        baseline_info = run["result"]["generation_manifest"]["baseline"]
+        assert baseline_info["manifest_state"] == "unavailable" and "manifest" not in baseline_info
+        assert "baseline_manifest_hash" not in run["result"]["generation_manifest"]["generation"]
+
+    # A second restore (copying an already unavailable copy) still preserves `unavailable`.
+    draft2, *_ = two_department_changes(h)
+    with transaction(engine, write=True) as db:
+        baseline2 = latest_baseline(db, draft2["id"])
+        _rewrite_manifest(db, _manifest(db, baseline2.id), manifest_hash="7" * 64,
+                          schema_version=baseline_manifest.MANIFEST_FORMAT + 1)
+    draft2 = step(h, take_all_defaults(h, draft2), "undo")
+    draft2 = step(h, step(h, draft2, "redo"), "undo")
+    again = h.get("coordinator", f"/api/workspaces/{draft2['id']}/baseline/dependencies")
+    assert (again["items"], again["manifest"], again["manifest_state"]) == ([], None, "unavailable")
+
+
 def test_a_list_of_rows_is_checked_when_it_is_opened_not_on_every_page(h, monkeypatch):
     draft = h.workspace("Pages of one list")
     checked, real = [], baseline_manifest.manifest_is_intact
     monkeypatch.setattr(baseline_manifest, "manifest_is_intact",
                         lambda db, manifest: checked.append(manifest.id) or real(db, manifest))
     dependencies = f"/api/workspaces/{draft['id']}/baseline/dependencies?limit=1"
-    first, second = h.get("coordinator", dependencies), h.get("coordinator", dependencies + "&offset=1")
-    assert (first["manifest_state"], second.get("manifest_state")) == ("intact", None)
+    first = h.get("coordinator", dependencies)
+    assert first["manifest_state"] == "intact" and first["page_token"]
+    second = h.get("coordinator", f"{dependencies}&offset=1&page_token={first['page_token']}")
+    assert second.get("manifest_state") is None and second["page_token"] == first["page_token"]
     assert len(checked) == 1
     assert second["items"] and second["items"] != first["items"] and second["manifest"] == first["manifest"]
+
+    # A direct caller starting at a later page without a continuation token is checked, then can continue without re-hashing.
+    direct = h.get("coordinator", dependencies + "&offset=1")
+    assert direct["manifest_state"] == "intact" and direct["page_token"] == first["page_token"]
+    assert len(checked) == 2
+    third = h.get("coordinator", f"{dependencies}&offset=2&page_token={direct['page_token']}")
+    assert third.get("manifest_state") is None and len(checked) == 2

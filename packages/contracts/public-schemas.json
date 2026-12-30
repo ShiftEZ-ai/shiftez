@@ -35699,6 +35699,18 @@
         ],
         "default": null,
         "title": "Manifest State"
+      },
+      "page_token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Page Token"
       }
     },
     "required": [

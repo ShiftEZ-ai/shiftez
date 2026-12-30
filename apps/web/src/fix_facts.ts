@@ -62,8 +62,31 @@ function sha256Hex16(text:string):string{
   }
   return h0.toString(16).padStart(8,'0')+h1.toString(16).padStart(8,'0');
 }
+function canonicalNumber(value:number):string{
+  if(!Number.isFinite(value))return 'null';
+  if(value===0)return '0';
+  if(Number.isInteger(value)&&Math.abs(value)<=Number.MAX_SAFE_INTEGER)return String(value);
+  let raw=String(value),sign='';
+  if(raw.startsWith('-')){sign='-';raw=raw.slice(1);}
+  const eIdx=raw.search(/[eE]/);
+  const mantissa=eIdx>=0?raw.slice(0,eIdx):raw;
+  const exp=eIdx>=0?Number.parseInt(raw.slice(eIdx+1),10):0;
+  const dotIdx=mantissa.indexOf('.');
+  const intPart=dotIdx>=0?mantissa.slice(0,dotIdx):mantissa;
+  const fracPart=dotIdx>=0?mantissa.slice(dotIdx+1):'';
+  const digits=intPart+fracPart;
+  const stripped=digits.replace(/^0+/,'');
+  const leadingZeros=digits.length-stripped.length;
+  const normExp=exp+intPart.length-1-leadingZeros;
+  const sig=stripped.replace(/0+$/,'');
+  const coeff=sig.length===1?sig:sig[0]+'.'+sig.slice(1);
+  return `${sign}${coeff}e${normExp}`;
+}
 function canonicalJson(value:unknown):string{
-  if(value===null||typeof value!=='object')return JSON.stringify(value);
+  if(value===null)return 'null';
+  if(typeof value==='boolean')return value?'true':'false';
+  if(typeof value==='number')return canonicalNumber(value);
+  if(typeof value!=='object')return JSON.stringify(value);
   if(Array.isArray(value))return '['+value.map(item=>item===undefined?'null':canonicalJson(item)).join(',')+']';
   const obj=value as Record<string,unknown>;
   const keys=Object.keys(obj).filter(k=>obj[k]!==undefined).sort(CMP);

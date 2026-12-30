@@ -5,6 +5,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 import hashlib
 import json
+import math
 from .quotas import QUOTA_DEVIATION_CODES, rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
 
@@ -852,27 +853,66 @@ _PRESERVED_CHECK_JOB_FIELDS = (
 )
 
 
-def _canonical_json_value(value):
-    if value is None or isinstance(value, (bool, int, str)):
-        return value
-    if isinstance(value, float):
-        return int(value) if value.is_integer() else value
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, (list, tuple)):
-        return [_canonical_json_value(item) for item in value]
-    if isinstance(value, dict):
-        return {str(key): _canonical_json_value(val) for key, val in value.items()}
-    return str(value)
+_MAX_SAFE_INT = (1 << 53) - 1  # 9007199254740991
+
+
+def _canonical_number(value):
+    if isinstance(value, int):
+        return '0' if value == 0 else str(value)
+    if not math.isfinite(value):
+        return 'null'
+    if value == 0.0:
+        return '0'
+    if value.is_integer() and abs(value) <= _MAX_SAFE_INT:
+        return str(int(value))
+    raw = repr(value)
+    sign = ''
+    if raw.startswith('-'):
+        sign = '-'
+        raw = raw[1:]
+    if 'e' in raw or 'E' in raw:
+        mantissa, exp_str = raw.lower().split('e', 1)
+        exp = int(exp_str)
+    else:
+        mantissa = raw
+        exp = 0
+    if '.' in mantissa:
+        int_part, frac_part = mantissa.split('.', 1)
+    else:
+        int_part, frac_part = mantissa, ''
+    digits = int_part + frac_part
+    stripped = digits.lstrip('0')
+    leading_zeros = len(digits) - len(stripped)
+    norm_exp = exp + len(int_part) - 1 - leading_zeros
+    sig = stripped.rstrip('0')
+    coeff = sig[0] if len(sig) == 1 else f'{sig[0]}.{sig[1:]}'
+    return f'{sign}{coeff}e{norm_exp}'
 
 
 def _canonical_json(value):
-    return json.dumps(
-        _canonical_json_value(value),
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(',', ':'),
-    )
+    if value is None:
+        return 'null'
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return _canonical_number(value)
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, date):
+        return json.dumps(value.isoformat(), ensure_ascii=False)
+    if isinstance(value, (list, tuple)):
+        return '[' + ','.join(_canonical_json(item) for item in value) + ']'
+    if isinstance(value, dict):
+        items = sorted(value.items(), key=lambda item: str(item[0]))
+        return (
+            '{'
+            + ','.join(
+                f'{json.dumps(str(key), ensure_ascii=False)}:{_canonical_json(val)}'
+                for key, val in items
+            )
+            + '}'
+        )
+    return json.dumps(str(value), ensure_ascii=False)
 
 
 def lean_row_hash(row):

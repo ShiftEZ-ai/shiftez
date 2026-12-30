@@ -227,6 +227,106 @@ def test_typescript_lean_row_hash_matches_python_exactly(client_modules):
     assert all(len(h) == 16 for h in ts_hashes)
 
 
+def test_typescript_lean_row_hash_numeric_and_json_parity(client_modules):
+    vectors = [
+        {"id": "x", "scope": {"a": 1e-7}},
+        {"id": "e6", "v": 1e-6},
+        {"id": "e5", "v": 1e-5},
+        {"id": "e4", "v": 1e-4},
+        {"id": "neg_e7", "v": -1e-7},
+        {"id": "zero_int", "v": 0},
+        {"id": "zero_flt", "v": 0.0},
+        {"id": "neg_zero", "v": -0.0},
+        {"id": "one_int", "v": 1},
+        {"id": "one_flt", "v": 1.0},
+        {"id": "neg_one_flt", "v": -1.0},
+        {"id": "one_half", "v": 1.5},
+        {"id": "neg_two_quarter", "v": -2.25},
+        {"id": "e16", "v": 1e16},
+        {"id": "e20", "v": 1e20},
+        {"id": "e21", "v": 1e21},
+        {"id": "e_neg300", "v": 1e-300},
+        {"id": "e308", "v": 1e308},
+        {"id": "pi", "v": 3.141592653589793},
+        {"id": "point1_plus_point2", "v": 0.1 + 0.2},
+        {"id": "bool_true", "v": True},
+        {"id": "bool_false", "v": False},
+        {"id": "null_val", "v": None},
+        {
+            "id": "nested_unicode",
+            "text": "Café — “é” · 日本語",
+            "nested": {
+                "list": [1e-7, -0.0, 1.0, True, False, None, {"k": 1e21}],
+                "neg": -2.25,
+            },
+        },
+    ]
+    py_hashes = [lean_row_hash(row) for row in vectors]
+    mod_uri = json.dumps((client_modules / "fix_list.js").as_uri())
+    script = (
+        f"const m=await import({mod_uri});"
+        "const rows=JSON.parse(process.argv[1]);"
+        "console.log(JSON.stringify(rows.map(r=>m.leanRowHash(r))));"
+    )
+    ts_hashes = _node(client_modules, script, vectors)
+    assert ts_hashes == py_hashes
+
+    # Canonical equivalences & bool/int separation.
+    assert lean_row_hash({"id": "z", "v": 0}) == lean_row_hash({"id": "z", "v": 0.0})
+    assert lean_row_hash({"id": "z", "v": 0}) == lean_row_hash({"id": "z", "v": -0.0})
+    assert lean_row_hash({"id": "o", "v": 1}) == lean_row_hash({"id": "o", "v": 1.0})
+    assert lean_row_hash({"id": "b", "v": True}) != lean_row_hash({"id": "b", "v": 1})
+    assert lean_row_hash({"id": "b", "v": False}) != lean_row_hash({"id": "b", "v": 0})
+    # Non-finite floats fail safely to canonical null on both sides.
+    assert lean_row_hash({"id": "nf", "v": float("nan")}) == lean_row_hash(
+        {"id": "nf", "v": None}
+    )
+    assert lean_row_hash({"id": "nf", "v": float("inf")}) == lean_row_hash(
+        {"id": "nf", "v": None}
+    )
+
+
+def test_exact_delta_with_scientific_float_applies_without_reread(client_modules):
+    before_cause = _full_cause("x", shifts=("s1", "s2"), new=False)
+    after_cause = _full_cause("x", shifts=("s2",), new=False)
+    after_cause["action"]["scope"]["prefills"] = [{"scope": {"a": 1e-7}, "b": 1e-5}]
+    after_cause["fixes"][0]["scope"]["prefills"] = [{"scope": {"a": 1e-7}, "b": 1e-5}]
+    before_full = _full_list([before_cause], revision=3, fingerprint="fp-1")
+    after_full = _full_list([after_cause], revision=4, fingerprint="fp-2")
+
+    held_lean = lean_fix_list(before_full)
+    delta = fix_list_delta(before_full, after_full)
+    delta["base"] = {**delta["base"], "revision": 3}
+    delta["fingerprint"] = "fp-2"
+    opts = {"workspaceId": "w1", "revision": 4, "fingerprint": "fp-2"}
+
+    applied = _apply_via_node(client_modules, held_lean, delta, opts)
+    assert applied is not None
+    assert applied["causes"][0]["action"]["scope"]["prefills"] == [
+        {"scope": {"a": 1e-7}, "b": 1e-5}
+    ]
+
+    # Also prove direct delta patch introducing {'scope': {'a': 1e-7}} on a lean row.
+    base_row = {**held_lean["causes"][0], "scope": {"a": 1.0}}
+    base_row["row_hash"] = lean_row_hash(base_row)
+    next_row = {**base_row, "scope": {"a": 1e-7}}
+    next_hash = lean_row_hash(next_row)
+    direct_held = {**held_lean, "causes": [base_row]}
+    direct_delta = {
+        **delta,
+        "rows": [["x", next_hash]],
+        "cleared": [],
+        "new": [],
+        "changed": ["x"],
+        "causes": [],
+        "patches": {"x": {"$d": {"scope": {"$d": {"a": 1e-7}}}}},
+    }
+    direct_applied = _apply_via_node(client_modules, direct_held, direct_delta, opts)
+    assert direct_applied is not None
+    assert direct_applied["causes"][0]["scope"] == {"a": 1e-7}
+    assert direct_applied["causes"][0]["row_hash"] == next_hash
+
+
 def test_exact_delta_reconstructs_order_patches_derived_new_and_evidence_loader(
     client_modules,
 ):

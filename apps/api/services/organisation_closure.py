@@ -97,12 +97,28 @@ def _owned_ids(db, organisation_id, department_ids, person_ids, identity_ids):
             if TENANCY_TABLES[table.name].owner.kind != 'organisation':
                 continue
             primary_key = list(table.primary_key.columns)
-            for foreign_key in table.foreign_keys:
-                parent_values = owned.get(foreign_key.column.table.name)
+            for foreign_key in table.foreign_key_constraints:
+                elements = list(foreign_key.elements)
+                parent_table = elements[0].column.table
+                if any(element.column.table is not parent_table for element in elements):
+                    continue
+                parent_values = owned.get(parent_table.name)
                 if not parent_values:
                     continue
+                parent_primary_key = list(parent_table.primary_key.columns)
+                parent_keys = parent_values if len(parent_primary_key) == 1 else {
+                    tuple(value) for value in parent_values
+                }
+                parent_filter = _key_predicate(parent_primary_key, parent_keys)
+                referenced = db.execute(select(*(element.column for element in elements)).where(
+                    parent_filter)).all()
+                referenced = {row[0] for row in referenced} if len(elements) == 1 else {
+                    tuple(row) for row in referenced
+                }
+                if not referenced:
+                    continue
                 found = db.execute(select(*primary_key).where(
-                    foreign_key.parent.in_(parent_values))).all()
+                    _key_predicate([element.parent for element in elements], referenced))).all()
                 if len(primary_key) == 1:
                     found = {row[0] for row in found}
                 else:
@@ -118,6 +134,14 @@ def _owned_ids(db, organisation_id, department_ids, person_ids, identity_ids):
     if session_ids:
         owned['session_activity'] = session_ids
     return owned
+
+
+def _key_predicate(columns, values):
+    """Match scalar or composite keys without binding tuples to scalar IN expressions."""
+    if len(columns) == 1:
+        return columns[0].in_(values)
+    return or_(*(and_(*(column == value for column, value in zip(columns, key)))
+                 for key in values))
 
 
 def _scope(db, organisation_id):
@@ -162,11 +186,7 @@ def _tenant_predicates(table, organisation_id, department_ids, person_ids, ident
     primary_key = list(table.primary_key.columns)
     keys = owned.get(table.name)
     if keys:
-        if len(primary_key) == 1:
-            predicates.append(primary_key[0].in_(keys))
-        else:
-            predicates.append(or_(*(and_(*(column == value for column, value in zip(primary_key, key)))
-                                    for key in keys)))
+        predicates.append(_key_predicate(primary_key, keys))
     return predicates
 
 

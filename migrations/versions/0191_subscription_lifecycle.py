@@ -4,8 +4,8 @@ All additions are expand-only. Existing subscriptions leave lifecycle_state NULL
 and derive trialing/active from activated_on until a lifecycle transition is
 recorded. The three new tables are empty and row-secured from the start.
 """
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0191_subscription_lifecycle"
 down_revision = "0190_org_policy_blueprints"

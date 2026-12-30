@@ -8,7 +8,7 @@ import {dateMarks} from './date_sets.js';
 import {draftDifferences,onDuty} from './schedule_facts.js';
 import {dressSessions,issuesMark,sessionEntries,withMenu} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
-import {factsOf,headed,placesWords,planned,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,nameDayHead,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
+import {checksShown,factsOf,headed,placesWords,planned,planningShown,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,nameDayHead,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
 import {ITEM_DRAWS,itemNodes,itemParts,propertiesOf,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import type {Row} from './types.js';
@@ -73,7 +73,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
     const spans=spansOf(day).filter(x=>x.to>axis.from&&x.from<axis.to),live=spans.filter(x=>!x.s.context&&!isClosed(x.s));
     grid.append(el('div',{class:'wl-hr wl-axis',role:'row'},el('div',{class:'wl-rh',role:'columnheader'},b.days.length>1?el('b',{},formatDate(day,b.zone)):b.groupLabel||'Sessions',dateMarks(b.data.date_set_markers?.[day])),
       el('div',{class:'wl-ticks',role:'columnheader','aria-label':`${hourWords(axis.from)} to ${hourWords(axis.to)}`},...axis.ticks.map((t,i)=>{const n=el('span',{'aria-hidden':'true',class:i?i===axis.ticks.length-1&&axis.at(t)>97?'end':'':'first'},hourWords(t));n.style.setProperty('left',axis.at(t)+'%');return n;}))));
-    if(live.some(x=>facts.of(x.s).known)){
+    if(planningShown(b)&&live.some(x=>facts.of(x.s).known)){
       const steps=onDuty(live.map(x=>{const f=facts.of(x.s);return {from:x.from,to:x.to,have:f.known?f.have:0,need:f.need,open:f.open};}),axis.from,axis.to),top=Math.max(1,...steps.flatMap(s=>[s.have,s.need]));
       const y=(n:number)=>38-n/top*32,path=(k:'have'|'need')=>steps.map((s,i)=>`${i?'L':'M'}${(axis.at(s.from)*10).toFixed(1)} ${y(s[k]).toFixed(1)}L${(axis.at(s.to)*10).toFixed(1)} ${y(s[k]).toFixed(1)}`).join('');
       const short:{from:number;to:number;n:number}[]=[];for(const s of steps)if(s.short){const l=short.at(-1);if(l&&l.to===s.from){l.to=s.to;l.n=Math.max(l.n,s.short);}else short.push({from:s.from,to:s.to,n:s.short});}
@@ -88,7 +88,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
     }
     const at=new Map(spans.map(x=>[x.s,x]));
     for(const {shown,sessions} of b.groups(spans.map(x=>x.s))){
-      const lanes=packLanes(sessions.map(s=>at.get(s)!)),own=planned(b,sessions),fix=facts.toFix(own),count=own.length;
+      const lanes=packLanes(sessions.map(s=>at.get(s)!)),own=planned(b,sessions),fix=checksShown(b)?facts.toFix(own):0,count=own.length;
       const bars=lanes.map(lane=>el('div',{class:'wl-lane'},...lane.map(({s,from,to},n)=>{
         const f=facts.of(s),type=b.duty(s),times=`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`,published=!!s.context,d=published?undefined:differ?.get(String(s.id));
         const change=d?d.only==='this'?'New':'Changed':'',notice=ownDutyNotice(s,b.ctx.me.person_id,published||b.data.workspace.status==='published');

@@ -135377,6 +135377,18 @@
         "format": "date-time",
         "title": "Expires At",
         "type": "string"
+      },
+      "verification_token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Verification Token"
       }
     },
     "required": [
@@ -135420,6 +135432,18 @@
         "const": "promoted",
         "title": "Status",
         "type": "string"
+      },
+      "admin_invite_link": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Admin Invite Link"
       }
     },
     "required": [

@@ -633,6 +633,8 @@ class OrganisationSignup(Record, Base):
         CheckConstraint("status IN ('pending','expired','promoted')", name="ck_organisation_signups_status"),
         CheckConstraint("week_start BETWEEN 0 AND 6", name="ck_organisation_signups_week_start"),
         Index("ix_organisation_signups_email_status", "email_normalized", "status"),
+        Index("uq_organisation_signups_pending_email", "email_normalized", unique=True,
+              sqlite_where=text("status = 'pending'"), postgresql_where=text("status = 'pending'")),
     )
 
 

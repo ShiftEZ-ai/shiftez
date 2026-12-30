@@ -2,6 +2,7 @@
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -30,6 +31,7 @@ def test_duplicate_request_and_replayed_or_expired_token(signup_platform):
         again = request_signup(db, value(email="FOUNDER@example.test"), h.settings, "signup-test")
         assert again["signup_id"] == first["signup_id"] and again["status"] == "already_pending"
         token = first["verification_token"]
+        assert token and "signup_verification_token" not in db.info
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.OrganisationSignup, first["signup_id"])
         row.token_expires_at = m.now() - timedelta(seconds=1)
@@ -60,3 +62,32 @@ def test_promotion_is_idempotent_and_records_consents(signup_platform, monkeypat
         assert first == second and first["status"] == "promoted" and len(calls) == 1
         assert first["organisation_id"] == row.organisation_id
         assert row.terms_version == "terms-v1" and row.privacy_version == "privacy-v1"
+        subscription = db.scalar(select(m.OrganisationSubscription).where(
+            m.OrganisationSubscription.organisation_id == row.organisation_id))
+        assert subscription is not None and subscription.trial_ends_on > subscription.started_on
+
+
+def test_promotion_returns_admin_invite_delivery_value(signup_platform, monkeypatch):
+    h = signup_platform
+    with transaction(h.app.state.engine, write=True) as db:
+        signup = request_signup(db, value(email="delivery-founder@example.test"), h.settings, "delivery-test")
+        row = db.get(m.OrganisationSignup, signup["signup_id"])
+        monkeypatch.setattr(organisation_signup, "_bootstrap_admin",
+                            lambda *args: (None, "https://app.example.test/invite/synthetic-token"))
+        result = organisation_signup.promote(db, row, h.settings, "delivery-test")
+        assert result["admin_invite_link"] == "https://app.example.test/invite/synthetic-token"
+
+
+def test_prune_removes_only_rows_locked_and_expired_in_this_batch(signup_platform):
+    h = signup_platform
+    with transaction(h.app.state.engine, write=True) as db:
+        selected = request_signup(db, value(email="prune-selected@example.test"), h.settings, "prune-test")
+        already_expired = request_signup(db, value(email="prune-existing@example.test"), h.settings, "prune-test")
+        selected_row = db.get(m.OrganisationSignup, selected["signup_id"])
+        selected_row.token_expires_at = m.now() - timedelta(seconds=1)
+        already_expired_row = db.get(m.OrganisationSignup, already_expired["signup_id"])
+        already_expired_row.status = "expired"
+        db.flush()
+        assert organisation_signup.prune_expired(db) == 1
+        assert db.get(m.OrganisationSignup, selected["signup_id"]) is None
+        assert db.get(m.OrganisationSignup, already_expired["signup_id"]) is not None

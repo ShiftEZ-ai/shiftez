@@ -3,11 +3,12 @@ import secrets
 from datetime import timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from apps.api import models as m
 from apps.api.auth import digest
 from apps.api.errors import require
+from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 from . import accounts
@@ -27,10 +28,18 @@ def _audit(db, signup, action, correlation_id, *, organisation_id=None, **detail
                                      organisation_id=organisation_id, correlation_id=correlation_id, detail=detail))
 
 
+def _lock_email(db, normalized):
+    """Serialize pending-signup decisions for one normalized address across API instances."""
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtext('organisation-signup'), hashtext(:email))"),
+                   {"email": normalized})
+
+
 def _prune(db, moment):
     """Remove expired pending rows after their verification window, retaining the audit row."""
     stale = list(db.scalars(select(m.OrganisationSignup).where(
-        m.OrganisationSignup.status == "pending", m.OrganisationSignup.token_expires_at <= moment)))
+        m.OrganisationSignup.status == "pending", m.OrganisationSignup.token_expires_at <= moment)
+        .with_for_update()))
     for signup in stale:
         signup.status, signup.revision = "expired", signup.revision + 1
         _audit(db, signup, "expired", None)
@@ -40,10 +49,12 @@ def request(db, value, settings, correlation_id):
     """Create one pending request, returning the raw token only to the delivery boundary."""
     moment = m.now()
     normalized = _email(value.email)
+    _lock_email(db, normalized)
     _prune(db, moment)
     existing = db.scalar(select(m.OrganisationSignup).where(
         m.OrganisationSignup.email_normalized == normalized,
-        m.OrganisationSignup.status == "pending").order_by(m.OrganisationSignup.created_at.desc()).limit(1))
+        m.OrganisationSignup.status == "pending").order_by(m.OrganisationSignup.created_at.desc()).limit(1)
+        .with_for_update())
     if existing is not None:
         return {"signup_id": existing.id, "status": "already_pending", "expires_at": aware(existing.token_expires_at),
                 "verification_token": None}
@@ -58,7 +69,6 @@ def request(db, value, settings, correlation_id):
     db.flush()
     _audit(db, signup, "requested", correlation_id,
            terms_version=signup.terms_version, privacy_version=signup.privacy_version)
-    db.info["signup_verification_token"] = token
     return {"signup_id": signup.id, "status": "pending", "expires_at": aware(signup.token_expires_at),
             "verification_token": token}
 
@@ -81,9 +91,36 @@ def _bootstrap_admin(db, signup, department, settings):
                                 starts_on=today(db, department.id))
         db.add(binding)
         history(db, actor, "access", binding, "Self-serve organisation signup")
-    link = accounts.issue_link(db, actor, identity.id, "invite", settings)
+    accounts.issue_link(db, actor, identity.id, "invite", settings)
+    link = db.info.pop("one_time_link")
     accounts.written(lambda: accounts.store(settings).create(username, signup.display_name, signup.email))
     return identity, link
+
+
+def _ensure_trial_subscription(db, organisation, department):
+    """Attach one bounded trial using the first configured trial plan, with a safe platform default if none exists."""
+    subscription = db.scalar(select(m.OrganisationSubscription).where(
+        m.OrganisationSubscription.organisation_id == organisation.id).with_for_update())
+    if subscription is not None:
+        return subscription
+    plan = db.scalar(select(m.BillingPlan).where(m.BillingPlan.available.is_(True),
+                                                 m.BillingPlan.trial_days > 0)
+                     .order_by(m.BillingPlan.price_minor, m.BillingPlan.created_at, m.BillingPlan.id).limit(1)
+                     .with_for_update())
+    if plan is None:
+        plan = m.BillingPlan(name="Self-serve trial", description="Default trial for public organisation signup",
+                             currency="USD", interval="month", price_minor=0, person_price_minor=0,
+                             trial_days=14, limits={"people": 50, "departments": 5}, available=True)
+        db.add(plan)
+        db.flush()
+    terms = s.PlanTerms.model_validate({key: getattr(plan, key) for key in s.PlanTerms.model_fields}).model_dump(mode="json")
+    from .independence import today
+    day = today(db, department.id)
+    subscription = m.OrganisationSubscription(organisation_id=organisation.id, plan_id=plan.id, terms=terms,
+                                              started_on=day, trial_ends_on=day + timedelta(days=plan.trial_days))
+    db.add(subscription)
+    db.flush()
+    return subscription
 
 
 def promote(db, signup, settings, correlation_id):
@@ -92,15 +129,20 @@ def promote(db, signup, settings, correlation_id):
         department = db.scalar(select(m.Department).where(m.Department.organisation_id == signup.organisation_id)
                                .order_by(m.Department.created_at, m.Department.id).limit(1))
         require(department is not None, "SIGNUP_PROVISION_INCOMPLETE", "Signup provisioning is incomplete", 503)
-        return {"organisation_id": signup.organisation_id, "department_id": department.id, "status": "promoted"}
+        _ensure_trial_subscription(db, db.get(m.Organisation, signup.organisation_id), department)
+        return {"organisation_id": signup.organisation_id, "department_id": department.id, "status": "promoted",
+                "admin_invite_link": None}
     organisation, department = provision(db, name=signup.organisation_name, timezone=signup.timezone,
                                          week_start=signup.week_start, department_name=signup.department_name)
-    _bootstrap_admin(db, signup, department, settings)
+    _ensure_trial_subscription(db, organisation, department)
+    bootstrap_result = _bootstrap_admin(db, signup, department, settings)
+    admin_invite_link = bootstrap_result[1] if bootstrap_result is not None else None
     moment = m.now()
     signup.organisation_id, signup.status, signup.verified_at = organisation.id, "promoted", moment
     signup.revision += 1
     _audit(db, signup, "promoted", correlation_id, organisation_id=organisation.id)
-    return {"organisation_id": organisation.id, "department_id": department.id, "status": "promoted"}
+    return {"organisation_id": organisation.id, "department_id": department.id, "status": "promoted",
+            "admin_invite_link": admin_invite_link}
 
 
 def verify(db, token, settings, correlation_id):
@@ -122,9 +164,16 @@ def prune_expired(db):
     """Worker/maintenance hook for removing expired unfinished signups after audit is written."""
     moment = m.now()
     pending = list(db.scalars(select(m.OrganisationSignup).where(
-        m.OrganisationSignup.status == "pending", m.OrganisationSignup.token_expires_at <= moment).limit(500)))
+        m.OrganisationSignup.status == "pending", m.OrganisationSignup.token_expires_at <= moment)
+        .order_by(m.OrganisationSignup.token_expires_at, m.OrganisationSignup.id)
+        .limit(500).with_for_update()))
+    expired_ids = []
     for signup in pending:
         signup.status, signup.revision = "expired", signup.revision + 1
         _audit(db, signup, "expired", None)
+        expired_ids.append(signup.id)
     db.flush()
-    return db.execute(delete(m.OrganisationSignup).where(m.OrganisationSignup.status == "expired")).rowcount
+    if not expired_ids:
+        return 0
+    return db.execute(delete(m.OrganisationSignup).where(m.OrganisationSignup.id.in_(expired_ids),
+                                                        m.OrganisationSignup.status == "expired")).rowcount

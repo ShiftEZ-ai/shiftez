@@ -1043,13 +1043,43 @@ def test_simplify_preview_shows_api_before_after_and_equivalence(browser, live_s
         context.close()
 
 
-def test_simplify_propose_reload_independent_activate_reload_undo(browser, live_server, h):
+@pytest.mark.parametrize('locale', [('en', 'ltr'), ('ar', 'rtl')], ids=['english', 'arabic-rtl'])
+def test_simplify_propose_reload_independent_activate_reload_undo(browser, live_server, h, locale):
     width, theme = 390, 'dark'  # the same steps at 1440 run in other tests here
     simple_legacy(h)
+    h.policy({'kind': 'minimum_cover', 'minimum': 1})
     context, page = themed(browser, live_server, 'coordinator', width, theme)
     approver, review = themed(browser, live_server, 'approver', width, theme)
+
+    def group_snapshot(surface):
+        return surface.locator('section.rt-q').evaluate_all("""
+            sections => sections.map(section => ({
+                heading: section.querySelector('h3')?.textContent?.trim() || '',
+                rules: [...section.querySelectorAll('li[data-rule] .rt-rule-link')].map(node => node.textContent.trim())
+            }))
+        """)
+
+    def rule_locations(surface):
+        return {rule: next((group['heading'] for group in group_snapshot(surface) if rule in group['rules']), None)
+                for rule in ('People per session', 'Workload limit', 'Rest between duties')}
+
+    def assert_converted_groups(surface):
+        expect(surface.locator('#main li.rt-item').filter(has_text='Workload limit')).to_have_count(1)
+        expect(surface.locator('#main li.rt-item').filter(has_text='Rest between duties')).to_have_count(1)
+        groups = group_snapshot(surface)
+        placed = {rule: [group for group in groups if rule in group['rules']]
+                  for rule in ('People per session', 'Workload limit', 'Rest between duties')}
+        assert all(len(matches) == 1 for matches in placed.values())
+        assert all(matches[0]['heading'] and matches[0]['heading'] != 'Not in force'
+                   for matches in placed.values())
+
     try:
+        for surface in (page, review):
+            surface.evaluate("([lang, direction]) => { document.documentElement.lang = lang; document.documentElement.dir = direction; }",
+                             list(locale))
         navigate(page, 'rules')
+        expect_loaded(page, 'rules')
+        before_locations = rule_locations(page)
         rules_action(page, 'Simplify rules')
         page.locator('.rs-panel').get_by_role('button', name='Propose', exact=True).click()
         reason(page, 'One rule per idea', 'Propose')
@@ -1078,19 +1108,24 @@ def test_simplify_propose_reload_independent_activate_reload_undo(browser, live_
         reason(review, 'Independently reviewed', 'Activate')
         expect(review.locator('#toast-tray')).to_contain_text('Rules simplified')
         expect(review.locator('#main li.rt-item').filter(has_text='Workload limit')).to_have_count(1)
+        assert_converted_groups(review)
         assert h.get('auditor', '/api/rules/catalogue/conversions')['records'][0]['status'] == 'active'
         # The ⋯ menu lists Simplify rules once its conversions read lands (a slow runner opened it first).
         with review.expect_response(lambda r: '/api/rules/catalogue/conversions' in r.url):
             review.reload()
+        assert_converted_groups(review)
         rules_action(review, 'Simplify rules')
         review.locator('.rs-panel').get_by_role('button', name='Undo', exact=True).click()
         reason(review, 'Restore the previous representation', 'Undo')
         expect(review.locator('#toast-tray')).to_contain_text('The previous rules apply again')
+        review.reload()
+        expect_loaded(review, 'rules')
+        assert rule_locations(review) == before_locations
         assert h.get('auditor', '/api/rules/catalogue/conversions')['records'] == []
         history = h.get('auditor', '/api/rules/catalogue/conversions?include_history=true')['records']
         assert len(history) == 1 and history[0]['status'] == 'retired'
         kinds = sorted(p['definition']['rule']['kind'] for p in h.get('admin', '/api/policies?status=active')['policies'])
-        assert kinds == ['catalogue', 'max_duties', 'min_rest']
+        assert kinds == ['catalogue', 'max_duties', 'min_rest', 'minimum_cover']
     finally:
         context.close()
         approver.close()

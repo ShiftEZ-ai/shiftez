@@ -46,6 +46,40 @@ def test_department_explained_groups_legacy_rule_by_its_workload_question(h):
     assert 'a week' in row['summary_short']
 
 
+def test_department_explained_uses_catalogue_identity_for_converted_rules_and_undo(h):
+    """Conversion keeps the source policy id for audit, but the page gets the effective catalogue id."""
+    rest = h.policy({'kind': 'min_rest', 'hours': 11})
+    workload = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    cover = h.policy({'kind': 'minimum_cover', 'minimum': 1})
+    before = h.get('coordinator', '/api/rules-explained?group_by=question')
+    before_rows = {row['rule_id']: row for row in before['rules']}
+    plan = h.get('coordinator', '/api/rules/catalogue/migration?version=2&proof=true')
+    assert plan['proof']['identical'] and not plan['blocked']
+    proposal = h.command('coordinator', 'rule.migrate_to_catalogue', {
+        'version': 2, 'plan_hash': plan['plan_hash'], 'reason': 'Convert legacy rules for the Rules page'})['record']
+    active = h.command('approver', 'rule.catalogue.activate', {'reason': 'Approve converted rules'},
+                       proposal['id'], proposal['revision'])['record']
+    converted = h.get('coordinator', '/api/rules-explained?group_by=question')
+    converted_rows = {row['rule_id']: row for row in converted['rules']}
+    assert converted_rows[rest['id']]['catalogue_id'] == 'duty_spacing'
+    assert converted_rows[workload['id']]['catalogue_id'] == 'workload_limit'
+    assert converted_rows[cover['id']]['catalogue_id'] == 'people_per_session'
+    assert converted_rows[rest['id']]['question_group'] == before_rows[rest['id']]['question_group']
+    assert converted_rows[workload['id']]['question_group'] == before_rows[workload['id']]['question_group']
+    assert converted_rows[rest['id']]['summary_sentence'] == before_rows[rest['id']]['summary_sentence']
+    assert converted_rows[workload['id']]['summary_sentence'] == before_rows[workload['id']]['summary_sentence']
+    assert converted_rows[cover['id']]['summary_sentence'] == before_rows[cover['id']]['summary_sentence']
+
+    h.command('approver', 'rule.catalogue.undo', {'reason': 'Restore legacy rules'}, active['id'], active['revision'])
+    undone = h.get('coordinator', '/api/rules-explained?group_by=question')
+    undone_rows = {row['rule_id']: row for row in undone['rules']}
+    converted_ids = {rest['id'], workload['id'], cover['id']}
+    assert {ident: (row['catalogue_id'], row['question_group'], row['summary_sentence'])
+            for ident, row in undone_rows.items() if ident in converted_ids} == {
+                ident: (before_rows[ident]['catalogue_id'], before_rows[ident]['question_group'], before_rows[ident]['summary_sentence'])
+                for ident in converted_ids}
+
+
 @pytest.mark.parametrize('safety', [False, True], ids=['equal-tier', 'safety'])
 def test_department_explained_conflicts_are_server_bound_and_reached(h, safety):
     day = h.get('coordinator', '/api/rules/catalogue')['day']

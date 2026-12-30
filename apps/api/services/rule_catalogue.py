@@ -15,7 +15,7 @@ from uuid import UUID
 from weakref import ref
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, func, literal, select, tuple_
+from sqlalchemy import and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.orm import defer, load_only
 from sqlalchemy.sql.elements import BindParameter
 from sqlalchemy.sql.visitors import replacement_traverse
@@ -1313,17 +1313,27 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     from packages.domain.validation import index_person_rows
     from packages.domain.time import local_midnight
     from apps.api.snapshots import shift_records
+    from apps.api.snapshots import scheduling_sources
     from .policies import people_period
     from .scoring_defaults import seeded_rows
     from apps.api.serialization import record
 
     capture = rules_source(db, actor, workspace_id, baseline_id=baseline_id) if workspace_id is not None else None
+    source_bindings = []
     data, _, _ = people_period(db, actor, day, day + timedelta(days=1))
     if capture is None:
+        # Include only the retired destinations of an active conversion so
+        # ``bound_policies`` can reconstruct the reviewed effective rule.
+        # Unrelated historical policies stay out of this hot read.
+        binding_where = scheduling_sources([actor.department_id])['source_bindings'][1]
+        source_bindings = [record(row)['data'] for row in db.scalars(select(m.RuleSourceBinding).where(binding_where))]
+        destination_ids = {destination['id'] for binding in source_bindings
+                           for destination in binding.get('destinations', ())
+                           if destination.get('kind') == 'policy' and destination.get('id')}
         policies = seeded_rows(db, [record(row) for row in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id, m.Policy.status == 'active'))])
-        policies = [row for row in policies if row.get('active', True)
-                    and not row.get('definition', {}).get('workspace_id')]
+            m.Policy.department_id == actor.department_id,
+            or_(m.Policy.status == 'active', and_(m.Policy.status == 'retired', m.Policy.id.in_(destination_ids)))))])
+        policies = [row for row in policies if not row.get('definition', {}).get('workspace_id')]
         exceptions = [record(row) for row in db.scalars(select(m.PolicyException).where(
             m.PolicyException.department_id == actor.department_id, m.PolicyException.status == 'approved'))]
     else:
@@ -1337,6 +1347,7 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
         m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None),
         m.Shift.start < hi, m.Shift.end > lo).order_by(m.Shift.start, m.Shift.id)))
     data = {**data, 'policies': policies, 'exceptions': exceptions,
+            **({'source_bindings': source_bindings} if capture is None else {}),
             'shifts': shifts, 'focus_ids': [row['id'] for row in shifts],
             'workspace': {'id': None, 'department_id': actor.department_id,
                           'starts_on': day.isoformat(), 'ends_on': (day + timedelta(days=1)).isoformat(),
@@ -1358,8 +1369,17 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
             selected = {rule['rule_id'] for rule in explained}
         conflicts = explained_conflicts(data, starts_on=day, ends_on=day + timedelta(days=1), rule_ids=selected)
         revisions = {policy['id']: policy['revision'] for policy in data['policies']}
+        # Legacy source policies retain their ids for audit and Undo. During an
+        # active conversion, the binding is the authoritative catalogue identity
+        # for the Rules page even when the effective-copy explainer had to keep
+        # the source-shaped policy for wording.
+        from packages.contracts.rule_catalogue import CATALOGUE_MAPPING
+        converted_catalogues = {binding['source_policy_id']: CATALOGUE_MAPPING.get(binding.get('source_catalogue_id'),
+                                                                                     binding.get('source_catalogue_id'))
+                               for binding in source_bindings if binding.get('source_catalogue_id')}
         rules = [{'rule_id': rule['rule_id'], 'revision': revisions[rule['rule_id']],
-                  'catalogue_id': rule.get('catalogue_id'), 'question_group': _question_group_key(rule['question_group']),
+                  'catalogue_id': rule.get('catalogue_id') or converted_catalogues.get(rule['rule_id']),
+                  'question_group': _question_group_key(rule['question_group']),
                   'safety': rule['safety'], 'level': rule['level'],
                   'summary_sentence': rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),
                   'summary_short': rule.get('summary_short') or rule['summary_sentence'] or (rule['sentences'][0]['text'] if rule['sentences'] else ''),

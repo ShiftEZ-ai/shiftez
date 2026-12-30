@@ -55,6 +55,8 @@ class AuthoritativeStatus:
     organisation_id: str | None = None
     checkout_reference: str | None = None
     refund_reference: str | None = None
+    # Moyasar reports this as the cumulative amount refunded for the payment.
+    refunded_minor: int | None = None
 
 
 class PaymentProviderAdapter(Protocol):
@@ -136,6 +138,12 @@ class Moyasar:
             amount, currency, status = int(data['amount']), str(data['currency']), str(data['status'])
         except (KeyError, TypeError, ValueError):
             raise unavailable() from None
+        refunded = data.get('refunded')
+        if refunded is not None:
+            try:
+                refunded = int(refunded)
+            except (TypeError, ValueError):
+                raise unavailable() from None
         source = data.get('source') if isinstance(data.get('source'), dict) else {}
         metadata = data.get('metadata') if isinstance(data.get('metadata'), dict) else {}
         invoice = data.get('invoice') if isinstance(data.get('invoice'), dict) else {}
@@ -149,7 +157,7 @@ class Moyasar:
         return AuthoritativeStatus(reference, status, amount, currency,
                                    data.get('customer_id') or source.get('customer_id'),
                                    data.get('subscription_id'), organisation_id, checkout_reference,
-                                   refund_reference)
+                                   refund_reference, refunded)
 
 
 PROVIDERS = {'moyasar': Moyasar}

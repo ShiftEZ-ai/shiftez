@@ -1,7 +1,7 @@
 """Paying online: the provider's answer is the only proof of a payment, and it counts once."""
-import json
 import hashlib
 import hmac
+import json
 
 import httpx
 import pytest
@@ -13,6 +13,7 @@ from apps.api.db import transaction
 from apps.api.services import checkouts, payment_providers
 from apps.api.services.payment_providers import AuthoritativeStatus
 from apps.worker import main as worker
+
 from .api_command_cases import DATA_KEY_ATTR
 from .test_billing_invoices import REASON, account, run_worker, set_up
 from .test_billing_plans import SELLER, choose, save_plan
@@ -337,30 +338,55 @@ def test_unconfigured_webhook_recovers_after_secret_is_saved(h, provider, monkey
     assert account(h)['balance_minor'] == 0 and len(account(h)['payments']) == 1
 
 
-def test_webhook_refund_waits_for_capture_and_then_records_once(h, provider, monkeypatch):
-    owed = owing(h)
+def test_moyasar_payment_response_keeps_gross_and_cumulative_refund_amount(monkeypatch):
+    adapter = payment_providers.Moyasar(KEY)
+    monkeypatch.setattr(adapter, '_call', lambda _method, _path: {
+        'id': 'payment-23097', 'status': 'refunded', 'amount': 23097,
+        'refunded': 300, 'currency': 'SAR', 'invoice_id': 'invoice-1',
+    })
+    state = adapter.authoritative_status({'data': {'id': 'payment-23097'}})
+    assert (state.reference, state.amount_minor, state.refunded_minor, state.checkout_reference) == (
+        'payment-23097', 23097, 300, 'invoice-1')
+
+
+def test_webhook_partial_refunds_use_cumulative_delta_and_stable_id(h, provider, monkeypatch):
+    owing(h)
     connect(h, webhook_secret='synthetic-webhook-secret')
     organisation_id = h.seed['organisation_id']
-    refund = AuthoritativeStatus('payment-evt-2', 'refunded', owed, 'SAR', organisation_id=organisation_id,
-                                 refund_reference='refund-evt-2')
-    capture = AuthoritativeStatus('payment-evt-2', 'paid', owed, 'SAR', organisation_id=organisation_id)
-    states = iter((refund, capture, refund))
+    gross = 23097
+    refund_300 = AuthoritativeStatus('payment-evt-2', 'refunded', gross, 'SAR', organisation_id=organisation_id,
+                                     refunded_minor=300)
+    capture = AuthoritativeStatus('payment-evt-2', 'paid', gross, 'SAR', organisation_id=organisation_id)
+    refund_700 = AuthoritativeStatus('payment-evt-2', 'refunded', gross, 'SAR', organisation_id=organisation_id,
+                                     refunded_minor=700)
+    states = iter((refund_300, capture, refund_300, refund_300, refund_700, refund_700))
     monkeypatch.setattr(payment_providers.Moyasar, 'authoritative_status', lambda _self, _payload: next(states))
-    refund_payload = {'id': 'event-refund-evt-2', 'type': 'payment_refunded', 'data': {'id': 'payment-evt-2'}}
-    capture_payload = {'id': 'event-capture-evt-2', 'type': 'payment_paid', 'data': {'id': 'payment-evt-2'}}
-    assert webhook(h, organisation_id, refund_payload).status_code == 204
+    refund_300_payload = {'id': 'event-refund-evt-2-300', 'type': 'payment_refunded',
+                          'data': {'id': 'payment-evt-2'}}
+    capture_payload = {'id': 'event-capture-evt-2', 'type': 'payment_captured', 'data': {'id': 'payment-evt-2'}}
+    refund_700_payload = {'id': 'event-refund-evt-2-700', 'type': 'payment_refunded',
+                          'data': {'id': 'payment-evt-2'}}
+    assert webhook(h, organisation_id, refund_300_payload).status_code == 204
     with transaction(h.app.state.engine) as db:
         event = db.scalar(select(m.PaymentWebhookEvent).where(
-            m.PaymentWebhookEvent.provider_event_id == 'event-refund-evt-2'))
+            m.PaymentWebhookEvent.provider_event_id == 'event-refund-evt-2-300'))
         assert event.processing_status == 'failed' and event.processing_error == 'PAYMENT_REFUND_ORDER'
         assert db.scalars(select(m.BillingPayment)).all() == []
     assert webhook(h, organisation_id, capture_payload).status_code == 204
-    assert webhook(h, organisation_id, refund_payload).headers['x-payment-webhook'] == 'duplicate'
-    assert account(h)['balance_minor'] == owed
+    assert webhook(h, organisation_id, refund_300_payload).headers['x-payment-webhook'] == 'duplicate'
+    assert webhook(h, organisation_id, {
+        **refund_300_payload, 'id': 'event-refund-evt-2-300-repeat'}
+    ).headers['x-payment-webhook'] == 'accepted'
+    assert webhook(h, organisation_id, refund_700_payload).headers['x-payment-webhook'] == 'accepted'
+    assert webhook(h, organisation_id, {
+        **refund_700_payload, 'id': 'event-refund-evt-2-700-repeat'}
+    ).headers['x-payment-webhook'] == 'accepted'
     with transaction(h.app.state.engine) as db:
         payments = db.scalars(select(m.BillingPayment).order_by(m.BillingPayment.amount_minor)).all()
         assert [(payment.source, payment.reference, payment.amount_minor) for payment in payments] == [
-            ('moyasar_refund', 'refund-evt-2', -owed), ('moyasar', 'payment-evt-2', owed)]
+            ('moyasar_refund', 'payment-evt-2:refund:700', -400),
+            ('moyasar_refund', 'payment-evt-2:refund:300', -300),
+            ('moyasar', 'payment-evt-2', gross)]
 
 
 def test_webhook_event_cannot_cross_organisation_boundary(tenants, monkeypatch):  # noqa: F811
@@ -384,7 +410,7 @@ def test_webhook_event_cannot_cross_organisation_boundary(tenants, monkeypatch):
 
 
 def test_the_next_pass_starts_after_the_organisation_asked_about_last(tenants, monkeypatch):  # noqa: F811
-    h, owner, other, _ = tenants
+    h, owner, _other, _ = tenants
     with transaction(owner, write=True) as db:
         db.add(m.InvoiceSettings(**SELLER))
         both = sorted(db.scalars(select(m.Organisation.id)))

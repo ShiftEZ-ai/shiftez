@@ -101,6 +101,31 @@ def _owning_organisation(db, organisation_id, state: AuthoritativeStatus):
             'The provider payment belongs to another organisation', 403)
 
 
+def _refund_reference(payment_reference, cumulative_minor):
+    """Return a bounded identity for one cumulative provider refund state."""
+    prefix = _refund_prefix(payment_reference)
+    reference = f'{prefix}{cumulative_minor}'
+    return reference
+
+
+def _refund_prefix(payment_reference):
+    prefix = f'{payment_reference}:refund:'
+    if len(f'{prefix}0') <= 120:
+        return prefix
+    digest = hashlib.sha256(payment_reference.encode('utf-8')).hexdigest()
+    return f'moyasar_refund:{digest}:'
+
+
+def _refunded_total(db, organisation_id, payment_reference):
+    """Sum refund deltas already recorded for this payment's cumulative states."""
+    prefix = _refund_prefix(payment_reference)
+    rows = db.execute(select(m.BillingPayment.amount_minor, m.BillingPayment.reference).where(
+        m.BillingPayment.organisation_id == organisation_id,
+        m.BillingPayment.source == 'moyasar_refund')).all()
+    return sum(-amount for amount, reference in rows if isinstance(amount, int) and amount < 0
+               and isinstance(reference, str) and reference.startswith(prefix))
+
+
 def _apply_payment(db, organisation_id, state: AuthoritativeStatus, event):
     if state.currency:
         rows = invoices._invoices(db, organisation_id)
@@ -115,7 +140,14 @@ def _apply_payment(db, organisation_id, state: AuthoritativeStatus, event):
         source, reference = 'moyasar', state.reference
     elif status in REFUNDED:
         require(isinstance(state.amount_minor, int) and state.amount_minor > 0,
-                'PAYMENT_AMOUNT', 'The provider reported an invalid refund amount', 409)
+                'PAYMENT_AMOUNT', 'The provider reported an invalid payment amount', 409)
+        cumulative = state.refunded_minor
+        if cumulative is None and state.refund_reference:
+            # Keep hand-written adapters compatible while the Moyasar adapter always
+            # supplies the documented cumulative `refunded` field.
+            cumulative = state.amount_minor
+        require(isinstance(cumulative, int) and 0 < cumulative <= state.amount_minor,
+                'PAYMENT_AMOUNT', 'The provider reported an invalid cumulative refund', 409)
         captured = db.scalar(select(m.BillingPayment).where(
             m.BillingPayment.organisation_id == organisation_id,
             m.BillingPayment.source == 'moyasar',
@@ -123,9 +155,13 @@ def _apply_payment(db, organisation_id, state: AuthoritativeStatus, event):
             m.BillingPayment.amount_minor > 0))
         require(captured is not None, 'PAYMENT_REFUND_ORDER',
                 'The captured payment has not been recorded yet; retry the refund', 409)
-        amount = -state.amount_minor
+        already_refunded = _refunded_total(db, organisation_id, state.reference)
+        delta = cumulative - already_refunded
+        if delta <= 0:
+            return False
+        amount = -delta
         source = 'moyasar_refund'
-        reference = state.refund_reference or state.reference
+        reference = _refund_reference(state.reference, cumulative)
     else:
         return False
     if not amount:

@@ -1090,8 +1090,14 @@ def sized_by_working_days(policy, moved):
     if rule["kind"] != "catalogue":
         return sized(rule, {"minimum", "maximum"} if rule["comparison"] == "range" else {rule["comparison"]})
     sides = {"min": "minimum", "max": "maximum"}
-    return any(sized((line.get("settings") or {}).get("block_quota") or {}, {sides[key] for key in line.get("numbers") or {} if key in sides})
-               for line in rule.get("lines") or ())
+    def block_quota_settings(line):
+        settings = line.get("settings") if isinstance(line, dict) else None
+        block = settings.get("block_quota") if isinstance(settings, dict) else None
+        return block if isinstance(block, dict) else {}
+
+    return any(sized(block_quota_settings(line),
+                     {sides[key] for key in (line.get("numbers") if isinstance(line.get("numbers"), dict) else ()) if key in sides})
+               for line in (rule.get("lines") if isinstance(rule.get("lines"), list) else ()) if isinstance(line, dict))
 
 
 def _needs_todays_lists(policy, memberships, changes, tag_views):
@@ -1313,10 +1319,15 @@ def _destination_referenced(workspace, current, target_ids):
         return True
 
     def references_target(line):
-        pins = (line.get("source_bindings") or {}).values()
-        settings = (line.get("settings") or {}).values()
-        return (any(pin.get("policy_id") in target_ids for pin in pins)
-                or any(target_ids.intersection(rule.get("required_policy_ids") or ()) for rule in settings))
+        if not isinstance(line, dict):
+            return False
+        raw_pins = line.get("source_bindings")
+        pins = raw_pins.values() if isinstance(raw_pins, dict) else ()
+        raw_settings = line.get("settings")
+        settings = raw_settings.values() if isinstance(raw_settings, dict) else ()
+        return (any(isinstance(pin, dict) and pin.get("policy_id") in target_ids for pin in pins)
+                or any(isinstance(rule, dict) and target_ids.intersection(rule.get("required_policy_ids") or ())
+                       for rule in settings))
 
     for fact in current.get("scheduling_facts", ()):
         if fact.get("status") != "active" or not fact.get("on", True):

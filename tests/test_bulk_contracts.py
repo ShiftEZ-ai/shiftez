@@ -200,8 +200,9 @@ def test_generated_registry_and_types_share_the_exact_server_inputs():
 
 
 def test_bulk_settings_defaults_and_safe_bounds():
-    assert s.BulkSettings().model_dump() == {'bulk_max_items': 2000, 'bulk_direct_max': 50,
-        'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30}
+    assert s.BulkSettings().model_dump() == {'bulk_max_items': 10000, 'bulk_direct_max': 50,
+        'bulk_staged_days': 14, 'rate_bulk_preview_per_minute': 30, 'bulk_resolve_max': 50000,
+        'bulk_page_size': 200, 'bulk_chunk_size': 250, 'bulk_async_threshold': 1000}
     with pytest.raises(ValidationError):
         s.BulkSettings(bulk_max_items=0)
     with pytest.raises(ValidationError, match='cannot exceed'):
@@ -221,6 +222,10 @@ def test_bulk_setting_fields_export_matches_schema_metadata():
         'bulk_direct_max': 'Most applied directly',
         'bulk_staged_days': 'Days staged changes are kept',
         'rate_bulk_preview_per_minute': 'Previews per minute',
+        'bulk_resolve_max': 'Most records resolved',
+        'bulk_page_size': 'Rows per bulk page',
+        'bulk_chunk_size': 'Bulk query chunk size',
+        'bulk_async_threshold': 'Async bulk threshold',
     }
     assert schemas['BulkSettings']['properties'] == properties
     line = next(line for line in source.splitlines() if line.startswith('export const BULK_SETTING_FIELDS = '))
@@ -365,3 +370,11 @@ def test_generated_recursive_contracts_export_interfaces():
     for name in ('BulkSelection', 'Conditions', 'RuleLine'):
         assert f'export interface {name} ' in source
         assert f'export type {name} = {name};' not in source
+
+
+def test_bulk_read_id_chunking_is_independent_from_write_batch_size():
+    from apps.api.services.common import chunked_ids
+
+    ids = [str(index) for index in range(5_001)]
+    batches = list(chunked_ids(ids, size=5_000))
+    assert [len(batch) for batch in batches] == [5_000, 1]

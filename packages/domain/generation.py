@@ -20,7 +20,10 @@ from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, on_its_date, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
-from .time import aware, duration_hours, local_midnight, union_hours, overlaps, dated_span
+from .time import (
+    aware, duration_hours, local_midnight, union_hours, overlaps, dated_span,
+    week_start_of,
+)
 from .assignment_override import has_override_reason
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
@@ -233,7 +236,7 @@ def unmet_requirements(validation):
 def preference_window(data, policy, shift):
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
     day = aware(shift['start']).astimezone(ZoneInfo(zone)).date()
-    first = (day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)
+    first = (day - timedelta(days=(day.weekday() - week_start_of(data)) % 7)
              if rule.get('balance_window', 'week') == 'week'
              else day - timedelta(days=rule.get('balance_window_days', 28) - 1))
     last = first + timedelta(days=7) if rule.get('balance_window', 'week') == 'week' else day + timedelta(days=1)
@@ -904,7 +907,7 @@ def _required_overtime_limits(data, limits, policy):
         yield pairs
     for pairs in series.values():
         blocks = [(cap['starts_on'], cap['ends_on']) for _, cap in pairs]
-        if overtime_series(blocks, data['organisation'].get('week_start', 0)):
+        if overtime_series(blocks, week_start_of(data)):
             yield pairs
         else:
             yield from ([pair] for pair in pairs)

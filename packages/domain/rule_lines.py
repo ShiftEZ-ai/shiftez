@@ -475,13 +475,41 @@ def seeded_policies(policies, rows):
     for policy in policies:
         extra = [row['line'] for row in by_policy.get(policy['id'], [])
                  if row['policy_revision'] == policy.get('revision', 1)]
-        rule = policy['definition']['rule']
-        if extra and rule['kind'] == 'catalogue':
-            existing = {line['id'] for line in rule.get('lines', [])}
-            lines = rule.get('lines', []) + [line for line in extra if line['id'] not in existing]
-            policy = {**policy, 'definition': {**policy['definition'], 'rule': {**rule, 'lines': lines}}}
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if extra and isinstance(rule, dict) and rule.get('kind') == 'catalogue' and isinstance(rule.get('lines', []), list):
+            raw_lines = rule.get('lines', [])
+            existing = {line['id'] for line in raw_lines if isinstance(line, dict) and 'id' in line}
+            lines = raw_lines + [line for line in extra if line['id'] not in existing]
+            policy = {**policy, 'definition': {**definition, 'rule': {**rule, 'lines': lines}}}
         result.append(policy)
     return result
+
+
+def _shape_validation_error(loc, value, *, expected='dictionary'):
+    return ValidationError.from_exception_data('BalanceGoal', [{
+        'type': 'list_type' if expected == 'list' else 'dict_type',
+        'loc': loc,
+        'input': value,
+    }])
+
+
+def _settings_mapping(holder, *, prefix=()):
+    if not isinstance(holder, dict):
+        raise _shape_validation_error(prefix or ('line',), holder)
+    if 'settings' not in holder:
+        return {}
+    raw_settings = holder['settings']
+    if not isinstance(raw_settings, dict):
+        raise _shape_validation_error((*prefix, 'settings'), raw_settings)
+    for key, value in raw_settings.items():
+        if not isinstance(value, dict):
+            raise _shape_validation_error((*prefix, 'settings', key), value)
+    return raw_settings
+
+
+def _goal_mapping(holder, *, prefix=()):
+    return _settings_mapping(holder, prefix=prefix).get('balance_goal') or {}
 
 
 def _fair_share_read_quality(read_quality, findings, policies, completed, context=None):
@@ -513,22 +541,28 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
     findings = []
     completed = []
 
-    def goal_settings(policy, line=None):
+    def other_department(policy):
         policy_dept = policy.get('department_id')
-        other_department = (dept is not None and isinstance(departments, dict)
-                            and policy_dept is not None and policy_dept != dept and policy_dept in departments)
+        return (dept is not None and isinstance(departments, dict)
+                and policy_dept is not None and policy_dept != dept and policy_dept in departments)
+
+    def record_invalid(policy, error):
+        if other_department(policy):
+            return
+        issue = error.errors(include_input=False, include_url=False)[0]
+        problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
+        findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
+            'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
+            'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
+
+    def goal_settings(policy, line=None):
         try:
             # Malformed stored goals are reported and omitted; raw precision stays for the solver's hard guard.
             goal = fair_share_goal_settings(policy['definition']['rule'], line, stored_goal=True)
         except ValidationError as error:
-            if not other_department:
-                issue = error.errors(include_input=False, include_url=False)[0]
-                problem = ': '.join(filter(None, ('.'.join(map(str, issue['loc'])), issue['msg'])))
-                findings.append({'code': 'FAIR_SHARE_GOAL_INVALID', 'severity': 'warning', 'rule_id': policy['id'],
-                    'message': f"Fair-share target is invalid: {problem}; open the rule ({policy['id']})",
-                    'detail': {'stored_invalid': True, 'policy_id': policy['id'], 'problem': problem}})
+            record_invalid(policy, error)
             return None
-        if goal is None and not other_department:
+        if goal is None and not other_department(policy):
             findings.append({'code': 'FAIR_SHARE_GOAL_INCOMPLETE', 'severity': 'warning',
                              'rule_id': policy['id'],
                              'message': f"Fair-share target has no measure; open the rule ({policy['id']})",
@@ -536,7 +570,14 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
         return goal
 
     for policy in policies:
-        rule = policy.get('definition', {}).get('rule', {})
+        if policy.get('status', 'active') != 'active' or not policy.get('active', True):
+            completed.append(policy)
+            continue
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if not isinstance(rule, dict):
+            completed.append(policy)
+            continue
         if rule.get('kind') == 'balance_goal':
             if goal_settings(policy) is not None:
                 completed.append(policy)
@@ -544,9 +585,20 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
         if rule.get('kind') != 'catalogue' or rule.get('id') != 'fair_share':
             completed.append(policy)
             continue
+        try:
+            _goal_mapping(rule)
+            if 'lines' in rule and not isinstance(rule['lines'], list):
+                raise _shape_validation_error(('lines',), rule['lines'], expected='list')
+        except ValidationError as error:
+            record_invalid(policy, error)
+            continue
+        raw_lines = rule.get('lines') or []
         lines = []
         changed = False
-        for line in rule.get('lines') or []:
+        for n, line in enumerate(raw_lines):
+            if not isinstance(line, dict):
+                record_invalid(policy, _shape_validation_error(('lines', n), line))
+                continue
             goal = goal_settings(policy, line)
             if goal is None:
                 continue
@@ -557,10 +609,10 @@ def _complete_fair_share_goals(policies, read_quality, context=None):
             else:
                 lines.append(line)
         if lines:
-            if not changed and len(lines) == len(rule.get('lines') or []):
+            if not changed and len(lines) == len(raw_lines):
                 completed.append(policy)
             else:
-                completed.append({**policy, 'definition': {**policy['definition'],
+                completed.append({**policy, 'definition': {**definition,
                     'rule': {**rule, 'lines': lines}}})
     _fair_share_read_quality(read_quality, findings, policies, completed, context)
     return completed
@@ -602,25 +654,50 @@ def bound_policies(policies, context=None, *, read_quality=None, match_goal_sour
     # in the read projection only; issued rows and evidence remain byte-for-byte unchanged.
     frozen = []
     for policy in result:
-        rule = policy['definition']['rule']
+        if policy.get('status', 'active') != 'active' or not policy.get('active', True):
+            frozen.append(policy)
+            continue
+        definition = policy.get('definition')
+        rule = definition.get('rule') if isinstance(definition, dict) else None
+        if not isinstance(rule, dict):
+            frozen.append(policy)
+            continue
         if not legacy_semantics(context):
             from packages.contracts.schemas import BalanceGoal
             window = context['fairness_default_window']
-            if rule['kind'] == 'balance_goal':
+            if rule.get('kind') == 'balance_goal':
                 rule = BalanceGoal.measure_defaults(rule, window=window)
-            elif rule['kind'] == 'catalogue' and rule.get('id') == 'fair_share':
-                parent = (rule.get('settings') or {}).get('balance_goal', {})
-                rule = {**rule, 'lines': [{**line, 'settings': {**(line.get('settings') or {}),
-                    'balance_goal': BalanceGoal.measure_defaults(
-                        {**parent, **(line.get('settings') or {}).get('balance_goal', {})}, window=window)}}
-                    for line in rule.get('lines', [])]}
-            frozen.append({**policy, 'definition': {**policy['definition'], 'rule': rule}})
+            elif rule.get('kind') == 'catalogue' and rule.get('id') == 'fair_share':
+                rule_settings_ok = 'settings' not in rule or isinstance(rule['settings'], dict)
+                rule_settings = rule.get('settings') or {} if rule_settings_ok else {}
+                parent_ok = rule_settings_ok and ('balance_goal' not in rule_settings or isinstance(rule_settings['balance_goal'], dict))
+                raw_lines = rule.get('lines', [])
+                if parent_ok and isinstance(raw_lines, list):
+                    parent = rule_settings.get('balance_goal', {})
+                    updated_lines = []
+                    for line in raw_lines:
+                        if not isinstance(line, dict):
+                            updated_lines.append(line)
+                            continue
+                        line_settings_ok = 'settings' not in line or isinstance(line['settings'], dict)
+                        line_settings = line.get('settings') or {} if line_settings_ok else {}
+                        line_goal_ok = line_settings_ok and ('balance_goal' not in line_settings or isinstance(line_settings['balance_goal'], dict))
+                        if not line_goal_ok:
+                            updated_lines.append(line)
+                            continue
+                        updated_lines.append({**line, 'settings': {**line_settings,
+                            'balance_goal': BalanceGoal.measure_defaults(
+                                {**parent, **line_settings.get('balance_goal', {})}, window=window)}})
+                    rule = {**rule, 'lines': updated_lines}
+            frozen.append({**policy, 'definition': {**definition, 'rule': rule}})
             continue
-        if rule['kind'] == 'catalogue' and rule.get('id') == 'fair_share':
-            settings = rule.get('settings') or {}
-            goal = {'period': 'rota', 'share_by': 'available_days', **settings.get('balance_goal', {})}
-            rule = {**rule, 'settings': {**settings, 'balance_goal': goal}}
-            policy = {**policy, 'definition': {**policy['definition'], 'rule': rule}}
+        if rule.get('kind') == 'catalogue' and rule.get('id') == 'fair_share':
+            if 'settings' not in rule or isinstance(rule['settings'], dict):
+                settings = rule.get('settings') or {}
+                if 'balance_goal' not in settings or isinstance(settings['balance_goal'], dict):
+                    goal = {'period': 'rota', 'share_by': 'available_days', **settings.get('balance_goal', {})}
+                    rule = {**rule, 'settings': {**settings, 'balance_goal': goal}}
+                    policy = {**policy, 'definition': {**definition, 'rule': rule}}
         frozen.append(policy)
     return _complete_fair_share_goals(frozen, read_quality, context)
 
@@ -929,6 +1006,23 @@ def catalogue_display_policies(policies, context):
     return result
 
 
+def _unreadable_catalogue_part(part):
+    if not isinstance(part, dict):
+        return True
+    if 'settings' in part:
+        settings = part['settings']
+        if not isinstance(settings, dict) or any(not isinstance(value, dict) for value in settings.values()):
+            return True
+    if 'numbers' in part:
+        numbers = part['numbers']
+        if not isinstance(numbers, dict) or any(not isinstance(value, dict) for value in numbers.values()):
+            return True
+    source_default = part.get('source_default')
+    if source_default is not None and _unreadable_catalogue_part(source_default):
+        return True
+    return False
+
+
 def unreadable_history(policy):
     """A damaged inactive body can still carry replacement links and revision history."""
     if policy.get('status', 'active') == 'active' and policy.get('active', True):
@@ -938,8 +1032,10 @@ def unreadable_history(policy):
     if not isinstance(rule, dict) or not rule.get('kind'):
         return True
     if rule['kind'] == 'catalogue':
+        if _unreadable_catalogue_part(rule):
+            return True
         lines = rule.get('lines')
-        return not isinstance(lines, list) or any(not isinstance(line, dict) for line in lines)
+        return not isinstance(lines, list) or any(_unreadable_catalogue_part(line) for line in lines)
     return False
 
 
@@ -1821,25 +1917,34 @@ def trainee_place_editor_definition(definition):
 
 
 def _settings(rule, line):
-    parent = trainee_place_settings(rule.get('settings') or {})
-    own = trainee_place_settings(line.get('settings') or {})
+    parent = trainee_place_settings(_settings_mapping(rule))
+    own = trainee_place_settings(_settings_mapping(line))
     return {k: {**parent.get(k, {}), **own.get(k, {})} for k in parent.keys() | own.keys()}
 
 
 def fair_share_goal_settings(rule, line=None, *, stored_goal=False):
     """Resolve a Fair-share goal from its parent and line, never from catalogue defaults."""
-    line = line or {}
+    if not isinstance(rule, dict):
+        raise _shape_validation_error(('rule',), rule)
     if rule.get('kind') == 'balance_goal':
         settings = {key: value for key, value in rule.items() if key != 'kind'}
     elif rule.get('id') == 'fair_share':
-        settings = dict((rule.get('settings') or {}).get('balance_goal') or {})
+        settings = dict(_goal_mapping(rule))
     else:
         return None
-    settings.update((line.get('settings') or {}).get('balance_goal') or {})
+    if line is not None:
+        settings.update(_goal_mapping(line))
+        if 'numbers' in line:
+            numbers = line['numbers']
+            if not isinstance(numbers, dict):
+                raise _shape_validation_error(('numbers',), numbers)
+            for key, entry in numbers.items():
+                if not isinstance(entry, dict):
+                    raise _shape_validation_error(('numbers', key), entry)
     metric = settings.get('metric')
     if not metric:
         return None
-    target = (line.get('numbers') or {}).get('target') or {}
+    target = (line.get('numbers') or {}).get('target') or {} if isinstance(line, dict) else {}
     if settings.get('amount') is None and target.get('value') is not None:
         settings['amount'] = target['value']
     from packages.contracts.schemas import BalanceGoal

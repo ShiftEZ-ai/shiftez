@@ -549,7 +549,7 @@ def test_pending_retirement_projection_groups_votes_by_decision_hash(h, required
     ended = transition(h, "approver", "policy.retire", grouped, payload={"reason": ENDED_REASON + ": synthetic end"})
     assert not ended["approval"]["complete"] and ended["approval"]["approvals_received"] == 1
     # Ordinary retirement has a different decision_hash (it restores `original`): /retirement must not mix in the ended vote.
-    assert h.get("approver", f"/api/policies/{grouped['id']}/retirement")["pending_approval"] is None
+    assert h.get("approver", f"/api/policies/{grouped['id']}/retirement").get("pending_approval") is None
     listed_ended = next(p for p in h.get("approver", "/api/policies?status=active")["policies"] if p["id"] == grouped["id"])
     assert listed_ended["pending_approval"] == {
         "action": "retire", "approvals_received": 1, "approvals_required": required,
@@ -568,7 +568,7 @@ def test_pending_retirement_projection_groups_votes_by_decision_hash(h, required
     assert retirement["pending_approval"] == expected_ordinary
     # Withdrawing the ordinary vote restores the ended vote in list projection and clears /retirement.
     h.command("hash_second_approver", "policy.withdraw_approval", REASON, grouped["id"], grouped["revision"])
-    assert h.get("approver", f"/api/policies/{grouped['id']}/retirement")["pending_approval"] is None
+    assert h.get("approver", f"/api/policies/{grouped['id']}/retirement").get("pending_approval") is None
     listed_after = next(p for p in h.get("approver", "/api/policies?status=active")["policies"] if p["id"] == grouped["id"])
     assert listed_after["pending_approval"] == {
         "action": "retire", "approvals_received": 1, "approvals_required": required,

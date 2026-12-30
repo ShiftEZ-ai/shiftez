@@ -4525,10 +4525,11 @@ def create_app(settings: Settings | None = None, engine=None):
             restoring, before, numberless = retirement_plan(db, actor, policy, None)
             back = [old for old, _ in restoring]
             # Each comes back as approved before its retirement: in force, or inactive (as the retire sets it).
+            pending = pending_transition_approval(
+                db, actor, policy, decision_hash=retirement_decision_hash(restoring))
             return {"brings_back": policy_version_rows(db, actor, back,
                                                        {old.id: before[old.id].snapshot["active"] for old in back}),
-                    "pending_approval": pending_transition_approval(
-                        db, actor, policy, decision_hash=retirement_decision_hash(restoring)),
+                    **({"pending_approval": pending} if pending is not None else {}),
                     **({"stays_retired": s.NO_NUMBER_RETURN} if numberless else {})}
 
     @app.get("/api/policies/{policy_id}/restoration")

@@ -97,19 +97,32 @@ def rule_number(rule):
     """The number a rule uses, its unit and which way is stricter (a quota target has no stricter side). None: no number."""
     if rule['kind'] == 'catalogue':
         from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
-        lines = rule.get('lines') or []
+        lines = rule.get('lines')
         # One rota-wide input cannot choose between different lines or minimum/maximum/target numbers.
-        if len(lines) != 1 or len(lines[0]['numbers']) != 1:
+        if not isinstance(lines, list) or len(lines) != 1 or not isinstance(lines[0], dict):
             return None
         line = lines[0]
-        key, value = next(iter(line['numbers'].items()))
+        numbers = line.get('numbers')
+        if not isinstance(numbers, dict) or len(numbers) != 1:
+            return None
+        key, value = next(iter(numbers.items()))
+        if not isinstance(value, dict):
+            return None
         catalogue = catalogue_entry(rule['id'], rule.get('catalogue_version', 1))
-        slot = slot_for_number(catalogue, key, rule, line, line['numbers'])
+        slot = slot_for_number(catalogue, key, rule, line, numbers)
         if not slot['field'] or value.get('value') is None:
             return None
         kind = slot['kind']
-        number = rule_number({**catalogue['default_settings'].get(kind, {}), **rule.get('settings', {}).get(kind, {}),
-                              **line.get('settings', {}).get(kind, {}), **slot['fixed'], 'kind': kind, slot['field']: value['value']})
+        rule_settings = rule.get('settings') if 'settings' in rule else {}
+        line_settings = line.get('settings') if 'settings' in line else {}
+        if not isinstance(rule_settings, dict) or not isinstance(line_settings, dict):
+            return None
+        rule_block = rule_settings.get(kind, {})
+        line_block = line_settings.get(kind, {})
+        if not isinstance(rule_block, dict) or not isinstance(line_block, dict):
+            return None
+        number = rule_number({**catalogue['default_settings'].get(kind, {}), **rule_block,
+                              **line_block, **slot['fixed'], 'kind': kind, slot['field']: value['value']})
         return {**number, 'field': key} if number else None
     if rule['kind'] not in NUMBERS:
         return None

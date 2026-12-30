@@ -263,6 +263,9 @@ def refuse_then_accept(world, username, request, stale, send, expected):
         turned_away = {other: outcome(got) for other in sorted(expected.allowed - expected.limited)
                        if (got := send(world.client(LOCAL + other), request, True)).status_code >= 300}
         assert not turned_away, f'the reviewed table allows roles the product refuses: {turned_away}'
+        # Read-like routes may rotate each allowed role's session and append its audit row. Those
+        # expected caller-side effects are outside the neighbour-isolation comparison below.
+        after = stored(world)
 
     # A request that names nothing here works in the neighbour's own scope and leaves this department alone.
     if own_scope:

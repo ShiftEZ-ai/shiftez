@@ -1,6 +1,6 @@
 """Opaque database sessions, explicit identity bindings and per-command authority."""
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import partial
 import hashlib
@@ -1239,7 +1239,10 @@ def rotate_session(db, actor, settings, *, presented_token):
     session.revision += 1
     # Keep credential rotation in the same tenant-scoped transaction as the CAS update.
     from .services.audit_log import record_event
-    record_event(db, actor, "auth.session.rotate", reason="Session credentials rotated", target_id=session.id,
+    # Attribute the event from the locked session row. This remains tenant-local even when
+    # an actor was admitted through a role whose current home department differs.
+    record_event(db, replace(actor, department_id=session.department_id), "auth.session.rotate",
+                 reason="Session credentials rotated", target_id=session.id,
                  detail={"session_id": session.id, "revision": session.revision})
     deadline = session_deadline(state, limits)
     cookie_deadline = deadline if session.remember_me else session_expiry(aware(session.created_at), now(), None, limits[1])

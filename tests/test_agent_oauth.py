@@ -324,11 +324,13 @@ def test_expired_consent_is_pruned_in_bounded_batches(request, backend, tmp_path
     fresh = consent_path(browser_start(h)).rsplit("/", 1)[1]
     with transaction(engine) as db:
         assert set(db.scalars(select(m.AgentConsent.id))) == {expired, live, fresh}
+        audits_after_consent = db.scalar(select(func.count()).select_from(m.AuditEvent))
+        assert audits_after_consent == audits + 1
     monkeypatch.setattr(worker, "_pruned", {})
     assert worker.prune_security_state(engine, batch=1) >= 1
     with transaction(engine) as db:
         assert set(db.scalars(select(m.AgentConsent.id))) == {live, fresh}
-        assert db.scalar(select(func.count()).select_from(m.AuditEvent)) == audits
+        assert db.scalar(select(func.count()).select_from(m.AuditEvent)) == audits_after_consent
 
 
 def test_oauth_ignores_extension_parameters_and_defaults_the_offline_only_scope(h, tmp_path):

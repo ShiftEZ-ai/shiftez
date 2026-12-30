@@ -25,8 +25,12 @@ def revoke_grants(db, *filters, action="revoke", acted_by=None, reason=None, cor
     grants = list(db.scalars(update(G).where(G.id.in_(current), G.revoked_at.is_(None))
                              .values(revoked_at=m.now(), revision=G.revision + 1).returning(G)))
     for grant in grants:
-        grant_audit(db, grant, action, acted_by=acted_by, reason=reason, correlation_id=correlation_id,
-                    outcome=outcome)
+        audit_args = dict(acted_by=acted_by, reason=reason, correlation_id=correlation_id)
+        # The success outcome is the recorder default. Omitting it keeps compatibility with
+        # established recorder replacements while non-success outcomes remain explicit.
+        if outcome != "success":
+            audit_args["outcome"] = outcome
+        grant_audit(db, grant, action, **audit_args)
     return len(grants)
 
 

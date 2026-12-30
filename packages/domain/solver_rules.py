@@ -83,7 +83,8 @@ from .rule_serialization import stored_definition
 # 124: identical interval shortfalls and trainee-presence terms are shared without changing score weights (#4830).
 # 125: weekly duty strength is anchored at the duty start (#5097).
 # 127: reserved engine tuple for PR #5372 after syncing origin/main.
-COMPILER_VERSION = 'cp-sat-127'
+# 129: preserve unlocked bookings with typed reasons in Rebalance (#5344).
+COMPILER_VERSION = 'cp-sat-129'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

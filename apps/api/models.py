@@ -159,6 +159,9 @@ class MfaFactor(Record, Base):
     origin: Mapped[str | None] = mapped_column(String(512))
     rp_id: Mapped[str | None] = mapped_column(String(255))
     sign_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    # Some authenticators permanently report WebAuthn's protocol-defined zero counter.
+    # Once observed, clone-counter enforcement stays disabled for this credential.
+    counter_supported: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true(), nullable=False)
     last_assertion_hash: Mapped[str | None] = mapped_column(String(64))
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -677,6 +680,8 @@ class OIDCFlow(Record, Base):
     force_login: Mapped[bool] = mapped_column(Boolean, default=False)
     completed_session_id: Mapped[str | None] = mapped_column(String(36))  # flows and expired sessions are pruned independently
     verified_identity_id: Mapped[str | None] = mapped_column(String(36))  # server-held result, never client claims
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    mfa_department_id: Mapped[str | None] = mapped_column(String(36))
     nonce: Mapped[str] = mapped_column(String(128))
     verifier: Mapped[str] = mapped_column(String(128))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

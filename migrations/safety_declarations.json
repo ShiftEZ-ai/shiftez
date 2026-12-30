@@ -876,5 +876,15 @@
     "class": "additive",
     "sha256": "992a8253ee8295f32b418975dd68d7c554321243e1c06a86ba651ddce64944ea",
     "review": "Adds nullable origin, RP ID, and last assertion hash columns to MFA factors. Existing passkeys remain readable and begin with no replay digest until their next successful assertion."
+  },
+  "0193_webauthn_zero_counter": {
+    "class": "additive",
+    "sha256": "7a05168a05e9da67efe2ff24ca4b5ff0b54e13abd0c0bcfef3f044868764e35d",
+    "review": "Adds a defaulted per-credential flag recording whether WebAuthn signature counters are supported. Existing credentials remain counter-enforced until a protocol-defined zero counter is observed."
+  },
+  "0194_oidc_mfa_continuation": {
+    "class": "additive",
+    "sha256": "4606c0d1cd9e2f741670762f6c258bb47234779cc0f6cbc36af9469a2395efb2",
+    "review": "Adds defaulted MFA-required state and nullable department binding to browser-bound OIDC continuations. No existing sessions or identity data are changed."
   }
 }

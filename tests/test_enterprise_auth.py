@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from apps.api.errors import Problem
 from apps.api.services.enterprise_auth import _b64encode, _totp, verify_webauthn
 
 
@@ -47,17 +48,53 @@ def test_webauthn_assertion_verifies_origin_rp_signature_and_replay():
         "signature": _b64encode(signature)}}
     factor = SimpleNamespace(id="factor", kind="webauthn", organisation_id="org", identity_id="identity",
                              credential_id=credential, public_key=_b64encode(cose), origin=None, rp_id=None,
-                             sign_count=0, last_assertion_hash=None, last_used_at=None, revision=1, revoked_at=None)
+                             sign_count=0, counter_supported=True, last_assertion_hash=None, last_used_at=None,
+                             revision=1, revoked_at=None)
     db = SimpleNamespace(scalar=lambda _query: factor, add=lambda _row: None, info={})
     actor = SimpleNamespace(organisation_id="org", identity_id="identity", department_id="department")
     settings = SimpleNamespace(public_origin="http://127.0.0.1:8000")
     assert verify_webauthn(db, actor, factor.id, assertion, settings=settings, challenge="challenge")["verified"]
     try:
         verify_webauthn(db, actor, factor.id, assertion, settings=settings, challenge="challenge")
-    except Exception as error:
+    except Problem as error:
         assert getattr(error, "code", None) == "MFA_REPLAY"
     else:
         raise AssertionError("a passkey assertion was accepted twice")
+
+
+def test_webauthn_zero_counter_authenticator_is_accepted_without_clone_counter_enforcement():
+    private = ec.generate_private_key(ec.SECP256R1())
+    public = private.public_key().public_numbers()
+    cose = _cbor_map({1: 2, 3: -7, -1: 1, -2: public.x.to_bytes(32, "big"), -3: public.y.to_bytes(32, "big")})
+    credential = "zero-counter-credential"
+    factor = SimpleNamespace(id="factor", kind="webauthn", organisation_id="org", identity_id="identity",
+                             credential_id=credential, public_key=_b64encode(cose), origin=None, rp_id=None,
+                             sign_count=0, counter_supported=True, last_assertion_hash=None, last_used_at=None,
+                             revision=1, revoked_at=None)
+    db = SimpleNamespace(scalar=lambda _query: factor, add=lambda _row: None, info={})
+    actor = SimpleNamespace(organisation_id="org", identity_id="identity", department_id="department")
+    settings = SimpleNamespace(public_origin="http://127.0.0.1:8000")
+
+    def assertion(challenge, marker):
+        client_data = json.dumps({"type": "webauthn.get", "origin": "http://127.0.0.1:8000",
+                                  "challenge": challenge, "marker": marker}, separators=(",", ":")).encode()
+        auth_data = hashlib.sha256(b"127.0.0.1").digest() + b"\x01" + (0).to_bytes(4, "big")
+        signature = private.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+        return {"type": "public-key", "id": credential, "response": {
+            "clientDataJSON": _b64encode(client_data), "authenticatorData": _b64encode(auth_data),
+            "signature": _b64encode(signature)}}
+
+    first = assertion("challenge", "first")
+    assert verify_webauthn(db, actor, factor.id, first, settings=settings, challenge="challenge")["verified"]
+    assert factor.counter_supported is False and factor.sign_count == 0
+    second = assertion("challenge", "second")
+    assert verify_webauthn(db, actor, factor.id, second, settings=settings, challenge="challenge")["verified"]
+    try:
+        verify_webauthn(db, actor, factor.id, second, settings=settings, challenge="challenge")
+    except Problem as error:
+        assert getattr(error, "code", None) == "MFA_REPLAY"
+    else:
+        raise AssertionError("a zero-counter passkey assertion was accepted twice")
 
 
 def test_mfa_passkey_and_recovery_codes_are_self_service(h):

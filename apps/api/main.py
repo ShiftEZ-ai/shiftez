@@ -1045,6 +1045,8 @@ def create_app(settings: Settings | None = None, engine=None):
             auth_configuration.require_institutional(configured)
             return oidc.choose_department(db, configured, data.continuation, request.cookies.get(oidc_browser_cookie),
                 data.department_id, reauthenticate=request.cookies.get(oidc_reauth_cookie) == "yes",
+                mfa_factor_id=data.mfa_factor_id, mfa_code=data.mfa_code,
+                mfa_challenge=data.mfa_challenge, mfa_assertion=data.mfa_assertion,
                 user_agent=request.headers.get('user-agent'), peer=peer(request),
                 correlation_id=request.state.correlation_id)
         values = liveness_write(engine, redeem, context={"route": "auth.oidc_department"})

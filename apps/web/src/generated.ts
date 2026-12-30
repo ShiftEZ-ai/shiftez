@@ -4300,6 +4300,10 @@ export type OIDCDepartment = {
 export type OIDCDepartmentChoice = {
   "continuation": string;
   "department_id": string;
+  "mfa_factor_id"?: string | null;
+  "mfa_code"?: string | null;
+  "mfa_challenge"?: string | null;
+  "mfa_assertion"?: Record<string, unknown> | string | null;
 };
 
 export type OIDCDepartmentChoices = {

@@ -813,8 +813,17 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 # Clinic-dependent absence cannot be inferred from the union of a person's grants.
                 projected_views[key] = {**view, '_project_clinic_skills': project, '_line_index_cache': {}}
             view = projected_views[key]
+        fixed_people = None
+        rule = copy.get('definition', {}).get('rule') or {}
+        if (copy.get('exclude_fixed_schedule') or
+                (rule.get('kind') == 'block_quota' and
+                 rule.get('exclude_fixed_schedule'))):
+            from .recurrence import fixed_schedule_people
+            fixed_people = fixed_schedule_people(data)
         out = {}
         for pid in (people if listed is None else [p for p in people if p in listed]):
+            if fixed_people is not None and pid in fixed_people:
+                continue
             if (skey, pid) not in person_cache:
                 person_cache[(skey, pid)] = sum(span(lo, hi) for lo, hi, matched in
                     scope_segments(view, who, pid, None, A, min(B, active_ends[pid]), extra_points=cuts) if matched)
@@ -1076,7 +1085,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     for p, own in zip(policies, own_rows, strict=True):
         entry, definition = entries[p['id']], p['definition']
         if definition['rule']['kind'] == 'catalogue':
-            _narrower_markers(own, entry, copies, person_masks, dated, marker)
+            _narrower_markers(data, own, entry, copies, person_masks, dated, marker)
             continue
         number = entry['number']
         for r in entry['lines']:
@@ -1170,7 +1179,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
                                   if n in display_index or n in shown] for pid, spans in line_people.get(p['id'], {}).items()}}
 
 
-def _narrower_markers(p, entry, copies, person_masks, dated, marker):
+def _narrower_markers(data, p, entry, copies, person_masks, dated, marker):
     """Where a catalogue line a more specific line outranks no longer applies: a marker per winning line, for its people."""
     from .rule_lines import outranking, source_key, source_lines
     lines = p['definition']['rule'].get('lines') or []
@@ -1181,6 +1190,10 @@ def _narrower_markers(p, entry, copies, person_masks, dated, marker):
         if copy is None or not dated(lines[w]):
             continue
         held, _ = person_masks(copy, copies)
+        if copy.get('exclude_fixed_schedule'):
+            from .recurrence import fixed_schedule_people
+            fixed_people = fixed_schedule_people(data)
+            held = {pid: mask for pid, mask in held.items() if pid not in fixed_people}
         people = [pid for pid, m in held.items() if m & dated(lines[w])]
         if people:
             marker('narrower_line', p['id'], f"A narrower line of “{p['name']}” replaces its broader line here", p.get('approved_by'),

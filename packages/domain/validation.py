@@ -25,14 +25,15 @@ from .input_manifest import digest
 from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, absolute_values, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          snapshot_with_token, _ALL_WEEKDAYS, _CLOCK_KEYS, _SCOPE_CACHE_LIMIT, _change_points, _clock_all_day, _interval_invariant_meta, _session_answer, _snapshot_scope_answer,
                          has_dated_person_lines, has_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_segments, scope_tree, selector_sources, setup_excludes,
-                         counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
+                         counting_key, counting_views, cover_trigger_ids, eligible_supervisors, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout, without_level)
 from .assignment_override import ZERO_LIMIT_FINDING_CODES
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
 from .overlap import evaluate_overlaps, overlap_pair_keys, stands_on
-from .supervision_levelling import levelled_finding, session_spread_groups, session_spread_policies, spread_gap, spread_policy_key
+from .supervision_levelling import (levelled_finding, round_robin_finding, session_spread_groups,
+                                    session_spread_policies, spread_gap, spread_policy_key)
 from .generation_scope import pooled_anchor, selected_session_ids
 from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membership_classes, rank_and_shortfall
 
@@ -3315,7 +3316,7 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
     Each duty belongs to the department-local week of its start. Interval observations preserve changes
     in eligibility and capacity within the duty without counting the same pairing twice.
     """
-    spreads = [p for p in policies if p['definition']['rule'].get('within') == 'calendar_week'
+    spreads = [p for p in policies if p['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'}
                and p['definition']['rule']['kind'] == 'spread_evenly' and p['status'] == 'active']
     if not spreads or not focus:
         return
@@ -3334,7 +3335,10 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
     buckets = {}
     for shift in shifts:
         week, sid = week_of(shift), shift['id']
-        if week not in weeks:
+        periods = {week} if any(p['definition']['rule'].get('within') in {'calendar_week', 'week'} for p in spreads) else set()
+        if any(p['definition']['rule'].get('within') == 'rota' for p in spreads):
+            periods.add('rota')
+        if not (periods & (weeks | {'rota'})):
             continue
         check()
         definition = _effective_type_definition_view(data, shift)
@@ -3364,17 +3368,30 @@ def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, chec
                 eligible = {pid: (capacity, chosen(sid, pid)) for pid, rules in supervisors.items()
                             if (capacity := supervision_opportunity(data, rules, tid, a, b)) is not None}
                 for policy in applicable:
+                    if policy['definition']['rule'].get('supervisor_conditions') is not None:
+                        selected_supervisors = eligible_supervisors(
+                            data, policy['definition']['rule'], shift, eligible)
+                        policy_eligible = {pid: value for pid, value in eligible.items() if pid in selected_supervisors}
+                    else:
+                        policy_eligible = eligible
+                    period = 'rota' if policy['definition']['rule'].get('within') == 'rota' else week
                     _, sessions, opportunities, loads = buckets.setdefault(
-                        (week, spread_policy_key(policy)), (policy, set(), [], defaultdict(dict)))
+                        (period, spread_policy_key(policy)), (policy, set(), [], defaultdict(dict)))
                     sessions.add(sid)
-                    opportunities.append((chosen(sid, tid), eligible))
-                    for pid in eligible:
+                    opportunities.append((chosen(sid, tid), policy_eligible))
+                    for pid in policy_eligible:
+                        loads[pid]
                         term = paired(sid, tid, pid)
                         if term is not None:
                             loads[pid][sid, tid] = term
-    for (week, _), (policy, sessions, opportunities, loads) in buckets.items():
+    for (period, _), (policy, sessions, opportunities, loads) in buckets.items():
         if sessions & focus:
-            yield policy, sessions, opportunities, loads, local_midnight(week, zone), local_midnight(week + timedelta(days=7), zone)
+            if period == 'rota':
+                start = min((aware(s['start']) for s in shifts), default=local_midnight(date.today(), zone))
+                end = max((aware(s['end']) for s in shifts), default=start)
+            else:
+                start, end = local_midnight(period, zone), local_midnight(period + timedelta(days=7), zone)
+            yield policy, sessions, opportunities, loads, start, end
 
 
 def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selected, touched):
@@ -3394,6 +3411,26 @@ def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selecte
         for pid, profile in profiles.items():
             peers[tuple(profile)].append(pid)
         gap = spread_gap(policy)
+        if policy['definition']['rule'].get('mode') == 'round_robin':
+            # A trainee attending two sessions is two round-robin turns. Keep
+            # the session address in the occurrence key so the period count
+            # matches the solver's load terms exactly.
+            trainee_keys = sorted({key for by_shift in loads.values() for key in by_shift})
+            supervisors = sorted(loads)
+            assignments = {}
+            for occurrence in trainee_keys:
+                chosen_supervisors = [pid for pid in supervisors if any(
+                    key == occurrence and value for key, value in loads[pid].items())]
+                if chosen_supervisors:
+                    assignments[occurrence] = chosen_supervisors[0]
+            detail = round_robin_finding(trainee_keys, supervisors, assignments)
+            if detail:
+                add('SUPERVISION_LEVEL', 'Selected members cannot satisfy mandatory round-robin supervision',
+                    pooled_anchor(sessions, selected, focus), a=start, b=end, rule=policy,
+                    severity='error' if policy['definition']['severity'] == 'mandatory' else 'warning',
+                    extra={**detail, 'within': policy['definition']['rule'].get('within'),
+                           'affected_shift_ids': sorted(sessions)})
+            continue
         for comparable in peers.values():
             actual = {pid: sum(loads[pid].values()) for pid in sorted(comparable)}
             minimum, maximum = min(actual.values()), max(actual.values())
@@ -4373,7 +4410,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             'staffing': p_staffing,
             'supervision_limits': p_sup_limits,
             'spread_policies': p_spread,
-            'has_weekly_spread': any(p['definition']['rule'].get('within') == 'calendar_week' for p in p_spread),
+            'has_weekly_spread': any(p['definition']['rule'].get('within') in {'calendar_week', 'week', 'rota'} for p in p_spread),
             'has_sup_continuity': any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies),
             'has_handover': any(p['definition']['rule']['kind'] == 'handover_overlap' for p in policies),
             'has_allocation_order': any(
@@ -5455,6 +5492,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                       if supervision_opportunity(data, limits, pid, a, b) is not None}
                                 for pid in members}
                     peers = set().union(*eligible.values())
+                    rule = spread['definition']['rule']
+                    if rule.get('supervisor_conditions') is not None:
+                        peers &= eligible_supervisors(data, rule, shift, peers)
+                        eligible = {tid: choices & peers for tid, choices in eligible.items()}
                     capacities = dict.fromkeys(peers, cap)
                     if not mandatory:
                         for supervisor_id in peers:
@@ -5471,12 +5512,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 permitted = detail.get('permitted_maximum', detail['maximum'])
                                 capacities[supervisor_id] = min(capacities[supervisor_id],
                                                                 permitted + len(candidates) - len(counted))
-                    detail = levelled_finding(members, peers, assignments, eligible=eligible,
-                                              capacities=capacities, maximum_gap=gap, mandatory=mandatory)
+                    detail = (round_robin_finding(members, peers, assignments, eligible=eligible, capacities=capacities)
+                              if rule.get('mode') == 'round_robin' else
+                              levelled_finding(members, peers, assignments, eligible=eligible,
+                                               capacities=capacities, maximum_gap=gap, mandatory=mandatory))
                     if detail:
-                        add('SUPERVISION_LEVEL', 'Selected members are not spread evenly across session supervisors',
+                        add('SUPERVISION_LEVEL', ('Selected members cannot satisfy mandatory round-robin supervision'
+                                                 if rule.get('mode') == 'round_robin'
+                                                 else 'Selected members are not spread evenly across session supervisors'),
                             sid, a=a, b=b, severity='error' if mandatory else 'warning', rule=spread,
-                            extra={**detail, 'maximum_gap': gap})
+                            extra={**detail, 'maximum_gap': gap, 'mode': rule.get('mode', 'levelled')})
                 supervision_cover = {'required': required_supervisors(len(trainees), cap), 'available': len(supervisors)}
                 place_requirements.append(supervision_cover)
                 if len(trainees) > len(supervisors) * cap:

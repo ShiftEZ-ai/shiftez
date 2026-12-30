@@ -115,7 +115,6 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
     ``validation.weekly_spread_findings`` instead of adding hard constraints,
     and return a single breach boolean variable (or ``None`` if no breach is possible).
     """
-    packed, fixed_group, peer_sets = _signatures(model, opportunities, check)
     gap = spread_gap(policy)
     sessions = sorted(sessions)
     totals = {}
@@ -125,6 +124,55 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
         if pid not in totals:
             totals[pid] = _load(model, loads.get(pid, {}).values())
         return totals[pid]
+
+    # Round-robin is a hard global band over the eligible supervisors in the
+    # selected week or rota.  Keep this before signature packing because unlike
+    # ordinary levelled spread it must not split different trainee profiles into
+    # independent buckets.
+    if policy['definition']['rule'].get('mode') == 'round_robin':
+        supervisors = sorted({pid for _, holders in opportunities for pid in holders})
+        if supervisors:
+            members_total = sum(member for member, _ in opportunities)
+            paired_total = sum(load(pid)[0] for pid in supervisors)
+            if advisory:
+                if isinstance(members_total, int) and isinstance(paired_total, int):
+                    if members_total != paired_total:
+                        breaches.append(1)
+                else:
+                    missing = model.new_bool_var('advisory_round_robin_unpaired')
+                    model.add(paired_total < members_total).only_enforce_if(missing)
+                    model.add(paired_total >= members_total).only_enforce_if(missing.Not())
+                    breaches.append(missing)
+            else:
+                model.add(paired_total == members_total).with_name(policy_name(
+                    policy, data=data, person_ids=supervisors, session_ids=sessions, start=start, end=end))
+            terms = [load(pid)[0] for pid in supervisors]
+            upper = max(load(pid)[1] for pid in supervisors)
+            max_load = model.new_int_var(0, upper, 'round_robin_max')
+            min_load = model.new_int_var(0, upper, 'round_robin_min')
+            model.add_max_equality(max_load, terms)
+            model.add_min_equality(min_load, terms)
+            if advisory:
+                breach = model.new_bool_var('advisory_round_robin_imbalance')
+                model.add(max_load - min_load > 1).only_enforce_if(breach)
+                model.add(max_load - min_load <= 1).only_enforce_if(breach.Not())
+                breaches.append(breach)
+            else:
+                model.add(max_load - min_load <= 1).with_name(policy_name(
+                    policy, data=data, person_ids=supervisors, session_ids=sessions, start=start, end=end))
+            if advisory:
+                if any(isinstance(b, int) and b == 1 for b in breaches):
+                    return 1
+                if not breaches:
+                    return None
+                if len(breaches) == 1:
+                    return breaches[0]
+                combined = model.new_bool_var('advisory_round_robin_breach')
+                model.add_max_equality(combined, breaches)
+                return combined
+            return None
+
+    packed, fixed_group, peer_sets = _signatures(model, opportunities, check)
 
     if all(isinstance(key, int) for signature in packed.values() for key in signature):
         groups = defaultdict(list)

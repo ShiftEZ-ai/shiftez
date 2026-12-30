@@ -25,7 +25,7 @@ def session_spread_policies(policies, applies, member_id, shift, a, b):
         if (policy.get('status', 'active') != 'active' or not policy.get('active', True)
                 or policy['definition']['rule'].get('kind') != 'spread_evenly'
                 or policy['definition']['rule'].get('holder', 'supervisors') != 'supervisors'
-                or policy['definition']['rule'].get('within', 'session') not in {'session', 'calendar_week'}
+                or policy['definition']['rule'].get('within', 'session') not in {'session', 'calendar_week', 'week', 'rota'}
                 or not applies(policy, member_id, shift, a, b)):
             continue
         result.setdefault(spread_policy_key(policy), policy)
@@ -45,10 +45,69 @@ def spread_gap(policy):
     """The configured allowed load gap for a resolved Spread evenly line."""
     rule = policy['definition']['rule']
     configured = int(rule.get('maximum_gap', 1))
-    return min(1, configured) if rule.get('mode', 'levelled') == 'levelled' else configured
+    return 1 if rule.get('mode', 'levelled') == 'round_robin' else (
+        min(1, configured) if rule.get('mode', 'levelled') == 'levelled' else configured)
 
 
-def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None):
+def spread_tie_key(policy, person):
+    """Return the configured stable tie-break key for a supervisor row."""
+    rule = (policy.get('definition') or {}).get('rule') or {}
+    field = rule.get('tie_breaker', 'person_id')
+    if field == 'display_name':
+        return (str(person.get('display_name') or '').casefold(), str(person.get('person_id') or person.get('id') or ''))
+    if field == 'short_code':
+        return (str(person.get('short_code') or '').casefold(), str(person.get('person_id') or person.get('id') or ''))
+    return (str(person.get('person_id') or person.get('id') or ''),)
+
+
+def round_robin_pairing(trainees, supervisors, *, eligible=None, capacities=None, tie_breaker=None):
+    """Assign every trainee in deterministic rounds, proving a max-min band of one.
+
+    The helper is shared by previews, validation and greedy callers.  Eligibility is
+    per trainee and capacities are hard limits.  A non-``None`` reason means that
+    no complete round-robin assignment exists under those facts.
+    """
+    ordered = sorted(set(supervisors), key=(tie_breaker if callable(tie_breaker)
+                                           else lambda sid: (tie_breaker or {}).get(sid, sid)) )
+    result = levelled_pairing(trainees, ordered, eligible=eligible, capacities=capacities, tie_breaker=tie_breaker)
+    if result['reason'] is not None:
+        return {**result, 'reason': 'infeasible_' + result['reason']}
+    counts = result['counts']
+    if counts and max(counts.values()) - min(counts.values()) > 1:
+        return {**result, 'reason': 'infeasible_imbalance'}
+    return result
+
+
+def round_robin_finding(trainees, supervisors, assignments, *, eligible=None, capacities=None, tie_breaker=None):
+    """Return a structured mandatory round-robin violation, or ``None`` when met."""
+    supervisors = sorted(set(supervisors), key=(tie_breaker if callable(tie_breaker)
+                                               else lambda sid: (tie_breaker or {}).get(sid, sid)))
+    trainees = sorted(set(trainees))
+    eligible = {tid: set((eligible or {}).get(tid, supervisors)) & set(supervisors) for tid in trainees}
+    counts = Counter(assignments.get(tid) for tid in trainees)
+    actual = {sid: counts[sid] for sid in supervisors}
+    assigned = sum(actual.values())
+    expected = round_robin_pairing(trainees, supervisors, eligible=eligible, capacities=capacities,
+                                   tie_breaker=tie_breaker)
+    maximum = max(actual.values(), default=0)
+    minimum = min(actual.values(), default=0)
+    invalid = {tid for tid, sid in assignments.items() if sid not in eligible.get(tid, set())}
+    if assigned == len(trainees) and not invalid and maximum - minimum <= 1:
+        return None
+    reason = 'unpaired' if assigned < len(trainees) else 'imbalance'
+    if invalid:
+        reason = 'ineligible_assignment'
+    if expected['reason'] is not None:
+        reason = expected['reason']
+    return {'trainees': len(trainees), 'supervisors': len(supervisors), 'assigned': assigned,
+            'missing': len(trainees) - assigned, 'actual': actual, 'eligible_supervisors': supervisors,
+            'maximum': maximum, 'minimum': minimum, 'maximum_gap': 1, 'reason': reason,
+            'ineligible_trainee_ids': sorted(invalid),
+            'expected': expected.get('counts', {}), 'expected_maximum': expected.get('maximum', 0),
+            'expected_minimum': expected.get('minimum', 0)}
+
+
+def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None, tie_breaker=None):
     """Return a deterministic min-max trainee assignment for one session.
 
     ``eligible`` maps each trainee to the supervisors they may use.  Empty or
@@ -59,7 +118,8 @@ def levelled_pairing(trainees, supervisors, *, eligible=None, capacities=None):
     possible.
     """
     trainees = sorted(set(trainees))
-    supervisors = sorted(set(supervisors))
+    supervisors = sorted(set(supervisors), key=(tie_breaker if callable(tie_breaker)
+                                               else lambda sid: (tie_breaker or {}).get(sid, sid)))
     capacities = {sid: len(trainees) for sid in supervisors} | (capacities or {})
     allowed = {tid: set((eligible or {}).get(tid, supervisors)) & set(supervisors) for tid in trainees}
     if not trainees:

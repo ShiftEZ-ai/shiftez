@@ -842,7 +842,7 @@ def weakens_safety_rules(before, after, *, matching_scopes_only=False, from_day=
             last = str(copy.get('ends_on') or '\uffff')
             if from_day is None or first < last:
                 required = [rule]
-                if also_session and kind == 'spread_evenly' and rule.get('within') == 'calendar_week':
+                if also_session and kind == 'spread_evenly' and rule.get('within') in {'calendar_week', 'week', 'rota'}:
                     required.append({**rule, 'within': 'session'})
                 for obligation in required:
                     # A transition preference has no bearing on the safety obligation.

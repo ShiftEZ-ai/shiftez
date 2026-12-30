@@ -1596,18 +1596,24 @@ const LINE_COLS:[LineCol,string][]=[['programme','Programme'],['ranks','Ranks'],
 const EXTRA_COLS:LineCol[]=['ranks','days','hours','clinics','types'];
 const settingChoices=(options:Record<string,string>)=>Object.entries(options).map(([value,label])=>({value,label}));
 const gapLimits=(mode:unknown)=>({min:SPREAD_GAP_LIMITS.bounds[0],step:1,
-  max:mode==='levelled'?SPREAD_GAP_LIMITS.levelled:SPREAD_GAP_LIMITS.bounds[1]});
+  max:mode==='levelled'||mode==='round_robin'?SPREAD_GAP_LIMITS.levelled:SPREAD_GAP_LIMITS.bounds[1]});
 /** The same catalogue settings and numeric limits for a new rota rule and a reviewed amendment. */
-export function spreadFields(given:Record<string,unknown>={}){
+export function spreadFields(given:Record<string,unknown>={},ctx?:Context){
   const defaults=spread.default_settings[spread.id];
-  const fields=LINE_SETTINGS[spread.id].map(key=>[key,select(settingLabel(spread.id,key),
-    settingChoices(settingOptions(spread.id,key)!),String(given[key]??defaults[key]))] as const);
+  const fields: [string, any][]=LINE_SETTINGS[spread.id].map(key=>{
+    if(key==='supervisor_conditions'){
+      const conditions=conditionBuilder(ctx?ruleConditionFields(ctx):[], supervisorConditions(given), {allOf:true,startEmpty:true,context:'rule'});
+      return [key, {wrap:conditions.root,read:conditions.read}] as const;
+    }
+    return [key,select(settingLabel(spread.id,key),
+      settingChoices(settingOptions(spread.id,key)!),String(given[key]??defaults[key]))] as const;
+  });
   const mode=fields.find(([key])=>key==='mode')![1].input;
   const gap=field(lineLabel(spread.id,lineField(spread.id)),'number',Number(given.maximum_gap??spread.default_line.numbers!.max.value),
     {required:true,...gapLimits(mode.value)});
   mode.addEventListener('change',()=>{gap.input.max=String(gapLimits(mode.value).max);});
   return {wrap:el('div',{class:'span-2 form-grid'},...fields.map(([,f])=>f.wrap),gap.wrap,note(spread.setting_help!.maximum_gap)),
-    read:()=>({...Object.fromEntries(fields.map(([k,f])=>[k,f.input.value])),maximum_gap:Number(gap.input.value)})};
+    read:()=>({...Object.fromEntries(fields.map(([k,f])=>[k,k==='supervisor_conditions'?f.read():f.input.value])),maximum_gap:Number(gap.input.value)})};
 }
 /** An allocation order's numbers from the lines' positions: 50, 40 … 10 for five lines (under 100 for long orders). */
 export const orderAmounts=(n:number)=>{const step=Math.max(1,Math.min(10,Math.floor(100/n)));return Array.from({length:n},(_,i)=>(n-i)*step);};

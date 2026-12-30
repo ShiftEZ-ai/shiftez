@@ -25,7 +25,7 @@ from .assignment_override import has_override_reason
 from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout, with_older_limits
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
-from .supervision_levelling import levelled_order, session_spread_policies
+from .supervision_levelling import levelled_order, session_spread_policies, spread_tie_key
 from .participation import presence_intervals
 from .patterns import day_of, wish_outcomes, wish_shape
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
@@ -2722,14 +2722,28 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     pairings = sorted(p['person_id'] for p in shift['participants'] if all(
                         qualified_supervisor(data, shift, p, lo, hi)
                         and can_supervise_rank(data, shift, p['person_id'], pid, lo, hi) for lo, hi in intervals))
-                    level = any(session_spread_policies(
+                    spread_policies = [policy for lo, hi in intervals for policy in session_spread_policies(
                         data['policies'],
                         lambda policy, member, duty, lo, hi: policy_applies(data, policy, member, duty, lo, hi),
-                        pid, shift, lo, hi)
-                        for lo, hi in intervals)
+                        pid, shift, lo, hi)]
                     loads = [p.get('supervisor_person_id') for p in shift['participants']]
+                    level = bool(spread_policies)
                     spread_order = level or companion_gap
+                    if any(p['definition']['rule'].get('mode') == 'round_robin'
+                           and p['definition']['rule'].get('within') == 'rota' for p in spread_policies):
+                        # Rota-scoped round-robin uses the already placed pairings as
+                        # the next-round load, with the same stable ID tie-break.
+                        loads.extend(p.get('supervisor_person_id')
+                                     for duty in data.get('shifts', ()) if duty.get('id') != shift.get('id')
+                                     for p in duty.get('participants', ())
+                                     if p.get('supervisor_person_id'))
                     balanced = levelled_order(pairings, loads) if spread_order else list(pairings)
+                    if spread_policies:
+                        policy = spread_policies[0]
+                        balanced.sort(key=lambda supervisor_id: (
+                            loads.count(supervisor_id),
+                            spread_tie_key(policy, data.get('people', {}).get(supervisor_id, {'person_id': supervisor_id})),
+                        ))
                     ordered_pairs = {s: policy for s in pairings if order_trainee
                         and (policy := trainee_place_policies(data, shift, pid, {s}, order_rules).get(ordinal)) is not None
                         and (ordinal == 1 or stage == policy['definition']['rule']['session_priority'])

@@ -9,7 +9,7 @@ from weakref import ref
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import Integer, String, and_, bindparam, case, cast, exists, func, inspect, literal, or_, select, true, union_all
-from sqlalchemy.orm import object_session
+from sqlalchemy.orm import defer, object_session
 from apps.api import models as m
 from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, UNPUBLISHED_ROTA_STATES,
                                 context_draft_hint, current_toolchain_digest, draft_policy_hint)
@@ -94,11 +94,16 @@ def _fast_etag_metadata_query():
     return union_all(*metadata_queries)
 
 
-def _row_stamp_value(db, *columns):
+def _row_stamp_value_for_dialect(dialect_name, *columns):
     """Encode composite row columns into a collision-free value for row_revision_stamp()."""
-    if db.get_bind().dialect.name == 'sqlite':
+    if dialect_name == 'sqlite':
         return func.json_array(*columns).label('revision')
     return cast(func.json_build_array(*columns), String).label('revision')
+
+
+def _row_stamp_value(db, *columns):
+    """Encode composite row columns into a collision-free value for row_revision_stamp()."""
+    return _row_stamp_value_for_dialect(db.get_bind().dialect.name, *columns)
 
 
 def _workspace_identity_ids(workspace):
@@ -400,72 +405,149 @@ def collection_fingerprint_stamp(db, actor):
     return _collection_row_revision_stamp(db, actor).concat(digest([fingerprint_environment(db, actor), display_contract()]))
 
 
-def workspace_list_etag(db, actor, representation):
-    """Return the validator and its local day so the page cannot roll over mid-request."""
+def _dept_actor_stamps_static(dialect_name, department_id, identity_id, *, extra_identity_subquery=None):
+    """Row revision stamps for department role bindings, self-approval permissions, and visible identities."""
+    RB, I, SA = m.RoleBinding, m.Identity, m.SelfApprovalPermission
+    dept_ids = select(RB.identity_id).where(RB.department_id == department_id)
+    id_or = [I.id == identity_id, I.id.in_(dept_ids)]
+    if extra_identity_subquery is not None:
+        id_or.append(I.id.in_(extra_identity_subquery))
+    stamp = lambda q: row_revision_stamp(None, q, dialect_name=dialect_name)
+    val = lambda *cols: _row_stamp_value_for_dialect(dialect_name, *cols)
+    return (
+        stamp(select(RB.id, val(RB.revision, RB.identity_id, RB.revoked, RB.role, RB.starts_on, RB.ends_on))
+              .where(RB.department_id == department_id)),
+        stamp(select(I.id, val(I.revision, I.display_name, I.disabled, I.person_id)).where(or_(*id_or))),
+        stamp(select(SA.id, val(SA.revision, SA.identity_id, SA.role, SA.revoked, SA.starts_on, SA.ends_on))
+              .where(SA.department_id == department_id)),
+    )
+
+
+@cache
+def _workspace_list_etag_query(dialect_name):
+    """Static workspace-list validator query; built once per dialect so hot reads only bind parameters."""
+    from apps.api.workspace_baselines import latest_baseline_id
     from .events import recurring_blockers
-    from .rota_summary import display_contract
+    from . import schedule
+
+    department_id, organisation_id, identity_id, job_cutoff = (
+        bindparam('department_id'), bindparam('organisation_id'), bindparam('identity_id'), bindparam('job_cutoff'))
 
     def stamp_rows(model, prefix):
         return select(
-            func.count(model.id).label(f'{prefix}_count'),
-            func.coalesce(func.sum(model.revision), 0).label(f'{prefix}_rev_sum'),
-            func.max(model.revision).label(f'{prefix}_rev_max'),
-            func.max(model.created_at).label(f'{prefix}_created_max'),
-        ).where(model.department_id == actor.department_id).subquery()
+            func.count(model.id).label(f'{prefix}_count'), func.coalesce(func.sum(model.revision), 0).label(f'{prefix}_rev_sum'),
+            func.max(model.revision).label(f'{prefix}_rev_max'), func.max(model.created_at).label(f'{prefix}_created_max'),
+        ).where(model.department_id == department_id).subquery()
 
-    W = m.Workspace
+    W, B, P, C, AE, PG, RA, J = (
+        m.Workspace, m.WorkspaceBaseline, m.Publication, m.WorkspaceReadProjection,
+        m.AuditEvent, m.PlanningGroupVersion, m.RuleAcknowledgement, m.Job)
+    fp_rev = (func.coalesce(stored_check_stamp(W.id), '') + '|' + func.coalesce(C.stamp, '') + '|'
+              + func.coalesce(B.id, '') + '|' + func.coalesce(B.payload_hash, '') + '|'
+              + func.coalesce(P.id, '') + '|' + func.coalesce(P.effective_until.cast(String), ''))
+    fp_rows = (select(W.id, fp_rev.label('revision')).select_from(W)
+               .outerjoin(C, (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'fingerprint'))
+               .outerjoin(B, B.id == latest_baseline_id())
+               .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
+               .where(W.department_id == department_id, W.status.in_(UNPUBLISHED_ROTA_STATES), W.archived_at.is_(None)))
     workspaces_agg = select(
-        func.count(W.id).label('w_count'),
-        func.coalesce(func.sum(W.revision), 0).label('w_rev_sum'),
+        func.count(W.id).label('w_count'), func.coalesce(func.sum(W.revision), 0).label('w_rev_sum'),
         func.coalesce(func.sum(W.content_revision), 0).label('w_crev_sum'),
-        func.max(W.revision).label('w_rev_max'),
-        func.max(W.content_revision).label('w_crev_max'),
-        func.max(W.created_at).label('w_created_max'),
-        func.max(W.starts_on).label('w_starts_max'),
+        func.max(W.revision).label('w_rev_max'), func.max(W.content_revision).label('w_crev_max'),
+        func.max(W.created_at).label('w_created_max'), func.max(W.starts_on).label('w_starts_max'),
         func.max(W.ends_on).label('w_ends_max'),
-        _collection_row_revision_stamp(db, actor).label('w_fp_stamp'),
-    ).where(W.department_id == actor.department_id).subquery()
-    publications = stamp_rows(m.Publication, 'p')
-    change_lists = stamp_rows(m.PublicationChangeList, 'cl')
-    fork_bases = stamp_rows(m.WorkspaceForkBase, 'fb')
-    jobs = _job_totals_subquery(db, department_id=actor.department_id)
-    has_blockers_col = exists(recurring_blockers(actor.organisation_id).with_only_columns(literal(1))).label('has_blockers')
+        row_revision_stamp(None, fp_rows, dialect_name=dialect_name).label('w_fp_stamp'),
+        func.count(W.archived_at).label('w_archived_count'), func.count(W.access_version_id).label('w_access_count'),
+    ).where(W.department_id == department_id).subquery()
+    publications, change_lists, fork_bases, swaps = (
+        stamp_rows(m.Publication, 'p'), stamp_rows(m.PublicationChangeList, 'cl'),
+        stamp_rows(m.WorkspaceForkBase, 'fb'), stamp_rows(m.SwapRequest, 'sw'))
+    hist_audits = select(func.count(AE.id).label('ha_count'), func.max(AE.created_at).label('ha_max')).where(
+        AE.department_id == department_id, AE.action.in_(('workspace.submit', 'workspace.publish'))).subquery()
+    pg_versions = select(func.count(PG.id).label('pg_count'), func.coalesce(func.sum(PG.revision), 0).label('pg_rev_sum'),
+                         func.max(PG.revision).label('pg_rev_max')).where(PG.department_id == department_id).subquery()
+    ps_rev = select(func.max(m.PlanningSettingsVersion.revision)).where(
+        m.PlanningSettingsVersion.department_id == department_id).scalar_subquery()
+    rule_acks = select(func.count(RA.id).label('ra_count'), func.max(RA.created_at).label('ra_max')).where(
+        RA.department_id == department_id).subquery()
+    expired = and_(J.kind == 'validation', J.status == 'queued', J.attempts == 0, J.started_at.is_(None),
+                   J.worker_id.is_(None), J.heartbeat_at.is_(None), J.created_at <= job_cutoff)
+    jobs = select(func.count(J.id).label('job_count'), func.coalesce(func.sum(J.revision), 0).label('job_rev_sum'),
+                  func.max(J.revision).label('job_rev_max'), func.max(J.created_at).label('job_created_max'),
+                  func.count().filter(expired).label('job_expired')).where(J.department_id == department_id).subquery()
+    has_blockers = exists(recurring_blockers(organisation_id).with_only_columns(literal(1))).label('has_blockers')
+    archived_by = select(W.archived_by).where(W.department_id == department_id, W.archived_by.is_not(None))
+    rb_stamp, id_stamp, sa_stamp = _dept_actor_stamps_static(dialect_name, department_id, identity_id, extra_identity_subquery=archived_by)
+    return (
+        select(
+            m.Department.revision, m.Department.catalogue_revision, m.Organisation.revision,
+            m.Organisation.input_revision, m.Organisation.availability_revision, m.Organisation.timezone,
+            has_blockers, workspaces_agg, publications, change_lists, fork_bases, jobs,
+            swaps, hist_audits, pg_versions, ps_rev, rule_acks,
+            rb_stamp, id_stamp, sa_stamp, schedule.any_archived(department_id).label('any_archived'),
+        )
+        .select_from(m.Department).join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+        .join(workspaces_agg, true()).join(publications, true()).join(change_lists, true())
+        .join(fork_bases, true()).join(jobs, true()).join(swaps, true())
+        .join(hist_audits, true()).join(pg_versions, true()).join(rule_acks, true())
+        .where(m.Department.id == department_id)
+    )
 
+
+def workspace_list_etag(db, actor, representation, *, metadata_out=None):
+    """Return the validator and its local day so the page cannot roll over mid-request."""
+    from .operations import worker_heartbeat_cutoff
+    from .rota_summary import display_contract
+
+    now = m.now()
     # Access versions are immutable history. Every access transition also
     # increments the owning workspace revision, so workspace_stamp already
     # invalidates this ETag; scanning the full access history here was a
     # repeated 3M-row read on large departments.
-    row = db.execute(
-        select(
-            m.Department.revision, m.Department.catalogue_revision,
-            m.Organisation.revision, m.Organisation.input_revision,
-            m.Organisation.availability_revision, m.Organisation.timezone,
-            has_blockers_col,
-            workspaces_agg, publications, change_lists, fork_bases, jobs,
-        )
-        .select_from(m.Department)
-        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-        .join(workspaces_agg, true())
-        .join(publications, true())
-        .join(change_lists, true())
-        .join(fork_bases, true())
-        .join(jobs, true())
-        .where(m.Department.id == actor.department_id)
-    ).one()
+    stmt = _workspace_list_etag_query(db.get_bind().dialect.name)
+    row = db.execute(stmt, {
+        'department_id': actor.department_id,
+        'organisation_id': actor.organisation_id,
+        'identity_id': actor.identity_id,
+        'job_cutoff': worker_heartbeat_cutoff(db, now),
+    }).one()
     dept_rev, dept_cat_rev, org_rev, org_in_rev, org_avail_rev, timezone, has_blockers = row[:7]
     _remember_no_recurring_blockers(db, actor.organisation_id, bool(has_blockers))
     workspace_stamp = (*row[7:15], f"{row[15] or ''}{digest([fingerprint_environment(db, actor), display_contract()])}")
-    pub_stamp = row[16:20]
-    cl_stamp = row[20:24]
-    fb_stamp = row[24:28]
-    job_state = row[28:33]
-    today = m.now().astimezone(ZoneInfo(timezone)).date()
-    tag = revision_etag("workspace-list-6", actor.department_id, actor.identity_id, actor.person_id,
-                        sorted(actor.roles), representation,
-                        (dept_rev, dept_cat_rev, org_rev, org_in_rev, org_avail_rev,
+    w_archived_count, w_access_count = int(row[16] or 0), int(row[17] or 0)
+    pub_stamp = row[18:22]
+    cl_stamp = row[22:26]
+    fb_stamp = row[26:30]
+    job_state = row[30:35]
+    swap_stamp = row[35:39]
+    hist_stamp = row[39:41]
+    pg_stamp = row[41:44]
+    ps_rev_val = row[44]
+    ack_stamp = row[45:47]
+    role_bindings_val, identities_val, self_approval_val, any_archived = row[47:51]
+    if metadata_out is not None:
+        metadata_out.update({
+            'w_count': int(row[7] or 0),
+            'w_archived_count': w_archived_count,
+            'w_access_count': w_access_count,
+            'pub_count': int(pub_stamp[0] or 0),
+            'cl_count': int(cl_stamp[0] or 0),
+            'fb_count': int(fb_stamp[0] or 0),
+            'swap_count': int(swap_stamp[0] or 0),
+            'hist_count': int(hist_stamp[0] or 0),
+            'pg_count': int(pg_stamp[0] or 0),
+            'any_archived': bool(any_archived),
+            'timezone': timezone,
+        })
+    today = now.astimezone(ZoneInfo(timezone)).date()
+    tag = revision_etag("workspace-list-7", actor.organisation_id, actor.department_id,
+                        actor.identity_id, actor.person_id, sorted(actor.roles),
+                        actor.is_test, actor.support_grant_id is not None, representation,
+                        (dept_rev, dept_cat_rev, org_rev, org_in_rev, org_avail_rev, timezone,
                          today, workspace_stamp, job_state,
-                         pub_stamp, cl_stamp, fb_stamp, DRAFT_POLICY_BASIS,
-                         REVIEW_CURRENCY_PROJECTION))
+                         pub_stamp, cl_stamp, fb_stamp, swap_stamp, hist_stamp, pg_stamp,
+                         ps_rev_val, ack_stamp, role_bindings_val, identities_val, self_approval_val,
+                         DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION))
     return tag, today
 
 
@@ -524,32 +606,139 @@ def worker_summary_etag(db, actor, workspace):
                          worker_heartbeat_max_age_seconds(db))
 
 
+@cache
+def _rule_map_etag_query(dialect_name):
+    """Static rule-map workspace + validator query; built once per dialect so hot reads only bind parameters."""
+    from apps.api.workspace_baselines import _latest_ordering
+    from .events import recurring_blockers
+
+    workspace_id, department_id, organisation_id, identity_id = (
+        bindparam('workspace_id'), bindparam('department_id'), bindparam('organisation_id'), bindparam('identity_id'))
+    W, D, O, A, P, B, C, Pol = (m.Workspace, m.Department, m.Organisation, m.WorkspaceAccessVersion,
+                                m.Publication, m.WorkspaceBaseline, m.WorkspaceReadProjection, m.Policy)
+    rm_stamp = select(C.stamp).where(
+        C.workspace_id == W.id, C.audience == CANONICAL_AUDIENCE, C.kind == 'rule_map').correlate_except(C).scalar_subquery()
+    latest_baseline = select(B.id.label('baseline_id'), B.payload_hash.label('baseline_hash')).where(
+        B.workspace_id == workspace_id).order_by(*_latest_ordering()).limit(1).subquery()
+    has_blockers = exists(recurring_blockers(organisation_id).with_only_columns(literal(1)))
+    is_prop, is_act = Pol.status == 'proposed', Pol.status == 'active'
+    policies_agg = select(
+        func.count(Pol.id).filter(is_prop).label('pp_count'), func.coalesce(func.sum(Pol.revision).filter(is_prop), 0).label('pp_rev_sum'),
+        func.max(Pol.revision).filter(is_prop).label('pp_rev_max'), func.max(Pol.id).filter(is_prop).label('pp_id_max'),
+        func.count(Pol.id).filter(is_act).label('ap_count'), func.coalesce(func.sum(Pol.revision).filter(is_act), 0).label('ap_rev_sum'),
+        func.max(Pol.revision).filter(is_act).label('ap_rev_max'), func.max(Pol.id).filter(is_act).label('ap_id_max'),
+    ).where(Pol.department_id == department_id, Pol.status.in_(('active', 'proposed'))).subquery()
+    rb_stamp, id_stamp, sa_stamp = _dept_actor_stamps_static(dialect_name, department_id, identity_id)
+    return (
+        select(
+            W, D, O, A, stored_check_stamp(W.id), C.stamp, C.value, rm_stamp, P.id, P.effective_until,
+            latest_baseline.c.baseline_id, latest_baseline.c.baseline_hash, has_blockers,
+            policies_agg.c.pp_count, policies_agg.c.pp_rev_sum, policies_agg.c.pp_rev_max, policies_agg.c.pp_id_max,
+            policies_agg.c.ap_count, policies_agg.c.ap_rev_sum, policies_agg.c.ap_rev_max, policies_agg.c.ap_id_max,
+            rb_stamp, id_stamp, sa_stamp,
+            select(func.count(P.id)).where(P.department_id == department_id).scalar_subquery(),
+            select(func.count(D.id)).where(D.organisation_id == organisation_id).scalar_subquery(),
+            select(func.count(m.PlanningGroupVersion.id)).where(m.PlanningGroupVersion.department_id == department_id).scalar_subquery(),
+            select(func.count(W.access_version_id)).where(W.department_id == department_id).scalar_subquery(),
+        )
+        .select_from(W).join(D, D.id == W.department_id).join(O, O.id == D.organisation_id)
+        .outerjoin(A, A.id == W.access_version_id)
+        .outerjoin(P, (P.id == W.base_publication_id) & (P.department_id == W.department_id))
+        .outerjoin(C, (C.workspace_id == W.id) & (C.audience == CANONICAL_AUDIENCE) & (C.kind == 'fingerprint'))
+        .outerjoin(latest_baseline, true()).join(policies_agg, true())
+        .options(defer(W.validation), defer(W.review_snapshot))
+        .where(W.id == workspace_id, W.department_id == department_id)
+    )
+
+
+def load_workspace_and_rule_map_etag(db, actor, workspace_id):
+    """Load a visible workspace and compute its rule-map ETag + content stamp in one SQL query."""
+    from apps.api.errors import require
+    from apps.api.snapshots import remember_baseline_hint
+    from .rota_summary import display_contract
+
+    require(bool(workspace_id), "TARGET_REQUIRED", "A target record is required")
+    stmt = _rule_map_etag_query(db.get_bind().dialect.name)
+    row = db.execute(stmt, {
+        'workspace_id': workspace_id,
+        'department_id': actor.department_id,
+        'organisation_id': actor.organisation_id,
+        'identity_id': actor.identity_id,
+    }).one_or_none()
+    require(row is not None and row[0] not in db.deleted, "NOT_FOUND", "Record not found", 404)
+    workspace, department, org, access_row = row[0], row[1], row[2], row[3]
+    if workspace.access_version_id is not None:
+        require(access_row is not None and access_row.workspace_id == workspace.id,
+                'WORKSPACE_ACCESS_INVALID', 'Workspace access must be repaired before continuing', 409)
+        require(access_row.visibility == 'shared'
+                or (workspace.created_by == actor.identity_id and actor.permits('coordinator')),
+                "NOT_FOUND", "Record not found", 404)
+
+    saved, fp_stamp, fp_value, rm_stamp = row[4], row[5], row[6], row[7]
+    pub_id, pub_until = row[8], row[9]
+    baseline_id, baseline_hash, has_blockers = row[10], row[11], bool(row[12])
+    proposed_stamp = tuple(row[13:17])
+    active_stamp = tuple(row[17:21])
+    role_bindings_val, identities_val, self_approval_val = row[21], row[22], row[23]
+    dept_pubs, org_depts, pg_versions, ws_accesses = int(row[24] or 0), int(row[25] or 0), int(row[26] or 0), int(row[27] or 0)
+
+    if (parents := db.info.get('_request_parents')) is not None:
+        parents[(m.Department, department.id)] = department
+        parents[(m.Organisation, org.id)] = org
+    remember_baseline_hint(db, workspace, baseline_id, baseline_hash)
+    _remember_no_recurring_blockers(db, actor.organisation_id, has_blockers)
+    if org_depts == 1:
+        db.info.setdefault('_snapshot_department_ids', {})[actor.organisation_id] = [actor.department_id]
+    if pg_versions == 0 and ws_accesses == 0:
+        db.info.setdefault('default_rotas', {})[(workspace.department_id, workspace.starts_on, workspace.ends_on)] = None
+
+    env = fingerprint_environment(db, actor, workspace)
+    draft_hint = draft_policy_hint(workspace)
+    ctx_hint = context_draft_hint(db, workspace)
+    content_stamp = digest([
+        'rule-map-content-v3', workspace.id,
+        *(str(value) for value in (
+            workspace.revision, workspace.content_revision, workspace.status,
+            workspace.starts_on, workspace.ends_on,
+            department.revision, department.catalogue_revision,
+            org.revision, org.input_revision, org.availability_revision,
+        )),
+        workspace.rule_adjustments or [], workspace.target_overrides or [],
+        env, *draft_hint.values(), *ctx_hint.values(), active_stamp,
+    ])
+    inputs = [
+        fp_stamp, fp_value, pub_id, pub_until,
+        workspace.revision, workspace.content_revision, workspace.status,
+        department.revision, department.catalogue_revision,
+        org.revision, org.input_revision, org.availability_revision, org.timezone,
+        role_bindings_val, identities_val, self_approval_val,
+    ]
+    if proposed_stamp[0]:
+        inputs.append(str(m.now().astimezone(ZoneInfo(org.timezone)).date()))
+    tag = revision_etag(
+        "workspace-rule-map-v7", workspace.id, actor.organisation_id, actor.department_id,
+        actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test,
+        actor.support_grant_id is not None, saved or check_stamp(db, workspace), inputs,
+        env, display_contract(), workspace.rule_adjustments or [], *draft_hint.values(),
+        workspace.target_overrides or [], proposed_stamp, *ctx_hint.values(),
+    )
+    meta = {
+        'content_stamp': content_stamp,
+        'rule_map_proj_stamp': rm_stamp,
+        'proposed_count': int(proposed_stamp[0] or 0),
+        'dept_pub_count': dept_pubs,
+        'org_dept_count': org_depts,
+        'timezone': org.timezone,
+        'department': department,
+        'organisation': org,
+    }
+    return workspace, tag, meta
+
+
 def rule_map_etag(db, actor, workspace):
     """Revision validator for rule-map rechecks; no domain snapshot is built."""
-    from .rota_summary import display_contract
-    C = m.WorkspaceReadProjection
-    row = db.execute(
-        select(stored_check_stamp(m.Workspace.id), C.stamp, C.value, m.Publication.id, m.Publication.effective_until,
-               m.Workspace.revision, m.Workspace.content_revision, m.Workspace.status,
-               m.Department.revision, m.Department.catalogue_revision,
-               m.Organisation.revision, m.Organisation.input_revision,
-               m.Organisation.availability_revision)
-        .select_from(m.Workspace)
-        .outerjoin(m.Publication, (m.Publication.id == m.Workspace.base_publication_id)
-                   & (m.Publication.department_id == m.Workspace.department_id))
-        .outerjoin(C, (C.workspace_id == m.Workspace.id) & (C.audience == CANONICAL_AUDIENCE)
-                   & (C.kind == 'fingerprint'))
-        .join(m.Department, m.Department.id == m.Workspace.department_id)
-        .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
-        .where(m.Workspace.id == workspace.id)
-    ).one()
-    saved, *inputs = row
-    return revision_etag("workspace-rule-map-v6", workspace.id, actor.identity_id, actor.person_id,
-                         sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
-                         fingerprint_environment(db, actor, workspace), display_contract(),
-                         workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
-                         workspace.target_overrides or [], _policy_stamp(db, workspace, 'proposed'),
-                         *context_draft_hint(db, workspace).values())
+    _, tag, _ = load_workspace_and_rule_map_etag(db, actor, workspace.id)
+    return tag
 
 
 def _policy_stamp(db, workspace, status):

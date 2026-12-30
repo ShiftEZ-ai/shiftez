@@ -89,10 +89,24 @@ def _activate_postgres_rls():
     # composite FKs remain the integrity backstop when a caller supplies a parent id.
     for table in TABLES:
         op.execute(f"DROP POLICY organisation_owner ON {table}")
-        op.execute(
-            f"""CREATE POLICY organisation_owner ON {table} AS PERMISSIVE FOR ALL
+        if table == "publications":
+            policy = """CREATE POLICY organisation_owner ON publications AS PERMISSIVE FOR ALL
+                USING (organisation_id = current_setting('rota.organisation_id', true)
+                       AND EXISTS (SELECT 1 FROM workspaces w
+                                   WHERE w.id = publications.workspace_id
+                                     AND w.organisation_id = current_setting('rota.organisation_id', true)
+                                     AND w.department_id = publications.department_id))
+                WITH CHECK (organisation_id = current_setting('rota.organisation_id', true)
+                            AND EXISTS (SELECT 1 FROM workspaces w
+                                        WHERE w.id = publications.workspace_id
+                                          AND w.organisation_id = current_setting('rota.organisation_id', true)
+                                          AND w.department_id = publications.department_id))"""
+        else:
+            policy = f"""CREATE POLICY organisation_owner ON {table} AS PERMISSIVE FOR ALL
                 USING (organisation_id = current_setting('rota.organisation_id', true))
                 WITH CHECK (organisation_id = current_setting('rota.organisation_id', true))"""
+        op.execute(
+            policy
         )
         op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
         op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")

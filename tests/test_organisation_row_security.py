@@ -228,6 +228,15 @@ def child_rows_cannot_point_at_another_organisations_parent(h, first, second):
                        "snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source",
                    {"id": str(uuid.uuid4()), "workspace": workspace, "supersedes": second["publication"],
                     "source": first["publication"]})
+        # Keep the workspace in this organisation and department so the supersession
+        # composite foreign key is the boundary that rejects the other organisation.
+        denied(db, "INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence, "
+                   "starts_on, ends_on, current, supersedes_id, calendar_lineage, published_by, snapshot, validation, "
+                   "fingerprint, effective_until) SELECT :id, revision, created_at, department_id, :workspace, "
+                   "sequence + 2000, starts_on, ends_on, false, :supersedes, calendar_lineage, published_by, "
+                   "snapshot, validation, fingerprint, effective_until FROM publications WHERE id = :source",
+               {"id": str(uuid.uuid4()), "workspace": first["draft"], "supersedes": second["publication"],
+                "source": first["publication"]})
 
 
 def pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second):

@@ -872,9 +872,19 @@
     "sha256": "23deb4a0a90727dd6124d1d93be012aba2900521aa7ecfd7df9f5402ea9e7179",
     "review": "Adds two defaulted JSON scope columns to rotations. Existing service_id remains intact and readers/writers map it to a one-service include scope, so no retained data is rewritten or dropped."
   },
+  "0191_outbound_webhooks": {
+    "class": "destructive",
+    "sha256": "c5c412f0cfdeb08a15d0cfa60de871ff18f02c86220dcf143003a410b162db4a",
+    "review": "Creates the new tenant-scoped webhook relations, adds one composite uniqueness index to outbox for a tenant-safe foreign key, and seeds only the new public event catalog with explicit versioned event kinds. No existing customer row is changed."
+  },
   "0192_eligibility_composite_scope": {
     "class": "destructive",
     "sha256": "ab119ea87fb947956b45743b5a932c4e7f953e5b5696e77139da5638347381a4",
     "review": "Adds defaulted composite-service scope and duty-mode columns plus a check constraint to eligibilities. SQLite uses Alembic batch recreation to preserve the existing interval check. Existing grants retain empty scope and any duty mode, preserving their behavior."
+  },
+  "0193_merge_webhook_eligibility_heads": {
+    "class": "additive",
+    "sha256": "54c0a3df8ef28b13da523e242d49c5c34d2048add8ae846da2a0b81f0e9e3efc",
+    "review": "Joins the outbound webhook and eligibility scope migration branches without schema or data operations."
   }
 }

@@ -129752,6 +129752,346 @@
     "title": "OrganisationMembers",
     "type": "object"
   },
+  "WebhookEndpointInput": {
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Name",
+        "type": "string"
+      },
+      "url": {
+        "maxLength": 2048,
+        "minLength": 10,
+        "title": "Url",
+        "type": "string"
+      },
+      "secret": {
+        "anyOf": [
+          {
+            "maxLength": 512,
+            "minLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Secret"
+      }
+    },
+    "required": [
+      "name",
+      "url"
+    ],
+    "title": "WebhookEndpointInput",
+    "type": "object"
+  },
+  "WebhookSubscriptionInput": {
+    "additionalProperties": false,
+    "properties": {
+      "event_type": {
+        "maxLength": 100,
+        "minLength": 1,
+        "title": "Event Type",
+        "type": "string"
+      },
+      "catalog_version": {
+        "default": 1,
+        "minimum": 1,
+        "title": "Catalog Version",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "event_type"
+    ],
+    "title": "WebhookSubscriptionInput",
+    "type": "object"
+  },
+  "WebhookEndpointView": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      },
+      "state": {
+        "enum": [
+          "active",
+          "disabled"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "integer"
+      },
+      "subscriptions": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Subscriptions",
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "url",
+      "state",
+      "revision"
+    ],
+    "title": "WebhookEndpointView",
+    "type": "object"
+  },
+  "WebhookEndpointList": {
+    "$defs": {
+      "WebhookEndpointView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "disabled"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "subscriptions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Subscriptions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "url",
+          "state",
+          "revision"
+        ],
+        "title": "WebhookEndpointView",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "endpoints": {
+        "items": {
+          "$ref": "#/$defs/WebhookEndpointView"
+        },
+        "title": "Endpoints",
+        "type": "array"
+      }
+    },
+    "required": [
+      "endpoints"
+    ],
+    "title": "WebhookEndpointList",
+    "type": "object"
+  },
+  "WebhookSubscriptionView": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "endpoint_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Endpoint Id",
+        "type": "string"
+      },
+      "event_type": {
+        "title": "Event Type",
+        "type": "string"
+      },
+      "catalog_version": {
+        "title": "Catalog Version",
+        "type": "integer"
+      },
+      "state": {
+        "enum": [
+          "active",
+          "disabled"
+        ],
+        "title": "State",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "endpoint_id",
+      "event_type",
+      "catalog_version",
+      "state"
+    ],
+    "title": "WebhookSubscriptionView",
+    "type": "object"
+  },
+  "WebhookPingReply": {
+    "additionalProperties": false,
+    "properties": {
+      "status": {
+        "enum": [
+          "delivered",
+          "failed"
+        ],
+        "title": "Status",
+        "type": "string"
+      },
+      "http_status": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Http Status"
+      },
+      "delivery_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Delivery Id"
+      }
+    },
+    "required": [
+      "status"
+    ],
+    "title": "WebhookPingReply",
+    "type": "object"
+  },
+  "PublicEventCatalogItem": {
+    "additionalProperties": false,
+    "properties": {
+      "event_type": {
+        "title": "Event Type",
+        "type": "string"
+      },
+      "version": {
+        "title": "Version",
+        "type": "integer"
+      },
+      "schema": {
+        "additionalProperties": true,
+        "title": "Schema",
+        "type": "object"
+      },
+      "status": {
+        "enum": [
+          "active",
+          "retired"
+        ],
+        "title": "Status",
+        "type": "string"
+      }
+    },
+    "required": [
+      "event_type",
+      "version",
+      "schema",
+      "status"
+    ],
+    "title": "PublicEventCatalogItem",
+    "type": "object"
+  },
+  "PublicEventCatalogList": {
+    "$defs": {
+      "PublicEventCatalogItem": {
+        "additionalProperties": false,
+        "properties": {
+          "event_type": {
+            "title": "Event Type",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "schema": {
+            "additionalProperties": true,
+            "title": "Schema",
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "retired"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_type",
+          "version",
+          "schema",
+          "status"
+        ],
+        "title": "PublicEventCatalogItem",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "events": {
+        "items": {
+          "$ref": "#/$defs/PublicEventCatalogItem"
+        },
+        "title": "Events",
+        "type": "array"
+      }
+    },
+    "required": [
+      "events"
+    ],
+    "title": "PublicEventCatalogList",
+    "type": "object"
+  },
   "FeatureFlagUpdate": {
     "additionalProperties": false,
     "properties": {

@@ -1,0 +1,96 @@
+import hashlib
+import hmac
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from apps.api.services import webhooks
+from apps.api.errors import Problem
+from apps.worker import webhook_delivery
+
+
+def test_webhook_signature_uses_timestamp_dot_canonical_payload():
+    payload = {"type": "rota.changed", "data": {"b": 2, "a": 1}}
+    timestamp = 1_700_000_000
+    expected = hmac.new(b"secret", f"{timestamp}.".encode() + json.dumps(
+        payload, separators=(",", ":"), sort_keys=True).encode(), hashlib.sha256).hexdigest()
+    assert webhooks.sign_payload("secret", timestamp, payload) == f"v1={expected}"
+
+
+def test_webhook_url_rejects_non_https_and_private_dns(monkeypatch):
+    with pytest.raises(Problem):
+        webhooks.validate_url("http://example.test/hook")
+    monkeypatch.setattr(webhooks.oidc.socket, "getaddrinfo", lambda *args, **kwargs: [
+        (2, 1, 6, "", ("127.0.0.1", 443)),
+    ])
+    with pytest.raises(Problem):
+        webhooks.validate_url("https://example.test/hook")
+
+
+def test_webhook_url_rejects_dns_rebinding_answer_set(monkeypatch):
+    monkeypatch.setattr(webhooks.oidc.socket, "getaddrinfo", lambda *args, **kwargs: [
+        (2, 1, 6, "", ("93.184.216.34", 443)),
+        (2, 1, 6, "", ("169.254.169.254", 443)),
+    ])
+    with pytest.raises(Problem):
+        webhooks.validate_url("https://example.test/hook")
+
+
+def test_webhook_ping_is_ephemeral_and_does_not_invent_subscription_fk(monkeypatch):
+    endpoint = SimpleNamespace(id="endpoint-1", department_id="department-1", organisation_id="org-1")
+    actor = SimpleNamespace(department_id="department-1", organisation_id="org-1", identity_id="identity-1")
+
+    class FakeDb:
+        def __init__(self):
+            self.added = []
+
+        def scalar(self, _query):
+            return endpoint
+
+        def add(self, row):
+            self.added.append(row)
+
+    db = FakeDb()
+    seen = {}
+
+    def post(_db, delivery, _settings):
+        seen["delivery"] = delivery
+        return 204, "delivered", 1
+
+    monkeypatch.setattr(webhooks, "post_delivery", post)
+    result = webhooks.ping(db, actor, endpoint.id, object())
+
+    assert result == {"status": "delivered", "http_status": 204}
+    assert not hasattr(seen["delivery"], "subscription_id")
+    assert any(row.action == "webhook.endpoint.ping" for row in db.added)
+
+
+def test_webhook_public_projection_drops_internal_fields_and_projects_nested_values():
+    schema = {
+        "type": "object",
+        "properties": {
+            "request_id": {"type": "string"},
+            "person": {"type": "object", "properties": {"id": {"type": "string"}}},
+            "items": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}}}},
+        },
+    }
+    value = {"request_id": "request-1", "internal_reason": "private", "person": {"id": "person-1", "name": "private"},
+             "items": [{"id": "item-1", "secret": "private"}]}
+
+    assert webhooks._project_public_data(value, schema) == {
+        "request_id": "request-1", "person": {"id": "person-1"}, "items": [{"id": "item-1"}],
+    }
+    assert webhooks._project_public_data({"open": True, "internal_reason": "private"}, {"type": "object"}) == {}
+
+
+def test_webhook_worker_binds_each_discovered_organisation_before_pass(monkeypatch):
+    engine = object()
+    bound = object()
+    seen = []
+    monkeypatch.setattr(webhook_delivery, "_organisations", lambda _engine: ["org-1"])
+    monkeypatch.setattr(webhook_delivery, "organisation_engine", lambda _engine, organisation_id: seen.append(organisation_id) or bound)
+    monkeypatch.setattr(webhook_delivery, "_pass", lambda passed, _settings, _limit: seen.append(passed) or {"department-1"})
+
+    assert webhook_delivery.dispatch_pending(engine, settings=object(), limit=1) == {"department-1"}
+    assert seen == ["org-1", bound]

@@ -2396,3 +2396,14 @@ def test_integration_migration_preserves_existing_rows(tmp_path, previous):
         assert 'manual_type_override' in {r[1] for r in db.execute('PRAGMA table_info(availability)')}
         assert 'batch_id' in {r[1] for r in db.execute('PRAGMA table_info(definition_history)')}
         assert 'bulk_settings' in {r[1] for r in db.execute('PRAGMA table_info(departments)')}
+
+
+def test_webhook_and_eligibility_migrations_join_at_one_head():
+    """Concurrent migration branches must be joined before deployment can select Alembic head."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory.from_config(Config(str(ROOT / 'alembic.ini')))
+    assert scripts.get_heads() == ['0193_merge_webhook_eligibility_heads']
+    merge = scripts.get_revision('0193_merge_webhook_eligibility_heads')
+    assert merge.down_revision == ('0191_outbound_webhooks', '0192_eligibility_composite_scope')

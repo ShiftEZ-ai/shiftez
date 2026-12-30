@@ -7527,7 +7527,7 @@
       },
       "RoleEquivalenceSource": {
         "additionalProperties": false,
-        "description": "The person-side evidence that may satisfy a target rank on an explicitly scoped session.",
+        "description": "Person-side evidence that may satisfy a target rank on a scoped session.",
         "properties": {
           "category_ids": {
             "items": {
@@ -24595,7 +24595,7 @@
       },
       "RoleEquivalenceSource": {
         "additionalProperties": false,
-        "description": "The person-side evidence that may satisfy a target rank on an explicitly scoped session.",
+        "description": "Person-side evidence that may satisfy a target rank on a scoped session.",
         "properties": {
           "category_ids": {
             "items": {

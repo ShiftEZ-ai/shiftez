@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -45,8 +45,8 @@ def snapshot(service_id=None, *, starts_on="2026-01-01", ends_on=None):
 
 
 def interval():
-    return (datetime(2026, 2, 1, 9, tzinfo=timezone.utc),
-            datetime(2026, 2, 1, 10, tzinfo=timezone.utc))
+    return (datetime(2026, 2, 1, 9, tzinfo=UTC),
+            datetime(2026, 2, 1, 10, tzinfo=UTC))
 
 
 def test_contract_requires_explicit_nonempty_service_scope():

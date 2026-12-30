@@ -2,23 +2,47 @@ import {ApiError,clearSessionState,get,request} from './api.js';
 import {brand,documentTitle} from './brand.js';
 import {button,el,note,popover,signedOutCard} from './dom.js';
 
-/** Public self-serve contracts are intentionally kept here until the API ships them.
- * The server must validate uniqueness, abuse limits, tenant ownership, and verification state. */
+/** Public self-serve endpoints are backed by the platform-owned signup contract.
+ * The server remains authoritative for uniqueness, abuse limits, tenant ownership, and verification state. */
 export const SELF_SERVE_ENDPOINTS=Object.freeze({
-  signup:'/auth/signup',
-  verify:'/auth/verify-email',
+  signup:'/api/signup',
+  verify:'/api/signup/verify',
   onboarding:'/auth/onboarding/complete',
   contexts:'/api/context',
   switchContext:'/api/context/switch',
 });
 
-type PublicResult={next?:unknown;verification_sent?:unknown};
+type SignupPayload={
+  email:string;
+  display_name:string;
+  organisation_name:string;
+  department_name:string;
+  timezone:string;
+  week_start:6;
+  terms_version:string;
+  privacy_version:string;
+};
+type SignupAccepted={signup_id:string;status:'pending'|'already_pending';expires_at:string};
+type SignupVerification={organisation_id:string;department_id:string;status:'promoted'};
+type PublicResult={next?:unknown};
 type ContextDepartment={id:string;name:string};
 type ContextOrganisation={id:string;name:string;departments:ContextDepartment[]};
 export type AccessibleContexts={organisations:ContextOrganisation[];current?:{organisation_id?:unknown;department_id?:unknown}};
 
 const objectOf=(value:unknown):Record<string,unknown>|null=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;
 const textOf=(value:unknown)=>typeof value==='string'&&value.trim()?value.trim():'';
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const invalidResponse=(name:string)=>new ApiError('SCHEMA_INVALID',`The service returned an invalid ${name} response.`,502);
+const parseSignupAccepted=(value:unknown):SignupAccepted=>{
+  const body=objectOf(value),id=textOf(body?.signup_id),status=body?.status,expires=textOf(body?.expires_at);
+  if(!uuid.test(id)||!['pending','already_pending'].includes(String(status))||!expires||Number.isNaN(Date.parse(expires)))throw invalidResponse('signup');
+  return {signup_id:id,status:status as SignupAccepted['status'],expires_at:expires};
+};
+const parseSignupVerification=(value:unknown):SignupVerification=>{
+  const body=objectOf(value),organisationId=textOf(body?.organisation_id),departmentId=textOf(body?.department_id);
+  if(!uuid.test(organisationId)||!uuid.test(departmentId)||body?.status!=='promoted')throw invalidResponse('verification');
+  return {organisation_id:organisationId,department_id:departmentId,status:'promoted'};
+};
 const sameOriginPath=(value:unknown)=>{const path=textOf(value);return path.startsWith('/')&&!path.startsWith('//')&&/^\/(?:onboarding|signup)(?:[/?]|$)/.test(path)?path:'';};
 
 /** Only server-provided accessible rows are shown. Malformed or absent rows fail closed. */
@@ -64,12 +88,15 @@ const submitState=(submit:HTMLButtonElement,on:boolean,words='Working…')=>{sub
 const safeRedirect=(value:unknown)=>{const path=sameOriginPath(value);if(path)location.assign(path);};
 
 function signupPage(){
-  const organisation=input('Organisation name','text','organization',true),admin=input('Your name','text','name',true),email=input('Email','email','email',true),password=input('Password','password','new-password',true);
+  const organisation=input('Organisation name','text','organization',true),department=input('First department name','text','organization',true),admin=input('Your name','text','name',true),email=input('Email','email','email',true);
   const status=el('div',{'aria-live':'polite'}),submit=el('button',{type:'submit',class:'button primary'},'Create organisation') as HTMLButtonElement;
-  const form=el('form',{},organisation.field,admin.field,email.field,password.field,status,submit);
+  const form=el('form',{},organisation.field,department.field,admin.field,email.field,status,submit);
   form.addEventListener('submit',async event=>{event.preventDefault();status.replaceChildren();submitState(submit,true,'Creating…');
-    try{const result=await request<PublicResult>(SELF_SERVE_ENDPOINTS.signup,{method:'POST',body:JSON.stringify({organisation_name:organisation.control.value.trim(),admin_name:admin.control.value.trim(),email:email.control.value.trim(),password:password.control.value})});
-      status.replaceChildren(note(result.verification_sent===false?'Check your email to verify the address and continue.':'Verification email sent. Check your inbox to continue.','success'));safeRedirect(result.next);
+    try{
+      const timezone=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+      const payload:SignupPayload={organisation_name:organisation.control.value.trim(),department_name:department.control.value.trim(),display_name:admin.control.value.trim(),email:email.control.value.trim(),timezone,week_start:6,terms_version:'terms-v1',privacy_version:'privacy-v1'};
+      const result=parseSignupAccepted(await request<unknown>(SELF_SERVE_ENDPOINTS.signup,{method:'POST',body:JSON.stringify(payload)}));
+      status.replaceChildren(note(`Signup request accepted. Check your email to verify the address. (${result.status})`,'success'));
     }catch(error){status.replaceChildren(failure(SELF_SERVE_ENDPOINTS.signup,error));}finally{submitState(submit,false);}
   });
   return card('Create your organisation',el('p',{},'Set up a secure workspace and become its first administrator.'),form);
@@ -79,7 +106,7 @@ function tokenPage(token:string){
   const status=el('div',{'aria-live':'polite'}),submit=el('button',{type:'submit',class:'button primary'},'Verify email') as HTMLButtonElement;
   const form=el('form',{},status,submit);
   form.addEventListener('submit',async event=>{event.preventDefault();status.replaceChildren();submitState(submit,true,'Verifying…');
-    try{const result=await request<PublicResult>(SELF_SERVE_ENDPOINTS.verify,{method:'POST',body:JSON.stringify({token})});status.replaceChildren(note('Email verified. Continue with first-admin onboarding.','success'));safeRedirect(result.next||`/onboarding?token=${encodeURIComponent(token)}`);}
+    try{parseSignupVerification(await request<unknown>(SELF_SERVE_ENDPOINTS.verify,{method:'POST',body:JSON.stringify({token})}));status.replaceChildren(note('Email verified. Continue with first-admin onboarding.','success'));safeRedirect(`/onboarding?token=${encodeURIComponent(token)}`);}
     catch(error){status.replaceChildren(failure(SELF_SERVE_ENDPOINTS.verify,error));}finally{submitState(submit,false);}
   });
   return card('Verify your email',el('p',{},'Verify the address for this organisation before creating its first-admin workspace.'),form);

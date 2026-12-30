@@ -6912,6 +6912,11 @@ def create_app(settings: Settings | None = None, engine=None):
             return response
         return await index(request)
 
+    @app.get("/signup")
+    @app.get("/verify-email")
+    async def public_signup_page(request: Request):
+        return await index(request)
+
     @app.get("/n/{token}")
     @app.get("/invite/{token}")
     @app.get("/reset/{token}")

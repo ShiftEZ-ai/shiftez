@@ -28875,6 +28875,27 @@
         "title": "Service Id",
         "type": "string"
       },
+      "scope_service_ids": {
+        "bulk": true,
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "maxItems": 32,
+        "title": "Scope Service Ids",
+        "type": "array"
+      },
+      "duty_mode": {
+        "bulk": true,
+        "default": "any",
+        "enum": [
+          "any",
+          "regular",
+          "overtime"
+        ],
+        "title": "Duty Mode",
+        "type": "string"
+      },
       "starts_on": {
         "bulk": true,
         "format": "date",

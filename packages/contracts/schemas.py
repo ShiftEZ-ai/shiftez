@@ -3107,11 +3107,18 @@ class RelationshipUpdateDates(Schema):
 class EligibilityInput(Schema):
     person_id: ID
     service_id: ID
+    scope_service_ids: list[ID] = Field(default_factory=list, max_length=32, json_schema_extra={"bulk": True})
+    duty_mode: Literal['any', 'regular', 'overtime'] = Field(default='any', json_schema_extra={"bulk": True})
     starts_on: date = Field(json_schema_extra={"bulk": True})
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
 
     @model_validator(mode="after")
     def valid_dates(self):
+        if self.scope_service_ids:
+            if len(self.scope_service_ids) < 2 or len(set(self.scope_service_ids)) != len(self.scope_service_ids):
+                raise ValueError("A scoped permission must name at least two distinct services")
+            if self.service_id not in self.scope_service_ids:
+                raise ValueError("The anchor service must be included in the scoped permission")
         if self.ends_on and self.ends_on <= self.starts_on:
             raise ValueError("End date must follow start date")
         return self

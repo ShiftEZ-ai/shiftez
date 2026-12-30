@@ -1057,7 +1057,7 @@ def _clear_relationship_rows(db, *_):
 
 
 def _relationship_state(db, actor, cls, person_ids, ref_key, ref_ids, starts_on, ends_on, *,
-                        existing_id=None, service_id=None):
+                        existing_id=None, service_id=None, scope_service_ids=(), duty_mode='any'):
     """One live-row and interval check for single, bulk, programme and import relationship writes."""
     people, references = set(person_ids), set(ref_ids)
     bulk = db.info.get('bulk')
@@ -1089,6 +1089,9 @@ def _relationship_state(db, actor, cls, person_ids, ref_key, ref_ids, starts_on,
         if ref_id not in references or existing_id is not None and row.id == existing_id:
             continue
         if cls is m.CapabilityGrant and (row.revoked or row.service_id != service_id):
+            continue
+        if cls is m.Eligibility and (tuple(row.scope_service_ids or ()) != tuple(scope_service_ids or ())
+                                     or row.duty_mode != duty_mode):
             continue
         if range_overlaps(row.starts_on, row.ends_on, starts_on, ends_on):
             key = (row.person_id, ref_id)
@@ -1128,8 +1131,14 @@ def _relationship_value(db, actor, kind, payload, existing_id=None, reason=None,
         service = scoped(db, m.Service, value.service_id, actor)
         if bulk is not None:
             references[(m.Service, service.id)] = service
+    if isinstance(value, s.EligibilityInput):
+        for scoped_service_id in value.scope_service_ids:
+            scoped_service = scoped(db, m.Service, scoped_service_id, actor)
+            if bulk is not None:
+                references[(m.Service, scoped_service.id)] = scoped_service
     _, states = _relationship_state(db, actor, cls, [value.person_id], ref_key, [getattr(value, ref_key)],
-        value.starts_on, value.ends_on, existing_id=existing_id, service_id=getattr(value, 'service_id', None))
+        value.starts_on, value.ends_on, existing_id=existing_id, service_id=getattr(value, 'service_id', None),
+        scope_service_ids=getattr(value, 'scope_service_ids', ()), duty_mode=getattr(value, 'duty_mode', 'any'))
     require(not states, "DUPLICATE_RELATIONSHIP", overlap_message, 409)
     return cls, value
 

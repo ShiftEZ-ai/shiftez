@@ -1526,6 +1526,12 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     const service=select('Only at clinic',options(all(ctx,'services')),'',false),evidence=area('Evidence you checked','');
     // Onboarding usually covers several clinics: eligibility takes many clinics, one record each, same dates.
     const services=kind==='eligibility'?multi('Clinics',options(all(ctx,'services')),[],'Choose one or more clinics'):null;
+    const scopeKind=kind==='eligibility'?select('Permission scope',[
+      {value:'service',label:'Each service separately'},
+      {value:'composite',label:'Exact shared service combination'},
+    ],'service'):null;
+    const dutyMode=kind==='eligibility'?select('Duty mode',[{value:'any',label:'Regular and overtime'},
+      {value:'regular',label:'Regular duties only'},{value:'overtime',label:'Overtime duties only'}],'any'):null;
     const choice=services?services.wrap:category.wrap;
     // Nothing to choose yet (P-24): say what is missing and where it is set up, instead of an empty required field.
     // Judged by the choices offered: a retired rank or skill is still a choice for historical dates.
@@ -1552,12 +1558,18 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
       syncRankHint();
     }
     // SW3-D-14: opened from a person's panel, the person is fixed: said, never a picker.
-    form.append(person?el('div',{class:'field relationship-person'},el('span',{class:'field-label'},'Person'),el('strong',{},fullNameOf(person))):who.wrap,choice,dateRange('Dates',start,end),...(rankHint?[rankHint]:[]));
+    form.append(person?el('div',{class:'field relationship-person'},el('span',{class:'field-label'},'Person'),el('strong',{},fullNameOf(person))):who.wrap,
+      ...(scopeKind?[scopeKind.wrap]:[]),choice,...(dutyMode?[dutyMode.wrap]:[]),dateRange('Dates',start,end),...(rankHint?[rankHint]:[]));
     if(kind==='grant'){evidence.input.required=true;evidence.input.minLength=3;evidence.input.maxLength=500;form.append(service.wrap,evidence.wrap);}
     if(services)return async()=>{
       const ids=services.values();if(!ids.length)throw new Error(none?'Set up clinics first.':'Choose at least one clinic.');
+      const scoped=scopeKind?.input.value==='composite';
+      if(scoped&&ids.length<2)throw new Error('Choose at least two services for an exact shared-service permission.');
+      const mode=dutyMode?.input.value||'any';
+      const items=scoped ? [{payload:{service_id:ids[0],scope_service_ids:ids,duty_mode:mode}}]
+        : ids.map(id=>({payload:{service_id:id,duty_mode:mode}}));
       await runBulk({collection:'eligibilities',noun:['clinic permission','clinic permissions'],message:ids.length>1?'{n} clinics authorised.':said.eligibility,
-        onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items:ids.map(id=>({payload:{service_id:id}})),reason:'Clinic permissions authorised'}});};
+        onDone:()=>ctx.refresh(),body:{item_kind:'eligibility.create',common:{person_id:who.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null},items,reason:'Clinic permissions authorised'}});};
     // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
     if(kind==='grant'){
       refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');

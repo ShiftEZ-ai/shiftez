@@ -1742,6 +1742,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if orig_p and orig_p.get('segments'):
                     # Rebalance may move people; it does not edit an existing person's booked breaks.
                     participant.update({k: orig_p[k] for k in ('start', 'end', 'segments')})
+                # Eligibility grants may be restricted to regular or overtime
+                # duties. Check the actual candidate mode at the solver boundary,
+                # including overtime placements on otherwise regular shifts.
+                from .validation import qualified as duty_qualified
+                mode_shift = {**shift, 'overtime': bool(participant.get('overtime'))}
+                if not duty_qualified(data, pid, mode_shift, effective_definition, a, b):
+                    continue
                 if _round_check and not (trainee_intervals(data, shift, participant)
                                          and matching_groups(data, round_rules, shift, pid)):
                     continue

@@ -2477,7 +2477,7 @@ def test_writer_stamping_replay_and_receipt_reads_stay_bounded_across_rows_stage
     review row exactly once, in order, each deciding yes: the bound stage in exactly one SELECT, reading the rotas
     once, the unbound review in none; the small change keeps none and checks none. Growth is only what the kept rows
     explain: beyond the small change, a read of the large one runs on each table at most its checks' own SELECTs plus,
-    on the staged table, the loads proved one by one (each kept row's own id bound exactly once,
+    on the staged table, the single batched load proved by kept-row id (each kept row's own id bound exactly once,
     `bulk_staged.receipt_reply`; the small change loads none of them); no fixed extra on any table.
     ponytail: two cardinalities only (no kept row, then one stage and one review); a third point needs a second
     retained batch, which `retained_second_draft` cannot build twice in one test (its forged-choice precondition).
@@ -2553,8 +2553,8 @@ def test_writer_stamping_replay_and_receipt_reads_stay_bounded_across_rows_stage
         large_read, small_read = measured['large'][read], measured['small'][read]
         assert large_read['stamp'] == small_read['stamp'], (read, measured)
         assert large_read['stamp'].get(m.Workspace.__tablename__) == 1, (read, measured)
-        # The staged-table growth allowed is exactly the loads proved by kept-row id above (two here, none small).
-        assert (large_read['loads'], small_read['loads']) == (kept_rows['large'], 0), (read, measured)
+        # The staged-table growth allowed is the single batched load proved by kept-row id above (one here, none small).
+        assert (large_read['loads'], small_read['loads']) == (1, 0), (read, measured)
         for table in set(large_read['all']) | set(small_read['all']):
             checked = sum(check.get(table, 0) for check in large_read['checks'])
             loaded = large_read['loads'] - small_read['loads'] if table == m.BulkStaged.__tablename__ else 0

@@ -340,6 +340,48 @@ def test_overtime_offer_reads_one_row_per_person_with_their_cap(browser, live_se
         context.close()
 
 
+def test_overtime_offer_shows_dated_personal_cap_and_everyones_cap_on_other_days(browser, live_server, h):
+    a, b, c = h.seed['people'][:3]
+    who = names(h)
+    cap = activate(h, propose(
+        h,
+        {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
+         'starts_on': '2026-10-01', 'ends_on': '2026-11-01'},
+        name='October overtime cap',
+        per_person=[
+            {'person_id': a, 'amount': 6, 'starts_on': '2026-10-01', 'ends_on': '2026-10-08'},
+            {'person_id': b, 'amount': 3},
+        ],
+    ))
+    activate(h, propose(
+        h,
+        {'kind': 'allocation_overtime', 'required_policy_ids': [cap['id']]},
+        severity='advisory',
+        name='October overtime offers',
+        listed_only=True,
+        per_person=[
+            {'person_id': a, 'weekdays': [1]},
+            {'person_id': b, 'weekdays': [2]},
+            {'person_id': c, 'weekdays': [3]},
+        ],
+    ))
+    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
+    try:
+        box = open_rule(page, 'October overtime offers').locator('.rule-lines')
+        row_a = box.locator('tbody tr').filter(has_text=who[a])
+        expect(row_a.get_by_role(
+            'cell',
+            name='6 duties over the whole period (1–7 Oct 2026) · 4 duties over the whole period (other days)',
+            exact=True,
+        )).to_be_visible()
+        row_b = box.locator('tbody tr').filter(has_text=who[b])
+        expect(row_b.get_by_role('cell', name='3 duties over the whole period', exact=True)).to_be_visible()
+        row_c = box.locator('tbody tr').filter(has_text=who[c])
+        expect(row_c.get_by_role('cell', name='4 duties over the whole period', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_editing_overtime_dates_keeps_each_lines_required_limits(browser, overtime_line_limit_writes, live_server, h):
     a, b = h.seed['people'][:2]
     cap = activate(h, propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',

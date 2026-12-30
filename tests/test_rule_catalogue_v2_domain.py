@@ -180,6 +180,89 @@ def test_raw_per_person_blank_amount_and_range_target_keep_original_row_shapes(l
     assert json.dumps(effective(before), sort_keys=True) == json.dumps(effective(after), sort_keys=True)
 
 
+@pytest.mark.parametrize('label,rule_spec,per_person', [
+    ('max_with_target_blank_dated_row',
+     quota('2026-09-07', '2026-09-21', 2, 'maximum', 'duties', target_amount=1, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}]),
+    ('repeating_max_with_target_blank_dated_row',
+     quota('2026-09-07', None, 2, 'maximum', 'duties', target_amount=1, repeat=True, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}]),
+    ('min_with_target_blank_dated_row',
+     quota('2026-09-07', '2026-09-21', 2, 'minimum', 'duties', target_amount=3, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}]),
+    ('range_with_target_blank_dated_row',
+     quota('2026-09-07', '2026-09-21', 1, 'range', 'duties', maximum_amount=3, target_amount=2, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}]),
+    ('zero_max_and_target_blank_dated_row',
+     quota('2026-09-07', '2026-09-21', 0, 'maximum', 'duties', target_amount=0, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}]),
+    ('max_with_target_strength_blank_and_numbered_rows',
+     quota('2026-09-07', '2026-09-21', 2, 'maximum', 'duties', target_amount=1, target_strength='high', window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'},
+      {'person_id': PERSON['Badr'], 'amount': 1, 'starts_on': '2026-09-14', 'ends_on': '2026-09-21'}]),
+    ('range_with_smaller_explicit_person_row',
+     quota('2026-09-07', '2026-09-21', 4, 'range', 'duties', maximum_amount=8, target_amount=6, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'amount': 1, 'settings': {'maximum_amount': 2, 'target_amount': 1},
+       'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}]),
+])
+def test_converted_quota_with_target_and_blank_person_row_reads_cleanly(label, rule_spec, per_person):
+    from packages.domain.solver_rules import compatibility_issues
+    source = rule(label, rule_spec, per_person=per_person)
+    source['definition'] = PolicyDefinition.model_validate(source['definition']).model_dump(mode='json')
+    before, after, _ = converted([source])
+    before_copy, after_copy = copy.deepcopy(before), copy.deepcopy(after)
+    assert effective(before) == effective(after)
+    assert json.dumps(effective(before), sort_keys=True) == json.dumps(effective(after), sort_keys=True)
+    assert compatibility_issues(after) == []
+    assert before == before_copy and after == after_copy
+
+
+@pytest.mark.parametrize('rule_spec,per_person,mutate,match', [
+    (quota('2026-09-07', '2026-09-21', 2, 'maximum', 'duties', target_amount=1, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}],
+     lambda after: after['scheduling_facts'][0]['data']['line']['numbers']['target'].update(value=3),
+     'Line 1: The target must lie within the minimum and maximum'),
+    (quota('2026-09-07', '2026-09-21', 4, 'minimum', 'duties', target_amount=5, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}],
+     lambda after: after['scheduling_facts'][0]['data']['line']['numbers']['target'].update(value=2),
+     'Line 1: The target must lie within the minimum and maximum'),
+    (quota('2026-09-07', '2026-09-21', 4, 'range', 'duties', maximum_amount=8, target_amount=6, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}],
+     lambda after: after['scheduling_facts'][0]['data']['line']['numbers']['target'].update(value=2),
+     'Line 1: The target must lie within the minimum and maximum'),
+    (quota('2026-09-07', '2026-09-21', 4, 'range', 'duties', maximum_amount=8, target_amount=6, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}],
+     lambda after: (after['scheduling_facts'][0]['data']['line']['numbers']['max'].update(value=3),
+                    after['scheduling_facts'][0]['data']['line']['numbers']['target'].update(value=3)),
+     'Line 1: The most cannot be below the least'),
+    (quota('2026-09-07', '2026-09-21', 2, 'maximum', 'duties', target_amount=1, window_alignment='calendar_week'),
+     [{'person_id': PERSON['Kopofiku'], 'amount': 1, 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}],
+     lambda after: after['scheduling_facts'][0]['data']['line']['numbers']['target'].update(value=2),
+     'Line 1: The target must lie within the minimum and maximum'),
+])
+def test_converted_quota_with_target_still_rejects_invalid_bounds(rule_spec, per_person, mutate, match):
+    from pydantic import ValidationError
+    source = rule('Bound guard', rule_spec, per_person=per_person)
+    source['definition'] = PolicyDefinition.model_validate(source['definition']).model_dump(mode='json')
+    _, after, _ = converted([source])
+    mutate(after)
+    with pytest.raises(ValidationError, match=match):
+        effective(after)
+
+
+def test_converted_quota_with_cleared_base_max_allows_higher_target_on_blank_row():
+    source = rule('Cleared base max',
+                  quota('2026-09-07', '2026-09-21', 2, 'maximum', 'duties', target_amount=1, window_alignment='calendar_week'),
+                  per_person=[{'person_id': PERSON['Kopofiku'], 'starts_on': '2026-09-07', 'ends_on': '2026-09-14'}])
+    source['definition'] = PolicyDefinition.model_validate(source['definition']).model_dump(mode='json')
+    _, after, _ = converted([source])
+    after['policies'][0]['definition']['rule']['lines'][0]['numbers']['max']['value'] = None
+    after['scheduling_facts'][0]['data']['line']['numbers']['target']['value'] = 3
+    copies = effective(after)
+    assert all(c['definition']['rule']['comparison'] == 'target' for c in copies)
+    assert sorted(c['definition']['rule']['amount'] for c in copies) == [1, 3]
+
+
 def test_count_tree_and_path_order_not_wrapped_reordered_or_flattened():
     source = rule('Count quota', quota('2026-09-01', '2026-10-01', 4, 'maximum', 'duties'),
                   {'conditions': {'match': 'all', 'count': 'each', 'conditions': [

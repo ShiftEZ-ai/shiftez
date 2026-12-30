@@ -3942,6 +3942,18 @@
         "title": "Release",
         "type": "string"
       },
+      "latest_release_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Latest Release Version"
+      },
       "bulk_staged_count": {
         "description": "Active staged changes owned by this identity in the current department that have not expired.",
         "minimum": 0,
@@ -10364,6 +10376,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -30571,6 +30584,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -30732,6 +30746,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -31239,6 +31260,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -33404,6 +33426,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -33565,6 +33588,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -83611,6 +83641,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -91472,6 +91503,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -91633,6 +91665,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -93073,6 +93112,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -93234,6 +93274,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -95097,6 +95144,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -95258,6 +95306,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -96363,6 +96418,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -96524,6 +96580,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,
@@ -98478,6 +98541,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -99574,6 +99638,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -100582,6 +100647,7 @@
               "adjust_rota",
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "refresh_sessions",
@@ -105041,6 +105107,7 @@
             "enum": [
               "add_sessions",
               "open_eligibility",
+              "open_programmes",
               "open_leave",
               "open_rotation",
               "open_rota",
@@ -105202,6 +105269,13 @@
             ],
             "default": null,
             "title": "Line Id"
+          },
+          "programme_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Programme Ids",
+            "type": "array"
           },
           "scope": {
             "additionalProperties": true,

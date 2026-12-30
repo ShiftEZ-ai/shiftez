@@ -40,6 +40,31 @@ def week_start_of(data) -> int:
     return DEFAULT_WEEK_START
 
 
+def timezone_of(data) -> str:
+    """IANA timezone name from a snapshot or organisation, else UTC."""
+    if data is None:
+        return DEFAULT_TIME_ZONE
+    if isinstance(data, dict):
+        value = data.get('timezone')
+        if isinstance(value, str) and value:
+            return value
+        org = data.get('organisation')
+        if org is not None:
+            value = org.get('timezone') if isinstance(org, dict) else getattr(org, 'timezone', None)
+            if isinstance(value, str) and value:
+                return value
+        return DEFAULT_TIME_ZONE
+    value = getattr(data, 'timezone', None)
+    if isinstance(value, str) and value:
+        return value
+    org = getattr(data, 'organisation', None)
+    if org is not None:
+        value = org.get('timezone') if isinstance(org, dict) else getattr(org, 'timezone', None)
+        if isinstance(value, str) and value:
+            return value
+    return DEFAULT_TIME_ZONE
+
+
 def now() -> datetime:
     """The current instant (UTC): the one clock the app reads (tests/test_clock_guard.py keeps it that way). Tests pin
     it (tests/conftest.py) so fixtures with fixed dates keep their place relative to "today" however many days pass."""

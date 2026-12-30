@@ -20,7 +20,7 @@ from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, Participa
                                         line_rule)
 from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people
-from .participation import presence_intervals
+from .participation import is_valid_contiguous_participant, presence_intervals
 from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
@@ -28,7 +28,10 @@ from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, 
                          quota_target_scope, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, witness_scope_key,
                          ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
-from .time import aware, dated_span, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
+from .time import (
+    aware, dated_span, local_midnight, local_stamp, overlaps, union_hours,
+    duration_hours, week_start_of, zone_info,
+)
 
 METRIC_VERSION = "block-quota-v6"
 _ALL_PARTICIPATION = frozenset(get_args(ParticipationKind))
@@ -337,15 +340,18 @@ def applicable_policies(data, *, active=None):
                     first = max(first, nearby)
                     horizon = hi + timedelta(days=rule['window_days'])
                 elif alignment == 'calendar_week':
-                    first = max(first, lo - timedelta(days=(lo.weekday() - data['organisation'].get('week_start', 0)) % 7))
+                    ws = week_start_of(data)
+                    first = max(first, lo - timedelta(days=(lo.weekday() - ws) % 7))
                     horizon = hi + timedelta(days=7)
                 else:
                     first = max(first, date(lo.year, lo.month, 1))
                     final = hi - timedelta(days=1)
                     horizon = date(final.year + final.month // 12, final.month % 12 + 1, 1)
                 last = min(last, horizon) if last else horizon
-            for start, end in window_blocks(first, last, alignment,
-                                            rule.get('window_days'), data['organisation'].get('week_start', 0), anchor):
+            ws = week_start_of(data)
+            for start, end in window_blocks(
+                first, last, alignment, rule.get('window_days'), ws, anchor,
+            ):
                 if start < hi and lo < end:
                     window = dated(policy, starts_on=start.isoformat(), ends_on=end.isoformat(), window_days=None, window_alignment='rolling',
                                  **({'window_anchor_on': None, 'prorate_partial_windows': False}
@@ -355,7 +361,8 @@ def applicable_policies(data, *, active=None):
                         full_start = anchor + timedelta(days=((start - anchor).days // rule['window_days']) * rule['window_days'])
                         full_end = full_start + timedelta(days=rule['window_days'])
                     elif alignment == 'calendar_week':
-                        full_start = start - timedelta(days=(start.weekday() - data['organisation'].get('week_start', 0)) % 7)
+                        offset = (start.weekday() - ws) % 7
+                        full_start = start - timedelta(days=offset)
                         full_end = full_start + timedelta(days=7)
                     else:
                         full_start = start.replace(day=1)
@@ -1456,8 +1463,14 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
 
 def _counted_window(data, policy, shift, participant, a, b, *, role=None):
     """The part of the window this duty can count in and the duty's own start and end, or None. Never asks who works it when `role` is given."""
-    ancestor_ids = _val().ancestor_ids
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
+    p = participant
+    if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
+            or rule['overtime'] == 'exclude' and p.get('overtime', False)
+            or rule['overtime'] == 'only' and not p.get('overtime', False)
+            or rule['metric'] == 'lead_turns' and not p.get('team_lead')
+            or scope.get('service_id') and scope['service_id'] not in shift['service_ids']):
+        return None
     # An explicit per-bound policy counts every bound like a legacy minimum: this rota's days, plus published work and
     # the context draft across the window, so both bounds of an exact line measure the same period.
     explicit = explicit_proration(rule)
@@ -1471,19 +1484,15 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
                                 for source in data.get('quota_context', {}).get('publications', []))):
                 return None
             first, last = rule['starts_on'], rule['ends_on']
-        a = max(a, local_midnight(date.fromisoformat(max(first, policy.get('starts_on') or first)), zone))
-        b = min(b, local_midnight(date.fromisoformat(min(last, policy.get('ends_on') or last)), zone))
+        midnight = _val()._midnight
+        a = max(a, midnight(max(first, policy.get('starts_on') or first), zone))
+        b = min(b, midnight(min(last, policy.get('ends_on') or last), zone))
         if a >= b:
             return None
-    p = participant
-    if (rule['assignment_type_ids'] and shift['assignment_type_id'] not in rule['assignment_type_ids']
-            or rule['participation'] and (role or _val().role_on_duty(safety_scope_inputs(data, scope), shift, p)) not in rule['participation']
-            or rule['overtime'] == 'exclude' and p.get('overtime', False)
-            or rule['overtime'] == 'only' and not p.get('overtime', False)
-            or rule['metric'] == 'lead_turns' and not p.get('team_lead')
-            or scope.get('service_id') and scope['service_id'] not in shift['service_ids']
-            or scope.get('location_id') and scope['location_id'] not in ancestor_ids(
-                safety_scope_inputs(data, scope), shift['location_id'])):
+    if rule['participation'] and (role or _val().role_on_duty(safety_scope_inputs(data, scope), shift, p)) not in rule['participation']:
+        return None
+    if scope.get('location_id') and scope['location_id'] not in _val().ancestor_ids(
+            safety_scope_inputs(data, scope), shift['location_id']):
         return None
     start, end = aware(p['start']), aware(p['end'])
     if policy.get('_live_zero'):
@@ -1491,7 +1500,7 @@ def _counted_window(data, policy, shift, participant, a, b, *, role=None):
         a, b = dated_span(policy, a, b, zone)
         if a >= b:
             return None
-    return (a, b, start, end) if overlaps(a, b, start, end) else None
+    return (a, b, start, end) if a < end and start < b else None
 
 
 def _splits_at_period_boundary(rule, shift):
@@ -1514,6 +1523,8 @@ def _scope_counts(data, policy, pid, shift, start, end, period_start=None, perio
         count_start, count_end = start, end
     if count_start >= count_end:
         return False
+    if not scope and not policy.get('_outrank_whole_window'):
+        return True
     if policy.get('_throughout') and scope.get('weekdays') is not None:
         if start.astimezone(zone_info(data['organisation']['timezone'])).weekday() not in scope['weekdays']:
             return False
@@ -1535,23 +1546,28 @@ def _scope_counts(data, policy, pid, shift, start, end, period_start=None, perio
 def _quota_credit(data, policy, shift, participant, a, b, start, end):
     """What the counted duty earns."""
     rule = policy['definition']['rule']
-    try:
-        presence = presence_intervals(participant)
-    except ValidationError as error:
-        raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
-    windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
+    metric = rule['metric']
+    if is_valid_contiguous_participant(participant) and start < end:
+        windows = [(a if a >= start else start, b if b <= end else end)] if a < end and start < b else []
+    else:
+        try:
+            presence = presence_intervals(participant)
+        except ValidationError as error:
+            raise InvalidQuotaPresence('Invalid planned presence for quota credit') from error
+        windows = [(max(a, x), min(b, y)) for x, y in presence if overlaps(a, b, x, y)]
     definition = shift['type_snapshot']['definition']
     duty = a <= start < b
-    units = definition.get('session_units', 1) if duty else 0
     if definition.get('session_unit_basis', 'fixed') == 'proportional':
         units = definition.get('session_units', 1) * union_hours(windows) / duration_hours(
             aware(shift['start']), aware(shift['end']))
-    intervals = [(max(a, start), min(b, end))] if rule['metric'] == 'reserved_hours' else windows
+    else:
+        units = definition.get('session_units', 1) if duty else 0
+    intervals = [(a if a >= start else start, b if b <= end else end)] if metric == 'reserved_hours' else windows
     credits = (union_hours(windows) * definition.get(
-        rule['metric'] + '_per_hour', TypeDefinition.model_fields[rule['metric'] + '_per_hour'].default)
-               if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
+        metric + '_per_hour', TypeDefinition.model_fields[metric + '_per_hour'].default)
+               if metric in {'workload_credit', 'training_credit'} else 0)
     weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
-                if rule['metric'] == 'weekends' else ())
+                if metric == 'weekends' else ())
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
             'presence': windows, 'credits': credits, 'weekends': weekends}
 

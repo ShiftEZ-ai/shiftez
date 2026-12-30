@@ -28,7 +28,7 @@ from .conditions import (
     without_level,
 )
 from .draft_assignment_rules import LIMIT_CODES
-from .time import aware, local_midnight, overlaps, zone_info
+from .time import aware, local_midnight, overlaps, week_start_of, zone_info
 from .validation import (
     ancestor_ids,
     consecutive_day_count,
@@ -179,7 +179,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
     original_penalise = penalise
     zone = data["organisation"]["timezone"]
     tz = zone_info(zone)
-    week_start = data["organisation"]["week_start"]
+    week_start = week_start_of(data)
     focus = set(data["focus_ids"])
     editable = set(data.get("_generation_editable", focus))
     is_snapshot = type(data) is EvaluationSnapshot
@@ -428,7 +428,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                 full_setup = (at_id, svcs, shift.get("location_id"))
                 slot_records.append((shift, a, b, sid, in_foc, dept, full_setup))
                 slot_people.append({pid})
-                for svc in svcs:
+                for svc in dict.fromkeys(svcs):
                     slots_by_service[svc].append(slot_id)
                 if at_id is not None:
                     slots_by_type[at_id].append(slot_id)
@@ -813,7 +813,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         )
         exc_allowed = bool(policy["definition"].get("exception_allowed"))
         policy_id = policy["id"]
-        policy_rev = policy["revision"]
+        policy_rev = policy.get("revision")
         tree = scope_tree(scope)
         needs_week_parts = (
             kind == "max_hours"

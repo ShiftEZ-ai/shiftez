@@ -914,3 +914,35 @@ def test_participant_without_overtime_key_byte_identical():
             cp_sat_workload.policy_applies = orig_pa
         shas.append(_proto_sha256(model)[0])
     assert shas[0] == shas[1]
+
+
+def test_duplicate_service_ids_missing_revision_and_missing_week_start_parity():
+    """Duplicate service_ids, omitted policy.revision, and missing week_start match unindexed."""
+    data = _multi_person_world([0, 1], people=2)
+    other_svc = uid("other-service-dedup")
+    data["services"][other_svc] = {
+        **copy.deepcopy(data["services"][CLINIC]),
+        "id": other_svc,
+    }
+    # Shift 0 repeats CLINIC twice while shift 1 belongs to other_svc only:
+    # without deduplicating svcs in slots_by_service, matched_count == n_slots == 2
+    # would falsely set all_slots=True and include shift 1.
+    data["shifts"][0]["service_ids"] = [CLINIC, CLINIC]
+    data["shifts"][1]["service_ids"] = [other_svc]
+    mandatory_dup = _policy(
+        {"kind": "max_duties", "maximum": 1, "window": "week"},
+        scope={"service_ids": [CLINIC]},
+        severity="mandatory",
+        pid_name="dup-svc-mandatory",
+    )
+    advisory_no_rev = _policy(
+        {"kind": "max_duties", "maximum": 1, "window": "week"},
+        scope={"service_ids": [CLINIC]},
+        severity="advisory",
+        pid_name="dup-svc-no-rev",
+    )
+    advisory_no_rev.pop("revision")
+    data["policies"] = [mandatory_dup, advisory_no_rev]
+    data["organisation"].pop("week_start", None)
+    _, _, _, _, n_cons = _assert_snapshot_vs_plain_byte_identical(data)
+    assert n_cons > 0

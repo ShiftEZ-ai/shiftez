@@ -3506,6 +3506,10 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .page-actions.tight .button:not(.primary):has(>.icon),.page-actions.tighter .button:has(>.icon){padding:0 calc(var(--space-2-5) - var(--space-px))}
 .page-actions:is(.tight,.tighter){overflow:visible}
 .page-actions.tighter{flex-shrink:0}  /* icons only: the title gives way (it ends in an ellipsis), the buttons never spill */
+/* When even icon-only page actions still exceed the topbar beside a docked side panel, wrap them onto row 2 cleanly. */
+.topbar.actions-wrapped{height:auto;min-height:var(--top-h);flex-wrap:wrap;row-gap:var(--space-1-5);padding-top:var(--space-1-5);padding-bottom:var(--space-1-5)}
+.topbar.actions-wrapped>.page-actions{order:10;flex:1 1 100%;justify-content:flex-start;margin:0;padding:0;overflow:visible;flex-wrap:wrap}
+.topbar.actions-wrapped>.actions{margin-left:auto}
 
 /* ---------- Conditions (conditions.ts): "Where [field] [is any of] [values]", and / or, groups ---------- */
 .cond-root,.cond-level{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}

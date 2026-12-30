@@ -809,12 +809,21 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // By question: the server's groups A–F in its order, with its letters and labels as sent; a rule it does not explain
     // (not in force) after them. By family: the catalogue's families.
     const asked=by==='question'?[...byQuestion?.groups??[]].sort((a,b)=>a.order-b.order):[];
-    const inForce=(x:Shown)=>!!x.e.rule&&x.e.rule.status==='active'&&turnedOn(x.e);
-    const question=(x:Shown)=>summaries.get(x.e.id)?.question_group||x.e.question_group||'other-active-rules';
+    const groupKeyByLabel=new Map(asked.flatMap(g=>[[g.key,g.key],[`${g.letter} ${g.label}`,g.key],[g.label,g.key]]));
+    const activeToday=(x:Shown)=>{
+      if(summaries.has(x.e.id))return true;
+      const r=x.e.rule;
+      if(!r||r.status!=='active'||!turnedOn(x.e))return false;
+      if(r.starts_on&&r.starts_on>data.day)return false;
+      if(r.ends_on&&r.ends_on<=data.day)return false;
+      const ls=ruleView(x.e).lines;
+      return ls.length>0&&ls.some(l=>effective(l)==='active');
+    };
+    const question=(x:Shown)=>summaries.get(x.e.id)?.question_group||groupKeyByLabel.get(x.e.question_group||'')||'other-active-rules';
     return by==='question'
-      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>inForce(x)&&question(x)===g.key)})),
-        {id:'other-active-rules',name:'Other active rules',rows:rows.filter(x=>inForce(x)&&!asked.some(g=>g.key===question(x)))},
-        {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!inForce(x))}].filter(g=>g.rows.length)
+      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>activeToday(x)&&question(x)===g.key)})),
+        {id:'other-active-rules',name:'Other active rules',rows:rows.filter(x=>activeToday(x)&&!asked.some(g=>g.key===question(x)))},
+        {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!activeToday(x))}].filter(g=>g.rows.length)
       :by==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)
       :by==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length||noticeCount(x.e)?'To settle':'In order')===name)})).filter(g=>g.rows.length)
       :by==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];

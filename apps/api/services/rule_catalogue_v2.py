@@ -167,7 +167,7 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
                            p['definition'].get('workspace_id') not in live_workspace_ids}
     adjusted = {r["policy_id"] for w in rotas for r in w.rule_adjustments or []}
     targets = {r["policy_id"] for w in rotas for r in w.target_overrides or []}
-    held = migration.held_reasons(rows, exceptions, adjusted, targets)
+    held = migration.held_reasons(rows, exceptions, adjusted, targets, orphaned_workspaces=orphaned_workspaces)
     org = db.get(m.Organisation, actor.organisation_id)
     tag_ids = set(db.scalars(select(m.Tag.id).where(m.Tag.department_id == actor.department_id)))
     from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
@@ -262,7 +262,8 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
     from packages.domain.rule_migration_proof import strict_expanded, strict_proof
     from packages.domain.solver_control import Cancelled
     results = []
-    included = [workspace for workspace in rotas if workspace.status in {'draft', 'submitted', 'approved'}]
+    included = [workspace for workspace in rotas if workspace.status in {'draft', 'submitted', 'approved'}
+                and getattr(workspace, 'archived_at', None) is None]
     if included:
         inputs = prepared_snapshot_inputs(db, db.get(m.Organisation, actor.organisation_id))
         # Resolve both views from raw rows. A materialized personal fact or
@@ -288,9 +289,11 @@ def _proof(db, actor, candidate, rotas, *, cancelled=None, progress=None):
     # A department without a current rota still needs exact obligation/multiplicity preservation.
     if not results:
         from apps.api.snapshots import scheduling_inputs
+        orphaned = {row['rule_id'] for row in candidate.get('skipped', [])
+                    if row.get('classification') == 'skipped_orphaned_workspace'}
         before = {**scheduling_inputs(db, [actor.department_id]),
             "policies": [record(p) for p in db.scalars(select(m.Policy).where(
-            m.Policy.department_id == actor.department_id))], "people": {}, "tags": {}}
+            m.Policy.department_id == actor.department_id)) if p.id not in orphaned], "people": {}, "tags": {}}
         after = migration.after_snapshot(before, candidate)
         equal = strict_expanded(before, after, retirement_cutoff=candidate.get('retirement_cutoff'))['equal']
         return {"identical": equal, "expanded_equal": equal, "rotas": [], "model": "No current rota to compile"}
@@ -417,19 +420,15 @@ def _activate(db, actor, conversion, reason):
     for source in manifests:
         old = sources[source['id']]
         require(old.revision == source["revision"], "STALE_INPUTS", "A source rule changed", 409)
-    history_many(db, actor, [('policy', sources[source['id']], 'Source retained before catalogue conversion')
+    history_many(db, actor, [('policy', sources[source['id']],
+        'Archived orphaned rota-only policy before catalogue conversion' if source['id'] in orphaned
+        else 'Source retained before catalogue conversion')
         for source in manifests if (source['id'], source['revision']) not in retained],
         snapshot_extra={'approval_transition': False})
     for source in manifests:
         old = sources[source['id']]
         old.status, old.active = "retired", False
         advance_revision(db, old)
-    orphan_rows = [sources[policy_id] for policy_id in sorted(orphaned & set(sources))]
-    history_many(db, actor, [('policy', policy, 'Archived orphaned rota-only policy before catalogue conversion')
-                             for policy in orphan_rows])
-    for policy in orphan_rows:
-        policy.status, policy.active = 'retired', False
-        advance_revision(db, policy)
     history_many(db, actor, [('policy', old, f'Catalogue conversion {conversion.id}: {reason}'[:500])
         for old in sources.values()])
     destinations = []

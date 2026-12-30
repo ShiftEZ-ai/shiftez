@@ -1,7 +1,7 @@
 /** People for each clinic, duty and day as one table: a row per clinic, a column per duty and day. A number that differs
  *  from what most clinics have that day stands out. */
 import {el,WEEKDAYS,weekOrder,typeColour,type Child} from './dom.js';
-import {lineFacts,validText,valuesOf,treeText,effectiveOf,type RuleLines} from './rule_catalogue.js';
+import {countsWhole,lineFacts,validText,valuesOf,treeText,effectiveOf,type RuleLines} from './rule_catalogue.js';
 import {wbIcon} from './wb_icons.js';
 import {cellOf,daysOf,wholeDay,bigNumber,lineState,whenShort} from './wb_rules_model.js';
 import type {RuleLine} from './generated.js';
@@ -115,7 +115,7 @@ export function preferenceTable(r:RuleLines,lines:RuleLine[]):HTMLElement{
   for(const c of cells){const key=`${c.clinic}\0${c.duty}`,slot=bySlot.get(key);if(slot)slot.push(c.l);else bySlot.set(key,[c.l]);}
   const one=(l:RuleLine,place:string)=>{
     const big=bigNumber(e,l,()=>r.draft.lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),who=treeText(l.who,r.names,'Everyone',2),bad=r.issues(l.id).length>0,state=lineState(l,r.day)?.textContent||'',proposed=r.proposed(l.id);
-    const more=[...big.levels.map(x=>x.textContent||''),wholeDay(l)&&daysOf(l).length===7?'':whenShort(e,l,r.draft.settings),...lineFacts(r.ctx,e,l,r.names,r.draft.settings,false),validText(l)==='Always'?'':validText(l),l.note||'',...r.issues(l.id).map(x=>x.title)].filter(Boolean);
+    const more=[...big.levels.map(x=>x.textContent||''),wholeDay(l)&&daysOf(l).length===7?'':whenShort(e,l,r.draft.settings),...lineFacts(r.ctx,e,l,r.names,r.draft.settings,false),validText(l)==='Always'?'':validText(l),countsWhole(e,l,r.draft.lines,r.draft.settings),l.note||'',...r.issues(l.id).map(x=>x.title)].filter(Boolean);
     const b=el('button',{type:'button',tabindex:-1,class:'wr-cell wr-choice'+(r.changedLine(l)?' is-changed':'')+(bad?' is-bad':'')+(l.id===r.pointed()?' is-pointed':'')+(proposed?' is-proposed':'')+(state?' is-idle':''),'data-line':l.id,'data-row':l.id,'data-key':'line:'+l.id,
       'aria-label':[`${place}: ${who}, ${big.number.textContent} ${big.unit}`.trim(),proposed?'proposed':'',state,...more].filter(Boolean).join(', '),'data-tip':more.join(' · ')||undefined},
       proposed?wbIcon('hourglass',12):'',el('span',{class:'truncate'},who),el('b',{},Object.entries(l.numbers).filter(([,v])=>v?.value!=null).length===1?String(priority(l)):big.number.textContent),state?el('small',{},state):'');

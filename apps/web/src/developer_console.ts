@@ -10,7 +10,7 @@ import {dockPanel} from './side_panel.js';
 import {renderPager} from './table_view.js';
 
 type Row = Record<string, any>;
-type Page<T> = {items?: T[]; rows?: T[]; data?: T[]; total?: number; has_more?: boolean; next_cursor?: string | null; cursor?: string | null};
+type Page<T> = {items?: T[]; rows?: T[]; data?: T[]; calls?: T[]; total?: number; has_more?: boolean; next_cursor?: string | null; cursor?: string | null};
 
 const CREDENTIALS = '/api/developer/credentials';
 const OAUTH_CLIENTS = '/api/developer/oauth-clients';
@@ -21,7 +21,7 @@ const WEBHOOK_DELIVERIES = '/api/webhooks/deliveries';
 const AGENT_CALLS = '/api/agent-calls';
 
 const itemsOf = <T>(value: Page<T> | T[] | null | undefined): T[] => Array.isArray(value)
-  ? value : (value?.items || value?.rows || value?.data || []);
+  ? value : (value?.items || value?.rows || value?.data || value?.calls || []);
 const text = (value: unknown, fallback = '—') => {
   const result = String(value ?? '').trim();
   return result || fallback;
@@ -204,6 +204,6 @@ function explorerSection(zone: string): HTMLElement {
 
 export async function developerConsolePage(target: HTMLElement, zone = 'UTC'): Promise<void> {
   const docs = el('section', {class: 'panel developer-docs'}, sectionHead('Developer resources', 'Build against the versioned public API and OAuth2 endpoints.'),
-    el('div', {class: 'actions'}, el('a', {class: 'button secondary', href: '/api/v1/openapi.json', target: '_blank', rel: 'noreferrer'}, 'OpenAPI'), el('a', {class: 'button secondary', href: '/docs', target: '_blank', rel: 'noreferrer'}, 'API docs')));
+    el('div', {class: 'actions'}, el('a', {class: 'button secondary', href: '/api/openapi.json', target: '_blank', rel: 'noreferrer'}, 'OpenAPI')));
   target.replaceChildren(docs, credentialSection(zone), oauthSection(), webhookSection(zone), deliverySection(zone), explorerSection(zone));
 }

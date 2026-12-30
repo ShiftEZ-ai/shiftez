@@ -23,7 +23,7 @@ def test_developer_console_is_a_desktop_lazy_route(browser, live_server, h):
         expect(page.get_by_role("heading", name="Outbound webhooks", exact=True)).to_be_visible()
         expect(page.get_by_role("heading", name="Webhook delivery log", exact=True)).to_be_visible()
         expect(page.get_by_role("heading", name="API and agent call explorer", exact=True)).to_be_visible()
-        expect(page.get_by_role("link", name="OpenAPI", exact=True)).to_have_attribute("href", "/api/v1/openapi.json")
+        expect(page.get_by_role("link", name="OpenAPI", exact=True)).to_have_attribute("href", "/api/openapi.json")
         unavailable = page.locator("#main .read-unavailable")
         expect(unavailable.first).to_be_visible()
         expect(unavailable.first.get_by_role("button", name=re.compile("Retry"))).to_be_visible()

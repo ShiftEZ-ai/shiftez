@@ -789,15 +789,17 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                 if any(can_count(personal, pid, shift) for shift in sessions.values()))
         eligible_days = cache[person_key]
         present_dates = eligible_days.intersection(present)
-        # The denominator is the full reference block for a partial rotation. Rule and policy effective
-        # bounds still clip that block, so a nominal duty outside either bound cannot establish an effective
-        # zero. This keeps fixed/calendar blocks at their full working-day denominator while preserving the
-        # effective-date contract for clipped rules.
-        reference_start = max(rule['starts_on'], data['workspace']['starts_on'],
-                              policy.get('starts_on') or rule['starts_on'])
-        reference_end = min(rule['ends_on'], data['workspace']['ends_on'],
-                            policy.get('ends_on') or rule['ends_on'])
-        full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
+        # Fixed and calendar windows retain every nominal session in their complete reference block, even
+        # when the current draft is only a planned fragment. Rolling or clipped rules use their effective
+        # bounds so an outside nominal duty cannot establish a denominator for the slice being evaluated.
+        if policy.get('_quota_full_window'):
+            full_dates = frozenset(days)
+        else:
+            reference_start = max(rule['starts_on'], data['workspace']['starts_on'],
+                                  policy.get('starts_on') or rule['starts_on'])
+            reference_end = min(rule['ends_on'], data['workspace']['ends_on'],
+                                policy.get('ends_on') or rule['ends_on'])
+            full_dates = frozenset(day for day in days if reference_start <= day.isoformat() < reference_end)
         if not eligible_days:
             # An entirely ineligible person has no duty denominator. A person whose eligibility exists
             # elsewhere in the reference block still contributes the nominal bound when that eligibility

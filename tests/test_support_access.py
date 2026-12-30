@@ -19,9 +19,10 @@ def code(response, status):
     return response.json()["error"]["code"]
 
 
-def ask(h, organisation, hours=4, status=200):
+def ask(h, organisation, minutes=30, status=200):
     department = h.get("operator", f"{PATH}/{organisation}/support")["departments"][0]["id"]
-    answer = post(h, f"/{organisation}/support", {"department_id": department, "hours": hours, "reason": REASON}, status=status)
+    answer = post(h, f"/{organisation}/support", {"department_id": department, "duration_minutes": minutes,
+                                                  "ticket": "CASE-SYNTHETIC-3659", "justification": REASON}, status=status)
     return answer["grants"][0] if status == 200 else answer["error"]["code"]
 
 
@@ -111,10 +112,16 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
 
 
 def test_the_organisation_ends_access_at_once(inside):
-    _, _, admin, grant, client = inside
+    h, organisation, admin, grant, client = inside
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.EventStreamLease(identity_id=h.seed["identities"]["operator"],
+                                  expires_at=m.now() + timedelta(minutes=5)))
     assert decide(admin, grant, "end")["state"] == "ended"
     assert client.get("/api/me").status_code == 401
     assert client.post("/auth/refresh").status_code == 401
+    with transaction(h.app.state.engine) as db:
+        assert db.scalars(select(m.EventStreamLease).where(
+            m.EventStreamLease.identity_id == h.seed["identities"]["operator"])).all() == []
 
 
 @pytest.mark.parametrize("how,expected", [("expiry", "SUPPORT_ENDED"), ("role", "SUPPORT_ENDED"), ("pause", "ORGANISATION_PAUSED")])
@@ -139,6 +146,14 @@ def test_an_unanswered_request_lapses(harbour):
     assert admin.get(OURS).json()["grants"][0]["state"] == "lapsed"
     assert decide(admin, grant, status=409) == "SUPPORT_STATE"
     assert ask(h, organisation)["state"] == "pending"
+
+
+def test_approval_rejects_a_persisted_duration_below_the_minimum(harbour):
+    h, organisation, admin = harbour
+    grant = ask(h, organisation)
+    change(h, organisation, update(m.SupportGrant).where(m.SupportGrant.id == grant["id"])
+           .values(duration_minutes=14))
+    assert decide(admin, grant, status=409) == "SUPPORT_DURATION"
 
 
 def test_only_that_organisations_administrators_decide(harbour):
@@ -168,11 +183,12 @@ def test_another_operator_cannot_open_the_approval(harbour):
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):
     h, organisation, _ = harbour
-    body = {"department_id": h.seed["department_id"], "hours": 4, "reason": REASON}
+    body = {"department_id": h.seed["department_id"], "duration_minutes": 30,
+            "ticket": "CASE-SYNTHETIC-3659", "justification": REASON}
     assert post(h, f"/{organisation}/support", body, status=404)["error"]["code"] == "NOT_FOUND"
     assert post(h, f"/{h.seed['organisation_id']}/support", body, status=409)["error"]["code"] == "OWN_ORGANISATION"
-    for hours in (0, s.SUPPORT_LIMITS["hours"] + 1):
-        post(h, f"/{organisation}/support", {**body, "hours": hours}, status=422)
+    for minutes in (14, s.SUPPORT_LIMITS["minutes"] + 1):
+        post(h, f"/{organisation}/support", {**body, "duration_minutes": minutes}, status=422)
 
 
 def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
@@ -182,6 +198,16 @@ def test_every_step_is_audited_in_the_organisation_it_is_about(inside):
     events = [row for row in admin.get("/api/audit?group=organisation").json()["events"] if row["action"].startswith("support.")]
     assert sorted(row["action"] for row in events) == ["support." + verb for verb in ("approve", "end", "leave", "open", "request")]
     assert not [row for row in h.get("auditor", "/api/audit?group=organisation")["events"] if row["action"].startswith("support.")]
+    with transaction(h.app.state.engine) as db:
+        evidence = db.scalars(select(m.SupportAuditEvent).where(
+            m.SupportAuditEvent.support_grant_id == grant["id"]).order_by(m.SupportAuditEvent.created_at)).all()
+    assert [row.action for row in evidence] == ["request", "approve", "open", "leave", "revoke"]
+    assert all(row.operator_id and row.requester == h.seed["identities"]["operator"]
+               and row.target_org_id == organisation and row.ticket == "CASE-SYNTHETIC-3659"
+               and row.scope == "read_only" and row.justification == REASON for row in evidence)
+    assert evidence[1].approver == admin.get("/api/me").json()["identity_id"]
+    assert evidence[2].opener == h.seed["identities"]["operator"]
+    assert evidence[-1].revoker == admin.get("/api/me").json()["identity_id"]
 
 
 def test_opening_does_not_extend_the_sign_in(harbour):

@@ -5638,7 +5638,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/platform/organisations/{organisation_id}/support", response_model=s.SupportGrantList)
     def request_support(organisation_id: s.ID, data: s.SupportRequest, request: Request):
         from .services import support_access
-        return support_access.request(engine, platform_writer(request), organisation_id, data, request.state.correlation_id)
+        return support_access.request(engine, platform_writer(request), organisation_id, data, request.state.correlation_id, settings)
 
     @app.post("/api/platform/organisations/{organisation_id}/support/{grant_id}/end", response_model=s.SupportGrantList)
     def end_own_support(organisation_id: s.ID, grant_id: s.ID, data: s.Decision, request: Request):

@@ -114,7 +114,7 @@ def test_leaving_returns_to_the_operators_own_organisation(inside):
 def test_the_organisation_ends_access_at_once(inside):
     h, organisation, admin, grant, client = inside
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.EventStreamLease(identity_id=h.seed["identities"]["operator"],
+        db.add(m.EventStreamLease(id=m.uid(), identity_id=h.seed["identities"]["operator"],
                                   expires_at=m.now() + timedelta(minutes=5)))
     assert decide(admin, grant, "end")["state"] == "ended"
     assert client.get("/api/me").status_code == 401
@@ -177,8 +177,12 @@ def test_another_operator_cannot_open_the_approval(harbour):
     identity(h, "second_operator", ["operator"])
     other = h.client("second_operator")
     assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 404) == "NOT_FOUND"
-    # They may still end it.
-    assert other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}).status_code == 200
+    # A platform operator cannot end another operator's cross-organisation grant.
+    assert code(other.post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON}), 404) == "NOT_FOUND"
+    assert next(row for row in admin.get(OURS).json()["grants"] if row["id"] == grant["id"])["state"] == "active"
+    ended = h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/end", json={"reason": REASON})
+    assert ended.status_code == 200, ended.text
+    assert ended.json()["grants"][0]["state"] == "ended"
 
 
 def test_a_request_names_a_department_of_that_organisation_and_a_short_time(harbour):

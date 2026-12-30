@@ -48,7 +48,7 @@ def test_existing_institutional_trust_requires_phishing_resistant_step_up(h):
         session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(admin.cookies["rota_session"])))
         session.auth_assurance = session.auth_assurance_at = None
     refused = admin.put(PATH, json=payload(expected_revision=1, remember_me_days=45))
-    assert refused.status_code == 403 and refused.json()["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "PRIVILEGED_STEP_UP_REQUIRED"
 
 
 @pytest.mark.parametrize('database', DATABASES)

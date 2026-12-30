@@ -634,7 +634,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       countWords:rs=>{const n=unfilteredTotal||total;return rs.length===n?`${n} ${n===1?noun[0]:noun[1]}`:`${rs.length} of ${n} ${noun[1]}`},
       onSearch:(text)=>{q=text.trim();return load(0);},
       onSort:(value)=>{sort=value?value as [string,'asc'|'desc']:null;return load(0);},
-      onFilter:(next)=>{if(loaded&&isPermissions&&!next.status?.length)showAllPermissions=true;else if(next.status?.length)showAllPermissions=false;filters={...next};return load(0);},
+      onFilter:(next)=>{if(isPermissions&&!next.status?.length)showAllPermissions=true;else if(next.status?.length)showAllPermissions=false;filters={...next};return load(0);},
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.

@@ -119,7 +119,7 @@ export async function relatedPage(target:HTMLElement,child:string){
     if(!table)section.replaceChildren(skeleton('table'));
     // A re-read starts from the first page: Show more's offset and count are stale until it lands (a click now would
     // add a page the re-read then drops). One already out is dropped by the read number.
-    let first:Record<string,any>[]|null;const mine=++read;loading=true;if(table)table.refresh(true);
+    let first:Record<string,any>[]|null;const mine=++read;loading=true;
     try{PAGE=Math.max(25,Math.min(1000,(await bulkSettings()).settings.bulk_page_size||200));first=await page(nextPage,PAGE);if(!first)return;}
     catch(e){if(sessionChanged(e)||mine!==read)return;loading=false;table=null;section.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>void load(0),'secondary small'));return false;}
     rows.splice(0,rows.length,...first);

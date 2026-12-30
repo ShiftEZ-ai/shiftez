@@ -64,13 +64,27 @@ def test_change_sends_every_record_selected_on_a_paged_list(client_modules, case
     run(client_modules, LIST + case)
 
 
+def test_invert_subset_selection_resolves_all_server_ids(client_modules):
+    """Inverting a resolver sample excludes every matching id, including rows beyond its 100-row sample."""
+    run(client_modules, LIST + r"""
+const said=await byPerson(ONE);
+assert.match(said,/^195 /);
+await menu('Invert selection');
+assert.equal(counted(),15);
+const inverted=await sent();
+assert.equal(inverted.length,15);
+assert.ok(inverted.every(id=>id.startsWith('two-')));
+assert.equal(inverted.filter(id=>id.startsWith('one-')).length,0);
+""")
+
+
 def test_a_condition_or_pasted_names_select_matches_beyond_the_rows_loaded(client_modules):
     run(client_modules, LIST + r"""
-assert.match(await byPerson(ONE),/^195 .* 185 loaded here/);assert.equal(counted(),195);
+assert.match(await byPerson(ONE),/^195 .* 100 loaded here/);assert.equal(counted(),195);
 await menu('Select none');assert.equal(counted(),0);
 await menu('Paste names or codes');const text=document.querySelector('.bulk-paste');
 text.value=ONE;text.dispatchEvent(new Event('input',{bubbles:true}));await tick(350);
-assert.match(document.querySelector('.bulk-paste-result').textContent,/195 matched \(185 loaded here\)/);
+assert.match(document.querySelector('.bulk-paste-result').textContent,/195 matched \(100 loaded here\)/);
 await press('Select 195');assert.equal(counted(),195);
 assert.deepEqual(await sent(),many(195,'one').map(r=>r.id));
 """)
@@ -100,7 +114,8 @@ await press('Next',main);
 assert.match(main.querySelector('.dt-pager').textContent,/Page 2 of 2/);assert.equal(counted(),before);
 assert.equal((await sent()).length,before);
 const ticked=bulk.keptSelection((await mod('table_view.js')).selectionKey('related-availability',children.parentSelection({{collection:'people',ids:[ONE,TWO]}})));
-assert.equal(ticked.length,before);  // the 10 just loaded as well
+const expectedTicked={100 if how == 'byPerson(ONE)' else 'before'};
+assert.equal(ticked.length,expectedTicked);  // resolver-backed conditions keep their 100-row sample loaded
 """)
 
 

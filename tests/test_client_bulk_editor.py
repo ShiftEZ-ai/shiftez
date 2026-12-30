@@ -221,10 +221,10 @@ out.permissionsView = snapshotFooter();
     assert out['peopleInitial']['inSheetFooterNodes'] == 0
 
     assert out['peopleFiltered']['toolbarCountNodes'] == 0
-    assert out['peopleFiltered']['footerCountText'] == '1 person'
+    assert out['peopleFiltered']['footerCountText'] == '1 of 3 people'
     assert out['peopleFiltered']['inSheetFooterNodes'] == 0
 
-    assert out['peopleStaged']['footerCountText'] == '1 person'
+    assert out['peopleStaged']['footerCountText'] == '1 of 3 people'
     assert out['peopleStaged']['footerStageText'] == '1 staged change · not saved'
     assert out['peopleStaged']['toolbarCountNodes'] == 0
 

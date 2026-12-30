@@ -35,6 +35,13 @@ def runtime_privilege_findings(db) -> list[str]:
     Actual denied-write tests are a separate disposable-database qualification.
     """
     findings = []
+    # Runtime logins must be unable to bypass row security or inherit a
+    # migration-owner grant.  Membership checks below cover inherited roles,
+    # while this direct check catches a mis-provisioned login itself.
+    if db.scalar(text("""SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication
+                              OR rolbypassrls OR rolinherit
+                       FROM pg_roles WHERE rolname = current_user""")):
+        findings.append('RUNTIME_ROLE_ATTRIBUTES')
     if not db.scalar(text(HISTORY_REDACTION_PRIVILEGE_SQL)):
         findings.append(HISTORY_REDACTION_REQUIRED)
     if db.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user,r.oid,'MEMBER') AND (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls))")):

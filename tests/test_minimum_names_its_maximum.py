@@ -193,13 +193,13 @@ def test_a_closed_session_that_counts_in_workload_is_part_of_the_proof(cause_dat
 
 
 def test_a_weekend_that_fixed_work_already_uses_is_free(cause_data):
-    """The Friday stands outside the minimum's dates. The Saturday uses the same weekend, so the maximum allows it."""
+    """The Friday stands outside the minimum's dates and uses the 1-weekend cap. The Saturday uses the same weekend, so the maximum allows it."""
     data, pid = cause_data
     sessions(data, '2026-10-09', '2026-10-10')
     booked(data, pid, data['shifts'][0], locked=True)
     weekend = {'metric': 'weekends', 'weekend_start': 4, 'weekend_days': 2}
     quota(data, pid, starts_on='2026-10-10', **weekend)
-    limit(data, pid, 0, **weekend)
+    limit(data, pid, 1, **weekend)
     cause, _ = cause_of(data)
     assert cause['code'] == 'unfilled' and 'maximum' not in cause
     assert quota_shortfalls(data) == [] and feasible(data)

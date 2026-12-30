@@ -17,7 +17,8 @@ from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import aliased
 
 from apps.api import models as m
-from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
+from apps.api.auth import (SESSION_EVENT_REASONS, can_read_rules, department_person, require_catalogue_read,
+                           require_permission, require_role)
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record, records_many
@@ -43,6 +44,89 @@ _PERSON_NAME_DETAIL_KEYS = (
     'person_name', 'display_name', 'invitee_name', 'recipient_name',
     'proposer_name', 'actor_display_name', 'recipient_display_name', 'identity_display_name',
 )
+
+
+def record_export(db, department_id, identity_id, correlation_id, collection, view_hash, format, row_count, *,
+                  truncated=False, privacy_mode="standard", target_scope=None, outcome="success",
+                  idempotency_key=None, target_id=None, reason="Exported collection", detail_extra=None):
+    """Append one redacted export receipt.
+
+    The receipt contains only the collection, canonical view hash, output shape and bounded counts.  It never
+    receives exported rows, names, addresses, bearer links or credentials.  A caller may provide an idempotency
+    key when a browser retries the capture request.
+    """
+    action = f"{collection}.export"
+    if action not in AUDIT_ACTION_CATALOGUE:
+        raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
+    detail = {
+        "collection": collection, "view_hash": view_hash, "format": format,
+        "row_count": int(row_count), "truncated": bool(truncated),
+        "privacy_mode": privacy_mode, "target_scope": target_scope or "department",
+        "outcome": outcome, "request_id": correlation_id, "correlation_id": correlation_id,
+    }
+    if idempotency_key:
+        detail["idempotency_key"] = idempotency_key
+    if detail_extra:
+        detail.update({key: value for key, value in detail_extra.items() if key not in detail})
+    query = select(m.AuditEvent.id).where(
+        m.AuditEvent.department_id == department_id,
+        m.AuditEvent.actor_id == identity_id,
+        m.AuditEvent.action == action,
+    )
+    if idempotency_key:
+        query = query.where(m.AuditEvent.detail["idempotency_key"].as_string() == idempotency_key)
+    else:
+        query = query.where(m.AuditEvent.correlation_id == correlation_id)
+    if db.scalar(query.limit(1)):
+        return False
+    fields = dict(
+        department_id=department_id, actor_id=identity_id, action=action, target_id=target_id,
+        reason=reason, correlation_id=correlation_id,
+        detail=detail,
+    )
+    # The standardized envelope is additive and may arrive on main while this track is in flight.
+    # Populate it when present without making this branch depend on its migration.
+    for name, value in (("outcome", outcome), ("request_id", correlation_id), ("trace_id", correlation_id),
+                        ("schema_version", 1), ("target_type", collection)):
+        if hasattr(m.AuditEvent, name):
+            fields[name] = value
+    if hasattr(m.AuditEvent, "organisation_id"):
+        fields["organisation_id"] = db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
+    db.add(m.AuditEvent(**fields))
+    return True
+
+
+def record_client_export(db, actor, correlation_id, value, *, idempotency_key=None):
+    """Authorize and record a browser-generated export without accepting exported content."""
+    from .common import scoped
+    collection = value.collection
+    require(value.workspace_id is None or collection in {"schedule", "people", "rule"},
+            "EXPORT_SCOPE", "This collection does not use a draft", 422)
+    require(not value.team or collection in {"schedule", "people"},
+            "EXPORT_SCOPE", "This collection does not use a team view", 422)
+    require(value.baseline_id is None or (collection == "rule" and value.workspace_id is not None),
+            "TARGET_REQUIRED", "Choose a draft for the captured rules", 422)
+    if collection in {"schedule", "people"}:
+        if collection == "people":
+            require_catalogue_read(actor, "people")
+        if value.team:
+            require_permission(actor, "schedule.read_team")
+        elif collection == "schedule":
+            require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
+        if value.workspace_id is not None:
+            require_permission(actor, "planning.read")
+            scoped(db, m.Workspace, value.workspace_id, actor)
+    elif collection == "rule":
+        require_permission(actor, "rules.read")
+        if value.workspace_id is not None:
+            from .rule_catalogue import rules_source
+            rules_source(db, actor, value.workspace_id, baseline_id=value.baseline_id)
+    elif collection == "account_invitations":
+        require_role(actor, "admin")
+    return record_export(db, actor.department_id, actor.identity_id, correlation_id, collection,
+                         value.view_hash, value.format, value.row_count, truncated=value.truncated,
+                         privacy_mode="client", target_scope="team" if value.team else "department",
+                         idempotency_key=idempotency_key)
 
 
 @dataclass(frozen=True)

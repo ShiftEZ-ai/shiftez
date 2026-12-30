@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.auth import current_roles, require_role
 from apps.api.errors import require
 from apps.api.serialization import record
+from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
 from packages.domain.email import build_message
 from packages.domain.time import aware
@@ -260,7 +261,8 @@ def _message(db, row, occurrences, addresses, sender_id, config, settings, *, dr
 
 def draft(db, actor, kind, rid, settings, *, group=None):
     row, occurrences = _source(db, actor, kind, rid)
-    config = s.EmailSettings.model_validate(db.get(m.Department, actor.department_id).email_settings)
+    department = db.get(m.Department, actor.department_id)
+    config = s.EmailSettings.model_validate(department.email_settings)
     if len(occurrences) > 1:
         selections = {(r.data.get('email_sender') or config.default_sender,
                        r.data.get('email_sender_identity_id')) for r in occurrences}
@@ -287,8 +289,11 @@ def draft(db, actor, kind, rid, settings, *, group=None):
     selected = group or ('current' if current_addresses or not has_former else 'former')
     addresses = sorted(former_addresses if selected == 'former' else current_addresses)
     require(group is None or addresses, 'EMAIL_DRAFT_GROUP_EMPTY', 'This draft group has no email recipients', 404)
-    return _message(db, row, occurrences, addresses, info['sender_identity_id'], config, settings,
-                    draft=True, sender_mode=info['sender_mode'], redacted=selected == 'former')
+    message = _message(db, row, occurrences, addresses, info['sender_identity_id'], config, settings,
+                       draft=True, sender_mode=info['sender_mode'], redacted=selected == 'former')
+    view_hash = snapshot_hash({'source': (row.id, row.revision), 'group': selected, 'settings': department.revision,
+                               'occurrences': [(r.id, r.revision) for r in occurrences]})
+    return message, view_hash, len(addresses)
 
 
 def delivery_message(db, event, identity_id, settings, draft=False, occurrence_id=None, sender_mode=None, sender_id=None, person_id=None):

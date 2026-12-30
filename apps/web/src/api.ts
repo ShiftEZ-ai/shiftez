@@ -57,7 +57,8 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
     'workspace.input.use_all_defaults'),
   // Published rotas and exports.
   ...keepsRefusal('publication.publish','publication.change','publication.change.undo','publication.changes.prepare',
-    'publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export'),
+    'publication.changes.submit','publication.changes.withdraw','swap.prepare','schedule.export',
+    'workload_report.export','quota_report.export','publication.export','calendar.export'),
   // Runs and checks: only generation.apply writes a result.
   ...keepsRefusal('job.create','job.cancel','job.add_time','job.continue','job.stop_keep_best','job.dismiss','job.attach','job.release',
     'generation.sequence.start','scheduling.create'),
@@ -2092,6 +2093,16 @@ export function contentDispositionFilename(header:string|null):string{
 }
 export type BinaryDownloadOptions={method?:'GET'|'POST';body?:unknown;signal?:AbortSignal};
 export type BinaryDownloadResult={blob:Blob;filename:string;contentType:string};
+export type ClientExportRecord={collection:'schedule'|'people'|'rule'|'account_invitations';view_hash:string;format:'pdf'|'png'|'csv'|'zip'|'text';row_count:number;truncated:boolean;team?:boolean;workspace_id?:string|null;baseline_id?:string|null};
+export async function recordExport(value:ClientExportRecord,idempotencyKey?:string):Promise<void>{
+  const key=idempotencyKey||await exportViewHash(value);
+  await request<void>('/api/exports/record',{method:'POST',body:JSON.stringify(value),headers:{'X-Export-Idempotency-Key':key}});
+}
+export async function exportViewHash(value:unknown):Promise<string>{
+  const bytes=new TextEncoder().encode(JSON.stringify(value));
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  return [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
 /** Request a binary/file download (GET or JSON POST with CSRF and session rotation recovery). */
 export async function downloadBlob(path:string,options:BinaryDownloadOptions={},replayed=false):Promise<BinaryDownloadResult>{
   const generation=sessionGeneration,method=options.method||'GET',binding=path.startsWith('/api/')?sessionBinding:null;

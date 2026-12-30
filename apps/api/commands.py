@@ -350,7 +350,16 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         require(command.expected_revision is None or command.expected_revision == command.payload.get("revision"),
                 "FEEDBACK_REVISION", "The feedback revision must match the payload")
         if kind == "feedback.export_github":
-            return feedback.export_github(db, actor, command, settings, exported=github_export)
+            result = feedback.export_github(db, actor, command, settings, exported=github_export)
+            from .services.audit_log import record_export
+            record_export(
+                db, actor.department_id, actor.identity_id, db.info.get("correlation_id", ""),
+                "feedback", snapshot_hash({
+                    "report": command.payload.get("id"),
+                    "include_message": bool(command.payload.get("include_message")),
+                    "create_issue": bool(command.payload.get("create_issue")),
+                }), "github", 1, privacy_mode="restricted")
+            return result
         return feedback.undo(db, actor, command) if kind == "feedback.undo" else feedback.update(db, actor, command)
     if kind == "session.revoke":
         from .services import person_accounts

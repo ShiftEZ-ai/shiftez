@@ -1548,7 +1548,11 @@ def create_app(settings: Settings | None = None, engine=None):
     def content_email_draft(content_id: s.ID, request: Request):
         from .services import email_messages
         with transaction(engine) as db:
-            message = email_messages.draft(db, actor_for(request, db), 'content', content_id, settings)
+            actor = actor_for(request, db)
+            message, view_hash, count = email_messages.draft(db, actor, 'content', content_id, settings)
+            from .services import audit_log
+            audit_log.record_export(db, actor.department_id, actor.identity_id, request.state.correlation_id,
+                                    'department_content', view_hash, 'eml', count)
             return Response(message.as_bytes(), media_type='message/rfc822', headers={
                 'Content-Disposition': 'attachment; filename="announcement.eml"', 'Cache-Control': 'no-store'})
 
@@ -1564,7 +1568,11 @@ def create_app(settings: Settings | None = None, engine=None):
                           group: str | None = Query(None, pattern='^(current|former)$')):
         from .services import email_messages
         with transaction(engine) as db:
-            message = email_messages.draft(db, actor_for(request, db), 'event', event_id, settings, group=group)
+            actor = actor_for(request, db)
+            message, view_hash, count = email_messages.draft(db, actor, 'event', event_id, settings, group=group)
+            from .services import audit_log
+            audit_log.record_export(db, actor.department_id, actor.identity_id, request.state.correlation_id,
+                                    'event', view_hash, 'eml', count)
             return Response(message.as_bytes(), media_type='message/rfc822', headers={
                 'Content-Disposition': 'attachment; filename="event.eml"', 'Cache-Control': 'no-store'})
 
@@ -3433,7 +3441,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 return projected
             if format == "csv":
                 headers = {"Content-Disposition": f'attachment; filename="rota-draft-{workspace.revision}-quotas.csv"'}
-                return Response(quota_csv(projected, workspace.id, workspace.revision), media_type="text/csv", headers=headers)
+                body = quota_csv(projected, workspace.id, workspace.revision)
+                from .services import audit_log
+                audit_log.record_export(db, actor.department_id, actor.identity_id, request.state.correlation_id,
+                                        'quota_report', snapshot_hash({'workspace': workspace.id, 'revision': workspace.revision,
+                                                                       'person_id': person_id}), 'csv',
+                                        len(projected.get('rows', ())), target_scope='personal' if person_id else 'department')
+                return Response(body, media_type="text/csv", headers=headers)
             raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are csv and json")
 
     @app.get("/api/workspaces/{workspace_id}/review")
@@ -3877,6 +3891,23 @@ def create_app(settings: Settings | None = None, engine=None):
                     "issued": issued, "input_changes": input_changes,
                     "rules_note": note}
 
+    @app.post("/api/exports/record", status_code=204)
+    def client_export_record(value: s.ExportRecordInput, request: Request):
+        """Record a browser-generated export after server-side authorization.
+
+        The browser sends metadata only.  Export bytes never cross this endpoint.
+        """
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db, write=True)
+            from .services import audit_log
+            key = request.headers.get("x-export-idempotency-key", "")[:128]
+            if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key):
+                key = ""
+            audit_log.record_client_export(db, actor, request.state.correlation_id, value,
+                                           idempotency_key=key or None)
+        return Response(status_code=204)
+
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
                layout: str = 'week', on: s.date | None = None, service_id: str | None = None,
@@ -3885,6 +3916,11 @@ def create_app(settings: Settings | None = None, engine=None):
                remediation_type: s.RemediationType | None = None,
                sort: s.FixListSort = 'priority'):
         limit_exports(request)
+        def audit_export(db, actor, collection, file_format, count, view, *, truncated=False):
+            from .services import audit_log
+            audit_log.record_export(db, actor.department_id, actor.identity_id, request.state.correlation_id,
+                                    collection, snapshot_hash(json_value(view)), file_format, count, truncated=truncated,
+                                    target_scope='personal' if person_id else 'department')
         if format in {"diagnostics_csv", "diagnostics_xlsx", "diagnostics_html"}:
             from .services.schedule_export import publication_diagnostics_export
             export_format = format.removeprefix("diagnostics_")
@@ -3953,19 +3989,27 @@ def create_app(settings: Settings | None = None, engine=None):
                         db, actor, raw_findings, own_shift_ids=own_shift_ids, person_id=person_id)
                 else:
                     print_findings = raw_findings
-                return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
-                                               findings=print_findings, stylesheet_url=asset_url('print.css', WEB)),
-                                media_type='text/html')
+                body = schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
+                                      findings=print_findings, stylesheet_url=asset_url('print.css', WEB))
+                audit_export(db, actor, 'publication', 'html', max(0, body.count('<tr') - 1),
+                             {'publication': pub.id, 'sequence': pub.sequence, 'layout': layout, 'on': on,
+                              'services': sorted(set(service_ids or ()) | ({service_id} if service_id else set()))})
+                return Response(body, media_type='text/html')
             require(grouping in {None, 'week', 'month'}, 'REPORT_GROUPING', 'Choose week or month grouping')
             headers = {"Content-Disposition": f'attachment; filename="rota-publication-{pub.sequence}.{ "ics" if format == "ics" else "csv"}"'}
             if format == "assignments":
-                return Response(assignments_csv(projection, pub.id, pub.sequence, person_id), media_type="text/csv", headers=headers)
+                body = assignments_csv(projection, pub.id, pub.sequence, person_id)
+                audit_export(db, actor, 'publication', 'csv', max(0, len(body.splitlines()) - 1),
+                             {'publication': pub.id, 'sequence': pub.sequence, 'format': format})
+                return Response(body, media_type="text/csv", headers=headers)
             if format == "ics":
                 require(bool(person_id), "PERSON_REQUIRED", "Choose a person for a calendar export")
                 department = db.get(m.Department, pub.department_id)
-                return Response(calendar(projection, pub.id, pub.sequence, person_id,
-                                         calendar_name=f"{department.name} rota"),
-                                media_type="text/calendar", headers=headers)
+                body = calendar(projection, pub.id, pub.sequence, person_id,
+                                calendar_name=f"{department.name} rota")
+                audit_export(db, actor, 'calendar', 'ics', body.count('BEGIN:VEVENT'),
+                             {'publication': pub.id, 'sequence': pub.sequence, 'person_id': person_id})
+                return Response(body, media_type="text/calendar", headers=headers)
             if format not in {"json", "csv", "quotas"}:
                 raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are json, csv, assignments, quotas, ics and print")
             if grouping:
@@ -3980,7 +4024,10 @@ def create_app(settings: Settings | None = None, engine=None):
             if format == "quotas":
                 from packages.domain.quotas import quota_csv
                 require("quotas" in result, "QUOTA_REPORT_NOT_ISSUED", "This publication has no issued block-quota report", 404)
-                return Response(quota_csv(result["quotas"], pub.id, pub.sequence), media_type="text/csv", headers=headers)
+                body = quota_csv(result["quotas"], pub.id, pub.sequence)
+                audit_export(db, actor, 'quota_report', 'csv', len(result["quotas"].get('rows', ())),
+                             {'publication': pub.id, 'sequence': pub.sequence, 'format': format})
+                return Response(body, media_type="text/csv", headers=headers)
             if not own_only and not person_id:
                 from .services.publication_facts import issued_score as publication_issued_score
                 score = publication_issued_score(db, pub)
@@ -3988,7 +4035,10 @@ def create_app(settings: Settings | None = None, engine=None):
                     result["schedule_score"] = score
             if format == "json":
                 return result
-            return Response(report_csv(result, pub.id, pub.sequence), media_type="text/csv", headers=headers)
+            body = report_csv(result, pub.id, pub.sequence)
+            audit_export(db, actor, 'workload_report', 'csv', len(result.get('rows', ())),
+                         {'publication': pub.id, 'sequence': pub.sequence, 'grouping': grouping})
+            return Response(body, media_type="text/csv", headers=headers)
 
     @app.get("/api/calendar-feed")
     def calendar_feed_status(request: Request):
@@ -4012,12 +4062,19 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "feed-address", [peer_key(request)], settings.rate_feed_address_per_hour, 3600, message)
         enforce(engine, "feed", [digest(token)], settings.rate_feed_per_hour, 3600, message)
         with transaction(engine, write=True) as db:
-            body = feed_calendar(db, token).encode("utf-8")
+            body_text, feed, view_hash = feed_calendar(db, token)
+            body = body_text.encode("utf-8")
+            tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+            known = ",".join(request.headers.getlist("if-none-match"))
+            not_modified = known.strip() == "*" or any(value.strip().removeprefix("W/") == tag for value in known.split(","))
+            if not not_modified:
+                from .services import audit_log
+                audit_log.record_export(db, feed.department_id, feed.identity_id, request.state.correlation_id,
+                                        'calendar_feed', view_hash, 'ics', body.count(b'BEGIN:VEVENT'),
+                                        target_scope='personal')
         # Hash the actual representation, including the calendar name and stable publication timestamps.
-        tag = '"' + hashlib.sha256(body).hexdigest() + '"'
         headers = {"ETag": tag, "Cache-Control": "private, no-cache"}
-        known = ",".join(request.headers.getlist("if-none-match"))
-        if known.strip() == "*" or any(value.strip().removeprefix("W/") == tag for value in known.split(",")):
+        if not_modified:
             return Response(status_code=304, headers=headers)
         return Response(body, media_type="text/calendar", headers=headers)
 
@@ -5269,10 +5326,15 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/staff-imports/template.csv")
     def staff_import_template(request: Request):
-        from .services.staff_import import template_csv
+        from .services.staff_import import COLUMNS, template_csv
         with transaction(engine) as db:
-            require_role(actor_for(request, db), "admin", "coordinator", "credentialer")
-        return Response(template_csv(), media_type="text/csv",
+            actor = actor_for(request, db)
+            require_role(actor, "admin", "coordinator", "credentialer")
+            body = template_csv()
+            from .services import audit_log
+            audit_log.record_export(db, actor.department_id, actor.identity_id, request.state.correlation_id,
+                                    'staff_import', snapshot_hash({'columns': COLUMNS}), 'csv', 1)
+        return Response(body, media_type="text/csv",
                         headers={"Content-Disposition": 'attachment; filename="staff-import-template.csv"'})
 
     @app.get("/api/staff-imports/{batch_id}", response_model=s.StaffImportReview)
@@ -5931,6 +5993,12 @@ def create_app(settings: Settings | None = None, engine=None):
             total, selected = len(selected), selected[:cap]
             department = db.get(m.Department, actor.department_id).name
             zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
+        from .services import audit_log
+        audit_log_view = snapshot_hash({"filters": {key: value for key, value in f.items() if key not in {"collection_filter"}},
+                                        "collection_filter": f["collection_filter"].model_dump(mode="json")})
+        retry_write(engine, lambda db: audit_log.record_export(
+            db, actor.department_id, actor.identity_id, request.state.correlation_id, 'audit', audit_log_view, 'csv',
+            len(selected), truncated=total > cap))
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".csv"
 
@@ -5998,6 +6066,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 actor.organisation_id, actor.department_id, settings)
                 if use_cursor else None)
             department = db.get(m.Department, actor.department_id).name
+        from .services import audit_log
+        audit_log_view = snapshot_hash({"filters": {key: value for key, value in f.items() if key not in {"collection_filter"}},
+                                        "collection_filter": f["collection_filter"].model_dump(mode="json")})
+        retry_write(engine, lambda db: audit_log.record_export(
+            db, actor.department_id, actor.identity_id, request.state.correlation_id, 'audit', audit_log_view, 'jsonl',
+            len(page_rows), truncated=truncated))
         span = f"{f['start'] or 'start'}-to-{f['end'] or 'now'}"
         filename = re.sub(r"[^A-Za-z0-9._-]+", "-", f"decision-history-{department}-{span}").strip("-") + ".jsonl"
         selected_ids = [row[0] for row in page_rows]

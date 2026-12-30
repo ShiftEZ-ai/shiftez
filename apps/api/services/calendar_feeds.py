@@ -9,6 +9,7 @@ from apps.api.db import bind_organisation
 from packages.contracts import schemas as s
 from apps.api.errors import require
 from apps.api.models import now as utc_now
+from apps.api.snapshots import snapshot_hash
 from packages.domain.reports import calendar_feed, publication_duty_ids
 from packages.domain.time import local_midnight
 from . import pwa
@@ -96,9 +97,14 @@ def feed_calendar(db, token):
     since = (utc_now().astimezone(ZoneInfo(zone)) - timedelta(days=60)).date()
     pubs = running_publications(db, feed.department_id, since, zone=zone, light=True, person_id=feed.person_id)
     feed.last_used_at = utc_now()
-    return calendar_feed(publication_calendars(db, pubs, feed.person_id, zone),
-                          feed.person_id, f"{department.name} rota", detail=feed.detail,
-                          events=feed_events(db, feed, since, department=department, organisation=organisation))
+    events = feed_events(db, feed, since, department=department, organisation=organisation)
+    view_hash = snapshot_hash({"person": feed.person_id, "revision": feed.revision, "since": since.isoformat(),
+                               "zone": zone, "hidden_types": sorted(feed.hidden_event_type_ids or []),
+                               "publications": [(pub.id, str(pub.effective_until)) for pub in pubs],
+                               "events": [(event.get("id"), event.get("revision")) for event in events]})
+    body = calendar_feed(publication_calendars(db, pubs, feed.person_id, zone),
+                         feed.person_id, f"{department.name} rota", detail=feed.detail, events=events)
+    return body, feed, view_hash
 
 
 def publication_calendars(db, pubs, person_id, zone):

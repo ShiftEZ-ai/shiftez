@@ -12,7 +12,7 @@ import type {QuotaRow} from './quotas.js';
 import type {Row} from './types.js';
 import {pageAssets,pageFile} from './page_file.js';
 import {pageData,pageHolds,pageNames,type PageData,type PagePart,type PageSource} from './page_data.js';
-import {ApiError,downloadBlob,onSessionReset,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
+import {ApiError,downloadBlob,exportViewHash,recordExport,onSessionReset,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {orderRows} from './view_settings.js';
 import {segment} from './segment.js';
@@ -29,6 +29,10 @@ import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,long
 import {filteredLine,filteredSessions,filteredWords,type LeftOut} from './export_filtered.js';
 import {csvText} from './export_data.js';
 export {publishedExportSource,awayMap,csvText,csvCell} from './export_data.js';
+
+async function auditBrowserScheduleExport(format:'pdf'|'png'|'csv'|'zip'|'text',rowCount:number,view:unknown){
+  await recordExport({collection:'schedule',view_hash:await exportViewHash(view),format,row_count:rowCount,truncated:false});
+}
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -2101,11 +2105,13 @@ export function exportDialog(host:ExportHost){
         if(closed)return;
         if(print.format==='print'){const laid=await pagesOfAsync(all,print,layoutOpts(()=>closed));if(!laid||closed)return;
           const one=new Set(all.map(z=>z.title)).size===1,on=all.flatMap(z=>z.days?.asked||[]).sort();
+          await auditBrowserScheduleExport('pdf',all.length,{format:print.format,period:on,views:all.map(z=>z.title)});
           printPdf(laid.doc,print,fileTitle({title:one?all[0].title:all[0].department,period:on.length?dayRange(on[0],on.at(-1)!):all[0].period,draft:all.some(z=>z.draft)},print));close();return;}
         // Every group empty in every range: nothing to save, said where Save is.
         if(each&&!files.length){failed=NOBODY;return;}
         const list=bundleFiles(items,print.include),enc=new TextEncoder();
         if(closed)return;
+        await auditBrowserScheduleExport('zip',files.length,{format:print.format,items:items.map(x=>({view:x.view,page:x.page}))});
         download(new Blob([zipStore([{name:list.contentsName,data:enc.encode(list.contents)},...files.map((f,k)=>({...f,name:list.names[k]}))])],{type:'application/zip'}),bundleName(department,items,print.include));
         if(each){const done=groupsSaved(files.length,[...new Set(skipped)]);notify(leavePartial?`${done.text} ${TERMS.leaveIncomplete}`:done.text,leavePartial?'warning':done.tone);}
         else notify(`Saved ${plural(files.length,print.format==='png'?'image':'file')} (.zip)`,'success');
@@ -2157,14 +2163,16 @@ export function exportDialog(host:ExportHost){
         locked=lockControls();host.keep?.(print);
         // A paged host draws afresh for the settings as chosen: the text saved as a file, the pages printed.
         if(paged){const out=await paged.pages(print);if(closed)return;
-          if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print);
+          if(out.text!==undefined){await auditBrowserScheduleExport('text',1,{format:print.format,name:out.name});download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);}
+          else if(out.doc){await auditBrowserScheduleExport('pdf',1,{format:print.format,name:out.name});printPdf(out.doc,print);}
           close();return;}
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=fileTitle(src,print);
-        if(print.format==='html'){const file=await webFile(from,print,()=>closed);if(!file)return;download(new Blob([file],{type:'text/html;charset=utf-8'}),name+'.html');}
-        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+(leftOfData(from,print)?' filtered':'')+'.csv');}
+        if(print.format==='html'){const file=await webFile(from,print,()=>closed);if(!file)return;await auditBrowserScheduleExport('text',1,{format:print.format,name});download(new Blob([file],{type:'text/html;charset=utf-8'}),name+'.html');}
+        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed){await auditBrowserScheduleExport('csv',Math.max(0,csv.split('\n').length-1),{format:print.format,name,filtered:leftOfData(from,print)});download(new Blob(['﻿'+csv],{type:'text/csv'}),name+(leftOfData(from,print)?' filtered':'')+'.csv');}}
         else if(print.format==='print'){
           const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
+          await auditBrowserScheduleExport('pdf',1,{format:print.format,name});
           printPdf(laid.doc,print,name);
         }else{
           // Layout + PNG rendering tracked through one cancellable progress line ("Making images · i of N").
@@ -2184,12 +2192,14 @@ export function exportDialog(host:ExportHost){
               files.push({name:fileName(`${name} page ${String(k+1).padStart(String(total).length,'0')}.png`),data:bytes});
             }
             if(closed)return;
+            await auditBrowserScheduleExport('zip',files.length,{format:print.format,name,pages:total});
             download(new Blob([zipStore(files)],{type:'application/zip'}),name+'.zip');
           }else{
             const at=page==='all'?1:Math.min(page,total);
             showProgress(1,1);
             await nextTick();if(closed)return;
             const png=await pagePng(doc,at-1,dpiOf(print),()=>closed);if(!png||closed)return;
+            await auditBrowserScheduleExport('png',1,{format:print.format,name,page:at,total});
             download(png,name+(total>1?` page ${at}`:'')+'.png');
             // Several pages: the dialog stays for the next one.
             // The page after it is of the document saved (its count, not a preview's); offered once the save ends.

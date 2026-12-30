@@ -2374,6 +2374,17 @@ class AuditRow(Schema):
     run_id: str | None = None
 
 
+class ExportRecordInput(Schema):
+    collection: Literal["schedule", "people", "rule", "account_invitations"]
+    view_hash: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    format: Literal["pdf", "png", "csv", "zip", "text"]
+    row_count: int = Field(ge=0, le=9_007_199_254_740_991, strict=True)
+    truncated: bool = Field(strict=True)
+    team: bool = Field(default=False, strict=True)
+    workspace_id: ID | None = None
+    baseline_id: ID | None = None
+
+
 class AuditActor(Schema):
     id: ID
     display_name: str | None

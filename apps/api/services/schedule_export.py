@@ -10,7 +10,7 @@ from sqlalchemy.orm import defer
 from apps.api import models as m
 from apps.api.auth import department_person, require_permission, require_role
 from apps.api.errors import require
-from apps.api.snapshots import project_draft_type_labels, workspace_shifts
+from apps.api.snapshots import project_draft_type_labels, snapshot_hash, workspace_shifts
 from packages.contracts import schemas as s
 from packages.domain import schedule_export as files
 from packages.domain.time import aware, local_midnight
@@ -386,15 +386,16 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
 
 def _record_export_audit(db, actor, *, target_id, private, reason, detail, correlation_id):
     """Record one schedule.export audit event with safe metadata only (target omitted for private drafts)."""
-    db.add(m.AuditEvent(
-        department_id=actor.department_id,
-        actor_id=actor.identity_id,
-        action="schedule.export",
-        target_id=None if private else target_id,
-        reason="Private draft operation" if private else reason,
-        detail={"private": True} if private else detail,
-        correlation_id=correlation_id,
-    ))
+    from .audit_log import record_export
+    safe = {key: value for key, value in (detail or {}).items()
+            if key in {"source", "format", "grouping", "row_count", "truncated", "personal", "kind", "sequence", "filters"}}
+    view_hash = snapshot_hash(safe)
+    record_export(db, actor.department_id, actor.identity_id, correlation_id, "schedule",
+                  view_hash, detail.get("format", "csv"), int(detail.get("row_count", 0)),
+                  truncated=bool(detail.get("truncated", False)), privacy_mode="private" if private else "standard",
+                  target_scope="private" if private else "department", target_id=None if private else target_id,
+                  reason="Private draft operation" if private else reason,
+                  detail_extra={"private": True} if private else detail)
 
 
 def _diagnostics_audit_filters(*, group_version_id=None, level=None, remediation_type=None, sort="priority"):
@@ -430,6 +431,7 @@ def _diagnostics_response(causes, *, title, file_label, kind, first, last, expor
         "X-Diagnostics-Unique-Keys": str(summary["unique_finding_key_count"]),
         "X-Diagnostics-Merged-Findings": str(summary["merged_finding_count"]),
         "X-Diagnostics-Deduplicated": "true" if summary["deduplicated"] else "false",
+        "X-Diagnostics-Row-Count": str(len(projected["rows"])),
     }
     return Response(body, media_type=media_type, headers=headers)
 
@@ -479,6 +481,7 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
             "source": "draft",
             "kind": "diagnostics",
             "format": export_format,
+            "row_count": int(response.headers["X-Diagnostics-Row-Count"]),
             "personal": False,
             **({"filters": filters} if filters else {}),
         },
@@ -543,6 +546,7 @@ def publication_diagnostics_export(db, actor, pub, projection, *, export_format=
             "kind": "diagnostics",
             "sequence": pub.sequence,
             "format": export_format,
+            "row_count": int(response.headers["X-Diagnostics-Row-Count"]),
             "personal": personal,
             **({"filters": filters} if filters else {}),
         },

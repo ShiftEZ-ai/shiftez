@@ -6,12 +6,12 @@ from sqlalchemy import and_, or_, select
 from apps.api import models as m
 from apps.api.auth import authenticate, require_role
 from apps.api.commands import execute
-from apps.api.db import transaction
+from apps.api.db import retry_write, transaction
 from apps.api.errors import Problem, require
 from apps.api.identity_store import pending_owner
 from apps.api.snapshots import snapshot_hash
 from packages.contracts import schemas as s
-from . import accounts, auth_configuration, organisation_settings
+from . import accounts, audit_log, auth_configuration, organisation_settings
 from .independence import today
 from .people import current_department_member
 
@@ -122,8 +122,15 @@ def apply(engine, settings, token, csrf, value, correlation_id):
             "The selection or its account checks changed. Preview staff onboarding again.", 409,
             {"ledger": ledger, "counts": counts(ledger)})
     invitations = []
+    def export_invitations():
+        totals = counts(ledger)
+        retry_write(engine, lambda db: audit_log.record_export(
+            db, actor.department_id, actor.identity_id, correlation_id, 'account_invitations',
+            value.expected_fingerprint, 'json', len(invitations),
+            truncated=bool(totals['ready'] or totals['stopped']), privacy_mode='restricted'))
+        return {"ledger": ledger, "counts": totals, "invitations": invitations}
     if counts(ledger)["conflict"]:
-        return {"ledger": ledger, "counts": counts(ledger), "invitations": invitations}
+        return export_invitations()
 
     for row in value.rows:
         person_id = row.person_id
@@ -163,4 +170,4 @@ def apply(engine, settings, token, csrf, value, correlation_id):
         else:
             ledger[person_id] = {"status": "conflict", "code": "INVITATION_RECEIPT_STALE"}
             break
-    return {"ledger": ledger, "counts": counts(ledger), "invitations": invitations}
+    return export_invitations()

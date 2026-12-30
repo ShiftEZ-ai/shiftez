@@ -13,6 +13,8 @@ import {SIGNED_OUT,runProviderRecoveryTab,showLogin,signInFor} from './sign_in.j
 import {lazy,warm} from './lazy.js';
 
 const app=lazy(()=>import('./app.js'));
+const rum=lazy(()=>import('./rum.js'));
+const startRum=()=>void rum.load().then(m=>m.start());
 /** The deployment's branding, read once per page load and never waited for: sign-in and start-up draw at once with what
  *  is shown (the generated names and the logo's empty place until it answers; unread or unreadable, the bundled ones). */
 const readBranding=()=>{
@@ -31,7 +33,7 @@ const connecting=()=>{const wait=skeleton('boot',`Connecting to ${brand().app_na
   document.querySelector('#main.boot>.sk-boot:not([data-born])')?.replaceWith(wait);};
 /** The start-up screen (index.html) keeps its emblem, its name and its line, whose clock ends in "Didn’t load in 1:00."
  *  with Retry (startup.ts), until the app is here. */
-const open=(failed?:unknown,come=app.load)=>come().then(m=>{connecting();return m.start(failed);},noApp);
+const open=(failed?:unknown,come=app.load)=>come().then(m=>{connecting();try{return m.start(failed);}finally{startRum();}},noApp);
 /** The app where the start-up screen's own clock no longer runs (after a read, or behind the sign-in form): no answer
  *  ends as any read's does. */
 const appInTime=()=>{

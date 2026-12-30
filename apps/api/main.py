@@ -146,6 +146,8 @@ class BodyLimitMiddleware:
                 maximum = s.SCORE_CHECK_LIMITS["file_bytes"] + 64 * 1024
             elif path == "/api/system/monitor-events":
                 maximum = s.MONITOR_LIMITS["body_bytes"]
+            elif path == "/api/telemetry/rum":
+                maximum = s.RUM_LIMITS["body_bytes"]
         try:
             declared = int(headers.get(b"content-length", b"0"))
         except ValueError:
@@ -5702,6 +5704,17 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
                                               collection_filter=collection_filter)
+
+    @app.post("/api/telemetry/rum", response_model=s.RumReceipt)
+    def receive_rum(sample: s.RumSample, request: Request):
+        # RUM is a read-authorised, non-mutating intake. It still uses the
+        # session identity for a shared database-backed abuse limit.
+        enforce(engine, "rum", [peer_key(request), session_identity(engine, request.cookies.get(cookie_name))], 30, 60,
+                "Too many telemetry samples; wait a minute and try again")
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            from .services import rum
+            return rum.record(actor, sample, request.state.correlation_id)
 
     @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):

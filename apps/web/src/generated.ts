@@ -2699,6 +2699,7 @@ export type FeatureRolloutInput = {
 export type FeatureRolloutList = {
   "rollouts": Array<FeatureRolloutEntry>;
   "organisations": Array<RolloutOrganisation>;
+  "organisations_next_cursor"?: string | null;
 };
 
 export type FeedbackCreate = {
@@ -5254,8 +5255,7 @@ export type PlatformOrganisation = {
 };
 
 export type PlatformOrganisationAdmin = {
-  "display_name": string;
-  "username": string;
+  "reference": string;
   "accepted_at": string | null;
   "invite_expires_at": string | null;
 };
@@ -5285,18 +5285,20 @@ export type PlatformOrganisationDetail = {
 export type PlatformOrganisationEvent = {
   "id": string;
   "action": string;
-  "actor": string;
-  "reason": string;
+  "actor": string | null;
+  "reason": string | null;
   "created_at": string;
 };
 
 export type PlatformOrganisationList = {
   "organisations": Array<PlatformOrganisation>;
   "total": number;
+  "next_cursor"?: string | null;
 };
 
 export type PlatformSupport = {
   "grants": Array<SupportGrantView>;
+  "next_cursor"?: string | null;
   "departments": Array<SupportDepartment>;
 };
 
@@ -8421,14 +8423,15 @@ export type SupportDepartment = {
 
 export type SupportGrantList = {
   "grants": Array<SupportGrantView>;
+  "next_cursor"?: string | null;
 };
 
 export type SupportGrantView = {
   "id": string;
   "department": string;
-  "requested_by": string;
+  "requested_by": string | null;
   "mine": boolean;
-  "reason": string;
+  "reason": string | null;
   "hours": number;
   "state": "pending" | "lapsed" | "declined" | "active" | "expired" | "ended";
   "created_at": string;

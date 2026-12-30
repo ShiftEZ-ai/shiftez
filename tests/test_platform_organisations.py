@@ -106,6 +106,24 @@ def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
     assert h.seed["organisation_id"] not in text and "Fictional" not in text
 
 
+def test_platform_list_is_cursor_paged_and_hides_administrator_identity(harbour):
+    h, organisation, _ = harbour
+    first = h.client("operator").get(PATH, params={"limit": 1})
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert len(page["organisations"]) == 1 and page["next_cursor"]
+    second = h.client("operator").get(PATH, params={"limit": 1, "cursor": page["next_cursor"]})
+    assert second.status_code == 200, second.text
+    assert {row["id"] for row in page["organisations"]}.isdisjoint(
+        {row["id"] for row in second.json()["organisations"]})
+    searched = h.client("operator").get(PATH, params={"search": "harbour", "limit": 1}).json()
+    row = next(row for row in searched["organisations"] if row["id"] == organisation)
+    assert set(row["first_admin"]) == {"reference", "accepted_at", "invite_expires_at"}
+    assert organisation not in row["first_admin"]["reference"]
+    detail = h.client("operator").get(f"{PATH}/{organisation}").json()
+    assert all(event["actor"] is None for event in detail["events"])
+
+
 def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
     h, organisation, client = harbour
     with transaction(h.app.state.engine, write=True) as db:

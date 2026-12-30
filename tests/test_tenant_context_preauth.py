@@ -6,6 +6,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from apps.api.auth import Actor
+import apps.api.db as db_module
 from apps.api.db import (OrganisationContextError, bind_organisation, bind_platform_scope, bind_session_token,
                          bind_worker_queue_scope, clear_organisation)
 
@@ -71,3 +72,29 @@ def test_platform_and_worker_scopes_are_mutually_exclusive_and_tenant_binding_cl
         assert db.info["rota_worker_queue_scope"] == "worker.queue"
         with pytest.raises(OrganisationContextError):
             bind_platform_scope(db, operator)
+
+
+@pytest.mark.parametrize(
+    ('bind_scope', 'scope_key', 'setting', 'value'),
+    [
+        (lambda db, _: bind_platform_scope(db, _), 'rota_platform_scope', db_module.PLATFORM_SCOPE_SETTING,
+         'platform.organisations'),
+        (lambda db, _: bind_worker_queue_scope(db), 'rota_worker_queue_scope', db_module.WORKER_QUEUE_SCOPE_SETTING,
+         'worker.queue'),
+    ],
+)
+def test_nested_rollback_restores_elevated_scope_info_and_guc(monkeypatch, bind_scope, scope_key, setting, value):
+    """SET LOCAL scope values disappear at a savepoint rollback and must be rebound from the saved context."""
+    engine = create_engine("sqlite://")
+    operator = Actor("identity", "department", str(uuid4()), "Synthetic operator", frozenset({"operator"}), None,
+                     "session")
+    rebound = []
+    monkeypatch.setattr(db_module, '_set_scope', lambda _connection, name, scope: rebound.append((name, scope)))
+    monkeypatch.setattr(db_module, '_clear_scope', lambda _connection, name: None)
+    with Session(engine) as db, db.begin():
+        bind_scope(db, operator)
+        savepoint = db.begin_nested()
+        db.info.pop(scope_key)
+        savepoint.rollback()
+        assert db.info[scope_key] == value
+        assert (setting, value) in rebound

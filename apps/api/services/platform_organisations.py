@@ -210,7 +210,13 @@ def set_paused(engine, authorise, organisation_id, paused, reason, settings, cor
 def billing_account(engine, authorise, organisation_id):
     """What one organisation owes and has paid. Read in a transaction of its own, bound to that organisation."""
     with transaction(engine) as db:
-        require_permission(authorise(db), PERMISSION)
+        actor = authorise(db)
+        require_permission(actor, PERMISSION)
+        # Authentication starts in the operator's home organisation. Switch to the explicit platform metadata
+        # scope before checking the requested organisation so forced RLS does not turn an authorized cross-org read
+        # into a misleading NOT_FOUND response.
+        clear_organisation(db)
+        bind_platform_scope(db, actor)
         _found(db, organisation_id)
     with transaction(organisation_engine(engine, organisation_id)) as db:
         return invoices.account_of(db, _found(db, organisation_id))

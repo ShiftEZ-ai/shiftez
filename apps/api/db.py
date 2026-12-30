@@ -2035,6 +2035,9 @@ def retain_snapshot_input_savepoint(session, transaction):
     if transaction.nested:
         state = _snapshot_stamp_state(session)
         state['savepoints'][transaction] = (set(state['general']), set(state['availability']), set())
+        session.info.setdefault('_rota_scope_savepoints', {})[transaction] = {
+            key: session.info.get(key) for key in ('rota_platform_scope', 'rota_worker_queue_scope')
+        }
 
 
 @event.listens_for(Session, 'after_commit')
@@ -2086,6 +2089,17 @@ def discard_rolled_back_snapshot(session, previous_transaction):
         ):
             if value := session.info.get(key):
                 _set_preauth(connection, setting, value)
+        scope_state = session.info.get('_rota_scope_savepoints', {}).pop(previous_transaction, None)
+        if scope_state is not None:
+            for key, setting in (("rota_platform_scope", PLATFORM_SCOPE_SETTING),
+                                 ("rota_worker_queue_scope", WORKER_QUEUE_SCOPE_SETTING)):
+                value = scope_state.get(key)
+                if value is None:
+                    session.info.pop(key, None)
+                    _clear_scope(connection, setting)
+                else:
+                    session.info[key] = value
+                    _set_scope(connection, setting, value)
 
 
 @event.listens_for(Session, 'after_rollback')
@@ -2099,6 +2113,7 @@ def discard_rolled_back_snapshot_inputs(session):
 @event.listens_for(Session, 'after_transaction_end')
 def discard_finished_snapshot_input_state(session, transaction):
     if transaction.parent is None:
+        session.info.pop('_rota_scope_savepoints', None)
         if (parents := session.info.pop('_request_parents', None)) is not None:
             parents.clear()
         session.info.pop('_request_authority', None)

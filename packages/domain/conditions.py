@@ -555,19 +555,28 @@ def with_tags(data, *, explain=False):
         data['_current_safety_scope_inputs'] = {**live, '_safety_person_tags': tagged['people']}
     # Callers can share the person maps with a frozen snapshot, including the live safety overlay.
     people = data.get('people', {})
-    for t in tags.values():
-        for pid in t['members'].get('people', []):
+    for tag_key, t in tags.items():
+        if not isinstance(t, dict):
+            continue
+        # Catalogue snapshots use the mapping key as the canonical tag UUID.
+        # Older or partial records may omit the redundant ``id`` field.
+        tag_id = tag_key or t.get('id')
+        name = t.get('name')
+        members = t.get('members')
+        if not tag_id or not name or not isinstance(members, dict):
+            continue
+        for pid in members.get('people', []):
             person = people.get(pid)
             if person is not None:
                 names = person.get('tags') or []
                 tag_ids = person.get('tag_ids') or []
-                if t['name'].lower() not in {h.lower() for h in names} or t['id'] not in tag_ids:
+                if name.lower() not in {h.lower() for h in names} or tag_id not in tag_ids:
                     if people is data['people']:
                         people = dict(people)
                     people[pid] = {**person,
-                                   'tags': names if t['name'].lower() in {h.lower() for h in names}
-                                   else [*names, t['name']],
-                                   'tag_ids': tag_ids if t['id'] in tag_ids else [*tag_ids, t['id']]}
+                                   'tags': names if name.lower() in {h.lower() for h in names}
+                                   else [*names, name],
+                                   'tag_ids': tag_ids if tag_id in tag_ids else [*tag_ids, tag_id]}
     if 'people' in data:
         data['people'] = people
 

@@ -2,6 +2,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from apps.api.auth import developer_scope_for, digest
 from apps.api.errors import Problem
@@ -130,3 +131,36 @@ def test_bearer_credentials_authenticate_real_routes_and_enforce_scopes(h):
     revoked = admin.post(f"/api/developer/applications/{application.json()['id']}/credentials/{issued.json()['credential_id']}/revoke")
     assert revoked.status_code == 200, revoked.text
     assert schedule.get("/api/schedule/days?start=2026-10-04&end=2026-10-05", headers=bearer).status_code == 401
+
+
+def test_bearer_commands_allow_server_transport_reject_browser_origin_and_rate_limit(h):
+    admin = h.client("admin")
+    application = admin.post("/api/developer/applications", json={
+        "name": "Synthetic limited command writer",
+        "kind": "service_token",
+        "scopes": ["schedule.write"],
+    })
+    assert application.status_code == 200, application.text
+    issued = admin.post(f"/api/developer/applications/{application.json()['id']}/credentials", json={})
+    assert issued.status_code == 200, issued.text
+    bearer = {"authorization": f"Bearer {issued.json()['secret']}"}
+    body = {"kind": "workspace.create",
+            "payload": {"name": "Bearer server transport", "starts_on": "2026-10-04", "ends_on": "2026-10-11"}}
+
+    # Server-to-server bearer transport has no ambient browser Origin header.
+    with TestClient(h.app, base_url=h.settings.public_origin) as server:
+        first = server.post("/api/commands", headers={**bearer, "idempotency-key": "bearer-rate-one"}, json=body)
+    assert first.status_code == 200, first.text
+
+    object.__setattr__(h.settings, "rate_commands_per_minute", 1)
+    with TestClient(h.app, base_url=h.settings.public_origin) as server:
+        limited = server.post("/api/commands", headers={**bearer, "idempotency-key": "bearer-rate-two"}, json=body)
+    assert limited.status_code == 429, limited.text
+    assert limited.json()["error"]["code"] == "RATE_LIMITED"
+
+    # A cookie-session browser request remains subject to the Origin boundary.
+    browser = h.client("admin")
+    browser.headers.pop("origin")
+    refused = browser.post("/api/commands", headers={"idempotency-key": "browser-origin-refused"}, json=body)
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "ORIGIN_REJECTED"

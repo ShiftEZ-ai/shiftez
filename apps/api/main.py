@@ -364,9 +364,13 @@ def create_app(settings: Settings | None = None, engine=None):
             refresh_correlation = ""
         request.state.refresh_correlation_id = refresh_correlation or None
         bearer_endpoint = request.url.path in {agent_oauth.AGENT_PATH, agent_oauth.TOKEN}
+        authorization = request.headers.get("authorization")
+        bearer_transport = bool(request.url.path.startswith("/api/") and authorization
+                               and authorization.partition(" ")[0].casefold() == "bearer")
         after_response = BackgroundTasks()
         request.state.database = db_work = RequestDatabase(
-            after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
+            after_response.add_task,
+            has_session_cookie=not (bearer_endpoint or bearer_transport) and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
         # Which notice kinds this tab can project: lists, counts, badges and command replies follow it alike.
         # EventSource cannot send headers, so the live stream names them in its query under the same name.
@@ -389,7 +393,7 @@ def create_app(settings: Settings | None = None, engine=None):
         outside_notice = request.method == "POST" and (request.url.path.rstrip("/") == "/api/system/monitor-events"
                                                        or request.url.path.startswith("/api/billing/notices/"))
         origin = request.headers.get("origin")
-        if bearer_endpoint:
+        if bearer_endpoint or bearer_transport:
             rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
         else:
             rejects_origin = not safe_method and not outside_notice and origin != settings.public_origin
@@ -6152,11 +6156,21 @@ def create_app(settings: Settings | None = None, engine=None):
             bearer = bearer_token(request)
             token = bearer or request.cookies.get(cookie_name)
             csrf = None if bearer else request.headers.get("x-csrf-token")
-            limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline)
-            # Authenticate at the route boundary so developer scope, tenant
-            # binding, and browser CSRF checks run before command dispatch.
-            with transaction(engine, deadline=deadline) as db:
-                actor_for(request, db, write=True)
+            # Bearer credentials have no session cookie to identify, so resolve
+            # their tenant-scoped application before counting the command. Cookie
+            # sessions retain their existing pre-dispatch identity lookup.
+            if bearer:
+                with transaction(engine, deadline=deadline) as db:
+                    actor = actor_for(request, db, write=True)
+                subject = f"developer:{actor.organisation_id}:{actor.developer_application_id}"
+                limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline,
+                                      subject=subject)
+            else:
+                limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline)
+                # Authenticate at the route boundary so browser CSRF checks run
+                # before command dispatch.
+                with transaction(engine, deadline=deadline) as db:
+                    actor_for(request, db, write=True)
             result = execute(engine, settings, token, csrf,
                              request.headers.get("idempotency-key"), command, request.state.correlation_id,
                              deadline=deadline)

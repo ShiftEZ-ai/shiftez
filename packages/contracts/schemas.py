@@ -6263,6 +6263,7 @@ class FindingFixPrefill(Schema):
     rule_id: str | None = None
     line: int | None = Field(default=None, exclude_if=lambda value: value is None)
     line_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    programme_ids: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
     scope: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -6277,7 +6278,7 @@ class FindingSeriesMatch(Schema):
 
 
 class FindingFixHint(Schema):
-    action: Literal['add_sessions', 'open_eligibility', 'open_leave', 'open_rotation',
+    action: Literal['add_sessions', 'open_eligibility', 'open_programmes', 'open_leave', 'open_rotation',
                     'open_rota', 'open_rule', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
     prefill: FindingFixPrefill
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
@@ -6419,7 +6420,8 @@ FIX_ACTION_LABELS = {
     'autoschedule_scoped': 'Auto-schedule these', 'clash': 'See the clash',
     'open_line': 'Change the rule…', 'review_targets': 'Review targets', 'rebalance': 'Rebalance',
     'choose_cover': 'Choose cover', 'adjust_rota': 'Allow for this rota…',
-    'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it', 'open_leave': 'See the leave',
+    'add_sessions': 'Add sessions', 'open_eligibility': 'Who can work it', 'open_programmes': 'Open programmes',
+    'open_leave': 'See the leave',
     'open_rotation': 'See the rotation', 'refresh_sessions': 'Refresh sessions',
     'review_changes': 'Review department changes',
 }
@@ -6428,7 +6430,7 @@ FIX_GROUP_LABELS = {'plan_duties': 'Plan more duties', 'share_work': 'Share work
 FIX_ACTION_GROUPS = {
     'assign': 'plan_duties', 'assign_supervisor': 'plan_duties', 'autoschedule_scoped': 'plan_duties',
     'add_sessions': 'plan_duties', 'rebalance': 'share_work', 'choose_cover': 'who_can_work',
-    'open_eligibility': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
+    'open_eligibility': 'who_can_work', 'open_programmes': 'who_can_work', 'clash': 'review_rule', 'open_line': 'review_rule',
     'adjust_rota': 'review_rule', 'review_targets': 'review_rule', 'refresh_sessions': 'review_rule',
     'review_changes': 'review_rule',
 }
@@ -14678,6 +14680,7 @@ class BulkPreviewItem(Schema):
     before: dict[str, Any] = Field(default_factory=dict)
     after: dict[str, Any] = Field(default_factory=dict)
     issues: list[BulkIssue] = Field(default_factory=list)
+    leavers: RuleLeavers | None = None
     record: dict[str, Any] = Field(default_factory=dict)
     results: list[dict[str, Any]] = Field(default_factory=list, description=
         'Session-creation children include their saved session and final draft/check summary. '

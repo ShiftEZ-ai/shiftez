@@ -190,6 +190,7 @@ def exclusion(source, actor, shift, person_id, reason):
                                          if key != 'collection' and key in row}} for row in rows]
     action = {'ELIGIBILITY_MISSING': ('open_eligibility', 'eligibility.create'),
               'ELIGIBILITY_ENDED': ('open_eligibility', 'eligibility.create'),
+              'PROGRAMME_MISSING': ('open_programmes', 'catalogue.programmes'),
               'UNAVAILABLE': ('open_leave', 'availability.update'),
               'RESTRICTION': ('review_assignments', 'rule.propose')}.get(code)
     roles, remediation_path = _remediation_meta(code)
@@ -203,7 +204,8 @@ def exclusion(source, actor, shift, person_id, reason):
             'ends_on': ((aware(shift['end']).astimezone(zone) - timedelta(microseconds=1)).date() + timedelta(days=1)).isoformat(),
             'person_id': person_id, 'shift_ids': [shift['id']], 'rule_id': reason.get('rule_id'),
             'service_ids': [reason['service_id']] if reason.get('service_id') else shift['service_ids'],
-            'assignment_type_ids': [shift['assignment_type_id']]}}]
+            'assignment_type_ids': [shift['assignment_type_id']],
+            **({'programme_ids': list(reason['programme_ids'])} if reason.get('programme_ids') else {})}}]
     return {'code': code, 'failure_class': failure_class_for(code), **({'evidence_state': state} if state else {}),
             **{key: reason[key] for key in ('service_id', 'rule_id', 'capability_id', 'allowed_category_ids', 'programme_ids') if key in reason},
             'related_records': refs, 'owner_roles': list(roles), 'remediation_path': remediation_path, 'fix_hints': hints}

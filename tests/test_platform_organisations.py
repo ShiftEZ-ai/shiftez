@@ -118,6 +118,10 @@ def test_revoked_operator_session_cannot_write_even_with_step_up(platform):
 
 def test_platform_write_rejects_a_mismatched_session_header(platform):
     client = platform.client("operator")
+    current = client.get("/api/me")
+    assert current.status_code == 200
+    healthy = client.post(PATH, json=value(), headers={"x-session-id": current.headers["x-session-id"]})
+    assert healthy.status_code == 200, healthy.text
     refused = client.post(PATH, json=value(), headers={"x-session-id": str(uuid4())})
     assert refused.status_code == 401 and refused.json()["error"]["code"] == "SESSION_EXPIRED"
 

@@ -46,7 +46,7 @@ def claim_from_oidc_claims(
         issued = datetime.fromtimestamp(authenticated, UTC)
     except (OverflowError, OSError, ValueError):
         return None, None
-    moment = now or datetime.now(UTC)
+    moment = now or m.now()
     if issued > moment + timedelta(seconds=30):
         return None, None
     return PHISHING_RESISTANT, issued

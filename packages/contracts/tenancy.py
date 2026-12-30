@@ -164,7 +164,8 @@ TABLES = {
     "job_feasibility_results": Table(via("job_id", "jobs"), "payload"),
     "invoice_settings": Table(platform("The seller, tax and numbering of every invoice")),
     "jobs": Table(DEPARTMENT,
-        "input_snapshot resume_state resume_checkpoint search_control result read_metadata "
+        "input_snapshot trace_metadata resume_state resume_checkpoint search_control "
+        "result read_metadata "
         "result_summary progress supersedes"),
     "leave_balance_policies": Table(DEPARTMENT, "definition previous_definition"),
     "leave_types": Table(DEPARTMENT),

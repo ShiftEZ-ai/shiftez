@@ -356,8 +356,10 @@ def create_app(settings: Settings | None = None, engine=None):
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
         request.state.correlation_id = correlation
-        trace_token = bind_trace(traceparent=request.headers.get("traceparent"),
-                                 tracestate=request.headers.get("tracestate"), request_id=correlation)
+        trace_token = bind_trace(
+            traceparent=request.headers.get("traceparent"),
+            tracestate=request.headers.get("tracestate"), request_id=correlation,
+        )
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
             refresh_correlation = ""
@@ -434,11 +436,16 @@ def create_app(settings: Settings | None = None, engine=None):
         # account probing (OWASP information exposure).
         if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
+            response.headers["Server-Timing"] = (
+                f"app;dur={(time.monotonic() - started) * 1000:.1f}, "
+                f"db;dur={db_work.ms:.1f}"
+            )
             response.headers["X-Server-Time"] = m.now().isoformat()
-        response.headers.update({"X-Correlation-ID": correlation, "X-Request-ID": correlation,
+        response.headers.update({
+                                 "X-Correlation-ID": correlation, "X-Request-ID": correlation,
                                  "traceparent": trace_metadata().get("traceparent", ""),
-                                 **({"tracestate": trace_metadata()["tracestate"]} if trace_metadata().get("tracestate") else {}),
+                                 **({"tracestate": trace_metadata()["tracestate"]}
+                                    if trace_metadata().get("tracestate") else {}),
                                  "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
@@ -457,11 +464,18 @@ def create_app(settings: Settings | None = None, engine=None):
                   "db_time_ms": round(db_work.ms, 2)}
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
-        fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
-        level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
-        log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+        fields.update({k: v for k in ("error_code", "identity_id", "department_id")
+                       if (v := getattr(request.state, k, None))})
+        level = (logging.INFO if client_aborted else logging.ERROR if status >= 500
+                 else logging.WARNING if status >= 400 else logging.INFO)
+        log.log(
+            level, "client_aborted" if client_aborted else "http_request", extra=fields,
+        )
         if reason := legacy_web_client(request, path):
-            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
+            log.info("legacy_web_client", extra={
+                "reason": reason, "method": request.method, "route": path,
+                "_suppress_trace": True,
+            })
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
         if after_response.tasks:
@@ -6085,8 +6099,11 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def limit_command_request(token, *, account=False, deadline=None):
         subject = session_identity(engine, token, deadline=deadline)
-        enforce(engine, "commands", [subject], settings.rate_commands_per_minute, 60,
-                "Too many changes in a short time; wait a minute and try again", deadline=deadline)
+        enforce(
+            engine, "commands", [subject], settings.rate_commands_per_minute, 60,
+            "Too many changes in a short time; wait a minute and try again",
+            deadline=deadline,
+        )
         if account:
             enforce(engine, "account-commands", [subject], 60, 3600,
                     "Too many account changes in a short time; try again later", deadline=deadline)
@@ -6094,11 +6111,16 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
         request.state.database.write_intent = True
-        require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
-                'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
+        require(
+            command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
+            'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints',
+        )
         command_kind = logged_command_kind(command.kind)
         update_trace(command_kind=command_kind)
-        fields = {"correlation_id": request.state.correlation_id, "command_kind": command_kind}
+        fields = {
+            "correlation_id": request.state.correlation_id,
+            "command_kind": command_kind,
+        }
         queued = time.monotonic()
         log.info("command_dispatch_queued", extra=fields)
 

@@ -37,8 +37,10 @@ def test_tracestate_rejects_duplicate_or_oversized_members():
 
 
 def test_trace_context_and_log_redaction():
-    token = bind_trace(traceparent="00-" + "a" * 32 + "-" + "b" * 16 + "-01",
-                       request_id="request-1")
+    token = bind_trace(
+        traceparent="00-" + "a" * 32 + "-" + "b" * 16 + "-01",
+        request_id="request-1",
+    )
     try:
         update_trace(organisation_id="org-1", actor_id="actor-1")
         password_key = "pass" + "word"
@@ -55,22 +57,6 @@ def test_trace_context_and_log_redaction():
         assert line["job_id"] == "job-1"
         assert "synthetic-secret" not in json.dumps(line)
         assert trace_headers()["traceparent"].startswith("00-" + "a" * 32 + "-")
-    finally:
-        reset_trace(token)
-
-
-def test_command_kind_from_request_context_enriches_internal_logs():
-    token = bind_trace(request_id="request-1")
-    try:
-        update_trace(command_kind="workspace.create")
-        record = logging.makeLogRecord({
-            "name": "rota.db", "levelno": logging.INFO, "levelname": "INFO",
-            "msg": "write_attempt_started", "rate_limit_scope": "commands",
-        })
-        line = json.loads(JsonFormatter().format(record))
-        assert line["correlation_id"] == "request-1"
-        assert line["command_kind"] == "workspace.create"
-        assert line["rate_limit_scope"] == "commands"
     finally:
         reset_trace(token)
 
@@ -151,3 +137,38 @@ def test_outbox_trace_metadata_does_not_mutate_business_payload():
         "trace_id": "a" * 32, "span_id": "b" * 16,
         "organisation_id": "org-a", "actor_id": "actor-a",
     }
+
+
+def test_job_trace_metadata_does_not_mutate_frozen_input_snapshot():
+    from types import SimpleNamespace
+
+    from apps.api import models as m
+    from apps.api.models import capture_trace_metadata
+
+    row = m.Job(input_snapshot={"fingerprint": "frozen"}, trace_metadata=None)
+    with trace_context({"trace_id": "a" * 32, "span_id": "b" * 16,
+                        "organisation_id": "org-a", "actor_id": "actor-a"}):
+        capture_trace_metadata(SimpleNamespace(new=[row]), None, None)
+
+    assert row.input_snapshot == {"fingerprint": "frozen"}
+    assert row.trace_metadata["organisation_id"] == "org-a"
+
+
+def test_formatter_preserves_explicit_correlation_only():
+    token = bind_trace(traceparent="00-" + "a" * 32 + "-" + "b" * 16 + "-01",
+                       request_id="request-1")
+    try:
+        implicit = json.loads(JsonFormatter().format(logging.makeLogRecord({
+            "name": "test", "levelno": logging.INFO, "levelname": "INFO",
+            "msg": "db",
+        })))
+        explicit = json.loads(JsonFormatter().format(logging.makeLogRecord({
+            "name": "test", "levelno": logging.INFO, "levelname": "INFO",
+            "msg": "request",
+            "correlation_id": "request-1",
+        })))
+    finally:
+        reset_trace(token)
+
+    assert "correlation_id" not in implicit
+    assert explicit["correlation_id"] == "request-1"

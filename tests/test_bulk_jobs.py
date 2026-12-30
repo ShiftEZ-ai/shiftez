@@ -191,6 +191,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from sqlalchemy import text
 from .test_organisation_row_security import owned  # noqa: F401
+from .test_postgres_roles import runtime  # noqa: F401
 
 
 def _async_people(h, count=51):
@@ -318,10 +319,11 @@ def test_real_worker_savepoint_rolls_back_partial_failing_chunk(h):
     from apps.api.services import bulk_jobs as worker
     assert worker.process_one(h.app.state.engine, h.settings, 'savepoint-worker') is True
     detail = _job_detail(h, job_id)
-    assert detail['status'] in {'failed', 'partial'}
-    assert detail['failed_items'] >= 1
+    assert detail['status'] == 'failed'
+    assert detail['failed_items'] == 50
+    assert detail['changed_items'] == 0
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.Person, person_ids[0]).title != 'Savepoint title'
+        assert db.scalar(select(func.count()).select_from(m.Membership).where(m.Membership.person_id.in_(person_ids))) == 0
 
 
 def test_real_http_job_tenant_scope_and_paused_org_skip(h):

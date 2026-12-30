@@ -2,7 +2,7 @@
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from .conditions import change_points, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout
+from .conditions import change_points, cover_trigger_ids, safety_scope_inputs, scope_matches_throughout, tag_scope
 from .recurrence import inactive, series_candidate_allowed
 from .time import aware, dated_span, local_midnight, overlaps, week_start_of
 
@@ -44,8 +44,8 @@ def selected_tier(data, policy, shift, a, b):
     # uses the entire structural population and all opportunities in the configured period.
     data = data.get('_staffing_selection_source', data)
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
-    order = rule.get('selection_order') or []
     scope_data = safety_scope_inputs(data, rule)
+    order = tuple(tag_scope(scope_data, {'conditions': tier}) for tier in (rule.get('selection_order') or ()))
     cache = data.get('_staffing_selection_cache')
     zone = data['organisation']['timezone']
     if rule.get('selection_period', 'duty') == 'week':

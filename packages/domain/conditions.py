@@ -558,10 +558,16 @@ def with_tags(data, *, explain=False):
     for t in tags.values():
         for pid in t['members'].get('people', []):
             person = people.get(pid)
-            if person is not None and t['name'].lower() not in {h.lower() for h in person.get('tags') or []}:
-                if people is data['people']:
-                    people = dict(people)
-                people[pid] = {**person, 'tags': (person.get('tags') or []) + [t['name']]}
+            if person is not None:
+                names = person.get('tags') or []
+                tag_ids = person.get('tag_ids') or []
+                if t['name'].lower() not in {h.lower() for h in names} or t['id'] not in tag_ids:
+                    if people is data['people']:
+                        people = dict(people)
+                    people[pid] = {**person,
+                                   'tags': names if t['name'].lower() in {h.lower() for h in names}
+                                   else [*names, t['name']],
+                                   'tag_ids': tag_ids if t['id'] in tag_ids else [*tag_ids, t['id']]}
     if 'people' in data:
         data['people'] = people
 
@@ -633,6 +639,27 @@ def with_tags(data, *, explain=False):
     if changed:
         data['policies'] = new_policies
     return data
+
+
+def person_tag_values(data, person_id):
+    """Return a person's canonical tag IDs and display names for condition matching.
+
+    Person catalogue rows retain the historical display-name ``tags`` field, while
+    authored condition trees and ``selection_order`` use tag IDs.  Keeping both
+    representations in the evaluator makes raw snapshots and catalogue previews
+    agree without ever comparing an ID to a name by accident.
+    """
+    people = data.get('_safety_person_tags', data.get('people', {})) or {}
+    person = people.get(person_id, {}) or {}
+    values = {str(tag).lower() for tag in person.get('tags') or ()}
+    values.update(str(tag).lower() for tag in person.get('tag_ids') or ())
+    tags = data.get('tags') or {}
+    for tag_id, tag in tags.items():
+        if person_id in (tag.get('members') or {}).get('people', ()):
+            values.add(str(tag_id).lower())
+            if tag.get('name'):
+                values.add(str(tag['name']).lower())
+    return values
 
 
 def _tagged_line(data, line, *, explain=False):
@@ -1454,8 +1481,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
         if field == OVERRIDDEN:
             return overridden(values, False)
         if field == 'tags':
-            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
-            return {t.lower() for t in person.get('tags') or []}
+            return person_tag_values(data, person_id)
         if field == 'category_ids':
             return categories_for(data, person_id, held_a, held_b)
         if field == 'capability_ids':
@@ -3593,7 +3619,7 @@ PERSON_FACTS = {
     'category_ids': _held('memberships', 'category_id'),
     'programme_ids': _held('programme_memberships', 'programme_id'),
     'tags': lambda data, person_id, line, a, b: _asked_for(
-        line, data.get('_safety_person_tags', data['people']).get(person_id, {}).get('tags') or (), lambda tag: str(tag).lower()),
+        line, person_tag_values(data, person_id), lambda tag: str(tag).lower()),
     'person_ids': lambda data, person_id, line, a, b: _asked_for(line, (person_id,)),
     # The dates of a person's own number are none of the person's: all of them count.
     OWN_LINE: lambda data, person_id, line, a, b: frozenset(
@@ -4131,8 +4157,7 @@ def _witness_profile(data, cache, scope, person_id, a, b, department_id):
              frozenset(lines for lines, ids in alike.items() if any(sid not in at for sid in ids))]
     for field in sorted(reading['fields']):
         if field == 'tags':
-            person = data.get('_safety_person_tags', data['people']).get(person_id, {})
-            facts.append(frozenset(tag.lower() for tag in person.get('tags') or []))
+            facts.append(frozenset(person_tag_values(data, person_id)))
         elif field in _WITNESS_ROWS:
             table, columns = _WITNESS_ROWS[field]
             facts.append(frozenset((*(row.get(column) for column in columns), *span(row))

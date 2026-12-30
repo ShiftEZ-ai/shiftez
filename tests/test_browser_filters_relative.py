@@ -714,6 +714,8 @@ out.text_capital_contains_i = c.lineMatches(typed('name', 'contains', {kind: 'ab
 out.legacy_tag_is_not_upper = c.lineMatches({field: 'tags', op: 'none', values: ['NIGHT']}, ['NIGHT']);
 out.typed_tag_is_not_lower = c.lineMatches(typed('tags', 'none', {kind: 'absolute', value: ['night']}), ['NIGHT']);
 out.typed_tag_is_upper = c.lineMatches(typed('tags', 'any', {kind: 'absolute', value: ['Night']}), ['NIGHT']);
+out.tag_uuid_matches_display_name = c.lineMatches({field: 'tags', op: 'any', values: ['tag-primary']}, ['Lead Primary'], undefined, undefined, ['tag-primary']);
+out.tag_uuid_matches_when_display_name_is_only_payload = c.lineMatches({field: 'tags', op: 'any', values: ['tag-backup']}, [], undefined, undefined, ['tag-backup']);
 out.typed_all_of_nothing = c.lineMatches(typed('tags', 'all', {kind: 'absolute', value: []}), ['a']);
 out.empty_reads_raw_values = c.lineMatches({field: 'category_ids', op: 'empty', values: []}, ['No current rank'], undefined, undefined, []);
 out.not_empty_reads_raw_values = c.lineMatches({field: 'category_ids', op: 'not_empty', values: []}, ['No current rank'], undefined, undefined, []);
@@ -748,6 +750,7 @@ def test_the_client_reads_literal_operands_tags_empties_and_failures_as_the_serv
     out = _json.loads(subprocess.run([node, '--input-type=module', '-e', CLIENT_CHECKS, folder.as_uri() + '/'],
                                      capture_output=True, text=True, check=True, timeout=20).stdout)
     assert out['legacy_tag_is_not_upper'] is False and out['typed_tag_is_not_lower'] is False and out['typed_tag_is_upper'] is True, out
+    assert out['tag_uuid_matches_display_name'] is True and out['tag_uuid_matches_when_display_name_is_only_payload'] is True, out
     assert out['typed_all_of_nothing'] is False, out
     # Lowered as the server's lower() does, whatever the browser's language (#470 #3).
     assert out['text_dotted_capital_is_i'] is False and out['text_dotted_capital_is_i_dot'] is True, out

@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.api.auth import developer_scope_for, digest
+from apps.api.commands import require_developer_command_scope
 from apps.api.errors import Problem
 from apps.api.services import developer_credentials
 
@@ -82,6 +83,22 @@ def test_developer_scope_route_map_is_explicit(path, method, scope):
     assert developer_scope_for(request) == scope
 
 
+@pytest.mark.parametrize("kind", ["workspace.create", "shift.update", "availability.update", "request.create"])
+def test_schedule_write_maps_only_supported_schedule_commands(kind):
+    actor = SimpleNamespace(developer_credential_id="credential", developer_scopes=frozenset({"schedule.write"}))
+    require_developer_command_scope(actor, SimpleNamespace(kind=kind))
+
+
+@pytest.mark.parametrize("kind", [
+    "account.end_other_sessions", "organisation.settings", "role.grant", "identity.bind",
+    "billing.plan.save", "department.sessions", "unknown.mutation",
+])
+def test_schedule_write_denies_administrative_and_unmapped_commands(kind):
+    actor = SimpleNamespace(developer_credential_id="credential", developer_scopes=frozenset({"schedule.write"}))
+    with pytest.raises(Problem, match="command scope"):
+        require_developer_command_scope(actor, SimpleNamespace(kind=kind))
+
+
 def test_bearer_credentials_authenticate_real_routes_and_enforce_scopes(h):
     admin = h.client("admin")
     application = admin.post("/api/developer/applications", json={
@@ -125,6 +142,15 @@ def test_bearer_credentials_authenticate_real_routes_and_enforce_scopes(h):
         **body, "payload": {**body["payload"], "name": "Bearer command conflict"},
     })
     assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    for number, kind in enumerate((
+        "account.end_other_sessions", "organisation.settings", "role.grant", "identity.bind",
+        "billing.plan.save", "department.sessions", "unknown.mutation",
+    )):
+        denied = schedule.post("/api/commands", headers={
+            **writer, "idempotency-key": f"developer-command-denied-{number}"
+        }, json={"kind": kind, "payload": {}})
+        assert denied.status_code == 403, (kind, denied.text)
+        assert denied.json()["error"]["code"] == "INSUFFICIENT_SCOPE"
     management = schedule.post("/api/developer/applications", headers=bearer,
                                json={"name": "No", "kind": "service_token", "scopes": ["schedule.read"]})
     assert management.status_code == 403 and management.json()["error"]["code"] == "INSUFFICIENT_SCOPE"

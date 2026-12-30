@@ -50,7 +50,8 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
                    session_actor, refuse_support_change, bearer_token)
 from .auth import require_developer_scope
-from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
+from .commands import (execute, authorize_receipt, logged_command_kind, command_roles, receipt_result,
+                       require_developer_command_scope)
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, DatabaseWriterBusy, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
@@ -6162,6 +6163,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if bearer:
                 with transaction(engine, deadline=deadline) as db:
                     actor = actor_for(request, db, write=True)
+                    require_developer_command_scope(actor, command)
                 subject = f"developer:{actor.organisation_id}:{actor.developer_application_id}"
                 limit_command_request(token, account=command.kind.startswith("account."), deadline=deadline,
                                       subject=subject)

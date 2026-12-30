@@ -92,6 +92,8 @@ class Table:
     # JSON and binary formats inherit this row's owner. List columns explicitly so additions need review.
     stored: str = ""
     logical_key: bool = False
+    # Export artifacts never contain credential material, even when the owning row is otherwise exportable.
+    secret_columns: tuple[str, ...] = ()
 
 
 DIRECT = Owner("organisation", scope="organisation_id")
@@ -100,15 +102,15 @@ WORKSPACE = via("workspace_id", "workspaces")
 
 TABLES = {
     "absence_report_settings": Table(DEPARTMENT),
-    "account_links": Table(DEPARTMENT),
+    "account_links": Table(DEPARTMENT, secret_columns=("token_hash",)),
     "accounts": Table(platform("Sign-in accounts")),
     "agent_calls": Table(via("grant_id", "agent_grants")),
     "agent_clients": Table(platform("Registered client metadata"), "redirect_uris"),
     "agent_consents": Table(platform("Pending client consent"), "scopes"),
     "agent_grants": Table(DIRECT, "scopes"),
-    "agent_tokens": Table(via("grant_id", "agent_grants")),
+    "agent_tokens": Table(via("grant_id", "agent_grants"), secret_columns=("token_hash",)),
     "ai_calls": Table(DEPARTMENT),
-    "ai_provider_profiles": Table(DEPARTMENT, "reasoning"),
+    "ai_provider_profiles": Table(DEPARTMENT, "reasoning", secret_columns=("key_ciphertext",)),
     "announcement_receipts": Table(Owner("organisation", parents=(
         ("content_id", "department_content"), ("event_occurrence_id", "event_occurrences")))),
     "application_branding": Table(platform("Installation branding"), "data previous"),
@@ -121,7 +123,7 @@ TABLES = {
     "availability": Table(DEPARTMENT),
     "availability_patterns": Table(DEPARTMENT, "weekdays"),
     "benchmark_results": Table(DEPARTMENT, "workspace_ids report"),
-    "billing_checkouts": Table(DIRECT),
+    "billing_checkouts": Table(DIRECT, secret_columns=("token",)),
     "billing_details": Table(DIRECT),
     "billing_invoices": Table(DIRECT, "lines taxes seller buyer"),
     "billing_payments": Table(DIRECT),
@@ -129,7 +131,7 @@ TABLES = {
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
     "bulk_staged": Table(DEPARTMENT, "payload"),
-    "calendar_feeds": Table(DEPARTMENT, "hidden_event_type_ids"),
+    "calendar_feeds": Table(DEPARTMENT, "hidden_event_type_ids", secret_columns=("token_hash",)),
     "capabilities": Table(DEPARTMENT),
     "capability_grants": Table(DEPARTMENT),
     "catalogue_conversions": Table(DEPARTMENT, "manifest plan proof"),
@@ -159,7 +161,7 @@ TABLES = {
     "identities": Table(platform("Sign-in identities")),
     "import_batches": Table(DEPARTMENT, "rows"),
     "import_sources": Table(DEPARTMENT, "made_by extraction result content"),
-    "integration_credentials": Table(DEPARTMENT, "token_ciphertext"),
+    "integration_credentials": Table(DEPARTMENT, "token_ciphertext", secret_columns=("token_ciphertext",)),
     "job_candidate_evidence": Table(via("job_id", "jobs"), "payload"),
     "job_feasibility_results": Table(via("job_id", "jobs"), "payload"),
     "invoice_settings": Table(platform("The seller, tax and numbering of every invoice")),
@@ -172,12 +174,12 @@ TABLES = {
     "location_types": Table(DEPARTMENT),
     "locations": Table(DEPARTMENT),
     "login_attempts": Table(platform("Sign-in throttling")),
-    "mailbox_connections": Table(DEPARTMENT),
-    "mailbox_oauth_flows": Table(DEPARTMENT),
+    "mailbox_connections": Table(DEPARTMENT, secret_columns=("encrypted_refresh_token",)),
+    "mailbox_oauth_flows": Table(DEPARTMENT, secret_columns=("encrypted_verifier",)),
     "memberships": Table(DEPARTMENT),
     "mentorships": Table(DEPARTMENT, "assignment_type_ids service_ids"),
     "monitor_incidents": Table(DEPARTMENT, "raw_payload"),
-    "monitor_integrations": Table(DEPARTMENT),
+    "monitor_integrations": Table(DEPARTMENT, secret_columns=("token_hash",)),
     "notification_policy_versions": Table(DEPARTMENT, "definition"),
     "notification_preference_versions": Table(DEPARTMENT, "definition"),
     "notifications": Table(via("outbox_id", "outbox")),
@@ -215,7 +217,8 @@ TABLES = {
     "push_enrollments": Table(DEPARTMENT),
     "push_installations": Table(DEPARTMENT),
     "push_provider_states": Table(platform("Transport authorisation and backoff")),
-    "push_subscription_versions": Table(via("installation_id", "push_installations")),
+    "push_subscription_versions": Table(via("installation_id", "push_installations"),
+        secret_columns=("endpoint_ciphertext", "p256dh_ciphertext", "auth_ciphertext")),
     "push_transport_leases": Table(via("outbox_id", "outbox")),
     "pwa_system_versions": Table(platform("Installation push configuration"), "definition"),
     "rate_limits": Table(platform("Service throttling")),
@@ -237,7 +240,7 @@ TABLES = {
     "rule_acknowledgements": Table(DEPARTMENT),
     "rule_source_bindings": Table(DEPARTMENT, "data"),
     "scheduling_facts": Table(DEPARTMENT, "data"),
-    "score_check_extraction_jobs": Table(DEPARTMENT, "result"),
+    "score_check_extraction_jobs": Table(DEPARTMENT, "result", secret_columns=("claim_token",)),
     "score_check_gap_decisions": Table(DEPARTMENT, "replacement"),
     "score_check_import_batches": Table(DEPARTMENT, "gaps provider_snapshot"),
     "score_settings_versions": Table(DEPARTMENT, "definition"),
@@ -245,7 +248,7 @@ TABLES = {
     "services": Table(DEPARTMENT),
     # The activity store can be attached separately. Its primary key is a logical reference.
     "session_activity": Table(via("session_id", "sessions"), logical_key=True),
-    "sessions": Table(DEPARTMENT),
+    "sessions": Table(DEPARTMENT, secret_columns=("token_hash", "csrf_hash", "oidc_id_token")),
     "shift_services": Table(via("shift_id", "shifts")),
     "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped closure_source_absences"),
     "source_mappings": Table(DEPARTMENT),

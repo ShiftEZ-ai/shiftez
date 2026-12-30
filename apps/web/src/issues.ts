@@ -4,7 +4,7 @@ import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {command,request,sessionRefusal,UnavailableChange,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
-import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,acceptedIn,issueKey,takesOver,type Taken} from './findings.js';
+import {leaveDates,leavePill,issueKind,findingNumbers,leadRejectionText,alsoShort,causeText,causeHead,acceptedIn,issueKey,takesOver,type Taken} from './findings.js';
 import type {FillIssue} from './planner_week.js';
 import {cancelButtons,type Clash} from './double_booking.js';
 import {RULE_KINDS,catalogueEntryOf,allowsException} from './form_facts.js';
@@ -138,7 +138,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
   // Dates stay whole while the recorded explanation wraps normally.
   const detail=(r:Issue):Child=>r.f.leave?el('span',{},dateUnits([leaveDates(r.f.leave)]),r.f.leave.note?' · '+r.f.leave.note:'',alsoShort(r.f)?' · '+alsoShort(r.f):''):findingNumbers(r.f);
   // What the fill panel keeps in view for a session's issue: its rule (or kind), why, and its numbers.
-  const fillIssue=(r:Issue):FillIssue=>({key:r.key,title:kind(r),detail:[causeText(r.f)||r.f.message,findingNumbers(r.f)].filter(Boolean).join(' · '),...(r.f.rule_id?{rule_id:r.f.rule_id}:{}),severity:r.f.severity});
+  const fillIssue=(r:Issue):FillIssue=>({key:r.key,title:kind(r),detail:[causeText(r.f)||r.f.message,findingNumbers(r.f),leadRejectionText(r.f)].filter(Boolean).join(' · '),...(r.f.rule_id?{rule_id:r.f.rule_id}:{}),severity:r.f.severity});
   // What is wrong, in plain words first: the server's cause ("there are no UCC sessions in this rota: needs 1; 0
   // exist…") or what the check said; then how strong the rule is and the numbers behind it (F5).
   const plain=(r:Issue)=>{const f=r.f,cause=causeText(f),msg=f.message&&f.message!==ruleName(f)?String(f.message):'';

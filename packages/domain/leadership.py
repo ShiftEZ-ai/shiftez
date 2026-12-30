@@ -875,6 +875,132 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
     return existing_order.get(pid, [])
 
 
+_REJECTION_DIMENSIONS = {
+    # These are deliberately stable, privacy-safe categories.  Finding details carry
+    # counts only, never the person or record identifiers from the evidence rows.
+    'UNAVAILABLE': 'availability',
+    'EXTERNAL_ROTATION': 'rotation',
+    'RESTRICTION': 'restriction',
+    'RANK_NOT_ALLOWED': 'rank',
+    'MEMBERSHIP_MISSING': 'membership',
+    'ELIGIBILITY_MISSING': 'service_eligibility',
+    'PROGRAMME_MISSING': 'programme',
+    'CAPABILITY_NOT_GRANTED': 'capability',
+    'NOT_ELIGIBLE': 'eligibility',
+    'PERSON_INACTIVE': 'inactive',
+    'LEAD_NOT_QUALIFIED': 'lead_qualification',
+    'LEAD_CONTINUITY': 'continuity',
+    'LEAD_ORDER': 'priority_tier',
+    'MIN_REST': 'rest',
+    'TRAVEL_BUFFER': 'rest',
+    'TIME_OVERLAP': 'conflicting_duty',
+}
+
+
+def _lead_requirement_dimensions(requirement):
+    """Return configured, non-identifying dimensions behind a failed lead match."""
+    found = set()
+    source = requirement.get('legacy') or (requirement.get('policy') or {}).get('definition', {}).get('scope') or {}
+
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        field = node.get('field')
+        if field in {'capability_ids', 'capabilities'}:
+            found.add('capability')
+        elif field in {'category_ids', 'rank_ids', 'ranks'}:
+            found.add('rank')
+        elif field in {'eligible_service_ids', 'service_ids'}:
+            found.add('service_eligibility')
+        elif field in {'programme_ids', 'programmes'}:
+            found.add('programme')
+        elif field == 'rotation_type_ids':
+            found.add('rotation')
+        for value in node.values():
+            if isinstance(value, dict):
+                walk(value)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child)
+
+    for key, dimension in (('capability_ids', 'capability'), ('category_ids', 'rank'),
+                           ('eligible_service_ids', 'service_eligibility'), ('programme_ids', 'programme'),
+                           ('rotation_type_ids', 'rotation')):
+        if source.get(key):
+            found.add(dimension)
+    walk(source)
+    return found
+
+
+def lead_rejection_diagnostics(data, shift, a, b, *, requirement=None, candidates=None,
+                              overlap_pairs=None):
+    """Aggregate the canonical session candidate failures without exposing identities.
+
+    The candidate rows are the same present attendees passed through ``rule_coverage_people``
+    by the checker and through ``lead_order`` by the solver.  ``nomination_failures`` and
+    candidate evidence are both consulted so a finding explains the eligibility dimension
+    that rejected a person while retaining no names, record IDs, or private notes.
+    """
+    from .candidate_evidence import candidate_evidence
+    from .validation import rule_coverage_people
+
+    a, b = aware(a), aware(b)
+    rows = tuple(candidates if candidates is not None else shift.get('participants', ()))
+    if not rows:
+        return {'lead_candidate_count': 0, 'lead_rejected_candidate_count': 0,
+                'lead_rejection_dimensions': [], 'lead_tier_summary': []}
+
+    boundaries = lead_order_boundaries(data, shift)
+    order_failures = proposed_order_failures(data, shift, boundaries) if boundaries else {}
+    dimension_people = {}
+    rejected = set()
+    for participant in rows:
+        pid = participant.get('person_id')
+        if not pid:
+            continue
+        failures = nomination_failures(data, shift, participant, boundaries=boundaries,
+                                       existing_order=order_failures)
+        failure_codes = {row.get('code') for row in failures if isinstance(row, dict)}
+        evidence_codes = ()
+        if failure_codes.intersection({'NOT_ELIGIBLE', 'LEAD_NOT_QUALIFIED', 'RESTRICTION'}):
+            evidence_codes = tuple(row.get('code') for row in candidate_evidence(data, pid, shift).get('exclusions') or ()
+                                  if isinstance(row, dict))
+        codes = failure_codes | set(evidence_codes)
+        dimensions = {_REJECTION_DIMENSIONS[code] for code in codes if code in _REJECTION_DIMENSIONS}
+        if 'LEAD_NOT_QUALIFIED' in failure_codes:
+            configured = _lead_requirement_dimensions(requirement or {})
+            if configured:
+                dimensions.difference_update({'lead_qualification'})
+                dimensions.update(configured)
+        if dimensions:
+            rejected.add(pid)
+            for dimension in dimensions:
+                dimension_people.setdefault(dimension, set()).add(pid)
+
+    dimensions = [{'code': code, 'count': len(people)}
+                  for code, people in sorted(dimension_people.items())]
+
+    # Tier counts use the exact eligible pool used for ordered lead assignment.  Labels are
+    # intentionally omitted because a configured tier may name a private person.
+    lead = summary(data, shift, a, b)
+    eligible = rule_coverage_people(data, shift, a, b, overlap_pairs=overlap_pairs)
+    _pool, orders = lead_order(data, shift, a, b, eligible, lead, overlap_pairs=overlap_pairs) if lead else (set(), [])
+    target_key = requirement_key(requirement) if requirement else None
+    tier_summary = []
+    for req, groups in orders:
+        if target_key is not None and requirement_key(req) != target_key:
+            continue
+        for index, group in enumerate(groups):
+            tier_summary.append({'tier': index + 1, 'candidate_count': len(group),
+                                 'selected': bool(group and group == first_eligible_group(groups))})
+        if tier_summary:
+            break
+    return {'lead_candidate_count': len(rows),
+            'lead_rejected_candidate_count': len(rejected),
+            'lead_rejection_dimensions': dimensions,
+            'lead_tier_summary': tier_summary}
+
+
 def has_rule(data, shift):
     """Whether any rule or the duty's type needs a team lead at some time of this duty. One that only says who may lead, or
     how many at most, needs none."""

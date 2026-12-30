@@ -164,6 +164,30 @@ def test_lead_settings_are_checked_and_findings_explain_gaps(h):
     assert found and datetime.fromisoformat(found[0]['start']) == datetime.fromisoformat('2026-10-05T00:00:00+02:00')
 
 
+def test_lead_gap_has_aggregated_privacy_safe_rejection_dimensions(h):
+    a, b, c = h.seed['people']
+    typ = lead_type(h)
+    refused = h.shift(h.workspace('Lead diagnostics API'), typ=typ,
+                      people=[{'person_id': a, 'start': START, 'end': END},
+                              {'person_id': b, 'start': START, 'end': END}], status=422)
+    api_finding = refused['error']['details']['findings'][0]
+    assert api_finding['code'] == 'LEAD_GAP'
+    assert 'lead_rejection_dimensions' in api_finding
+    result = h.shift(h.workspace('Lead diagnostics'), typ=typ,
+                     people=[{'person_id': a, 'start': START, 'end': END, 'team_lead': True},
+                             {'person_id': b, 'start': START, 'end': END}])
+    data = only_lead_capable(h.snapshot(result['workspace']), c)
+    for participant in data['shifts'][0]['participants']:
+        participant['team_lead'] = False
+    gap = next(f for f in evaluate(data)['findings'] if f['code'] == 'LEAD_GAP')
+    detail = gap['detail']
+    assert detail['lead_candidate_count'] == 2
+    assert detail['lead_rejected_candidate_count'] == 2
+    assert detail['lead_rejection_dimensions'] == [{'code': 'capability', 'count': 2}]
+    assert detail['lead_tier_summary'] == []
+    assert not any(pid in repr(detail) for pid in (a, b, c))
+
+
 def test_solver_picks_one_qualified_lead_and_keeps_existing_leads(h):
     a, b, c = h.seed['people']
     typ = lead_type(h)

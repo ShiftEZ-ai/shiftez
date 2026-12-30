@@ -33,7 +33,7 @@ import {whoHead} from './person_chips.js';
 import {ABSENT_WORD} from './generated.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {sessionPlace} from './session_place.js';
-import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
+import {issueKey,findingNumbers,leadRejectionText,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf,clashText} from './double_booking.js';
 import {scheduleEmpty} from './schedule.js';
 import {SCHED_VIEWS} from './schedule_data.js';
@@ -2899,7 +2899,10 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
         issue.rule_id?el('a',{href:'#rules?source='+encodeURIComponent(issue.rule_id)},'Open the rule'):'')
       :el('div',{class:'wk-flash',role:'status'},icon('check'),`${issue.title}: met on this session.`));}
   if(!open&&role==='lead'&&!state.replace&&!state.more){
-    body.append(leadPicker(data,shift,hooks,people,state),el('div',{class:'actions'},button('Add another person anyway',()=>info.open({kind:'fill',shift:shift.id,more:true}),'ghost small')));
+    const gap=findingsNow(data.workspace).find(f=>f.code==='LEAD_GAP'&&String(f.shift_id)===String(shift.id));
+    const diagnostics=gap?leadRejectionText(gap):'';
+    body.append(...(diagnostics?[el('details',{class:'wk-lead-diagnostics'},el('summary',{},'Why candidates were rejected'),el('p',{},diagnostics))]:[]),
+      leadPicker(data,shift,hooks,people,state),el('div',{class:'actions'},button('Add another person anyway',()=>info.open({kind:'fill',shift:shift.id,more:true}),'ghost small')));
     return aside;
   }
   if(!open&&!state.replace&&!state.more&&!issue){

@@ -31146,6 +31146,46 @@
             ],
             "default": null,
             "title": "Supervisor Shortfalls"
+          },
+          "lead_rejection_dimensions": {
+            "items": {
+              "$ref": "#/$defs/LeadRejectionDimension"
+            },
+            "title": "Lead Rejection Dimensions",
+            "type": "array"
+          },
+          "lead_tier_summary": {
+            "items": {
+              "$ref": "#/$defs/LeadTierSummary"
+            },
+            "title": "Lead Tier Summary",
+            "type": "array"
+          },
+          "lead_candidate_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lead Candidate Count"
+          },
+          "lead_rejected_candidate_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Lead Rejected Candidate Count"
           }
         },
         "required": [
@@ -31903,6 +31943,54 @@
           "advisory"
         ],
         "title": "IssueCounts",
+        "type": "object"
+      },
+      "LeadRejectionDimension": {
+        "additionalProperties": false,
+        "description": "A privacy-safe count of session candidates rejected for one eligibility dimension.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "count"
+        ],
+        "title": "LeadRejectionDimension",
+        "type": "object"
+      },
+      "LeadTierSummary": {
+        "additionalProperties": false,
+        "description": "Counts for one ordered lead tier, without person names or identifiers.",
+        "properties": {
+          "tier": {
+            "minimum": 1,
+            "title": "Tier",
+            "type": "integer"
+          },
+          "candidate_count": {
+            "minimum": 0,
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "selected": {
+            "title": "Selected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "tier",
+          "candidate_count",
+          "selected"
+        ],
+        "title": "LeadTierSummary",
         "type": "object"
       },
       "OpposingMaximum": {

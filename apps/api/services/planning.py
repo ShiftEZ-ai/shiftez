@@ -4162,9 +4162,17 @@ def never_allowed_text(data, findings, people):
 def refusal_details(findings):
     """The planner needs the clash, never the whole score, coverage or diagnostic graph."""
     from .staffing import reason_rows
-    return {'findings': [{key: row[key] for key in (
-        'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
-        'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
+    def project(row):
+        projected = {key: row[key] for key in (
+            'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
+            'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
+        if row.get('code') == 'LEAD_GAP':
+            detail = row.get('detail') or {}
+            projected.update({key: detail[key] for key in (
+                'lead_rejection_dimensions', 'lead_tier_summary',
+                'lead_candidate_count', 'lead_rejected_candidate_count') if key in detail})
+        return projected
+    return {'findings': [project(row)
         for row in reason_rows((row for row in findings if row.get('severity') == 'error'), cause_codes=False)]}
 
 

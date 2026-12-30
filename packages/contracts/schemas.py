@@ -6290,6 +6290,19 @@ RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code
 EvidenceState = Literal['unknown', 'confirmed_ineligible']  # No record at all, or a record that rules the person out.
 
 
+class LeadRejectionDimension(Schema):
+    """A privacy-safe count of session candidates rejected for one eligibility dimension."""
+    code: str
+    count: int = Field(ge=1)
+
+
+class LeadTierSummary(Schema):
+    """Counts for one ordered lead tier, without person names or identifiers."""
+    tier: int = Field(ge=1)
+    candidate_count: int = Field(ge=0)
+    selected: bool
+
+
 class FindingSummary(Schema):
     key: str
     finding_key: str | None = None  # Canonical identity of the finding, as on validation and exports.
@@ -6304,6 +6317,10 @@ class FindingSummary(Schema):
     cause: PublicFindingCause = None
     fix_hints: PublicFixHints = Field(default_factory=list)
     supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
+    lead_rejection_dimensions: list[LeadRejectionDimension] = Field(default_factory=list)
+    lead_tier_summary: list[LeadTierSummary] = Field(default_factory=list)
+    lead_candidate_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    lead_rejected_candidate_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
 class FindingCauseGroup(Schema):

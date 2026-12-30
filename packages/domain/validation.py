@@ -4443,6 +4443,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         # Ordinary duties can earn overtime-only credit through a catalogue offer.
         data['_overtime_originals'] = {p['id']: p for p in raw_policies}
     causes = FindingCauses(data) if explain_findings else None
+    lead_diag_cache = {}
 
     def tightening_caused(shift_id, code, detail, a, b):
         if shift_id not in shifts_by_id:
@@ -5518,7 +5519,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         scheduled_count = lead['scheduled']
                         extra = {'lead_sources': [leadership.source(requirement)]}
                     if count < requirement['minimum']:
-                        detail = {'required': requirement['minimum'], 'available': count, **extra}
+                        diagnostics_key = (sid, a, b, leadership.requirement_key(requirement))
+                        diagnostics = lead_diag_cache.get(diagnostics_key)
+                        if diagnostics is None:
+                            diagnostics = leadership.lead_rejection_diagnostics(
+                                data, shift, a, b, requirement=requirement,
+                                candidates=scheduled, overlap_pairs=double_booked)
+                            lead_diag_cache[diagnostics_key] = diagnostics
+                        detail = {'required': requirement['minimum'], 'available': count,
+                                  **diagnostics, **extra}
                         if optional:
                             derived_findings.append({'code': 'LEAD_GAP', 'severity': 'warning', 'detail': detail})
                         else:

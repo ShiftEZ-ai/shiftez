@@ -9706,7 +9706,7 @@ export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = {"team
 export const QUESTION_GROUP_ORDER: readonly string[] = ["A Who may work where", "B Staffing in each session", "C Supervision", "D Workload per person", "E Workload limits for ranks/groups", "F Fairness and preferences"];
 export type RuleCatalogueEntry = {id: string; family: string; name: string; description: string; unit: string | null;
 fix_template: {sentence: string; meta: string; [variant: string]: string};
-  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean}[]>;
+  numbers: Record<string, {kind: string; field: string | null; fixed: Record<string, unknown>; advisory: boolean; combining?: string}[]>;
   levels: string[]; default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>;
   suggested_lines?: Record<string, {default_line: Partial<RuleLine>; default_settings: Record<string, Record<string, unknown>>}>;
   safety: boolean; count_sides: ('who' | 'where')[]; line_settings: Record<string, string[]>; needs: Record<string, string[]>;

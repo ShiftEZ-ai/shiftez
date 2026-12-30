@@ -1853,7 +1853,7 @@ def transition_approval(db, actor, policy, action, reason, effects, *, excluded=
                 "An approver role is required to record a safety-rule retirement approval", 403)
     else:
         independence.ensure(db, actor, "rule.activate", reviewer not in proposers,
-            "The rule proposer cannot approve its retirement or restoration", reason, policy.id,
+            "You created this rule, so another distinct approver is required", reason, policy.id,
             allow_self_approval=required == 1 and (
                 not safety or independence.permission_for(db, actor, "rule.activate") is not None))
     if not start_only and (trial := db.info.get("bulk", {}).get("policy_undo_trial")):

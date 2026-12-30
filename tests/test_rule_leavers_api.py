@@ -27,6 +27,8 @@ def test_the_check_and_the_review_name_who_leaves_a_mandatory_line(h):
     [row] = found['leave']
     assert (row['line_id'], row['number'], row['after'], row['person_ids']) == (everyone['id'], 'max', 'wish', [one])
     assert row['now'] == [{'line_id': wish['id'], 'number': 'max', 'level': 'high'}]
+    compact = check(h, [without, wish], reach_preview=False)
+    assert compact == found
     assert check(h, [everyone, wish]) == {'complete': True, 'leave': [], 'join': []}
     off = check(h, [everyone], on=False)
     assert [(r['after'], one in r['person_ids'], r['people']) for r in off['leave']] == [('nothing', True, len(off['leave'][0]['person_ids']))]

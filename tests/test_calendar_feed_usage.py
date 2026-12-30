@@ -66,4 +66,3 @@ def test_calendar_usage_binds_the_feed_organisation(h, monkeypatch):
     with TestClient(h.app, base_url=h.settings.public_origin) as client:
         assert client.get(feed['path']).status_code == 200
     assert observed == [h.seed['organisation_id']]
-

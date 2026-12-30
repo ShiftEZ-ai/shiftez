@@ -1879,7 +1879,11 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_error: Mapped[str | None] = mapped_column(String(500))
-    __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),)
+    first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dead_letter_reason: Mapped[str | None] = mapped_column(String(80))
+    __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),
+                      Index("ix_outbox_dead_letter_department", "department_id", "dead_lettered_at"))
 
 
 @event.listens_for(OrmSession, "before_flush")
@@ -2305,6 +2309,9 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     read_metadata: Mapped[dict | None] = mapped_column(JSON, default=_read_metadata)
     result_summary: Mapped[dict | None] = mapped_column(JSON, default=_result_summary, deferred=True)
     error_code: Mapped[str | None] = mapped_column(String(80))
+    first_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    dead_lettered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    terminal_failure_code: Mapped[str | None] = mapped_column(String(80))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     attempts: Mapped[int] = mapped_column(Integer, default=0)
@@ -2314,6 +2321,7 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     # Generation runs record the older live runs they supersede; NULL means the worker has not backfilled the row yet.
     supersedes: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
     __table_args__ = (Index("ix_jobs_workspace_kind_status", "workspace_id", "kind", "status"),
+                     Index("ix_jobs_dead_letter_department", "department_id", "dead_lettered_at"),
                      Index("ix_jobs_status_created", "status", "created_at"),
                      Index("ix_jobs_worker_lease", "worker_id", "status"),
                      Index("ix_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")),

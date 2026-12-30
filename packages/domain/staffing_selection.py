@@ -78,7 +78,8 @@ def selected_tier(data, policy, shift, a, b):
                             and scope_matches_throughout(scope_data, {'conditions': conditions}, pid, peer, lo, hi)
                             and qualified(data, pid, peer, definition, lo, hi)
                             and (not paired or is_trainee(data, supervision, {
-                                'person_id': pid, 'participation': participation_for(data, pid, peer, lo, hi)}, lo, hi))
+                                'person_id': pid, 'participation': participation_for(data, pid, peer, lo, hi),
+                                '_shift': peer}, lo, hi, peer))
                             and not rotation_blocks(data, pid, lo, hi)
                             and not any(overlaps(lo, hi, aware(row['start']), aware(row['end']))
                                         for row in person_rows(data, 'availability', pid))

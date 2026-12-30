@@ -3372,6 +3372,8 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                   'balance_between_people': d.get('balance_between_people', True),
                   'exception_allowed': bool(d.get('exception_allowed')) and not advisory, 'rule': body,
                   'merged_ids': list(d.get('merged_ids') or []), 'calendar_entry_id': line.get('calendar_entry_id')}
+    if d.get('role_equivalence_policies'):
+        definition['role_equivalence_policies'] = deepcopy(d['role_equivalence_policies'])
     valid = _valid(json.dumps(definition, sort_keys=True, default=str), stored_goal)
     quota_window = None
     if kind == 'block_quota':
@@ -3475,6 +3477,14 @@ def overtime_offer_context(data):
     prepared = {key: value for key, value in data.items() if not key.endswith('_cache')}
     prepared.update(_qualification_cache={}, _person_dates_cache={}, _scope_interval_cache={}, _line_index_cache={})
     prepared['policies'] = bound_policies(prepared.get('policies') or [], context=prepared)
+    # Person overtime facts are independent approved offers. They must remain
+    # available even when a materialized catalogue source projection has no
+    # destination entry for the fact itself.
+    present = {policy.get('id') for policy in prepared['policies']}
+    for fact in prepared.get('scheduling_facts') or ():
+        if (fact.get('kind') == 'overtime_offer' and fact.get('status', 'active') == 'active'
+                and fact.get('on', True) and fact.get('id') not in present):
+            prepared['policies'].append(fact_policy(fact))
     prepared['_catalogue_v2_materialized'] = True
     prepared = tagged_rule_inputs(prepared)
     materialized = dict(prepared)

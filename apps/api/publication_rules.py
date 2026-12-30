@@ -51,7 +51,11 @@ DEFINITION = frozenset('''
     period period_days period_months person_amounts person_id person_ids policy_id precedence_partition primitive_kind
     priority priority_groups programme_id prorate_department_days prorate_partial_windows proration_basis
     proration_bounds proration_weekdays protected_side reference_days repeat replaces_id required_policy_ids rest_days
-    revision rotation_type_id rounding rule run_days same_supervisor schema_version scope seeded_line_ids
+    revision role_equivalence_policies rotation_type_id rounding rule run_days
+    same_supervisor
+    schema_version scope seeded_line_ids
+    source_evidence
+    duty_type_ids location_ids target_rank_id
     selection_order selection_period sequence_starts_on series_length service_id service_ids session_priority settings
     severity shape share_adjustment share_bound share_by slot source_bindings source_default source_history_id
     source_manifest_hash source_order sources start_time starts_on strength strict_weekly_group supervisor_conditions

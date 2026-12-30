@@ -154,7 +154,8 @@ def quota_shortfalls(data):
             trainee_ids, supervisors = set(), []
             for pid, choices in options.items():
                 check()
-                if all(present(spans, a, b, True) and is_trainee(data, supervision, p, a, b) for p, spans in choices):
+                if all(present(spans, a, b, True) and is_trainee(data, supervision, p, a, b, shift)
+                       for p, spans in choices):
                     trainee_ids.add(pid)
                 elif any(present(spans, a, b, False) and qualified_supervisor(
                         no_competing_duties, shift, p, a, b, definition=definition) for p, spans in choices):
@@ -978,8 +979,10 @@ class FindingCauses:
             if policy and code != 'LEAD_GAP':
                 if detail.get('supervisor_shortfalls'):
                     supervision = peer_definition.get('supervision')
-                    candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
-                        {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
+                    candidates = {pid: 1 for pid in candidates if is_trainee(
+                        data, supervision,
+                        {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]},
+                        a, b, peer)} if supervision else {}
                 p_rule = policy['definition']['rule']
                 pf_entry = self._policy_pf.get(id(policy))
                 if pf_entry is None or pf_entry[0] is not policy:

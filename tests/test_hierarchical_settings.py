@@ -1,13 +1,15 @@
 """Configuration hierarchy, compliance floors and installation timezone defaults."""
 import pytest
 from datetime import date
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
+from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
-from apps.api.db import make_engine, transaction
+from apps.api.db import bind_organisation, make_engine, transaction
 from apps.api.errors import Problem
-from apps.api.services.hierarchical_settings import platform_upsert, resolve, upsert
+from apps.api.services.hierarchical_settings import Scope, platform_upsert, resolve, upsert
 from apps.api.settings import new_department_timezone
+from packages.contracts import schemas as s
 
 
 def test_hierarchy_inherits_and_keeps_provenance(database_template):
@@ -87,10 +89,42 @@ def test_locked_provenance_fits_every_hierarchy_scope(database_template):
             for scope_type, scope_id in scopes:
                 writer = platform_upsert if scope_type == "system" else upsert
                 row = writer(db, organisation_id=None if scope_type == "system" else org,
-                             scope_type=scope_type, scope_id=scope_id, setting_key="timezone",
+                             scope_type=scope_type, scope_id=scope_id, setting_key="default_timezone",
                              value="UTC", state="locked", compliance_floor_id=None if scope_type == "system" else floor.id)
                 assert row.locked_by == f"{scope_type}:{scope_id or 'system'}"
                 assert len(row.locked_by) <= 120
+            db.execute(delete(m.HierarchicalSetting).where(m.HierarchicalSetting.setting_key == "default_timezone"))
+    finally:
+        engine.dispose()
+
+
+def test_compliance_floor_retirement_releases_and_restore_relocks(database_template):
+    path, seed = database_template
+    engine = make_engine("sqlite:///" + str(path))
+    try:
+        with transaction(engine, write=True) as db:
+            org = seed["organisation_id"]
+            floor = m.OrganisationComplianceFloor(
+                organisation_id=org, name="Minimum rest", kind="min_rest", status="active",
+                definition={"severity": "mandatory", "rule": {"kind": "min_rest", "hours": 11}},
+                starts_on=date(2026, 1, 1), proposed_by=seed["identities"]["admin"],
+                approved_by=seed["identities"]["admin"],
+            )
+            db.add(floor)
+            db.flush()
+            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                   setting_key="default_timezone", value="UTC", state="locked", compliance_floor_id=floor.id)
+            assert resolve(db, org, "default_timezone").state == "locked"
+            floor.status = "retired"
+            assert resolve(db, org, "default_timezone").state == "override"
+            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                   setting_key="default_timezone", value="Etc/GMT-2", state="override")
+            floor.status = "active"
+            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                   setting_key="default_timezone", value="UTC", state="locked", compliance_floor_id=floor.id)
+            with pytest.raises(Problem):
+                upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                       setting_key="default_timezone", value="Etc/GMT-2", state="override")
     finally:
         engine.dispose()
 
@@ -138,31 +172,77 @@ def test_system_writes_and_aliases_are_fail_closed(database_template):
         engine.dispose()
 
 
-@pytest.mark.postgres
-def test_postgres_system_policy_and_tenant_isolation(pg):
-    """System rows have an explicit platform write path and safe public reads only."""
-    from sqlalchemy import text
+def test_hierarchy_input_contract_matches_lock_authority():
+    system = s.HierarchicalSettingInput.model_validate({
+        "scope_type": "system", "scope_id": "system", "setting_key": "timezone",
+        "value": "UTC", "state": "locked", "reason": "Platform default",
+    })
+    assert system.scope_id == "system"
+    tenant = s.HierarchicalSettingInput.model_validate({
+        "scope_type": "organisation", "scope_id": "00000000-0000-0000-0000-000000000001",
+        "setting_key": "timezone", "value": "UTC", "state": "locked",
+        "compliance_floor_id": "00000000-0000-0000-0000-000000000002", "reason": "Approved floor",
+    })
+    assert tenant.compliance_floor_id is not None
+    with pytest.raises(ValueError, match="compliance floor"):
+        s.HierarchicalSettingInput.model_validate({
+            "scope_type": "organisation", "scope_id": "00000000-0000-0000-0000-000000000001",
+            "setting_key": "timezone", "value": "UTC", "state": "locked", "reason": "Missing floor",
+        })
 
-    engine = pg.app.state.engine
+
+@pytest.mark.postgres
+def test_postgres_system_policy_tenant_isolation_and_locked_scopes(runtime, pg):
+    """Exercise the hierarchy through a NOBYPASSRLS role, including every lock scope."""
+    from .test_organisation_isolation import second_organisation
+
+    engine = runtime.app.state.engine
     org = pg.seed["organisation_id"]
-    unsafe_id = "platform-only-setting"
-    with transaction(engine, write=True) as db:
-        db.execute(text("SELECT set_config('rota.platform_write', '1', true)"))
-        db.execute(text("""INSERT INTO hierarchical_settings
+    actor = pg.seed["identities"]["admin"]
+    with transaction(pg.app.state.engine, write=True) as owner:
+        other = second_organisation(owner, "synthetic-password-hash")
+        owner.execute(text("""INSERT INTO hierarchical_settings
             (id, revision, created_at, scope_type, scope_id, setting_key, value, state, updated_at)
-            VALUES (:id, 1, CURRENT_TIMESTAMP, 'system', 'system', 'platform-only', '""" +
-                    '"secret"' + "', 'override', CURRENT_TIMESTAMP)"""), {"id": unsafe_id})
+            VALUES (:id, 1, CURRENT_TIMESTAMP, 'system', 'system', 'platform-only', :value,
+                    'override', CURRENT_TIMESTAMP)"""), {"id": "platform-only-setting", "value": '"secret"'})
     with transaction(engine, write=True) as db:
-        db.execute(text("SELECT set_config('rota.organisation_id', :id, true)"), {"id": org})
-        assert db.scalar(text("SELECT count(*) FROM hierarchical_settings WHERE setting_key = 'platform-only'")) == 0
+        assert not db.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"))
+        platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                        setting_key="default_timezone", value="UTC", state="override")
+        system_row = platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                                     setting_key="timezone", value="UTC", state="locked")
+        assert system_row.locked_by == "system:system"
+        assert db.scalar(text("SELECT current_setting('rota.platform_write', true)")) == ""
+    with transaction(engine, write=True) as db:
+        bind_organisation(db, org)
         with pytest.raises(Exception):
+            platform_upsert(db, organisation_id=None, scope_type="system", scope_id=None,
+                            setting_key="timezone", value="UTC", state="override")
+        assert db.scalar(text("SELECT count(*) FROM hierarchical_settings WHERE setting_key = 'platform-only'")) == 0
+        with pytest.raises(DBAPIError) as error, db.begin_nested():
             db.execute(text("""INSERT INTO hierarchical_settings
                 (id, revision, created_at, scope_type, scope_id, setting_key, value, state, updated_at)
                 VALUES ('tenant-system-write', 1, CURRENT_TIMESTAMP, 'system', 'system', 'platform-only', '"x"',
                         'override', CURRENT_TIMESTAMP)"""))
-    with transaction(engine, write=True) as db:
-        db.execute(text("SELECT set_config('rota.organisation_id', :id, true)"), {"id": org})
-        db.execute(text("""INSERT INTO hierarchical_settings
-            (id, revision, created_at, organisation_id, scope_type, scope_id, setting_key, value, state, updated_at)
-            VALUES ('tenant-setting', 1, CURRENT_TIMESTAMP, :org, 'organisation', :org, 'timezone', '"UTC"',
-                    'override', CURRENT_TIMESTAMP)"""), {"org": org})
+        assert error.value.orig.sqlstate == "42501"
+        floor = m.OrganisationComplianceFloor(
+            organisation_id=org, name="Minimum rest", kind="min_rest", status="active",
+            definition={"severity": "mandatory", "rule": {"kind": "min_rest", "hours": 11}},
+            starts_on=date(2026, 1, 1), proposed_by=actor, approved_by=actor)
+        db.add(floor)
+        db.flush()
+        scopes = [("organisation", org), ("location", pg.seed["locations"][0]),
+                  ("department", pg.seed["department_id"]), ("user", actor)]
+        for scope_type, scope_id in scopes:
+            row = upsert(db, organisation_id=org, scope_type=scope_type, scope_id=scope_id,
+                         setting_key="timezone", value="UTC", state="locked",
+                         compliance_floor_id=floor.id, updated_by=actor)
+            assert row.locked_by == f"{scope_type}:{scope_id}" and len(row.locked_by) <= 120
+        with pytest.raises(Exception):
+            upsert(db, organisation_id=org, scope_type="organisation", scope_id=org,
+                   setting_key="timezone", value="Etc/GMT-2", state="override")
+        with pytest.raises(Exception):
+            resolve(db, org, "timezone", scopes=[Scope("system", "system"), Scope("department", pg.seed["department_id"])])
+    with transaction(engine) as db:
+        bind_organisation(db, other["organisation_id"])
+        assert resolve(db, other["organisation_id"], "timezone").value == "UTC"

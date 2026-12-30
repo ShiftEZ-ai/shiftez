@@ -12,7 +12,7 @@ import re
 from types import SimpleNamespace
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from apps.api import models as m
@@ -29,6 +29,7 @@ _SETTING_KEY_RE = re.compile(r"^[a-z][a-z0-9_.-]{0,119}$")
 # shared hierarchy. Unknown keys must be registered before they can be stored.
 _SETTING_VALIDATORS = {"timezone": valid_timezone, "default_timezone": valid_timezone}
 _PUBLIC_SYSTEM_SETTING_KEYS = frozenset({"timezone", "default_timezone"})
+_SCOPE_TYPES = frozenset(("system", "organisation", "site", "location", "department", "team", "user"))
 
 
 @dataclass(frozen=True)
@@ -122,15 +123,20 @@ class HierarchicalSettingsResolver:
             row = by_scope.get(key)
             if row is None or locked:
                 continue
-            if row.state == "inherit":
+            row_state = row.state
+            if row_state == "locked" and row.organisation_id is not None and not _active_lock(self.db, row):
+                # A retired or missing compliance floor releases the lock while
+                # retaining the setting as an ordinary override for auditability.
+                row_state = "override"
+            if row_state == "inherit":
                 continue
             value = validate_setting_value(setting_key, row.value)
             source = f"{row.scope_type}:{row.scope_id}"
             previous_source = f"{current['scope_type']}:{current['scope_id']}"
-            current.update(value=value, state=row.state, scope_type=row.scope_type,
+            current.update(value=value, state=row_state, scope_type=row.scope_type,
                            scope_id=row.scope_id, overridden_at=row.overridden_at,
                            inherited_from=None if previous_source == source else previous_source)
-            if row.state == "locked":
+            if row_state == "locked":
                 locked = True
                 current["locked_by"] = row.locked_by or source
         return EffectiveHierarchicalSetting.model_validate(current)
@@ -143,10 +149,14 @@ class HierarchicalSettingsResolver:
                 identity_id: str | None, scopes: list[Scope] | tuple[Scope, ...] | None) -> list[Scope]:
         if scopes is not None:
             chain = [Scope(item.scope_type, item.scope_id) for item in scopes]
+            require(all(item.scope_type in _SCOPE_TYPES for item in chain), "SETTING_SCOPE_INVALID",
+                    "Unknown hierarchy scope", 422)
             require(chain and chain[0].canonical_type == "system", "SETTING_SCOPE_INVALID",
                     "A hierarchy must start at the system scope", 422)
-            require([item.canonical_type for item in chain] == sorted(
-                (item.canonical_type for item in chain), key=_ORDER.index),
+            require(any(item.canonical_type == "organisation" and item.scope_id == organisation_id for item in chain),
+                    "SETTING_SCOPE_INVALID", "A tenant hierarchy must include its organisation scope", 422)
+            canonical = [item.canonical_type for item in chain]
+            require(len(canonical) == len(set(canonical)) and canonical == sorted(canonical, key=_ORDER.index),
                     "SETTING_SCOPE_INVALID", "Scopes must follow hierarchy order", 422)
             return chain
         return [Scope("system", SYSTEM_SCOPE_ID), Scope("organisation", organisation_id),
@@ -180,6 +190,15 @@ class HierarchicalSettingsResolver:
                         m.Department, m.Department.id == m.RoleBinding.department_id).where(
                             m.Department.organisation_id == organisation_id)))) is not None,
                         "SETTING_SCOPE_INVALID", "User not found", 404)
+            else:
+                require(False, "SETTING_SCOPE_INVALID", "Unknown hierarchy scope", 422)
+
+        department_ids = [item.scope_id for item in chain if item.canonical_type == "department"]
+        location_ids = [item.scope_id for item in chain if item.canonical_type == "location"]
+        if department_ids and location_ids:
+            require(self.db.scalar(select(m.Location.id).where(
+                m.Location.id == location_ids[0], m.Location.department_id == department_ids[0])) is not None,
+                    "SETTING_SCOPE_INVALID", "Location is outside the department scope", 422)
 
 
 def upsert(
@@ -231,6 +250,9 @@ def upsert(
         m.HierarchicalSetting.scope_type == canonical,
         m.HierarchicalSetting.scope_id == ident,
         m.HierarchicalSetting.setting_key == setting_key).with_for_update())
+    if row is not None and row.state == "locked" and _active_lock(db, row):
+        require(state == "locked" and compliance_floor_id == row.compliance_floor_id and value == row.value,
+                "SETTING_LOCKED", "An active compliance-floor lock cannot be changed", 409)
     before = None if row is None else {"value": row.value, "state": row.state}
     if row is None:
         row = m.HierarchicalSetting(organisation_id=organisation_id, scope_type=canonical,
@@ -273,14 +295,33 @@ def platform_upsert(db: Session, **kwargs) -> m.HierarchicalSetting:
     """
     require(kwargs.get("organisation_id") is None and _canonical_scope(kwargs.get("scope_type", "")) == "system",
             "SETTING_SCOPE_INVALID", "Platform writes are only for system settings", 422)
+    require(db.info.get("rota_organisation_id") is None, "SETTING_AUTH_REQUIRED",
+            "A tenant-bound transaction cannot use the platform write path", 403)
+    if db.get_bind().dialect.name == "postgresql":
+        require(db.scalar(text("SELECT COALESCE(NULLIF(current_setting('rota.organisation_id', true), ''), NULL)")) is None,
+                "SETTING_AUTH_REQUIRED", "A tenant-bound transaction cannot use the platform write path", 403)
     db.info["rota_platform_write"] = True
     try:
         if db.get_bind().dialect.name == "postgresql":
-            from sqlalchemy import text
             db.execute(text("SELECT set_config('rota.platform_write', '1', true)"))
-        return upsert(db, **kwargs)
+        with db.begin_nested():
+            return upsert(db, **kwargs)
     finally:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT set_config('rota.platform_write', '', true)"))
         db.info.pop("rota_platform_write", None)
+
+
+def _active_lock(db: Session, row: m.HierarchicalSetting) -> bool:
+    """Return whether a lock still has an active compliance-floor authority."""
+    if row.state != "locked":
+        return False
+    if row.organisation_id is None:
+        return True
+    return db.scalar(select(m.OrganisationComplianceFloor.id).where(
+        m.OrganisationComplianceFloor.id == row.compliance_floor_id,
+        m.OrganisationComplianceFloor.organisation_id == row.organisation_id,
+        m.OrganisationComplianceFloor.status == "active")) is not None
 
 
 def resolve(db: Session, organisation_id: str, setting_key: str, **scope_ids) -> EffectiveHierarchicalSetting:

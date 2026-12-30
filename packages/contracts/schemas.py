@@ -9516,10 +9516,11 @@ HIERARCHICAL_SETTING_STATES = ('inherit', 'override', 'locked')
 class HierarchicalSettingInput(Schema):
     """A validated value at one node of the system configuration hierarchy."""
     scope_type: Literal['system', 'organisation', 'site', 'location', 'department', 'team', 'user']
-    scope_id: ID | None = None
+    scope_id: ID | Literal['system'] | None = None
     setting_key: Annotated[str, StringConstraints(min_length=1, max_length=120, pattern=r'^[a-z][a-z0-9_.-]*$')]
     value: Any | None = None
     state: Literal['inherit', 'override', 'locked'] = 'override'
+    compliance_floor_id: ID | None = None
     reason: Reason
 
     @model_validator(mode='after')
@@ -9533,6 +9534,10 @@ class HierarchicalSettingInput(Schema):
             raise ValueError('Override and locked settings need a value')
         if self.state == 'inherit' and self.value is not None:
             raise ValueError('Inherited settings cannot carry a value')
+        if self.state == 'locked' and self.scope_type != 'system' and self.compliance_floor_id is None:
+            raise ValueError('Tenant locks require an active compliance floor')
+        if self.state != 'locked' and self.compliance_floor_id is not None:
+            raise ValueError('A compliance floor is only valid for a locked setting')
         return self
 
 

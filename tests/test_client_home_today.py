@@ -82,7 +82,18 @@ def test_a_published_duty_with_somebody_recorded_away_says_away_and_never_no_ope
     shift['absence_reports'] = [{'person_id': 'p1', 'assignment_id': 'a1', 'request_id': 'r1', 'status': 'approved'}]
     got = today(client_modules, [shift], f'{DAY}T09:00:00Z')
     assert got['words']['gaps'] == '1 away' and got['away'] == ['p1']
+    assert got['onNow'] == 0 and got['words']['now'] == 'Nobody is on duty now'
+    assert got['clinics'][0]['groups'][0]['on'] == 0
     assert got['clinics'][0]['away'] == ['p1'] and got['clinics'][0]['groups'][0]['away'] == ['p1']
+
+
+def test_a_finished_away_duty_does_not_keep_away_in_the_live_headline(client_modules):
+    finished = session('done', 'ENT', f'{DAY}T06:00:00Z', f'{DAY}T08:00:00Z', ('p1',))
+    finished['absence_reports'] = [{'person_id': 'p1', 'assignment_id': 'a1', 'request_id': 'r1', 'status': 'approved'}]
+    current = session('current', 'Recovery', f'{DAY}T09:00:00Z', f'{DAY}T12:00:00Z', ('p2',))
+    got = today(client_modules, [finished, current], f'{DAY}T10:00:00Z')
+    assert got['away'] == [] and got['words']['gaps'] == 'No open places'
+    assert got['clinics'][0]['groups'][0]['away'] == []
 
 
 def test_a_gap_that_is_not_headcount_is_named_never_counted_as_a_place(client_modules):

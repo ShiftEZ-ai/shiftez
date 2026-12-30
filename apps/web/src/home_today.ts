@@ -49,9 +49,13 @@ export function todayModel(data:Row,today:string,zone:string,at:number):TodayMod
     const clinic=clinicOf(s),start=Date.parse(s.start),end=Date.parse(s.end),key=JSON.stringify([clinic,start,end]);
     let g=byKey.get(key);
     if(!g)byKey.set(key,g={clinic,list:[],start,end,label:label(s),on:0,open:0,awayIds:[],named:[],short:[],state:end<=at?'done':start<=at?'now':'next',lane:0});
-    const short=places(s);
-    g.list.push(s);g.on+=Number(s.staffing?.on_duty??(s.participants as Row[]).length);g.open+=short;
-    g.awayIds.push(...absentFrom(s,'published'));
+    const short=places(s),participants=s.participants as Row[],awayIds=[...new Set(absentFrom(s,'published'))],awayPeople=new Set(awayIds.filter(id=>participants.some(p=>p.person_id===id)));
+    const rawOn=Number(s.staffing?.on_duty??participants.length),presentCount=new Set(participants.map(p=>p.person_id)).size-awayPeople.size;
+    // Some session responses recompute on_duty after an absence, while older published responses retain the
+    // publication count. Preserve the server value when it already excludes away people, otherwise remove them once.
+    const on=rawOn>presentCount?Math.max(0,rawOn-awayPeople.size):rawOn;
+    g.list.push(s);g.on+=on;g.open+=short;
+    if(g.state!=='done')g.awayIds.push(...awayIds);
     if(short>0)g.short.push(s);
     else if(named.has(s.id)){g.short.push(s);const words=named.get(s.id)||'Open place';if(!g.named.includes(words))g.named.push(words);}
   }
@@ -71,8 +75,9 @@ export function todayModel(data:Row,today:string,zone:string,at:number):TodayMod
     for(const g of list){const start=Math.max(g.start,from);let lane=ends.findIndex(e=>e<=start);if(lane<0)lane=ends.length;
       g.lane=lane;ends[lane]=Math.max(g.end,start+least);}
     const seen=new Set<string>(),people:TodayClinic['people']=[];
-    for(const g of list)if(g.state==='now')for(const s of g.list)for(const p of s.participants as Row[])
-      if(!seen.has(p.person_id)&&Date.parse(p.start||s.start)<=at&&at<Date.parse(p.end||s.end)){seen.add(p.person_id);people.push({p,s});}
+    for(const g of list)if(g.state==='now')for(const s of g.list){const away=new Set(absentFrom(s,'published'));for(const p of s.participants as Row[])
+      if(!away.has(p.person_id)&&!seen.has(p.person_id)&&Date.parse(p.start||s.start)<=at&&at<Date.parse(p.end||s.end)){seen.add(p.person_id);people.push({p,s});}}
+    for(const g of list)g.awayIds=[...new Set(g.awayIds)];
     return {name,groups:list,lanes:ends.length,state:list.some(g=>g.state==='now')?'now':list.some(g=>g.state==='next')?'next':'done',
       gap:list.some(g=>g.state!=='done'&&(g.short.length>0||g.awayIds.length>0)),awayIds:[...new Set(list.flatMap(g=>g.awayIds))],people};
   });
@@ -120,7 +125,7 @@ const gapWords=(g:TodayGroup)=>[g.awayIds.length?plural(g.awayIds.length,'away',
 /** The clinics a desktop shows before "Show all": the first ones, and every clinic with a gap today, also one that is over. */
 export const clinicsInView=(m:TodayModel,all:boolean)=>m.clinics.filter((c,i)=>all||i<TODAY_ROWS||c.groups.some(g=>g.short.length||g.awayIds.length));
 /** The gaps of a clinic a reader can still act on. */
-export const openGaps=(c:TodayClinic)=>c.groups.filter(g=>g.state!=='done'&&g.short.length);
+export const openGaps=(c:TodayClinic)=>c.groups.filter(g=>g.state!=='done'&&(g.short.length||g.awayIds.length));
 
 /** One clock for whichever Today is on screen. A card replaced by a live update, or built for one and never shown, is not
  *  on the page, so it is never moved; leaving Home stops the clock (api.ts leavePage). */
@@ -190,7 +195,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
         panel.append(el('div',{class:'home-chips home-now-people'},...list.map(x=>chip(x,tags))),tags.root);},{label:`On duty now, ${c.name}`}),'',
         {class:'link-button',title:`Everyone on duty now at ${c.name}`,'aria-label':shownName([`+${list.length-shown.length}`],`everyone on duty now at ${c.name}, ${plural(list.length,'person','people')}`),...popup('dialog')}):null;
       return [...gaps,...shown.map(x=>chip(x)),more,
-        c.people.length||gaps.length&&next?.short.length?null:el('span',{class:'muted'},next?`From ${formatTime(new Date(next.start).toISOString(),zone)}`:c.state==='now'?'Nobody':`Finished ${formatTime(new Date(last.end).toISOString(),zone)}`)];};
+        c.people.length||gaps.length&&(next?.short.length||next?.awayIds.length)?null:el('span',{class:'muted'},next?`From ${formatTime(new Date(next.start).toISOString(),zone)}`:c.state==='now'?'Nobody':`Finished ${formatTime(new Date(last.end).toISOString(),zone)}`)];};
     strip.append(el('div',{class:'home-strip-row home-strip-head'},summary(m),
       el('div',{class:'home-strip-axis','aria-hidden':'true'},...m.ticks.map(t=>{const x=share(m,t.at);
         return at(el('span',{class:'home-strip-hour mono'+(x<.02?' first':x>.98?' last':'')+(nowIn(m)&&Math.abs(x-nowAt)<.11?' covered':'')},t.label),'--x',x);}),
@@ -206,7 +211,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
   // ---- phone: every gap still to come, then what is on now or next, with the names of those there ----
   function phoneList(m:TodayModel):Node[]{
     const live=m.groups.filter(g=>g.state!=='done'),gaps=live.filter(g=>g.short.length||g.awayIds.length);
-    const shown=[...gaps,...live.filter(g=>!g.short.length).sort((a,b)=>a.start-b.start)].slice(0,Math.max(5,gaps.length));
+    const shown=[...gaps,...live.filter(g=>!g.short.length&&!g.awayIds.length).sort((a,b)=>a.start-b.start)].slice(0,Math.max(5,gaps.length));
     const others=m.groups.filter(g=>!shown.some(x=>x.clinic===g.clinic)),rest=new Set(others.map(g=>g.clinic)).size;
     const when=(g:TodayGroup)=>g.state==='next'?`From ${formatTime(new Date(g.start).toISOString(),zone)}`:`Until ${formatTime(new Date(g.end).toISOString(),zone)}`;
     const people=(g:TodayGroup)=>{const list=g.list.flatMap(s=>s.participants as Row[]),LIMIT=4;if(!list.length)return null;
@@ -220,7 +225,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
         el('span',{class:'home-today-main'},name,time),el('span',{class:'rp open'},words[0]),icon('chevronRight'));
       row.addEventListener('click',()=>openGroup(g,zone,navigate));
       return el('li',{class:'home-today-short',...place},row,people(g));}),
-      rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')}${m.coverKnown&&!others.some(g=>g.short.length)?' · all filled':''}`):null)];
+      rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')}${m.coverKnown&&!others.some(g=>g.short.length||g.awayIds.length)?' · all filled':''}`):null)];
   }
 
   draw(todayModel(data,today,zone,Date.now()));

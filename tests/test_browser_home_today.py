@@ -63,10 +63,13 @@ def test_published_full_duty_recorded_away_after_publication_marks_home_today(br
         expect(today).not_to_contain_text('Synthetic private reason')
         if size is DESKTOP:
             expect(today.locator('.home-strip-row.away')).to_have_count(1)
+            expect(today.locator('.home-strip-row.away .home-strip-now .rp.open')).to_contain_text('1 away')
         else:
             away_rows = today.locator('.home-today-row.away')
             expect(away_rows.first).to_be_visible()
-            assert away_rows.count() >= 1
+            expect(away_rows).to_have_count(1)
+        if rtl and size is PHONE:
+            assert page.locator('.home-today-row.away').evaluate("el => getComputedStyle(el).borderInlineStartWidth") == '3px'
         assert page.evaluate(CUT) == []
 
 
@@ -146,7 +149,7 @@ def test_today_fits_every_width_and_opens_the_gap(browser, live_server, h):
         expect(today.locator('.home-today-list')).to_be_visible()
         expect(today.locator('.home-today-now')).to_contain_text('1 open place')
         assert page.evaluate(CUT) == []
-        today.get_by_role('button', name=re.compile(r', 1 open: 17:00–21:00\. Open in Schedule$')).click()
+        today.locator('.home-today-list li[data-row$="17:00–21:00"] .home-today-row').click()
         expect(page).to_have_url(re.compile(rf"#schedule/day/{local_today().isoformat()}\?.*shift={gap['id']}"))
 
 
@@ -181,7 +184,7 @@ def test_the_strip_follows_the_clock(browser, live_server, h):
         page.clock.pause_at(page.evaluate('new Date(Date.now() + 4.5 * 36e5).toISOString()'))  # about 13:30
         page.clock.run_for(31_000)
         expect(now).to_have_count(1)
-        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
+        expect(today.locator('.home-strip-now')).to_contain_text(['1 away · 17:00'])
         assert line.bounding_box()['x'] > before + 50
 
 
@@ -210,7 +213,7 @@ def test_a_duty_that_ends_never_moves_the_strip_under_a_held_button(browser, liv
         page.mouse.up()
         page.clock.run_for(1_000)
         expect(now).to_have_count(0)
-        expect(today.locator('.home-strip-now')).to_contain_text(['From 17:00'])
+        expect(today.locator('.home-strip-now')).to_contain_text(['1 away · 17:00'])
 
 
 def test_an_empty_day_is_said_in_one_line(browser, live_server, h):
@@ -348,7 +351,7 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
         shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': places[0]}
     with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 300}, changed(change)) as (page, update):
         today = page.locator('#main .home-today')
-        expect(today.locator('.rp.open')).to_have_text('1 open · 17:00')
+        expect(today.locator('.rp.open[data-tip="1 open · 17:00"]')).to_have_text('1 open · 17:00')
         block = today.get_by_role('button', name=re.compile('^1, 13:00–17:00: Review clinic'))
         block.focus()
         label = block.get_attribute('aria-label')
@@ -360,7 +363,8 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
         page.evaluate(WATCH, row)
         places[0] = 0
         update()
-        expect(today.locator('.rp.open, .home-block.short')).to_have_count(0)
+        expect(today.locator('.rp.open[data-tip="1 open · 17:00"], .home-block.short:not(.away)')).to_have_count(0)
+        expect(today.locator('.rp.open[data-tip="1 away · 17:00"]')).to_have_count(1)
         expect(page.locator('#main .home-notice-list')).to_contain_text('First synthetic notice')
         update()
         expect(page.locator('#main .home-notice-list')).to_contain_text('Second synthetic notice')
@@ -372,7 +376,7 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
         was = page.evaluate(now)
         page.clock.run_for(31_000)
         page.wait_for_function(f'was => {now} !== was', arg=was, timeout=15000)  # the card on screen still keeps time
-        expect(today.locator('.rp.open')).to_have_count(0)
+        expect(today.locator('.rp.open[data-tip="1 open · 17:00"]')).to_have_count(0)
         navigate(page, 'inbox')
         assert page.evaluate('window.todayClocks.size') == 0
 

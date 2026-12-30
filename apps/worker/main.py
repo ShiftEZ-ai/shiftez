@@ -2455,6 +2455,10 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             completed_at = m.now()
             completed_at_iso = aware(completed_at).isoformat()
             job.completed_at = completed_at
+            if values['error_code'] is not None:
+                # Preparation runs on a detached reader object. Stamp the locked writer row too,
+                # before its terminal failure is committed, so a crash cannot lose the marker.
+                mark_job_dead_letter(job, values['error_code'], failed_at=completed_at)
             if prepared is None:
                 _record_attempt(job)
                 if 'input_snapshot' in values:

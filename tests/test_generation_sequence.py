@@ -220,11 +220,18 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
         with transaction(h.app.state.engine) as db:
             row = db.get(m.Job, sequence)
             assert row.error_code == 'ACCESS_REVOKED'
+            assert row.dead_lettered_at is not None
+            assert row.terminal_failure_code == 'ACCESS_REVOKED'
             assert 'solver_status' not in row.result
     else:
         work(h)
         stopped = detail(h, sequence)
         assert stopped['status'] == expected, stopped
+        if expected in {'stale', 'failed', 'held'}:
+            with transaction(h.app.state.engine) as db:
+                row = db.get(m.Job, sequence)
+                assert row.dead_lettered_at is not None
+                assert row.terminal_failure_code == row.error_code
         if outcome in stale_proofs:
             assert stopped['error_code'] == 'STALE_REVISION'
         if outcome == 'proposal-changed-during-unknown':

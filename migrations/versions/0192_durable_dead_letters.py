@@ -2,7 +2,7 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0191_durable_dead_letters'
+revision = '0192_durable_dead_letters'
 down_revision = '0190_org_policy_blueprints'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'

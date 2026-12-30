@@ -1675,6 +1675,9 @@ def test_failed_generation_attempt_keeps_previous_finish_and_stamps_current_once
     with transaction(engine) as db:
         job = db.get(m.Job, job_id)
         assert job.status == 'failed' and aware(job.completed_at) == commit_time
+        assert aware(job.first_failed_at) == commit_time
+        assert aware(job.dead_lettered_at) == commit_time
+        assert job.terminal_failure_code == 'STALE_INPUTS'
         first, last = job.read_metadata['attempt_history']
         assert first == previous
         assert (last['attempt'], last['status'], last['error_code'], last['completed_at']) == (

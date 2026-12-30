@@ -9,6 +9,7 @@ import mimetypes
 from anyio import CancelScope
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
+from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityResponder
 from starlette.responses import FileResponse
 from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from packages.web_assets import PRECOMPRESSED, versioned_asset
@@ -98,11 +99,37 @@ class IndependentStaticFiles(StaticFiles):
         return response
 
 
+class AcceptAwareGZipMiddleware(GZipMiddleware):
+    """RFC-compliant Accept-Encoding negotiation (respects q=0 and case-insensitive tokens)."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        if "gzip" in accepted_encodings(headers.get("Accept-Encoding", "")):
+            responder = GZipResponder(
+                self.app,
+                self.minimum_size,
+                compresslevel=self.compresslevel,
+                thread_minimum_size=self.thread_minimum_size,
+                exclude_content_types=self.exclude_content_types,
+            )
+        else:
+            responder = IdentityResponder(
+                self.app,
+                self.minimum_size,
+                exclude_content_types=self.exclude_content_types,
+            )
+        await responder(scope, receive, send)
+
+
 def accepted_encodings(value):
     """The precompressed encodings an Accept-Encoding header allows, the most wanted first, then the smallest."""
     qualities = {}
     for item in value.lower().split(','):
         encoding, *parameters = item.strip().split(';')
+        encoding = encoding.strip()
         quality = 1.0
         for parameter in parameters:
             key, _, raw = parameter.strip().partition('=')

@@ -244,7 +244,7 @@ function uncover(focus=false){
   document.querySelectorAll('.slot-covered').forEach(x=>x.classList.remove('slot-covered'));
   syncPlannerSidePanel(n);
   restackToasts();
-  const h=n?.querySelector<HTMLElement>('h2');if(focus&&h){h.tabIndex=-1;h.focus();}
+  const h=n?.querySelector<HTMLElement>('h2');if(focus&&h){h.tabIndex=-1;h.focus({preventScroll:true});}
 }
 /** A page panel gives the slot to a docked one: hidden under it (`within`: Back returns to it), else dismissed. */
 function giveWay(page:HTMLElement,within:boolean){const dismiss=dismissOf.get(page);
@@ -381,12 +381,18 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
   const park=():Parked|null=>{
     const mine=open;if(mine?.aside!==aside)return null;
-    if(covered?.back){stack=[];finish(false,false,true);uncover(true);}
-    else{stack=[];const c=covered;covered=null;finish(true,false,true);if(c?.dismiss)c.dismiss();else if(c)uncover();}
-    // Out of sight it is no panel, holds no unsaved changes of the page, and nothing in it can be reached.
+    // Complete all DOM/class mutations (including moving `aside` to parking) before focusing so the browser performs
+    // at most one layout instead of two back-to-back forced layouts during optimistic Saving….
     const cls=aside.className;aside.className='';delete inner.dataset.guarded;
     if(!parking||!document.body.contains(parking)){parking=el('div',{hidden:true,inert:true,'data-parked-forms':''});document.body.append(parking);}
-    parking.append(aside);
+    if(covered?.back){stack=[];finish(false,false,true);parking.append(aside);uncover(true);}
+    else{stack=[];const c=covered;covered=null;finish(false,false,true);parking.append(aside);if(c?.dismiss)c.dismiss();else if(c)uncover();
+      // Restore focus after all DOM/class writes are settled.
+      const row=mine.mark?document.querySelector(mine.mark):null,rowTarget=rowFocus(row),fallback=document.querySelector<HTMLElement>('#main');
+      if(mine.o.trigger){const trigger=mine.o.trigger.deref();returnFocus(null,trigger?.isConnected?trigger:fallback);}
+      else if(mine.opener)returnFocus(mine.opener,rowTarget||null);
+      else (rowTarget||fallback)?.focus({preventScroll:true});
+    }
     const put=(then?:()=>void)=>{
       const at=pageShown();if(live())finish(false);covered=null;stack=[];if(at)giveWay(at,false);
       aside.className=cls;inner.dataset.guarded='';mountDock(document.querySelector<HTMLElement>('.shell')||document.body,aside);

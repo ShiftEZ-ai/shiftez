@@ -978,7 +978,9 @@ def _working_days(data, department_id, clinics):
 
 
 def _rotation_clinics(current, department_id):
-    return {row["service_id"] for row in current.get("rotations") or () if row["department_id"] == department_id and row.get("service_id")}
+    return {service_id for row in current.get("rotations") or () if row["department_id"] == department_id  # noqa: E501
+            for service_id in (row.get("include_service_ids") or ((row["service_id"],) if row.get("service_id") else ()))  # noqa: E501
+            if service_id not in set(row.get("exclude_service_ids") or ())}
 
 
 def _moved_working_days(frozen, current, department_id, date_sets):

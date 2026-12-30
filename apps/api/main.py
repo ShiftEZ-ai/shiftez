@@ -178,7 +178,9 @@ class VerifiedHostMiddleware:
     """Accept the canonical host and names explicitly verified for an organisation."""
     def __init__(self, app, engine, settings):
         self.app, self.engine = app, engine
-        self.allowed = {urlparse(settings.public_origin).hostname, "localhost", "127.0.0.1"}
+        self.allowed = {urlparse(settings.public_origin).hostname}
+        if settings.environment != "production":
+            self.allowed.update(("localhost", "127.0.0.1"))
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http":

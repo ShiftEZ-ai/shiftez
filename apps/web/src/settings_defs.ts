@@ -16,7 +16,7 @@ export interface SettingDef{label:string;
   /** The contract's default, in the form the control reads. Absent where there is none (a name, a route). */fallback?:unknown}
 
 const bulk=(key:keyof typeof BULK_SETTING_FIELDS,unit:string,words=''):SettingDef=>{const f=BULK_SETTING_FIELDS[key];
-  return {label:f.label,...(f.minimum===0?{line:key==='bulk_direct_max'?'0 always opens the review.':'0 means no limit.'}:{}),more:f.description,unit,words:'bulk changes '+words,group:'Bulk changes',fallback:f.default};};
+  return {label:f.label,...(f.minimum===0?{line:key==='bulk_direct_max'?'0 always opens the review.':key==='bulk_async_threshold'?'0 runs all bulk changes immediately.':'0 means no limit.'}:{}),more:f.description,unit,words:'bulk changes '+words,group:'Bulk changes',fallback:f.default};};
 
 /** A setting whose name and explanation are the contract's own, the same on the run card. */
 const run=(f:{title:string;help:string},group:string,tab:string,words:string,more:Partial<SettingDef>={}):SettingDef=>({label:f.title,more:f.help,group,tab,words,...more});

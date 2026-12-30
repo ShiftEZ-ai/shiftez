@@ -321,11 +321,13 @@ def test_large_selection_resolves_pages_searches_sorts_and_counts_in_sql(h):
     expected = existing + 5500
     assert found["count"] == expected and len(found["sample"]) == 100
     page = h.client("coordinator").post("/api/bulk/rows", json={
-        "selection": selection, "offset": 5000, "limit": 200, "sort_by": "starts_on", "sort_dir": "desc"})
+        "selection": selection, "offset": 5000, "limit": 200, "columns": [], "sort_by": "starts_on", "sort_dir": "desc"})
     assert page.status_code == 200, page.text
     body = page.json()
     assert body["count"] == expected and len(body["rows"]) == 200 and body["offset"] == 5000
     assert body["has_more"] is True
+    assert body["rows"][0].get("person.display_name")
+    assert body["rows"][0].get("service.name")
     needle = body["rows"][0]["id"][:8]
     searched = h.client("coordinator").post("/api/bulk/rows", json={
         "selection": selection, "q": needle, "limit": 200})

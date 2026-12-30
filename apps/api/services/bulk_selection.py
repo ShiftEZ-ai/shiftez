@@ -1337,7 +1337,7 @@ def _simple_sql_rows(db, actor, selection, payload, collection, columns, offset,
     source = db.execute(query.offset(offset).limit(limit).with_only_columns(*read_columns)).mappings()
     records = [_own_columns(row, collection) for row in _project_records(db, actor, collection, source)]
     related = _related(db, actor, collection, records, day,
-                       columns=(set(columns) | {sort_by}) if columns else {sort_by})
+                       columns=(set(columns) | {sort_by}) if columns else None)
     records = [{**row, **related.get(_record_key(row, collection), {})} for row in records]
     org = _organisation(db, actor)
     binding = {"department": actor.department_id, "actor": actor.identity_id,

@@ -104411,6 +104411,39 @@
         "title": "Conditions",
         "type": "object"
       },
+      "EffectiveRecordInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends At"
+          }
+        },
+        "title": "EffectiveRecordInterval",
+        "type": "object"
+      },
       "GenerationScope": {
         "additionalProperties": false,
         "description": "Job-local population selection; never an eligibility grant or a rule waiver.",
@@ -104645,6 +104678,48 @@
             "default": null,
             "title": "Evidence State"
           },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -104770,6 +104845,64 @@
             ],
             "default": null,
             "title": "Evidence State"
+          },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effective_state_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "current",
+                "future",
+                "historical",
+                "inactive",
+                "missing"
+              ]
+            },
+            "title": "Effective State Counts",
+            "type": "object"
           },
           "failure_class": {
             "default": "data",
@@ -105514,6 +105647,39 @@
         "title": "Conditions",
         "type": "object"
       },
+      "EffectiveRecordInterval": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts At"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends At"
+          }
+        },
+        "title": "EffectiveRecordInterval",
+        "type": "object"
+      },
       "FindingFixHint": {
         "additionalProperties": false,
         "properties": {
@@ -106200,6 +106366,48 @@
             "default": null,
             "title": "Evidence State"
           },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "failure_class": {
             "default": "data",
             "enum": [
@@ -106508,6 +106716,48 @@
             "default": null,
             "title": "Evidence State"
           },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -106633,6 +106883,64 @@
             ],
             "default": null,
             "title": "Evidence State"
+          },
+          "effective_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "current",
+                  "future",
+                  "historical",
+                  "inactive",
+                  "missing"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective State"
+          },
+          "effective_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Effective Reason"
+          },
+          "effective_interval": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EffectiveRecordInterval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "effective_state_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "current",
+                "future",
+                "historical",
+                "inactive",
+                "missing"
+              ]
+            },
+            "title": "Effective State Counts",
+            "type": "object"
           },
           "failure_class": {
             "default": "data",

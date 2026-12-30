@@ -88,8 +88,8 @@ process.exit(0);
 """)
     assert got['failures'] == [], got
     assert [i['title'] for i in got['items']] == [
-        'People without a current rank',
-        'People not eligible for any clinic',
+        'People missing rank records',
+        'People missing clinic eligibility records',
         'Ranks sharing a short code',
         'Rules waiting for approval',
     ], got['items']
@@ -97,8 +97,8 @@ process.exit(0);
     by_title = {r['strong'].split(' · ', 1)[1]: r for r in got['rows']}
 
     # People without a current rank: crisp count + title, no inline person names or prose sentence.
-    no_rank = by_title['People without a current rank']
-    assert no_rank['strong'] == '4 · People without a current rank', no_rank
+    no_rank = by_title['People missing rank records']
+    assert no_rank['strong'] == '4 · People missing rank records', no_rank
     assert no_rank['smalls'] == [], no_rank
     assert no_rank['btnLabel'] == 'Show them', no_rank
     assert no_rank['hasInlineStyle'] is False, no_rank
@@ -106,8 +106,8 @@ process.exit(0);
         assert forbidden not in no_rank['text'], no_rank
 
     # People not eligible for any clinic: crisp count + title, no inline person names or prose sentence.
-    no_clinic = by_title['People not eligible for any clinic']
-    assert no_clinic['strong'] == '2 · People not eligible for any clinic', no_clinic
+    no_clinic = by_title['People missing clinic eligibility records']
+    assert no_clinic['strong'] == '2 · People missing clinic eligibility records', no_clinic
     assert no_clinic['smalls'] == [], no_clinic
     assert no_clinic['btnLabel'] == 'Show them', no_clinic
     assert no_clinic['hasInlineStyle'] is False, no_clinic
@@ -200,6 +200,44 @@ process.exit(0);
         assert 'everyone has' not in words and 'No rule is waiting. People without a rank or clinic show here once' in words, got
 
 
+def test_data_health_separates_missing_and_dated_record_states(client_modules):
+    got = _run(client_modules, r"""
+const guide = await load('setup_guide.js');
+const localCtx = {
+  ...ctx,
+  me: { roles: ['admin'], organisation: { timezone: 'UTC' } },
+  planningWindow: { starts_on: '2026-10-01', ends_on: '2026-10-08' },
+  catalogues: {
+    categories: [{ id: 'cat1', active: true }],
+    services: [{ id: 'svc1', active: true }],
+    people: [
+      { id: 'missing', active: true, current_category_ids: [] },
+      { id: 'future', active: true, current_category_ids: [] },
+      { id: 'historical', active: true, current_category_ids: [] },
+      { id: 'inactive', active: true, current_category_ids: [] },
+    ],
+    memberships: [
+      { person_id: 'future', starts_on: '2026-10-04', ends_on: null },
+      { person_id: 'historical', starts_on: '2025-01-01', ends_on: '2026-09-30' },
+      { person_id: 'inactive', starts_on: '2026-01-01', ends_on: null, active: false },
+    ],
+    eligibilities: [],
+  },
+};
+const items = guide.dataHealth(localCtx, { can: () => true, catalogue() {}, page() {} }, []);
+console.log(JSON.stringify({ titles: items.map(i => i.title), failures }));
+process.exit(0);
+""")
+    assert got['failures'] == [], got
+    assert got['titles'] == [
+        'People missing rank records',
+        'People missing clinic eligibility records',
+        'People with future rank records',
+        'People with historical rank records',
+        'People with inactive rank records',
+    ], got
+
+
 def test_data_health_permission_matrix_across_roles(client_modules):
     """Every Data health row gates its action on the server contract and falls back to its own role-aware owner note."""
     got = _run(client_modules, r"""
@@ -288,8 +326,8 @@ process.exit(0);
     people_readers = {'admin', 'coordinator', 'approver', 'credentialer', 'auditor', 'programme_lead'}
     rules_readers = {'admin', 'coordinator', 'approver'}
     expected_fallbacks = {
-        'People without a current rank': 'An admin or coordinator fixes this',
-        'People not eligible for any clinic': 'A credentialer fixes this',
+        'People missing rank records': 'An admin or coordinator fixes this',
+        'People missing clinic eligibility records': 'A credentialer fixes this',
         'Ranks sharing a short code': 'An admin fixes this',
         'Rules waiting for approval': 'An approver reviews these',
     }
@@ -301,14 +339,14 @@ process.exit(0);
         can_rules = bool(roles & rules_readers)
         expected = [
             {
-                'title': 'People without a current rank',
+                'title': 'People missing rank records',
                 'btnLabel': 'Show them' if can_people else None,
-                'fallback': None if can_people else expected_fallbacks['People without a current rank'],
+                'fallback': None if can_people else expected_fallbacks['People missing rank records'],
             },
             {
-                'title': 'People not eligible for any clinic',
+                'title': 'People missing clinic eligibility records',
                 'btnLabel': 'Show them' if can_people else None,
-                'fallback': None if can_people else expected_fallbacks['People not eligible for any clinic'],
+                'fallback': None if can_people else expected_fallbacks['People missing clinic eligibility records'],
             },
             {
                 'title': 'Ranks sharing a short code',

@@ -14,7 +14,10 @@ from packages.domain.generation_scope import has_population, population_allows, 
 from packages.domain.recurrence import inactive
 from packages.domain.rota_summary import normalized_check, requirement_references
 from packages.domain.time import aware, local_midnight
-from packages.domain.validation import failure_class_for, prepare_assignment_trials, qualification_evidence_state, record_completeness_issues
+from packages.domain.validation import (failure_class_for, prepare_assignment_trials,
+                                        qualification_evidence_state,
+                                        qualification_record_state,
+                                        record_completeness_issues)
 from .common import scoped
 from .planner_tools import PLANNER_ROLES
 from .rota_summary import reusable_check
@@ -128,7 +131,7 @@ def readiness(db, actor, workspace_id, value):
             population_cache[key] = population_allows(source, shift, person_id)
         return population_cache[key]
 
-    groups, states = {}, {}
+    groups, states, effective_states = {}, {}, {}
     for shift in shifts:
         participants = {p['person_id'] for p in shift['participants']}
         if not participants:
@@ -139,6 +142,8 @@ def readiness(db, actor, workspace_id, value):
                 key = (reason['code'], reason.get('service_id'), reason.get('rule_id'),
                        shift['assignment_type_id'], shift['start'], shift['end'])
                 groups.setdefault(key, set()).add(pid)
+                effective_states.setdefault(key, []).append(
+                    qualification_record_state(source, pid, shift, reason))
                 # As for the candidate pool: one person with nothing recorded is enough to ask for the record.
                 if states.get(key) != 'unknown':
                     states[key] = qualification_evidence_state(source, pid, shift, reason)
@@ -146,7 +151,7 @@ def readiness(db, actor, workspace_id, value):
     for key, ids in groups.items():
         code, service, rule, typ, start, end = key
         owner_roles, remediation_path = _remediation_meta(code)
-        result['groups'].append({
+        row = {
             'code': code, 'service_id': service, 'rule_id': rule, 'assignment_type_id': typ,
             'start': start, 'end': end, 'people': len(ids),
             'sample_person_ids': sorted(ids)[:s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']],
@@ -154,7 +159,13 @@ def readiness(db, actor, workspace_id, value):
             **({'evidence_state': states[key]} if states[key] else {}),
             'owner_roles': owner_roles,
             'remediation_path': remediation_path,
-        })
+        }
+        state_rows = effective_states.get(key, [])
+        if state_rows and len({item['state'] for item in state_rows}) == 1:
+            state = state_rows[0]
+            row.update(effective_state=state['state'], effective_reason=state['reason'],
+                       effective_interval=state['interval'])
+        result['groups'].append(row)
     result['candidate_pool_issues'] = record_completeness_issues(
         source, shifts,
         population_filter=lambda shift, pid: population_allowed(shift, pid))
@@ -174,6 +185,7 @@ def readiness(db, actor, workspace_id, value):
 def exclusion(source, actor, shift, person_id, reason):
     """Related same-department dated records only; private absences supply no identity or reason."""
     code, state = reason['code'], qualification_evidence_state(source, person_id, shift, reason)
+    effective = qualification_record_state(source, person_id, shift, reason)
     collection = {'MEMBERSHIP_MISSING': 'memberships', 'RANK_NOT_ALLOWED': 'memberships',
         'ELIGIBILITY_MISSING': 'eligibilities', 'CAPABILITY_NOT_GRANTED': 'grants',
         'EXTERNAL_ROTATION': 'rotations', 'PROGRAMME_MISSING': 'programme_memberships'}.get(code)
@@ -207,6 +219,9 @@ def exclusion(source, actor, shift, person_id, reason):
             'assignment_type_ids': [shift['assignment_type_id']],
             **({'programme_ids': list(reason['programme_ids'])} if reason.get('programme_ids') else {})}}]
     return {'code': code, 'failure_class': failure_class_for(code), **({'evidence_state': state} if state else {}),
+            **({'effective_state': effective['state'],
+                'effective_reason': effective['reason'],
+                'effective_interval': effective['interval']} if effective else {}),
             **{key: reason[key] for key in ('service_id', 'rule_id', 'capability_id', 'allowed_category_ids', 'programme_ids') if key in reason},
             'related_records': refs, 'owner_roles': list(roles), 'remediation_path': remediation_path, 'fix_hints': hints}
 

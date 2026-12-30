@@ -63,6 +63,8 @@ const preserveStoredRoleChoices=(choices:Choice[],values:unknown):Choice[]=>{
 
 /** `ready` resolves once the deferred catalogue lists are loaded (app.ts ensureCatalogues): await it before reading them. */
 export interface Context {me:Me;catalogues:Catalogues;ready:()=>Promise<void>;refresh:()=>Promise<void>;navigate:(view:string)=>void;setWorkspace:(id:string)=>void;permits:(...keys:string[])=>boolean;
+  /** Optional planning window used by data health. When absent, the department's current local day is used. */
+  planningWindow?:{starts_on:string;ends_on:string};
   /** Where setup steps are done (missingSetup): absent where no setup can be offered. */
   setup?:SetupOpeners;
   /** The findings of the rota's own complete check at this revision, and the footer's count: what a change is compared with. */

@@ -190,3 +190,23 @@ def test_bearer_commands_allow_server_transport_reject_browser_origin_and_rate_l
     refused = browser.post("/api/commands", headers={"idempotency-key": "browser-origin-refused"}, json=body)
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == "ORIGIN_REJECTED"
+
+
+def test_bearer_command_cannot_cross_organisation_boundary(tenants):
+    h, _owner, _other, _sibling = tenants
+    admin = h.client("admin")
+    application = admin.post("/api/developer/applications", json={
+        "name": "Synthetic tenant-bound writer", "kind": "service_token", "scopes": ["schedule.write"],
+    })
+    assert application.status_code == 200, application.text
+    issued = admin.post(f"/api/developer/applications/{application.json()['id']}/credentials", json={})
+    assert issued.status_code == 200, issued.text
+    foreign = h.command("b_coordinator", "workspace.create", {
+        "name": "Foreign synthetic rota", "starts_on": "2026-10-04", "ends_on": "2026-10-11",
+    })["workspace"]
+    response = h.client("b_coordinator").post("/api/commands", headers={
+        "authorization": f"Bearer {issued.json()['secret']}", "idempotency-key": "developer-cross-tenant",
+    }, json={"kind": "workspace.archive", "target_id": foreign["id"], "expected_revision": foreign["revision"],
+             "payload": {"reason": "Synthetic cross-tenant probe"}})
+    assert response.status_code == 404, response.text
+    assert response.json()["error"]["code"] == "NOT_FOUND"

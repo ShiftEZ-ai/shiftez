@@ -926,7 +926,8 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True, lifecycle_candidate=None):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True,
+                 lifecycle_candidate=None, replaces_ids=(), activating=False):
     """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
@@ -939,27 +940,57 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False, rea
         def validate():
             value = s.PolicyDefinition.model_validate(definition, context={"stored_quota": stored_quota})
             policy_references(db, actor, value)
+            dumped = value.model_dump(mode='json')
             candidate = lifecycle_candidate or {
                 'id': 'preview', 'revision': 1, 'department_id': actor.department_id,
                 'organisation_id': actor.organisation_id, 'status': 'proposed', 'active': True,
                 'starts_on': None, 'ends_on': None,
-                'definition': value.model_dump(mode='json'),
+                'definition': dumped,
             }
-            if candidate.get('definition') is not definition:
-                candidate = {**candidate, 'definition': value.model_dump(mode='json')}
-            policy_rows = [record(row) for row in db.scalars(select(m.Policy).where(
-                m.Policy.department_id == actor.department_id,
-                m.Policy.status.in_(('active', 'proposed'))))]
+            candidate = {**candidate, 'definition': dumped, 'organisation_id': actor.organisation_id}
+            candidate_workspace_id = dumped.get('workspace_id')
+            visible_workspace_ids = set(db.scalars(select(m.Workspace.id).where(
+                m.Workspace.department_id == actor.department_id,
+                m.Workspace.archived_at.is_(None),
+                or_(shared_clause(), m.Workspace.created_by == actor.identity_id))))
+            policy_rows = []
+            for row in db.scalars(select(m.Policy).where(
+                    m.Policy.department_id == actor.department_id,
+                    m.Policy.status.in_(('active', 'proposed')))):
+                policy = {**record(row), 'organisation_id': actor.organisation_id}
+                row_workspace_id = (policy.get('definition') or {}).get('workspace_id')
+                if row_workspace_id is not None and (
+                        row_workspace_id != candidate_workspace_id or row_workspace_id not in visible_workspace_ids):
+                    continue
+                policy_rows.append(policy)
+            if lifecycle_candidate is None:
+                matches = [row for row in policy_rows if row.get('definition') == candidate['definition']]
+                if len(matches) == 1:
+                    existing = matches[0]
+                    candidate = {**candidate, 'id': existing['id'],
+                                 'revision': existing.get('revision', 1),
+                                 'starts_on': existing.get('starts_on'),
+                                 'ends_on': existing.get('ends_on')}
+            policy_rows = [row for row in policy_rows if row.get('id') != candidate.get('id')]
             from .org_floors import active_rows as active_floor_rows
             lifecycle_rows = [*policy_rows, *active_floor_rows(db, actor.organisation_id)]
             lifecycle = cross_policy_rule_findings(
                 [*lifecycle_rows, candidate], candidate_id=candidate['id'],
-                tenant_id=actor.organisation_id, department_id=actor.department_id)
+                tenant_id=actor.organisation_id, department_id=actor.department_id,
+                workspace_id=candidate_workspace_id, replaces_ids=replaces_ids)
             lifecycle = [finding for finding in lifecycle
-                          if candidate['id'] in (finding['predecessor_id'], finding['successor_id'])]
+                         if candidate['id'] in (finding['predecessor_id'], finding['successor_id'])]
             result['lifecycle_findings'] = lifecycle
-            blocking = [finding for finding in lifecycle
-                        if finding['category'] in {'duplicate', 'precedence_conflict', 'weakens_mandatory_floor'}]
+            if preview:
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] in {'duplicate', 'precedence_conflict', 'weakens_mandatory_floor'}]
+            elif activating:
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] == 'weakens_mandatory_floor']
+            else:
+                blocking = [finding for finding in lifecycle
+                            if finding['category'] == 'weakens_mandatory_floor'
+                            and (finding.get('predecessor_org_floor') or finding.get('predecessor_strictly_broader'))]
             if blocking:
                 issues.extend({
                     'code': f"RULE_LIFECYCLE_{finding['category'].upper()}",
@@ -969,22 +1000,22 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False, rea
                 result['compatible'] = False
             if not preview:
                 # Activation needs the admission checks; reach details belong to the operator's preview.
-                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
+                check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, dumped)
                 return result
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
-            check_definition_count_budget(data, value.model_dump(mode='json'))
+            check_definition_count_budget(data, dumped)
             from packages.domain.rule_map import reach
             preview_record = {'id': candidate['id'], 'department_id': actor.department_id, 'status': 'active', 'active': True,
                               'starts_on': candidate.get('starts_on'), 'ends_on': candidate.get('ends_on'),
-                              'definition': value.model_dump(mode='json')}
+                              'definition': dumped}
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
             found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
             if reach_details:
-                result['reach_details'] = found.get('preview', {'lines': []})
+                result['reach_details'] = found.get(candidate['id'], {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result
@@ -1485,7 +1516,8 @@ def _activation_inputs(db, actor, commands):
             rule_numbers.require_number(db, actor, policy, sources)
             require(seed_line_ids(db, sources) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
-        checked = check_policy(db, actor, policy.definition, preview=False, lifecycle_candidate=record(policy))
+        checked = check_policy(db, actor, policy.definition, preview=False, lifecycle_candidate=record(policy),
+                               replaces_ids=value.replaces_ids, activating=True)
         require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
                 "Adjust the rule settings before activation", 422, checked['issues'])
         pending.append((policy, value.reason))

@@ -6754,6 +6754,7 @@ class RotaSummary(Schema):
     workspace_id: ID
     revision: int
     fingerprint: str
+    release_evidence: dict[str, Any] = Field(default_factory=dict)
     as_of: datetime
     checked: bool
     valid: bool | None

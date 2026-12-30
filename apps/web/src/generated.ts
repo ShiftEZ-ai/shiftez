@@ -6534,6 +6534,7 @@ export type RotaSummary = {
   "workspace_id": string;
   "revision": number;
   "fingerprint": string;
+  "release_evidence"?: Record<string, unknown>;
   "as_of": string;
   "checked": boolean;
   "valid": boolean | null;

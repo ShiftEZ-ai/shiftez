@@ -33282,6 +33282,11 @@
         "title": "Fingerprint",
         "type": "string"
       },
+      "release_evidence": {
+        "additionalProperties": true,
+        "title": "Release Evidence",
+        "type": "object"
+      },
       "as_of": {
         "format": "date-time",
         "title": "As Of",

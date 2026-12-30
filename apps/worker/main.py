@@ -1642,12 +1642,13 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
                 raise
             with transaction(engine) as db:
                 db.scalar(select(1))  # refused if the database went away meanwhile; else the fault is this job's own
-            pause_recovery(engine, job_id, attempt, exc, recovering_worker=recovering_worker)
+            pause_recovery(engine, job_id, attempt, exc, recovering_worker=recovering_worker,
+                           organisation_id=organisation_id)
             failed_seconds += time.monotonic() - started
     return recovered
 
 
-def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None):
+def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None, organisation_id=None):
     now = time.monotonic()
     for other, (_, due) in list(_RECOVERY_RETRIES.items()):
         if due < now - RECOVERY_PAUSES[-1]:  # recovered by another worker or cancelled since
@@ -1658,11 +1659,11 @@ def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None):
     log.warning('job_recovery_failed', extra={'job_id': job_id, 'failures': failures, 'retry_seconds': pause,
                                               'error_code': failure_code(exc), **job_exception_fields(exc)})
     if recovering_worker is not None:
-        end_lease(engine, job_id, attempt)
-    note_recovery_wait(engine, job_id, attempt, pause, exc)
+        end_lease(engine, job_id, attempt, organisation_id=organisation_id)
+    note_recovery_wait(engine, job_id, attempt, pause, exc, organisation_id=organisation_id)
 
 
-def note_recovery_wait(engine, job_id, attempt, pause, exc):
+def note_recovery_wait(engine, job_id, attempt, pause, exc, *, organisation_id=None):
     """Tell the page of the run and Operations. If this fails, only their words are missing: the recovery goes on.
 
     Every writer replaces the whole metadata, so it is read under the lock of the row it is written to. Whoever holds that
@@ -1672,6 +1673,15 @@ def note_recovery_wait(engine, job_id, attempt, pause, exc):
              else 'refused' if isinstance(exc, SQLAlchemyError) else 'fault')
 
     def note(db):
+        if organisation_id is None:
+            bind_worker_queue_scope(db)
+            route = db.execute(select(m.Job.id, m.Department.organisation_id).join(
+                m.Department, m.Department.id == m.Job.department_id).where(m.Job.id == job_id)).first()
+            if route is None:
+                return
+            bind_organisation(db, route.organisation_id)
+        else:
+            bind_organisation(db, organisation_id)
         row = db.execute(select(m.Job.read_metadata, m.Job.department_id).where(
             m.Job.id == job_id, m.Job.status == 'running', m.Job.attempts == attempt).with_for_update(skip_locked=True)).first()
         if row is None or not isinstance(row.read_metadata, Mapping):
@@ -1691,13 +1701,22 @@ def note_recovery_wait(engine, job_id, attempt, pause, exc):
         log.warning('job_recovery_note_failed', extra={'job_id': job_id, 'error_code': failure_code(failed)})
 
 
-def end_lease(engine, job_id, attempt):
+def end_lease(engine, job_id, attempt, *, organisation_id=None):
     """Free the place of a job this worker held before it restarted, and could not recover.
 
     Its last renewal can be recent: without this it would keep its place, and wait for its next try, until the lease ran
     out. If the write fails, each later pass tries it again until then. The attempt tells it from the same job taken again
     since."""
     def end(db):
+        if organisation_id is None:
+            bind_worker_queue_scope(db)
+            route = db.execute(select(m.Job.id, m.Department.organisation_id).join(
+                m.Department, m.Department.id == m.Job.department_id).where(m.Job.id == job_id)).first()
+            if route is None:
+                return
+            bind_organisation(db, route.organisation_id)
+        else:
+            bind_organisation(db, organisation_id)
         db.execute(update(m.Job).where(m.Job.id == job_id, m.Job.status == 'running', m.Job.worker_id == WORKER_ID,
                                        m.Job.attempts == attempt, expired_lease(m.now(), seconds=JOB_LEASE_SECONDS).is_not(True))
                    .values(heartbeat_at=m.now() - timedelta(seconds=JOB_LEASE_SECONDS + 1))

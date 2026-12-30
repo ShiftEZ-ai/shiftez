@@ -3481,7 +3481,10 @@ export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||la
  *  waiting (each opens its detail, where it is reviewed); '' when there is none. */
 export function unlistedNote(ctx:Context,rules:Row[],o:Options):HTMLElement|''{
   if(!rules.length||!o.openSheet)return '';
-  const inForce=rules.filter(p=>p.status==='active'),waiting=rules.filter(p=>p.status!=='active'),box=note('');
+  // Active v2 rows are rendered inline in the Rules list.  Only pending rows
+  // belong in this supplementary note, so no active rule is hidden behind a
+  // "more rules in force" count.
+  const inForce:Row[]=[],waiting=rules.filter(p=>p.status!=='active'),box=note('');
   // Someone who may not read the rule's page keeps the detail.
   const names=(list:Row[],page:boolean)=>list.flatMap((p,i)=>[i?', ':'',page?button(unlistedName(p),()=>o.navigate(`rules/${encodeURIComponent(p.definition.rule.id)}`),'',{class:'link-button'})
     :button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);

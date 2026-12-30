@@ -23,6 +23,7 @@ import {levelWords} from './rule_numbers.js';
 import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
+import {catalogueEntryOf} from './form_facts.js';
 import {simplifyButton} from './rule_simplify.js';
 import {AMBIGUOUS_COUNT,ambiguousCountText,RULE_ENDING_DAYS,TERMS} from './terms.js';
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
@@ -271,7 +272,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const unexplainedCount=()=>[...summaries.values()].filter(r=>r.unexplained).length;
   // An empty row would read Off below the sentence that names the rule of that name.
   const unlisted=unlistedRules(ctx,data),unlistedNames=new Set(unlisted.map(unlistedName));
-  const names=namer(ctx),all=unlisted.length?data.entries.filter(e=>e.rule||e.proposed||!unlistedNames.has(e.name)):data.entries,byId=new Map(all.map(e=>[e.id,e])),families=new Map(data.families.map(f=>[f.id,f.name]));
+  const inline=new Map(unlisted.filter(p=>p.status==='active').flatMap(p=>{
+    const entry=catalogueEntryOf(p.definition.rule);return entry?[{...entry,rule:p,proposed:null,reach:{},people:0,overlaps:0} as Entry]:[];
+  }).map(e=>[e.id,e]));
+  const names=namer(ctx),all=[...data.entries.filter(e=>!inline.has(e.id)&&(!unlisted.length||e.rule||e.proposed||!unlistedNames.has(e.name))),...inline.values()],byId=new Map(all.map(e=>[e.id,e])),families=new Map(data.families.map(f=>[f.id,f.name]));
   // Catalogue v2 defaults to current lines; retained empty/off/ended data is available in the collection filter.
   const validity=new Map(captured?all.flatMap(e=>Object.entries(e.line_validity||{})):[]);
   if(!captured)learnRunOut(data.rule_notices,data.entries);
@@ -805,9 +809,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // By question: the server's groups A–F in its order, with its letters and labels as sent; a rule it does not explain
     // (not in force) after them. By family: the catalogue's families.
     const asked=by==='question'?[...byQuestion?.groups??[]].sort((a,b)=>a.order-b.order):[];
+    const inForce=(x:Shown)=>!!x.e.rule&&x.e.rule.status==='active'&&turnedOn(x.e);
+    const question=(x:Shown)=>summaries.get(x.e.id)?.question_group||x.e.question_group||'other-active-rules';
     return by==='question'
-      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>summaries.get(x.e.id)?.question_group===g.key)})),
-        {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group))}].filter(g=>g.rows.length)
+      ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>inForce(x)&&question(x)===g.key)})),
+        {id:'other-active-rules',name:'Other active rules',rows:rows.filter(x=>inForce(x)&&!asked.some(g=>g.key===question(x)))},
+        {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!inForce(x))}].filter(g=>g.rows.length)
       :by==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)
       :by==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length||noticeCount(x.e)?'To settle':'In order')===name)})).filter(g=>g.rows.length)
       :by==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];

@@ -158,7 +158,13 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
         m.PolicyException.status.in_(['proposed', 'approved']),
         m.PolicyException.ends_on > independence.today(db, actor.department_id))))
     rotas = list(db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id)
-        .options(load_only(m.Workspace.id, m.Workspace.status, m.Workspace.rule_adjustments, m.Workspace.target_overrides))))
+        .options(load_only(m.Workspace.id, m.Workspace.status, m.Workspace.archived_at,
+                           m.Workspace.rule_adjustments, m.Workspace.target_overrides))))
+    live_workspace_ids = {r.id for r in rotas if r.status in {'draft', 'submitted', 'approved', 'published'}
+                          and getattr(r, 'archived_at', None) is None}
+    orphaned_workspaces = {p['definition'].get('workspace_id') for p in rows
+                           if p['definition'].get('workspace_id') and
+                           p['definition'].get('workspace_id') not in live_workspace_ids}
     adjusted = {r["policy_id"] for w in rotas for r in w.rule_adjustments or []}
     targets = {r["policy_id"] for w in rotas for r in w.target_overrides or []}
     held = migration.held_reasons(rows, exceptions, adjusted, targets)
@@ -172,7 +178,8 @@ def plan(db, actor, *, proof=False, background=False, expected_manifest=None):
         m.Publication.department_id == actor.department_id, m.Publication.current.is_(True)))
     candidate = migration.plan_v2(rows, held, org.week_start, actor.department_id,
                                   tag_ids=tag_ids, default_actor_id=default_actor_id,
-                                  today=today, publication_start=publication_start)
+                                  today=today, publication_start=publication_start,
+                                  orphaned_workspaces=orphaned_workspaces)
     candidate['census'] = migration.census(rows, audit_refs=audit_refs)
     candidate['catalogue_counts'] = catalogue_counts()
     today = str(today)
@@ -398,10 +405,12 @@ def approved_receipt(db, department_id, input_revision):
 
 def _activate(db, actor, conversion, reason):
     moved = {b["source_policy_id"] for b in conversion.plan["bindings"]}
+    orphaned = {row['rule_id'] for row in conversion.plan.get('skipped', [])
+                if row.get('classification') == 'skipped_orphaned_workspace'}
     sources = {p.id: p for p in db.scalars(select(m.Policy).where(
-        m.Policy.department_id == actor.department_id, m.Policy.id.in_(moved)))}
-    require(set(sources) == moved, 'NOT_FOUND', 'Record not found', 404)
-    manifests = [source for source in conversion.plan['source_manifest'] if source['id'] in moved]
+        m.Policy.department_id == actor.department_id, m.Policy.id.in_(moved | orphaned)))}
+    require(set(sources) == moved | orphaned, 'NOT_FOUND', 'Record not found', 404)
+    manifests = [source for source in conversion.plan['source_manifest'] if source['id'] in (moved | orphaned)]
     retained = set(db.execute(select(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision).where(
         m.DefinitionHistory.kind == 'policy', tuple_(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision)
         .in_([(source['id'], source['revision']) for source in manifests]))))
@@ -415,6 +424,12 @@ def _activate(db, actor, conversion, reason):
         old = sources[source['id']]
         old.status, old.active = "retired", False
         advance_revision(db, old)
+    orphan_rows = [sources[policy_id] for policy_id in sorted(orphaned & set(sources))]
+    history_many(db, actor, [('policy', policy, 'Archived orphaned rota-only policy before catalogue conversion')
+                             for policy in orphan_rows])
+    for policy in orphan_rows:
+        policy.status, policy.active = 'retired', False
+        advance_revision(db, policy)
     history_many(db, actor, [('policy', old, f'Catalogue conversion {conversion.id}: {reason}'[:500])
         for old in sources.values()])
     destinations = []

@@ -513,9 +513,12 @@ def _fact_kind(entry_id, version, rule, line, people):
         return None
     if line.get('calendar_entry_id'):
         return 'protected_time'
+    if entry_id == 'overtime_offers':
+        # Overtime offers are retained as catalogue-backed facts because the
+        # v2 authorable registry has no standalone overtime entry.  A dynamic
+        # selector is valid and must remain dynamic, with a null person id.
+        return 'overtime_offer'
     if people:
-        if entry_id == 'overtime_offers':
-            return 'overtime_offer'
         if CATALOGUE_MAPPING.get(entry_id, entry_id) == 'workload_limit':
             return 'workload'
         if entry_id == 'fair_share' and line.get('settings', {}).get('balance_goal', {}).get('aim') == 'target':
@@ -890,16 +893,18 @@ def native_default(policy, default_actor_id):
 
 
 def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=(), default_actor_id=None,
-            today=None, publication_start=None):
+            today=None, publication_start=None, orphaned_workspaces=()):
     """One deterministic department proposal. A blocker prevents every part of its activation."""
     held = dict(held or {})
     result = {'version': 2, 'department_id': department_id, 'targets': [], 'scheduling_facts': [],
-              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': []}
+              'bindings': [], 'source_manifest': [source_manifest_entry(p) for p in policies], 'blocked': [], 'report': [],
+              'skipped': []}
     cutoff = min(str(today), str(publication_start)) if today and publication_start else str(today) if today else None
     if cutoff:
         result['retirement_cutoff'] = cutoff
     tag_ids = set(tag_ids)
     active = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
+    orphaned_workspaces = set(orphaned_workspaces)
     if any(p['status'] == 'proposed' for p in policies):
         result['blocked'].append({'rule_id': '', 'name': '', 'kind': 'proposal',
                                   **_reason('pending_proposals'),
@@ -909,8 +914,20 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
     # records, while repeated previews of unchanged sources remain deterministic.
     generation = _digest([result['source_manifest'], cutoff]) if cutoff else _digest(result['source_manifest'])
     for order, p in enumerate(active):
+        workspace_id = p['definition'].get('workspace_id')
+        if workspace_id in orphaned_workspaces:
+            result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                      'classification': 'skipped_orphaned_workspace',
+                                      **_reason('rota_only')})
+            continue
         if p['kind'] == 'catalogue' and p['definition']['rule'].get('id') == 'team_leads' and p['definition']['rule'].get('catalogue_version', 1) == 2:
             # Leadership can be authored before whole-department conversion; its receipts remain independent.
+            continue
+        if p['kind'] == 'catalogue' and p['definition']['rule'].get('catalogue_version', 1) == 2 \
+                and not native_default(p, default_actor_id):
+            result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                      'classification': 'skipped_already_v2',
+                                      **_reason('already_converted')})
             continue
         if p['kind'] != 'catalogue' and department_catalogue_version(
                 [p], default_actor_id=default_actor_id, lineage=policies) == 2:
@@ -922,8 +939,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 raise Kept(held[p['id']])
             d, original = p['definition'], p['definition']['rule']
             # Conversion filters settings through the editor, which cannot represent explicit policies.
-            if has_quota_policy(original):
-                raise Kept('different_checks')
             version = original.get('catalogue_version', 1)
             if d.get('workspace_id') or d.get('overrides'):
                 raise Kept('selector_review')
@@ -936,7 +951,10 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
             if original['kind'] == 'catalogue':
                 # Native defaults must join later legacy imports without colliding on their destination rule.
                 if version != 1 and not native_default(p, default_actor_id):
-                    raise Kept('already_converted')
+                    result['skipped'].append({'rule_id': p['id'], 'name': p['name'], 'kind': p['kind'],
+                                              'classification': 'skipped_already_v2',
+                                              **_reason('already_converted')})
+                    continue
                 entry_id = original['id']
                 binding['rule_shape'] = {k: deepcopy(v) for k, v in original.items() if k not in ('lines', 'settings')}
                 material = [(n, _source_line(original, line)) for n, line in enumerate(original.get('lines') or [])]
@@ -1039,7 +1057,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                 people = named_people(line) if tier(line) == 3 else []
                 if any(person in tag_ids for person in people):
                     people = []
-                offer = entry_id == 'overtime_offers'
                 kind = _fact_kind(entry_id, version, old_rule, line, people)
                 own_target = kind == 'target'
                 inherited = []
@@ -1067,8 +1084,6 @@ def plan_v2(policies, held=None, week_start=0, department_id=None, *, tag_ids=()
                             'id': _derived('v2-policy', generation, department_id, target_id),
                             'line_id': line['id'], 'source_line_id': source_line_id, 'source_line_index': n})
                         continue
-                if offer and not people:
-                    raise Kept('overtime_people_needed')
                 if kind:
                     if line.get('source_default'):
                         inherited = inherited or [(index, item) for index, item in material if index >= 0 and

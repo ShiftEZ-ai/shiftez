@@ -63,10 +63,9 @@ def require_accepted(db, actor, workspace, result, *, reviewed=False, changed_ru
         message = 'Fix the mandatory conflicts found after saving the draft assignment, or undo the edit.'
     if blocked:
         # The other rota's duty is named in the details only: a refused swap keeps the message, and its staff read that.
-        from packages.contracts.schemas import INTERNAL_CHECK_KEYS
+        from apps.api.serialization import without_round_evidence
         from .series_conflicts import finding_actions
-        public_result = {k: v for k, v in result.items() if k not in INTERNAL_CHECK_KEYS}
-        projected_result = finding_actions(db, actor, public_result)
+        projected_result = finding_actions(db, actor, without_round_evidence(result))
         require(False, 'VALIDATION_FAILED', message, 422,
                 {**projected_result, 'fix_list': value, **({'refresh_baseline': True} if refresh else {})})
     if reviewed:

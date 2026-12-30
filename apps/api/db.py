@@ -17,12 +17,13 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 from sqlite3 import SQLITE_BUSY, SQLITE_INTERRUPT, SQLITE_LOCKED
 from threading import BoundedSemaphore, Event, Lock, Thread, get_native_id
 import time
 from typing import Callable
 import uuid
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, ref
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text, tuple_
 from sqlalchemy.exc import (DisconnectionError, DontWrapMixin, OperationalError, SQLAlchemyError,
                             TimeoutError as PoolTimeout)
@@ -33,6 +34,88 @@ from sqlalchemy.util.queue import Empty, Queue
 from packages.contracts import schemas as s
 from .errors import Problem
 from .settings import Settings
+
+class EngineRef:
+    """Deepcopy-safe weak reference wrapper for SQLAlchemy Engine/Pool cache keys."""
+    __slots__ = ("_ref",)
+
+    def __init__(self, target):
+        self._ref = ref(target)
+
+    def __call__(self):
+        return self._ref()
+
+    def __hash__(self):
+        return hash(self._ref)
+
+    def __eq__(self, other):
+        return isinstance(other, EngineRef) and self._ref == other._ref
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def unwrap_engine(eng):
+    """Unwrap SQLAlchemy OptionEngine wrappers (e.g. engine.execution_options(...)) to the pooled root Engine."""
+    while getattr(eng, "_proxied", None) is not None:
+        eng = eng._proxied
+    return eng
+
+
+def engine_cache_refs(db):
+    """Return weak refs to (root_engine, current_pool) so OptionEngine hits and dispose() invalidates."""
+    root = unwrap_engine(db.get_bind().engine)
+    return EngineRef(root), EngineRef(root.pool)
+
+
+_READ_ONLY_SQL_HEADS = frozenset({
+    "SELECT", "VALUES", "TABLE",
+    "PRAGMA", "SHOW", "SET", "RESET",
+    "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE",
+    "DECLARE", "FETCH", "MOVE", "CLOSE", "DEALLOCATE", "DISCARD", "LISTEN", "UNLISTEN",
+})
+_CTE_OR_EXPLAIN_DML_RE = re.compile(r"\b(?:INSERT|UPDATE|DELETE|MERGE)\b", re.IGNORECASE)
+_SQL_COMMENT_RE = re.compile(r"^(?:\s|--[^\n]*(?:\n|$)|/\*.*?\*/)+", re.DOTALL)
+_SQL_HEAD_RE = re.compile(r"^([A-Za-z]+)")
+
+
+def _is_write_sql(statement: str) -> bool:
+    """Return True unless a SQL statement is provably non-mutating (fail-closed)."""
+    trimmed = statement.lstrip()
+    if not trimmed:
+        return False
+    if trimmed[0] in ("-", "/", "("):
+        trimmed = _SQL_COMMENT_RE.sub("", trimmed)
+        while trimmed.startswith("("):
+            trimmed = _SQL_COMMENT_RE.sub("", trimmed[1:])
+        if not trimmed:
+            return False
+    match = _SQL_HEAD_RE.match(trimmed)
+    if match is None:
+        return True
+    head = match.group(1).upper()
+    if head in _READ_ONLY_SQL_HEADS:
+        return False
+    if head in ("WITH", "EXPLAIN"):
+        return _CTE_OR_EXPLAIN_DML_RE.search(trimmed) is not None
+    return True
+
+
+@contextmanager
+def read_side_write(connection):
+    """Mark internal read-path bookkeeping writes (session activity, read projections) so they don't drop JSON caches."""
+    info = getattr(connection, "info", None)
+    if not isinstance(info, dict):
+        yield
+        return
+    previous = info.get("_rota_read_side_write", False)
+    info["_rota_read_side_write"] = True
+    try:
+        yield
+    finally:
+        if not previous:
+            info.pop("_rota_read_side_write", None)
+
 
 # Security/integrity primitive, not a departmental operational setting.
 WRITE_LOCK_KEY = 704391602
@@ -123,6 +206,7 @@ def _invalidate_snapshot_input_caches(session, organisation_ids=None):
     session.info.pop('_read_projection_memo', None)
     session.info.pop('_conversion_receipts', None)
     session.info.pop('_baseline_hints', None)
+    session.info.pop('_staffing_stamp_meta', None)
 
 
 def _snapshot_stamp_state(session):
@@ -659,6 +743,7 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     """Every registry mutation stamps unless all changed attributes are excluded."""
     if session.new or session.dirty or session.deleted:
         session.info.pop('_read_projection_memo', None)
+        session.info.pop('_staffing_stamp_meta', None)
     from . import models as m
     from .snapshots import snapshot_input_specs
     from sqlalchemy.orm.attributes import NO_VALUE
@@ -791,6 +876,7 @@ def stamp_snapshot_input_statement(execution):
     if not (execution.is_insert or execution.is_update or execution.is_delete):
         return
     execution.session.info.pop('_read_projection_memo', None)
+    execution.session.info.pop('_staffing_stamp_meta', None)
     from .snapshots import snapshot_input_specs
     statement, session = execution.statement, execution.session
     table = getattr(statement, 'table', None)
@@ -1786,8 +1872,25 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
     def commit_sent(connection):
         # From here a lost reply leaves the outcome unknown (transaction()). A closed or lost connection has no info
         # to read: reading it would reconnect.
-        if not (connection.closed or connection.invalidated) and (state := connection.info.get("rota_write")):
-            state["commit_sent"] = True
+        if not (connection.closed or connection.invalidated):
+            if state := connection.info.get("rota_write"):
+                state["commit_sent"] = True
+            if connection.info.pop("_rota_core_write", False):
+                from .serialization import invalidate_workspace_json_cache
+                invalidate_workspace_json_cache(engine)
+                connection.info["_rota_core_write_committed"] = True
+
+    @event.listens_for(engine, "rollback")
+    def clear_core_write_on_rollback(connection):
+        if not (connection.closed or connection.invalidated):
+            connection.info.pop("_rota_core_write", None)
+
+    @event.listens_for(engine, "checkin")
+    def clear_cache_after_core_commit(_dbapi_connection, connection_record):
+        # ConnectionEvents.commit fires just before DBAPI commit; re-invalidate on checkin after commit completes.
+        if connection_record is not None and connection_record.info.pop("_rota_core_write_committed", False):
+            from .serialization import invalidate_workspace_json_cache
+            invalidate_workspace_json_cache(engine)
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
         def sqlite_pragmas(connection, _record):
@@ -1912,6 +2015,9 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                 state.pop("limits", None)  # the rollback restores the limits in force at the savepoint
             else:
                 _write_timeouts(connection, cursor, state)
+        if not connection.info.get("rota_write") and not connection.info.get("_rota_read_side_write"):
+            if _is_write_sql(statement):
+                connection.info["_rota_core_write"] = True
 
     @event.listens_for(engine, "after_cursor_execute")
     def slow_statement(connection, cursor, statement, parameters, context, executemany):
@@ -1919,6 +2025,10 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         request_db = request_database.get()
         if request_db is not None:
             request_db.ms += elapsed
+        if connection.info.get("_rota_core_write") and not connection.in_transaction():
+            connection.info.pop("_rota_core_write", None)
+            from .serialization import invalidate_workspace_json_cache
+            invalidate_workspace_json_cache(engine)
         if state := connection.info.get("rota_write"):
             write_elapsed = (time.monotonic() - state["statement_started"]) * 1000
             if write_elapsed >= 250:
@@ -1947,6 +2057,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.get('_request_authority', {}).clear()
     session.info.pop('_isolated_publication', None)
     session.info.pop('_baseline_hints', None)
+    session.info.pop('_baseline_meta_rows', None)
     session.info.pop('write_domain_snapshots', None)
     session.info.pop('_live_safety_sources', None)
     session.info.pop('_activation_projection_cache', None)
@@ -1955,6 +2066,7 @@ def discard_rolled_back_snapshot(session, previous_transaction):
     session.info.pop('_planning_group_authority_contexts', None)
     session.info.pop('_organisation_settings_cache', None)
     session.info.pop('_published_change_cache', None)
+    session.info.pop('_staffing_stamp_meta', None)
     state = session.info.get('_snapshot_input_revisions')
     if state is not None and previous_transaction in state['savepoints']:
         state['general'], state['availability'], keys = state['savepoints'].pop(previous_transaction)
@@ -1980,12 +2092,14 @@ def discard_finished_snapshot_input_state(session, transaction):
         session.info.pop('_request_authority', None)
         session.info.pop('_isolated_publication', None)
         session.info.pop('_baseline_hints', None)
+        session.info.pop('_baseline_meta_rows', None)
         session.info.pop('_request_workspace_criteria', None)
         session.info.pop('_snapshot_input_revisions', None)
         session.info.pop('_read_projection_memo', None)
         session.info.pop('_conversion_receipts', None)
         session.info.pop('_organisation_settings_cache', None)
         session.info.pop('_published_change_cache', None)
+        session.info.pop('_staffing_stamp_meta', None)
 
 
 # Row security reads this transaction-local setting (migration 0170_published_rota_ownership); only
@@ -2123,7 +2237,7 @@ def between_read_snapshots(db, operation):
     if snapshot:
         connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
     try:
-        with connection.begin():
+        with read_side_write(connection), connection.begin():
             result = operation(connection)
     finally:
         if snapshot:
@@ -2284,12 +2398,19 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     raise DatabaseCommitUnconfirmed() from None
                 raise
         committed = True
+        if write:
+            from .serialization import invalidate_workspace_json_cache
+            org_id = session.info.get("rota_organisation_id")
+            if org_id is None:
+                actor = session.info.get("workspace_actor")
+                org_id = getattr(actor, "organisation_id", None)
+            invalidate_workspace_json_cache(engine, organisation_id=org_id)
         if activity is not None:
             # The shared mark has committed. Folding it into the session cannot delay a response behind a writer.
             try:
                 if snapshot and engine.dialect.name == 'postgresql':
                     connection.execution_options(isolation_level='READ COMMITTED', postgresql_readonly=False)
-                with connection.begin():
+                with read_side_write(connection), connection.begin():
                     activity(connection)
             except Exception as exc:
                 log.warning('session_activity_fold_unavailable', extra={'error_code': type(exc).__name__})

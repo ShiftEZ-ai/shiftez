@@ -214,10 +214,12 @@ def workspace_score_measurements(scale_harness):
             calls['evaluate'] += 1
             return real_evaluate(*args, **kwargs)
         patch.setattr(service, 'evaluate', evaluate)
+        from apps.api.serialization import clear_workspace_json_cache
         observations, bodies = {}, {}
         for phase, implementation in (('before', uncached_validation), ('after', current)):
             patch.setattr(service, 'workspace_validation', implementation)
             for n in (1, 2):
+                clear_workspace_json_cache()
                 calls.clear()
                 response, metrics = measure(h, f'workspace-score-{phase}-{n}', lambda: h.client('coordinator').get(path))
                 assert response.status_code == 200, response.text

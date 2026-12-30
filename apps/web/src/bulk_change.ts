@@ -8,7 +8,7 @@ import {dateInput,dateTimeInput,dateValue,lastDayIncluded,showDay,lastIncludedDa
 import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterState} from './table_view.js';
 import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
-import {keepRows,stagedRows,registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
+import {keepRows,stagedRows,registry,nounOf,bulkContext,bulkSettings,resolveSelection,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
 import {recordText,isStructured} from './record_text.js';
 import {countingWindowEditor} from './counting_window.js';
 import {settingWords} from './rule_words.js';
@@ -37,8 +37,7 @@ type Reply={batch_id:string;count:number;items:Row[];counts:Record<string,number
 export const previewBulk=(body:BulkBody)=>request<Preview>('/api/commands/preview',{method:'POST',question:true,body:JSON.stringify({kind:'bulk.apply',payload:body})})
   .then(result=>bulkSessionOutcomes(result,body,true),error=>{throw sessionRefusal(error,'bulk.apply',body,true);});
 export const applyBulk=(body:BulkBody,fingerprint?:string)=>command<Reply>('bulk.apply',body as unknown as Record<string,unknown>,undefined,undefined,fingerprint);
-let limits:Promise<{bulk_direct_max:number}>|null=null;
-const settings=()=>limits??=request<{settings:{bulk_direct_max:number}}>('/api/bulk/settings').then(r=>({...BULK_DEFAULTS,...r.settings})).catch(e=>{limits=null;if(sessionChanged(e))throw e;return {...BULK_DEFAULTS,bulk_direct_max:0};});  // unread: fail closed (every change opens Preview); another account: nothing continues
+const settings=()=>bulkSettings().then(r=>({...BULK_DEFAULTS,...r.settings,limits:r.limits}));
 
 /** What a bulk change is about: its collection, the records, how they are named, and what it may do. */
 export type BulkRun={
@@ -201,9 +200,7 @@ const collectionOf=(body:BulkBody):string=>{
   const all=Object.keys(BULK_COLLECTIONS);
   return body.selection?.collection||(catalogue&&all.find(k=>registry(k)?.catalogue===catalogue))||
     (kind&&(all.find(k=>Object.values(registry(k)?.actions||{}).some(a=>a.kind===kind))))||'people';};
-onSessionReset(()=>{limits=null;});
-// Department settings saved (or undone): the limits are read again on the next change.
-if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{if((e as CustomEvent).detail?.kind==='department.settings')limits=null;});
+onSessionReset(()=>{});
 /** Fills a list's notice of its kept rows (openers.ts stagedNotice): "Resolve N". */
 export function fillStagedNotice(box:HTMLElement,run:Omit<BulkRun,'body'>){
   const ctx=bulkContext(),{kept,review}=stagedRows();
@@ -640,6 +637,7 @@ function changeForm(run:BulkRun,close:()=>void){
   let max=-1;
   const applies=(c=currentConfirm())=>!!run.ids&&run.ids.length<=max&&!run.governed&&!c.preview;
   const direct=el('span',{class:'muted bulk-direct',hidden:true},'Anything to resolve opens Preview first.');
+  const preflight=el('span',{class:'bulk-preflight muted',role:'status','aria-live':'polite'},'');
   const label=()=>{const c=currentConfirm();syncReason(c);const on=applies(c);next.textContent=on?`Apply ${plural(run.ids!.length,'change')}`:'Preview →';direct.hidden=!on;};
   // Checking says so; a failed check keeps the form as it is, with Try again.
   const next=button('Preview →',async()=>{error.replaceChildren();if(!root.reportValidity())return;
@@ -651,10 +649,14 @@ function changeForm(run:BulkRun,close:()=>void){
       else error.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>next.click(),'secondary small'));
     }},'primary',{disabled:!choices.length,why:!choices.length?'Nothing here can be changed.':''});
   label();
-  settings().then(s=>{max=s.bulk_direct_max;label();}).catch(()=>undefined);
+  settings().then(async s=>{max=s.bulk_direct_max;const count=run.selection?((await resolveSelection(run.selection)).count):run.ids?.length||0;
+    if(count>s.bulk_max_items)preflight.textContent=`${count.toLocaleString()} selected · exceeds the ${s.bulk_max_items.toLocaleString()} item limit. Narrow the filter or adjust Settings.`;
+    else if(count>s.bulk_direct_max)preflight.textContent=`${count.toLocaleString()} selected · Preview required above ${s.bulk_direct_max.toLocaleString()} direct changes.`;
+    else if(count&&JSON.stringify(run.body||{}).length>s.limits.payload_bytes*.8)preflight.textContent='This change is close to the payload limit.';
+    label();}).catch(e=>{if(!sessionChanged(e))preflight.textContent=`Bulk limits unavailable. ${e instanceof Error?e.message:String(e)}`;});
   root.addEventListener('change',label);
   const count=run.ids?plural(run.ids.length,run.noun[0],run.noun[1])+' selected':'';
-  root.append(el('h3',{tabindex:-1},'Change'),list,el('div',{class:'cond-actions'},add),reason.wrap,error,
+  root.append(el('h3',{tabindex:-1},'Change'),preflight,list,el('div',{class:'cond-actions'},add),reason.wrap,error,
     el('div',{class:'bulk-foot'},el('span',{class:'muted'},count),direct,el('span',{class:'grow'}),next));
   root.addEventListener('submit',e=>{e.preventDefault();next.click();});
   return out;

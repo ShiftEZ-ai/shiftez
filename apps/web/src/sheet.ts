@@ -9,7 +9,7 @@ import {PERMISSIONS} from './generated.js';
 import {BULK_COLLECTIONS,TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {pasteDialog,readValue,LEAVE_IMPORT_NOTE,type AddRows} from './sheet_paste.js';
 import {parseTable,toTable,joinValues} from './table_text.js';
-import {bulkContext,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
+import {bulkContext,bulkSettings,bulkRows,canRead,nounOf,lineSelection,LAST_DAY,editAction} from './bulk.js';
 import {runBulk,openChange,switchesOff,type BulkBody} from './bulk_change.js';
 import {recordText,isStructured} from './record_text.js';
 import {openPicker} from './picker.js';
@@ -228,7 +228,7 @@ const SHEET_KEYS='Arrows move · Shift or Select range extends · Enter or F2 ed
  * (marked cell, struck "was" value, "changed, not saved" for screen readers) until Preview; Discard is a same-button
  * confirm.
  */
-export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null;onStatus?:(text:string)=>void}):HTMLElement{
+export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refresh:()=>void;columns?:string[];group?:string;sort?:[string,'asc'|'desc']|null;total?:number;onStatus?:(text:string)=>void}):HTMLElement{
   openEdit?.();openEdit=null;
   const rows=o.rows as SheetRow[],fields=sheetFields(o.collection,rows),entry=REGISTRY[o.collection];
   // Without the list's own column choice: the type's fields and the related records' names (the clinic of a permission).
@@ -248,7 +248,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   cellbar.addEventListener('keydown',e=>{if(e.key!=='Escape'||editing)return;
     if(rangePick){e.preventDefault();e.stopPropagation();toggleRange();}
     else if(fillPick){e.preventDefault();e.stopPropagation();toggleFill();}});
-  const limit=()=>shownRows.get(o.table)||PAGE;
+  const limit=()=>o.total!==undefined?rows.length:(shownRows.get(o.table)||PAGE);
   const value=(row:SheetRow,f:SheetField)=>stagedValue(o.collection,row,f.key);
   const textOf=(row:SheetRow,f:SheetField|null)=>f?shownValue(f,value(row,f)):titleOf(row);
   const editable=(c:number)=>{const f=cols[c];return canEdit&&f?.editable?f:null;};
@@ -269,7 +269,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       const cls=[staged.has(row.id)?'row-staged':'',isGroupStart(r)?'sheet-group-start':'',isRepeat(r)?'sheet-group-cont':'',nextCont?'sheet-before-cont':'',nextStart?'sheet-before-start':''].filter(Boolean).join(' ');
       return el('tr',{role:'row','aria-rowindex':String(r+2),'data-row':row.id,class:cls},...tds);}));
     const grid=el('table',{class:'dt-table sheet-grid',role:'grid','aria-label':`${entry?.label||'Records'} sheet`,'aria-multiselectable':'true',
-      'aria-rowcount':String(rows.length+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);
+      'aria-rowcount':String((o.total??rows.length)+1),'aria-colcount':String(cols.length),...(canEdit?{}:{'aria-readonly':'true'})},el('thead',{},head),body);
     events(grid);
     const rest=rows.length-n;
     // The focus ring of an edge cell stays inside the scroll box (CSP: a property set, not a style attribute).
@@ -511,13 +511,14 @@ function watchWidth(root:HTMLElement,fit:()=>void){
 }
 
 /** The Sheet layout of a list (table_view.ts). */
-export const sheetLayout:SheetLayout=o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,onStatus:o.onStatus});
+export const sheetLayout:SheetLayout=o=>sheetGrid({collection:o.collection,table:o.table,rows:o.rows,refresh:o.refresh,columns:(o as {columns?:string[]}).columns,group:o.group,sort:o.sort,total:o.total,onStatus:o.onStatus});
 
 // ---- System › Bulk editor ----
-async function sheetRows(collection:string,as_of:string,offset=0,limit=5000){
+async function sheetRows(collection:string,as_of:string,offset=0,limit=200,o:{q?:string;sort_by?:string;sort_dir?:'asc'|'desc';filters?:Record<string,string[]>}={}){
   // No column list: the server sends each whole record with its related columns (the registry's columns include
   // schema-only names the rows endpoint refuses).
-  return request<{rows:SheetRow[];count:number}>('/api/bulk/rows',{method:'POST',body:JSON.stringify({selection:{collection,where:{as_of}},offset,limit})});
+  const where={as_of,...(o.q?{q:o.q}:{}),...(o.filters&&Object.keys(o.filters).length?{filters:o.filters}:{})};
+  return request<{rows:SheetRow[];count:number;total?:number;has_more?:boolean}>('/api/bulk/rows',{method:'POST',body:JSON.stringify({selection:{collection,where},offset,limit,...(o.q?{q:o.q}:{}),...(o.sort_by?{sort_by:o.sort_by,sort_dir:o.sort_dir||'asc'}:{})})});
 }
 let editorType='';
 const LAST_TYPE='rota.bulk.type';
@@ -554,13 +555,20 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
   const counts=new Map<string,number>();
   let countsRead:Promise<{collections:Record<string,{count:number}>}>|null=null;
   // Each type's list keeps its As of day in the shared View: the rows read start from it, also on re-entry.
-  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0;
-  async function load(){
+  let asOf=tableAsOf('bulk-editor-'+editorType),rows:SheetRow[]=[],read=0,total=0,page=0,pageSize=200,q='',sort:[string,'asc'|'desc']|null=null,filters:Record<string,string[]>={};
+  let loading=false;
+  async function load(nextPage=0){
     const n=++read,key=editorType;host.replaceChildren(skeleton('table',`Loading ${REGISTRY[key].label.toLowerCase()}…`));
     if(host.isConnected)liftFooterStatus(host);
+    loading=true;
     // A remembered named view's day first (a reload): the list then draws once, for it.
-    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read||!alive(host))return;const r=await sheetRows(key,asOf||departmentToday());if(n!==read||!alive(host))return;rows=r.rows;counts.set(key,r.count);total=r.count;draw();}
+    try{await ctx.ready();asOf=await tableAsOfReady('bulk-editor-'+key);if(n!==read||!alive(host))return;
+      const cfg=await bulkSettings().catch(()=>null);
+      pageSize=Math.max(25,Math.min(1000,cfg?.settings.bulk_page_size||200));
+      const r=await sheetRows(key,asOf||departmentToday(),nextPage*pageSize,pageSize,{q,sort_by:sort?.[0],sort_dir:sort?.[1],filters});
+      if(n!==read||!alive(host))return;rows=r.rows;page=nextPage;counts.set(key,r.count);total=r.total??r.count;draw();}
     catch(e){if(n!==read||!alive(host)||sessionChanged(e))return;host.replaceChildren(note((e as Error).message,'error',e),button('Try again',load));if(host.isConnected)liftFooterStatus(host);}
+    finally{loading=false;}
   }
   function draw(){
     const key=editorType,e=REGISTRY[key],fields=sheetFields(key,rows),noun=nounOf(key);
@@ -603,15 +611,17 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       {label:statusWord('ended'),filters:{status:[statusWord('ended')]},empty:['No ended clinic permissions',''] as [string,string]},
       {label:'All permissions',filters:{status:[]}},
     ]:undefined;
-    // The sheet holds up to 5,000 rows of a type: past that it says so (filter or choose a day to narrow).
-    const capped=total>rows.length?note(`Showing the first ${rows.length.toLocaleString()} of ${total.toLocaleString()} ${noun[1]}. Filter or choose an As of day to narrow; Paste from Excel matches only these.`,'warning'):null;
-    host.replaceChildren(...(capped?[capped]:[]),dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:tableRows,rowId:r=>r.id,columns,
+    host.replaceChildren(dataTable<SheetRow>({id:'bulk-editor-'+key,collection:key,noun,rows:tableRows,rowId:r=>r.id,columns,
       rowLabel:titleOf,searchLabel:'Search rows',searchPlaceholder:'Search rows',
       ...(views?{views}:{}),
       defaults:{layout:'sheet',sort:[fields.some(f=>f.key==='person.display_name')?'person.display_name':fields.some(f=>f.key==='display_name')?'display_name':'name','asc'],
         hidden:fields.filter(f=>!shownByDefault.has(f.key)).map(f=>f.key),
         ...(defaultStatuses.length?{filters:{status:defaultStatuses}}:{})},
-      asOf:day=>{asOf=day;void load();return true;},afterChange:load,
+      asOf:day=>{asOf=day;void load(0);return true;},afterChange:()=>load(0),
+      serverPaged:true,serverTotal:()=>total,serverPage:{page,total,loading,onPage:(next:number)=>load(next)},
+      onSearch:(text)=>{q=text.trim();return load(0);},
+      onSort:(value)=>{sort=value?value as [string,'asc'|'desc']:null;return load(0);},
+      onFilter:(next)=>{filters={...next};return load(0);},
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
@@ -638,12 +648,13 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
         onPick:key=>{if(key===editorType)return;editorType=key;try{localStorage.setItem(LAST_TYPE,key);}catch{/* not kept */}asOf=tableAsOf('bulk-editor-'+key);void load();}});});
     return b;
   }
-  /** Paste from Excel (artboard B3): matched against every row of the type (the 5,000-row window), staged in the Sheet. */
+  /** Paste from Excel (artboard B3): identifiers are matched by the server and fetched in bounded pages. */
   function paste(key:string,fields:SheetField[]){
     pasteDialog({noun:nounOf(key),fields,title:titleOf,candidates:async()=>rows,
       // What the server's matcher reads (a record's or its person's name, short code, staff number) goes to it.
       identity:k=>NAMED.has(k.replace(/^person\./,'')),
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:key,names,where:{as_of:asOf||departmentToday()}})})).matches||[],
+      resolveRows:async ids=>{const out:SheetRow[]=[];for(let i=0;i<ids.length;i+=500){const r=await bulkRows({collection:key,where:{as_of:asOf||departmentToday()},include_ids:ids.slice(i,i+500)},{limit:500});out.push(...r.rows as SheetRow[]);}return out;},
       text:(r,k)=>{const f=fields.find(x=>x.key===k);const v=r[k];if(!f)return '';if(Array.isArray(v))return v.map(x=>shownValue({...f,kind:'text'},x)).join(', ');const t=shownValue(f,v);return t===EMPTY_DASH?'':t;},
       differs:(r,k,v)=>!same(v,stagedValue(key,r,k)),
       stage:(list,clashes)=>{leaveOut(key,{lines:0,columns:0,clashes});stageCells(key,list,true);draw();},add:adding(key)});

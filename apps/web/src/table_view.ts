@@ -173,6 +173,8 @@ export interface TableSpec<T>{
   narrowed?:()=>boolean;
   /** A list paged on the server with a read on its way: an empty list meanwhile shows loading, never its empty state. */
   loading?:()=>boolean;
+  /** A fixed server page, with explicit Previous / Next navigation instead of materialising all rows. */
+  serverPage?:{page:number;total:number;loading?:boolean;onPage:(page:number)=>unknown};
   /** How many records a group (by `groupKey`, value `group`) holds in all, for a list paged on the server. */
   groupTotal?:(groupKey:string,group:string)=>number|undefined;
   defaults?:{group?:string;then?:string;sort?:[string,'asc'|'desc'];layout?:Layout;hidden?:string[];filters?:Record<string,string[]>;wrap?:string[]};
@@ -309,7 +311,7 @@ const LAYOUTS:[Layout,string,IconName][]=[['table','Table','menu'],['cards','Car
 /** The Sheet layout (View settings › Layout) of a list in the bulk registry: the Bulk editor's grid (sheet.ts) draws
  *  the same collection in place, loaded with its first use (openers.ts sheetCode). */
 export type SheetLayout=(o:{collection:string;table:string;rows:unknown[];rowId:(row:unknown)=>string;refresh:()=>void;
-  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;
+  /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;total?:number;
   /** Staged-change status shown beside the list's row count in the footer. */onStatus?:(text:string)=>void})=>HTMLElement;
 type Node=Condition|Conditions;
 const isGroup=(n:Node):n is Conditions=>'conditions' in n;
@@ -2167,7 +2169,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     const sheet=layout==='sheet'?sheetCode.now():null;
     if(layout==='sheet'&&!sheet){body.replaceChildren(skeleton('table','Loading the Sheet…'));
       void sheetCode.load().then(()=>draw(),e=>{if(layoutNow().layout==='sheet')body.replaceChildren(readFailed('the Sheet',e,()=>draw()));});}
-    else if(sheet)body.replaceChildren(sheet.sheetLayout({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
+    else if(sheet)body.replaceChildren(sheet.sheetLayout({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),total:spec.serverTotal?.(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
       columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,
       onStatus:s=>{footStatus.textContent=s;},
@@ -2186,7 +2188,16 @@ export function dataTable<T>(spec:TableSpec<T>){
           sub:r=>shownCols().slice(1,4).map(c=>c.text?.(r)||'').filter(Boolean).join(' · ')}));}
     else body.replaceChildren(el('div',{class:'dt-board'},...grouped(shown,groupKey).map(([k,items,name])=>el('section',{class:'dt-lane'},el('header',{class:'dt-lane-head'},el('strong',{},name==='—'?'None':name),el('span',{class:'dt-group-count'},String((whole.get(k)||items).length))),...items.map(cardOf)))));
     }
-    renderPager(pager,{
+    const serverPage=spec.serverPage;
+    renderPager(pager,serverPage?{
+      show:serverPage.total>0,
+      status:`Page ${serverPage.page+1} of ${Math.max(1,Math.ceil(serverPage.total/Math.max(1,spec.rows.length)))}`,
+      hasPrevious:serverPage.page>0,
+      hasNext:(serverPage.page+1)*Math.max(1,spec.rows.length)<serverPage.total,
+      loading:serverPage.loading,
+      style:'button',prevLabel:'Previous',nextLabel:'Next',statusRole:true,
+      onPrevious:()=>serverPage.onPage(serverPage.page-1),onNext:()=>serverPage.onPage(serverPage.page+1),
+    }:{
       show:pages>1&&layout!=='calendar'&&layout!=='timeline',
       status:`Page ${v.page+1} of ${pages}`,
       hasPrevious:v.page>0,

@@ -1,10 +1,10 @@
-import {el,checkTarget,icon,notify,popover,menu,opens,menuItem,button,showDialog,plural,note,select,latestReading,whenPageMounts,type IconName,type Choice} from './dom.js';
+import {el,checkTarget,icon,notify,popover,menu,opens,menuItem,button,showDialog,plural,note,select,latestReading,whenPageMounts,reportError,type IconName,type Choice} from './dom.js';
 import {request,onSessionReset,sessionChanged} from './api.js';
 import {selectionBar} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {conditionBuilder,isTyped,type ConditionField} from './conditions.js';
 import {BULK_COLLECTIONS} from './generated_tables.js';
-import type {Conditions} from './generated.js';
+import {BULK_DEFAULTS,BULK_LIMITS,type Conditions} from './generated.js';
 import type {ContactTypeLabelSource} from './contacts.js';
 
 /** One bulk action on the selected records. `run` gets the ids and a callback that clears the selection once done.
@@ -107,15 +107,35 @@ export const nounOf=(c:string):[string,string]=>{const l=(registry(c)?.label||'r
 export type SelectionValue={collection:string;parent?:{collection:string;selection:SelectionValue};
   where?:{conditions?:Conditions|null;as_of?:string;q?:string;filters?:Record<string,string[]>};names?:string[];include_ids?:string[];exclude_ids?:string[]};
 export type Resolved={count:number;token:string;sample?:Record<string,any>[];unmatched?:string[];ambiguous?:{line:string;candidates:Record<string,any>[]}[];by_parent?:Record<string,number>};
+export type BulkSettings={bulk_max_items:number;bulk_direct_max:number;bulk_resolve_max:number;bulk_page_size:number;bulk_chunk_size:number;bulk_async_threshold:number};
+export type BulkGuardrails={payload_bytes:number;resolve_candidates:number;max_items_ceiling:number;request_decisions_max:number};
+export type BulkSettingsResponse={settings:BulkSettings;limits:BulkGuardrails;department_revision?:number};
+let bulkSettingsCache:Promise<BulkSettingsResponse>|null=null;
+/** Effective limits are shared by every bulk surface and briefly cached for this signed-in department. */
+export const bulkSettings=()=>bulkSettingsCache??=(request<BulkSettingsResponse>('/api/bulk/settings').then(r=>({
+  settings:{...BULK_DEFAULTS,...r.settings},limits:{...BULK_LIMITS,...r.limits},department_revision:r.department_revision,
+})).catch(e=>{bulkSettingsCache=null;throw e;}));
+export const invalidateBulkSettings=()=>{bulkSettingsCache=null;};
+onSessionReset(()=>invalidateBulkSettings());
+if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{
+  if((e as CustomEvent).detail?.kind==='department.settings')invalidateBulkSettings();
+});
 const post=<T>(path:string,body:unknown,signal?:AbortSignal)=>request<T>(path,{method:'POST',body:JSON.stringify(body),signal});
 export const resolveSelection=(sel:SelectionValue,signal?:AbortSignal)=>post<Resolved>('/api/bulk/resolve',sel,signal);
-export const bulkRows=(selection:SelectionValue,o:{columns?:string[];offset?:number;limit?:number}={})=>
-  post<{count:number;rows:Record<string,any>[]}>('/api/bulk/rows',{selection,limit:5000,...o});
-/** Every id a selection holds (the resolver's sample holds the first 100; more come from its rows). */
+export const bulkRows=(selection:SelectionValue,o:{columns?:string[];offset?:number;limit?:number;q?:string;sort_by?:string;sort_dir?:'asc'|'desc'}={})=>
+  post<{count:number;total?:number;rows:Record<string,any>[];offset?:number;limit?:number;has_more?:boolean;token?:string}>('/api/bulk/rows',{
+    selection,limit:o.limit??200,...o,
+  });
+/** Every id a small local operation holds. Reads are server-paged and never silently cap at 5,000. */
 export async function selectionIds(sel:SelectionValue,r?:Resolved):Promise<string[]>{
   const got=r||await resolveSelection(sel);
   if((got.sample||[]).length>=got.count)return (got.sample||[]).map(x=>String(x.id));
-  return (await bulkRows(sel,{columns:[]})).rows.map(x=>String(x.id));
+  const page=Math.max(25,Math.min(1000,(await bulkSettings()).settings.bulk_page_size||BULK_DEFAULTS.bulk_page_size));
+  const ids:string[]=[];for(let offset=0;offset<got.count;offset+=page){
+    const result=await bulkRows(sel,{columns:[],offset,limit:Math.min(page,got.count-offset)});
+    ids.push(...result.rows.map(x=>String(x.id)));if(!result.has_more&&ids.length>=got.count)break;
+  }
+  return ids;
 }
 
 /** What the app knows that the bulk screens need (choices for a field, people's condition fields, labels, roles):
@@ -283,12 +303,13 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
     count(srv).then(n=>{if(banner.hidden||everything||JSON.stringify(o.server?.()||null)!==asked)return;
       if(n<=every.length){banner.replaceChildren(icon('check'),el('span',{},`All ${shown.length} shown are selected.`),...(every.length>shown.length?[button(`Select all ${every.length} matching`,()=>void selectAllMatching(),'',{class:'link-button'})]:[]));return;}
       banner.replaceChildren(icon('check'),el('span',{},`All ${shown.length} shown are selected.`),button(`Select all ${n} matching`,()=>void selectAllMatching(),'',{class:'link-button'}));},
-      ()=>{if(!banner.hidden)banner.replaceChildren(icon('check'),el('span',{},`All ${shown.length} shown are selected.`));});
+      e=>{if(!banner.hidden){const reason=e instanceof Error?e.message:String(e);banner.replaceChildren(icon('alert'),el('span',{class:'field-error'},`Could not count matching ${noun[1]}. ${reason}`),el('span',{class:'muted'},' Narrow the filter or adjust department bulk limits in Settings.'));}});
   }
   const tick=(ids:string[],on:boolean)=>{for(const id of ids)mark(id,on);sync();};
   /** "Select all N matching" (banner, menu, Ctrl A twice): every match; on a list paged on the server, the server's
    *  selection of them (counted by the resolver), not only the rows loaded. */
-  const selectAllMatching=()=>bulkWork(selectAllNow);
+  const selectAllMatching=()=>bulkWork(selectAllNow).catch(e=>{if(!sessionChanged(e))showSelectionError(e);});
+  const showSelectionError=(e:unknown)=>{const reason=e instanceof Error?e.message:String(e);banner.hidden=false;banner.replaceChildren(icon('alert'),el('span',{class:'field-error'},`Selection failed. ${reason}`),el('span',{class:'muted'},' Narrow the filter or adjust department bulk limits in Settings.'));reportError(e);};
   async function selectAllNow(){
     if(held())return;
     // Records selected before (another search, another page of the list) stay: they join the server selection as its
@@ -324,7 +345,7 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
   /** The menu's Select all N matching: N is the server's count on a list paged on the server. */
   const selectAllItem=(close:()=>void)=>{const every=matching(),srv=o.server?.()||null;
     const m=menuItem(`Select all ${srv?'':every.length+' '}matching`,'check',()=>{close();return selectAllMatching();},held()?{disabled:true}:{},srv?'…':'');
-    if(srv)count(srv).then(n=>{const h=m.querySelector('.hint');if(h)h.textContent=String(Math.max(n,every.length));},()=>m.querySelector('.hint')?.remove());
+    if(srv)count(srv).then(n=>{const h=m.querySelector('.hint');if(h)h.textContent=String(Math.max(n,every.length));}).catch(e=>{m.querySelector('.hint')?.remove();showSelectionError(e);});
     return m;};
   // A paged list: paste and conditions resolve within its server matches, and Select takes all of them.
   let closeMenu=()=>{};
@@ -400,7 +421,8 @@ export function pasteNamesDialog(noun:[string,string],base:SelectionValue,known:
       try{
         const sel={...base,names},r=await resolveSelection(sel);if(!reads.current(mine))return;
         asked=sel;matched=r.count;
-        const held=await selectionIds(sel,r);if(!reads.current(mine))return;every=held;ids=held.filter(id=>known.has(id));
+        // A server-paged selection stays canonical. Only the resolver sample is needed to tick rows currently loaded.
+        const held=paged?(r.sample||[]).map(x=>String(x.id)):await selectionIds(sel,r);if(!reads.current(mine))return;every=held;ids=held.filter(id=>known.has(id));
         const amb=r.ambiguous||[],none=r.unmatched||[];
         const copy=button('Copy not found',()=>navigator.clipboard?.writeText(none.join('\n')).then(()=>notify('Not found names copied.')),'',{class:'link-button'});
         result.replaceChildren(el('p',{class:'bulk-paste-count'},el('strong',{},`${paged?matched:ids.length} matched`),...(paged&&ids.length<matched?[el('span',{class:'muted'},` (${ids.length} loaded here)`)]:[]),` · ${amb.length} match${amb.length===1?'es':''} more than one · ${none.length} not found`),
@@ -418,7 +440,7 @@ export function pasteNamesDialog(noun:[string,string],base:SelectionValue,known:
     // permissions, leave) it stands for that person's records within this list's scope.
     const via=base.collection!=='people'?registry(base.collection)?.parent_of?.people:undefined;
     const recordsOf=async(people:string[])=>via&&people.length?(await Promise.all(people.map(id=>
-      selectionIds({...base,where:{...base.where,filters:{...base.where?.filters,[via]:[id]}}})))).flat():people;
+      paged?resolveSelection({...base,where:{...base.where,filters:{...base.where?.filters,[via]:[id]}}}).then(r=>(r.sample||[]).map(x=>String(x.id))):selectionIds({...base,where:{...base.where,filters:{...base.where?.filters,[via]:[id]}}})))).flat():people;
     const finish=async(more:boolean)=>{const mine=reads.start();let picked:string[];
       try{picked=[...new Set(await recordsOf(extra()))];}catch(e){if(!sessionChanged(e)&&reads.current(mine))result.replaceChildren(note((e as Error).message,'error',e));return;}
       if(!reads.current(mine))return;
@@ -439,9 +461,11 @@ export function byCondition(anchor:HTMLElement,noun:[string,string],base:Selecti
     // The list's own conditions (a paged list's Filter) still hold: the new condition narrows within them (And).
     const within=(tree:Conditions):SelectionValue=>{const own=base.where?.conditions;
       return {...base,where:{...base.where,conditions:own?{match:'all',conditions:[own,tree]} as Conditions:tree}};};
-    const acts=(['select','add','remove'] as const).map(how=>button(how==='select'?'Select':how==='add'?'Add':'Remove from selection',async()=>{
-      const tree=b.read();if(!tree)return;const sel=within(tree),r=await resolveSelection(sel);
-      const held=await selectionIds(sel,r);if(!anchor.isConnected)return;close();done(held.filter(id=>known.has(id)),how,paged&&how==='select'?sel:undefined,r.count,held);},how==='select'?'primary small':'secondary small',{disabled:true,why:'Choose a condition first.'}));
+    const acts=(['select','add','remove'] as const).map(how=>button(how==='select'?'Select':how==='add'?'Add':'Remove from selection',()=>{
+      const work=async()=>{const tree=b.read();if(!tree)return;const sel=within(tree),r=await resolveSelection(sel);
+        const held=paged?r.sample?.map(x=>String(x.id))||[]:await selectionIds(sel,r);if(!anchor.isConnected)return;close();done(held.filter(id=>known.has(id)),how,paged&&how==='select'?sel:undefined,r.count,held);};
+      return work().catch(e=>{if(!sessionChanged(e)){count.replaceChildren(el('span',{class:'field-error'},`Selection failed. ${e instanceof Error?e.message:String(e)}`),el('span',{class:'muted'},' Narrow the filter or adjust department bulk limits in Settings.'));reportError(e);}});
+    },how==='select'?'primary small':'secondary small',{disabled:true,why:'Choose a condition first.'}));
     let timer=0,turn=0;
     const recount=()=>{window.clearTimeout(timer);timer=window.setTimeout(async()=>{
       const tree=b.read(),mine=++turn;acts.forEach(x=>x.disabled=!tree);
@@ -449,7 +473,7 @@ export function byCondition(anchor:HTMLElement,noun:[string,string],base:Selecti
       count.textContent='Counting…';
       // The count is what Select will take: every match on a paged list; else the matches this list holds.
       try{const sel=within(tree),r=await resolveSelection(sel);if(mine!==turn)return;
-        const here=(await selectionIds(sel,r)).filter(id=>known.has(id)).length;if(mine!==turn)return;const n=paged?r.count:here;
+        const here=(paged?(r.sample||[]).map(x=>String(x.id)):await selectionIds(sel,r)).filter(id=>known.has(id)).length;if(mine!==turn)return;const n=paged?r.count:here;
         count.textContent=`${plural(n,noun[0],noun[1])} match${n===1?'es':''}${asOf?' as of '+asOf:''}${paged&&here<n?` · ${here} loaded here (Add and Remove use those)`:''}`;}
       catch(e){if(!sessionChanged(e)&&mine===turn)count.textContent=(e as Error).message;}},300);};
     b.root.addEventListener('change',recount);

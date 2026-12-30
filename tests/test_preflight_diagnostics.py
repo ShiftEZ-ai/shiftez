@@ -952,7 +952,9 @@ def test_record_completeness_population_filter_is_order_independent_for_effectiv
     def one_by_one(source, duties):
         return [peer for duty in duties for peer in grouped_peers(source, [duty])]
 
-    population_filter = lambda shift, pid: shift['id'] in {'S2', 'S3'}
+    def population_filter(shift, pid):
+        return shift['id'] in {'S2', 'S3'}
+
     monkeypatch.setattr(validation, '_completeness_peers', one_by_one)
     one_by_one_result = validation.record_completeness_issues(
         data, shifts, population_filter=population_filter,

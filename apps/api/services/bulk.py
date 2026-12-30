@@ -668,6 +668,7 @@ def _source_row(db, actor, item, value, checked=None):
 def _preload(db, actor, items, value):
     ids = defaultdict(set)
     reference_ids = defaultdict(set)
+    person_contact_ids = set()
     tag_targets = defaultdict(set)
     tag_ids_needed = set()
     for item in items:
@@ -675,6 +676,8 @@ def _preload(db, actor, items, value):
         source_model = _source_model(kind, payload, changes)
         if source_model and item.get("target_id"):
             ids[source_model].add(item["target_id"])
+            if source_model is m.Person and kind != "catalogue.undo_create":
+                person_contact_ids.add(item["target_id"])
         if (_workspace_source(item) or {}).get("collection") == "sessions":
             ids[m.Shift].add(item["target_id"])
         kinds = [kind] if kind else []
@@ -684,6 +687,8 @@ def _preload(db, actor, items, value):
             target = _target_id(name, payload, item.get("target_id"))
             if model and target:
                 ids[model].add(target)
+                if model is m.Person and name != "catalogue.undo_create":
+                    person_contact_ids.add(target)
         for change in changes:
             if _tag_change(change, payload) and item.get("target_id"):
                 tag_targets[payload["catalogue"]].add(item["target_id"])
@@ -706,6 +711,11 @@ def _preload(db, actor, items, value):
         except Problem:
             intended = []  # Row diagnostics retain ownership of malformed actions.
         for action, part in intended:
+            if action != "catalogue.undo_create":
+                action_model = _model(action, part)
+                action_target = _target_id(action, part, item.get("target_id"))
+                if action_model is m.Person and action_target:
+                    person_contact_ids.add(action_target)
             if action == 'catalogue.bulk_update' and part.get('catalogue') == 'people':
                 try:
                     people = s.CatalogueBulk.model_validate({**part, 'reason': value['reason']})
@@ -754,8 +764,9 @@ def _preload(db, actor, items, value):
                 # Person writes compare each target's explicit test flag: read them all in one query.
                 preload_classification(db, m.Person, [row.id for row in people],
                                        organisation_id=actor.organisation_id)
-                if people_by_id:
-                    contacts, _ = legacy_values(db, actor, people_by_id)
+                contact_people = {pid: people_by_id[pid] for pid in person_contact_ids if pid in people_by_id}
+                if contact_people:
+                    contacts, _ = legacy_values(db, actor, contact_people)
                     db.info.setdefault('bulk_relationship_references', {})[
                         ('_person_contacts', actor.identity_id, actor.department_id)] = contacts
                 loaded.extend(people)

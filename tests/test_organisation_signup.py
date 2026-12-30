@@ -19,8 +19,8 @@ def value(**changes):
 
 
 @pytest.fixture
-def signup_platform(request):
-    return request.getfixturevalue("platform")
+def signup_platform(h):
+    return h
 
 
 def test_duplicate_request_and_replayed_or_expired_token(signup_platform):

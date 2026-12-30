@@ -2280,7 +2280,8 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'Session', 'LoginAttempt',  # worker pruning of expired security state: it authorises nothing
                 'TestClassification', 'PersonTestClassification',  # audited sign-in command or person snapshot retains each change
                 'AgentCall',  # bounded expiry of agent call metadata under the deployment retention setting
-                'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
+                'AuthLoginEvent',
+                'OrganisationSignup'}  # expired public signup state is disposable after its keyed audit row is retained
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 3,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained. A location closure taken back (a planning input; its values stay in audit_events)
                'apps/api/services/github_integrations.py': 1,  # owner-requested credential revocation; receipts/audit remain
                'apps/api/services/planner_tools.py': 1,  # owner deletes a saved planner view

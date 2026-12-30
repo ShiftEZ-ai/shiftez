@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_organisation_signups": {
+    "class": "additive",
+    "sha256": "01b511fca1959ecf472c8a34f1e7f4a589cd2ad0821cf12296a81a1c64e6cd24",
+    "review": "Creates empty platform-owned signup state and append-only keyed audit relations without changing existing tables or retained rows."
   }
 }

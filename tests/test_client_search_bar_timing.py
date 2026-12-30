@@ -177,3 +177,54 @@ console.log(JSON.stringify(said));process.exit(0);
     result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {'lost': ['zq7', 'zq7'], 'cleared': ['', ''], 'cleared again': ['', ''], 'paper': '', 'tab': 'zq7'}
+
+
+def test_search_enter_defers_redraw_until_after_paint(client_modules):
+    script = PICKER_DOM + f"""
+const MODS={json.dumps(str(client_modules))};
+const {{pathToFileURL}}=await import('node:url');
+const mod=file=>import(pathToFileURL(MODS+'/'+file).href);
+const {{viewTools}}=await mod('wb_tabs.js');
+const frames=[],timers=[];
+globalThis.requestAnimationFrame=fn=>{{frames.push(fn);return frames.length;}};
+globalThis.cancelAnimationFrame=id=>{{frames[id-1]=null;}};
+window.setTimeout=fn=>{{timers.push(fn);return timers.length;}};
+window.clearTimeout=id=>{{timers[id-1]=null;}};
+const view={{layout:'grid',search:'',searchOptions:null,status:[],filter:null,
+  hiddenGroups:[],weekdays:null,window:null,layers:{{mine:false}},group:'none',
+  sort:[]}};
+const store={{page:'schedule',view,meta:{{id:'week',name:'Week',locked:false,
+  scope:'department',builtin:true,canEdit:true}},dirty:false,
+  on(){{return ()=>{{}};}} ,leaving(){{return ()=>{{}};}},
+  change(edit){{edit(view);return true;}},
+  isDirty(){{return false;}},tabs:[],hiddenTabs:[],tabStyle:'both',canShare:false}};
+const host={{planner:true,search:{{label:'Search sessions',placeholder:'Search'}},
+  fields:()=>[],counts:()=>({{shown:0,of:0,noun:['session','sessions']}})}};
+const bar=viewTools(store,host);document.body.append(bar);
+const input=bar.querySelector('input');
+input.value='cardiology';
+input.dispatchEvent(new Event('input',{{bubbles:true}}));
+input.dispatchEvent(Object.assign(new Event('keydown'),{{key:'Enter'}}));
+const syncAfterEnter=store.view.search;
+for(const fn of frames.splice(0))if(fn)fn();
+const afterFrameBeforeTimer=store.view.search;
+for(const fn of timers.splice(0))if(fn)fn();
+console.log(JSON.stringify({{
+  syncAfterEnter,
+  afterFrameBeforeTimer,
+  afterTimer:store.view.search,
+}}));
+process.exit(0);
+"""
+    result = subprocess.run(
+        ['node', '--input-type=module', '-e', script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        'syncAfterEnter': '',
+        'afterFrameBeforeTimer': '',
+        'afterTimer': 'cardiology',
+    }

@@ -470,7 +470,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
              deterministic=False, _on_model=None, _on_objectives=None,
              resume_state=None, checkpoint=None, search_control=None, close_search=None,
              _diagnostic_continuation=False, _candidate_evidence=None, _control=None, _recovering_checkpoint=False,
-             _prepared_cache=None, release_memory=None):
+             _prepared_cache=None, release_memory=None, _hard_deadline=None):
     """`deterministic`: the budget is CP-SAT deterministic time (work units, about seconds on a reference machine) instead
     of wall-clock seconds, and the plateau stop is off, so a run gives the same schedule whatever else the machine is
     doing. For reproducible checks (tests, benchmarks); department runs keep the wall clock people wait on.
@@ -498,6 +498,16 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
         raise ValueError('Search budget is outside the supported range or workers are outside 1-8')
     if diagnostic_proposal and feasibility_only:
         raise ValueError("A diagnostic proposal cannot certify feasibility")
+    # Search time is the run's hard wall-clock allowance for live generation.
+    # Deterministic callers use CP-SAT work units, so their configured
+    # diagnostic allowance must remain intact unless the caller explicitly
+    # supplies an outer wall-clock deadline.  Reused controls retain the
+    # worker's original boundary across nested generation calls.
+    if _hard_deadline is not None:
+        control.hard_deadline = (_hard_deadline if control.hard_deadline is None
+                                 else min(control.hard_deadline, _hard_deadline))
+    elif not deterministic and control.hard_deadline is None:
+        control.hard_deadline = control.started + time_budget_seconds + options.generation_stop_grace_seconds
     if _on_model is not None and not feasibility_only:
         raise ValueError('Model capture requires feasibility-only compilation')
     if _on_objectives is not None and feasibility_only:
@@ -505,6 +515,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     from .generation_outcome import GENERATION_RUN_ERROR_RESULTS
     coupled = snapshot.get('planning_group_id') and snapshot.get('lookahead') == 'coupled' and not feasibility_only
     stop_message = result = final_checkpoint = None
+    preserved_partial_conflict = False
     try:
         if coupled:
             from .group_generation import generate as group_generate, witness_progress
@@ -540,21 +551,29 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             if result.get('minimum_repair'):
                 control.validated_result = result
         if result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result and not coupled:
-            control.phase('summary')
-            control.stage('summarizing')
-            from .solver_summary import summarise
-            current = canonical_order(copy.deepcopy(snapshot))
-            current['_check_budget'] = control.check
-            current['generation_options'] = options.model_dump(mode='json')
-            selected = set(selected_session_ids(snapshot))
-            editable = {s['id'] for s in current['shifts'] if s['id'] in selected and not s['locked']
-                        and not snapshot['workspace'].get('base_publication_id')}
-            result['summary'] = summarise(current, evaluate(current, _skip_rounds=True), result.get('candidate_evidence', []), editable,
-                                           diagnostics=result.get('diagnostics', []))
-        if not (result['status'] in GENERATION_RUN_ERROR_RESULTS
+            conflict = result.get('conflict')
+            conflict_timed_out = (isinstance(conflict, dict)
+                                  and (conflict.get('timing') or {}).get('stop_reason') == 'deadline')
+            outer_deadline_reached = (control.hard_deadline is not None
+                                      and time.monotonic() >= control.hard_deadline)
+            preserved_partial_conflict = conflict_timed_out and outer_deadline_reached
+            if not preserved_partial_conflict:
+                control.phase('summary')
+                control.stage('summarizing')
+                from .solver_summary import summarise
+                current = canonical_order(copy.deepcopy(snapshot))
+                current['_check_budget'] = control.check
+                current['generation_options'] = options.model_dump(mode='json')
+                selected = set(selected_session_ids(snapshot))
+                editable = {s['id'] for s in current['shifts'] if s['id'] in selected and not s['locked']
+                            and not snapshot['workspace'].get('base_publication_id')}
+                result['summary'] = summarise(current, evaluate(current, _skip_rounds=True), result.get('candidate_evidence', []), editable,
+                                               diagnostics=result.get('diagnostics', []))
+        if not (preserved_partial_conflict
+                or result['status'] in GENERATION_RUN_ERROR_RESULTS
                 or coupled and result['status'] == 'requirements_conflict'):
             control.check()
-        elif control.cancelled():
+        elif control.cancelled() and not preserved_partial_conflict:
             raise Cancelled()
     except ScorePrecisionError as error:
         result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
@@ -5292,7 +5311,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         strict_model = model.clone()
         for constraint in list(strict_model.proto.constraints)[strict_constraint_count:]:
             constraint.copy_from(type(constraint)())
-        explanation = explain_conflict(strict_model, data, control, options.diagnostic_seconds)
+        explanation = explain_conflict(strict_model, data, control, options.diagnostic_seconds,
+                                       hard_deadline=control.hard_deadline)
         control.phase('validation')
         result.update(conflict=explanation, diagnostics=[*shortages, explanation], diagnostics_complete=False)
         result['phase_timings']['diagnostic_seconds'] = explanation['elapsed_seconds']

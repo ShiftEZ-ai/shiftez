@@ -2772,9 +2772,16 @@ PRINT_MIN_SCALE_DEFAULT = 0.8
 PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0}
 OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
-# What stops a change to a published rota (#4952), kept in the department's display settings. `older_problems_stop`: a
-# mandatory problem the published rota had already stops it too, not only what the change causes or makes worse.
-PUBLISHED_CHANGE_DEFAULTS = {"older_problems_stop": False}
+# What stops a change to a published rota (#4952), kept in the department's display settings.
+# `older_problems_stop`: a mandatory problem the published rota had already stops it too (default: False / No).
+# `absence_can_publish_uncovered`: an absence alone can be sent before somebody covers it, with explicit approver
+# confirmation of every open point one by one (default: True / Yes).
+PUBLISHED_CHANGE_DEFAULTS = {
+    "older_problems_stop": False,
+    "absence_can_publish_uncovered": True,
+}
+ABSENCE_OPEN_POINT_KINDS = ("supervision", "team_lead", "skill", "place")
+AbsenceOpenPointKind = Literal["supervision", "team_lead", "skill", "place"]
 
 
 class DepartmentSettingsInput(Schema):
@@ -2796,6 +2803,7 @@ class DepartmentSettingsInput(Schema):
         strict=True,
     )
     older_problems_stop: bool | None = Field(default=None, strict=True)
+    absence_can_publish_uncovered: bool | None = Field(default=None, strict=True)
     bulk_settings: BulkSettings | None = None
     generation_defaults: GenerationOptions | None = Field(default=None,
         description='Recursively merges explicitly supplied fields into versioned department defaults; omitted groups and fields are preserved.')
@@ -3561,6 +3569,16 @@ class MaxDuties(Schema):
 class MinRest(Schema):
     kind: Literal["min_rest"]
     hours: float = Field(gt=0, le=168)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+
+    @model_validator(mode='after')
+    def directional_fields(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Min-rest from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Min-rest to scope')
+        return self
 
 
 class DutyRun(Schema):
@@ -3614,6 +3632,16 @@ class ForbiddenTransition(Schema):
     from_type_ids: list[ID] = Field(min_length=1, max_length=32)
     to_type_ids: list[ID] = Field(min_length=1, max_length=32)
     protected_side: Literal['earlier', 'later'] | None = Field(default=None, exclude_if=lambda value: value is None)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+
+    @model_validator(mode='after')
+    def directional_fields(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Forbidden-transition from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Forbidden-transition to scope')
+        return self
 
     @field_validator('from_type_ids', 'to_type_ids')
     @classmethod
@@ -4385,9 +4413,15 @@ class ShiftSuccession(Schema):
     within_days: int = Field(default=1, ge=1, le=3, strict=True)
     series_length: int = Field(default=1, ge=1, le=7, strict=True)
     rest_days: int = Field(default=2, ge=1, le=3, strict=True)
+    from_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                          json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
+    to_where: Conditions | None = Field(default=None, exclude_if=lambda value: value is None,
+                                        json_schema_extra={'x-condition-fields': sorted(SESSION_SCOPE_FIELDS)})
 
     @model_validator(mode='after')
     def configured(self):
+        only_fields(self.from_where, SESSION_SCOPE_FIELDS, 'Shift-succession from scope')
+        only_fields(self.to_where, SESSION_SCOPE_FIELDS, 'Shift-succession to scope')
         lists = (self.type_order, self.from_type_ids, self.to_type_ids)
         if any(len(v) != len(set(v)) for v in lists):
             raise ValueError('Select each duty type once')
@@ -5844,7 +5878,7 @@ def validate_blueprint_definition(rule_kind: str, definition_json: dict) -> dict
         value = getattr(rule, field, None)
         if value:
             raise ValueError(f'Organisation policy blueprints cannot bind department-local rule field {field!r}')
-    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within'):
+    for attr in ('supervisor_conditions', 'when_conditions', 'credit_conditions', 'partners', 'within', 'from_where', 'to_where'):
         _check_blueprint_conditions(getattr(rule, attr, None), attr)
     for attr in ('selection_order', 'groups', 'priority_groups', 'tiers'):
         for item in getattr(rule, attr, None) or ():
@@ -6205,6 +6239,7 @@ class QuotaProration(Schema):
     ends_on: date
     calendar_id: ID | None
     rounding: QuotaRounding = 'up'
+    session_unit_quantum: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     basis: QuotaProrationBasis | None = Field(default=None, exclude_if=lambda value: value is None)
     weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
@@ -6591,6 +6626,8 @@ class FixListCause(Schema):
     already_published: bool = Field(default=False, exclude_if=lambda value: not value)
     # What a change that only reports an absence leaves in the absent person's own other duties: shown, it never stops.
     from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
+    # What an absence alone leaves open (supervision, team_lead, skill, place) when the approver confirms it (#4952).
+    absence_open: AbsenceOpenPointKind | None = Field(default=None, exclude_if=lambda value: value is None)
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
@@ -6643,6 +6680,7 @@ class FixListLeanCause(Schema):
     acknowledgeable: bool
     already_published: bool = Field(default=False, exclude_if=lambda value: not value)
     from_absence: bool = Field(default=False, exclude_if=lambda value: not value)
+    absence_open: AbsenceOpenPointKind | None = Field(default=None, exclude_if=lambda value: value is None)
     new: bool
     detail_line: str = ''
     supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
@@ -6700,7 +6738,7 @@ class RotaReviewItem(Schema):
     sentence: str | None = None
     rule_id: str | None = None
     id: str
-    kind: Literal['rule_adjustment', 'target_override', 'acknowledged_gap']
+    kind: Literal['rule_adjustment', 'target_override', 'acknowledged_gap', 'absence_open_point']
     reason: str | None
     name: str | None = None
     source: dict[str, Any]
@@ -13052,9 +13090,10 @@ class ReviewDelegationInput(Schema):
 
 class RotaItemDecision(Schema):
     item_id: str
-    kind: Literal['adjustment', 'gap']
+    kind: Literal['adjustment', 'gap', 'absence_open_point']
     accept: bool
     reason: Reason | None = None
+    evidence_hash: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode='after')
     def rejection_reason(self):

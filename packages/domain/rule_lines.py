@@ -22,7 +22,10 @@ from typing import get_args
 from pydantic import ValidationError
 from pydantic_core import PydanticCustomError, to_jsonable_python
 
-from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, catalogue_entry, counting_conflict, slot_for_number as _slot
+from packages.contracts.rule_catalogue import (
+    _MODELS, CATALOGUE_BY_ID, LIMIT_MEASURES, NUMBER_ORDER, additive_advisory_slot,
+    catalogue_entry, counting_conflict, slot_for_number as _slot,
+)
 from packages.contracts.schemas import (COMBINING_OPERATOR_BY_KIND, DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota,
                                         NEVER_OVERRIDDEN, PRIMITIVE_MODELS, QUOTA_PRORATION_FIELDS,
                                         SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine,
@@ -3193,8 +3196,15 @@ def both_apply(policy, *, same=None, include_safety=False, by_number=None):
                     together.setdefault(key, []).append(n)
         out.update(p for members in together.values() for p in _pairs(members, spans)
                    if p not in same and p[1] not in beaten.get((p[0], number), ())
-                   and p[0] not in beaten.get((p[1], number), ()))
+                   and p[0] not in beaten.get((p[1], number), ())
+                   and not all(
+                       _additive_advisory_pair_slot(entry, number, rule, lines[index]) for index in p))
     return sorted(out)
+
+
+def _additive_advisory_pair_slot(entry, number, rule, line):
+    keys = list(line.get('numbers') or {})
+    return additive_advisory_slot(entry, number, rule, line, keys)
 
 
 def weaker_lines(policy, would):

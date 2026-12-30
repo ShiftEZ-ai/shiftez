@@ -1503,8 +1503,8 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     effective_states = {}
     shift_order = {id(row): index for index, row in enumerate(active_shifts)}
 
-    def add_effective_state(key, person_id, failure, *, order):
-        state = qualification_record_state(data, person_id, shift, failure)
+    def add_effective_state(key, person_id, failure, *, duty, order):
+        state = qualification_record_state(data, person_id, duty, failure)
         if state is not None:
             previous = effective_states.setdefault(key, {}).get(person_id)
             if previous is None or order >= previous[0]:
@@ -1533,7 +1533,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                         data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
                         {'code': 'PERSON_INACTIVE'})
                     if state is not None:
-                            effective_states.setdefault(key, {})[pid] = (0, state)
+                        effective_states.setdefault(key, {})[pid] = (0, state)
                 elif not department_memberships(data, pid, dept, ws_start, ws_end):
                     key = ('MEMBERSHIP_MISSING', None, None)
                     groups.setdefault(key, set()).add(pid)
@@ -1541,7 +1541,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                         data, pid, {'start': ws_start.isoformat(), 'end': ws_end.isoformat()},
                         {'code': 'MEMBERSHIP_MISSING', 'department_id': dept})
                     if state is not None:
-                            effective_states.setdefault(key, {})[pid] = (0, state)
+                        effective_states.setdefault(key, {})[pid] = (0, state)
                     if not any(row['department_id'] == dept for row in person_rows(data, 'memberships', pid)):
                         unknown.add(('MEMBERSHIP_MISSING', None, None))
             continue
@@ -1567,7 +1567,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                 add_effective_state(
                     key, pid,
                     next(f for f in failures if f['code'] == 'PERSON_INACTIVE'),
-                    order=shift_order[id(shift)])
+                    duty=shift, order=shift_order[id(shift)])
                 continue
             states = {(f['code'], f.get('service_id')): qualification_evidence_state(data, pid, shift, f)
                       for f in failures}
@@ -1576,7 +1576,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                     key = (code, None, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
                     failure = next(f for f in failures if f['code'] == code)
-                    add_effective_state(key, pid, failure, order=shift_order[id(shift)])
+                    add_effective_state(key, pid, failure, duty=shift, order=shift_order[id(shift)])
                     if states[code, None] == 'unknown':
                         unknown.add(key)
             # Only flag clinic eligibility defects when the person's rank is actually allowed on the duty.
@@ -1597,7 +1597,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                         for row in elig_rows) else 'ELIGIBILITY_MISSING')
                     key = (code, service_id, shift['assignment_type_id'])
                     groups.setdefault(key, set()).add(pid)
-                    add_effective_state(key, pid, failure, order=shift_order[id(shift)])
+                    add_effective_state(key, pid, failure, duty=shift, order=shift_order[id(shift)])
                     if states['ELIGIBILITY_MISSING', service_id] == 'unknown':
                         unknown.add(key)
 

@@ -17,6 +17,8 @@ from sqlalchemy import (
     select,
 )
 
+from apps.api import commands
+from apps.api.errors import Problem
 from apps.api.services import organisation_export as export_service
 from apps.api.services.organisation_export import (
     _digest,
@@ -25,6 +27,7 @@ from apps.api.services.organisation_export import (
     restore_organisation,
 )
 from packages.contracts import tenancy
+from packages.contracts.schemas import Command
 
 
 def _schema():
@@ -140,3 +143,35 @@ def test_expired_export_artifact_cannot_be_reopened_by_extending_expiry(monkeypa
     artifact["expires_at"] = (datetime.now(UTC) + timedelta(days=1)).isoformat()
     with pytest.raises(ValueError, match="metadata mismatch"):
         open_export_artifact(None, actor, settings, artifact)
+
+
+def test_dsar_erasure_uses_server_hold_state_when_payload_claims_no_hold(monkeypatch):
+    actor = SimpleNamespace(organisation_id="org-a")
+    db = SimpleNamespace(info={})
+    command = Command(kind="person.dsar.erase", target_id="00000000-0000-4000-8000-000000000001",
+                      payload={"legal_hold": False})
+    monkeypatch.setattr(commands, "require_workspace_command", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(export_service, "resolve_person_legal_hold", lambda *_args, **_kwargs: True)
+    with pytest.raises(Problem) as caught:
+        commands.dispatch(db, actor, command, SimpleNamespace())
+    assert caught.value.code == "LEGAL_HOLD"
+
+
+def test_dsar_erasure_fails_closed_without_verified_server_hold_state(monkeypatch):
+    actor = SimpleNamespace(organisation_id="org-a")
+    db = SimpleNamespace(info={})
+    command = Command(kind="person.dsar.erase", target_id="00000000-0000-4000-8000-000000000001", payload={})
+    monkeypatch.setattr(commands, "require_workspace_command", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(export_service, "resolve_person_legal_hold", lambda *_args, **_kwargs: None)
+    with pytest.raises(Problem) as caught:
+        commands.dispatch(db, actor, command, SimpleNamespace())
+    assert caught.value.code == "LEGAL_HOLD_UNAVAILABLE"
+
+
+def test_resolve_person_legal_hold_fails_closed_when_source_is_unavailable():
+    class BrokenDatabase:
+        def scalar(self, _query):
+            raise RuntimeError("hold provider unavailable")
+
+    actor = SimpleNamespace(organisation_id="org-a")
+    assert export_service.resolve_person_legal_hold(BrokenDatabase(), actor, "person-a") is None

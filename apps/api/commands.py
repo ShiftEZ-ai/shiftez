@@ -417,8 +417,12 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         from .services.organisation_export import verify_person_erasure
         return verify_person_erasure(db, actor, command.target_id)
     if kind == "person.dsar.erase":
-        require(not command.payload.get("legal_hold"), "LEGAL_HOLD", "Erasure is blocked while a legal hold is active", 409)
         from .services import leavers
+        from .services.organisation_export import resolve_person_legal_hold
+        legal_hold = resolve_person_legal_hold(db, actor, command.target_id)
+        require(legal_hold is not None, "LEGAL_HOLD_UNAVAILABLE",
+                "Legal-hold status could not be verified; erasure is blocked", 409)
+        require(not legal_hold, "LEGAL_HOLD", "Erasure is blocked while a legal hold is active", 409)
         return leavers.anonymise(db, actor, command.model_copy(update={"kind": "person.anonymise"}), settings)
     if kind.startswith("planner_view."):
         return planner_tools.view_command(db, actor, command)

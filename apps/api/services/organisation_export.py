@@ -26,7 +26,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, false, or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.sql.schema import MetaData, Table
 
 from apps.api import models as m
@@ -641,4 +641,20 @@ def verify_person_erasure(db, actor, person_id):
     if any(contact.value or contact.visibility_override is not None for contact in contacts):
         raise OrganisationExportError("Person erasure is incomplete")
     return {"person_id": person_id, "verified": True, "organisation_id": actor.organisation_id}
+
+
+def resolve_person_legal_hold(db, actor, person_id):
+    """Read the server-managed legal-hold state for one person, failing closed on uncertainty.
+
+    The command payload is untrusted and is deliberately not consulted.  A missing row, a null state, a schema
+    mismatch, or an unavailable database read all mean that erasure cannot be proven safe.
+    """
+    try:
+        state = m.Person.legal_hold
+        return db.scalar(select(state).where(
+            m.Person.id == person_id,
+            m.Person.organisation_id == actor.organisation_id,
+        ).with_for_update())
+    except (AttributeError, SQLAlchemyError, RuntimeError, TypeError, ValueError):
+        return None
 

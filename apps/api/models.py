@@ -894,6 +894,8 @@ class Person(Record, Base):
     rota_aliases: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     tags: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     colour: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # Server-managed compliance state.  None means the hold provider did not return a verified answer.
+    legal_hold: Mapped[bool | None] = mapped_column(Boolean, nullable=True, server_default="false")
 
     __table_args__ = (Index("uq_people_organisation_id_id", "organisation_id", "id", unique=True),)
 

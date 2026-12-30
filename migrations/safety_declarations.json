@@ -866,5 +866,10 @@
   "0190_org_policy_blueprints": {
     "class": "additive",
     "sha256": "150a9570909f1610cae72765dfe635764ad00530c5283bc475cddb0fe177c5c2"
+  },
+  "0191_person_legal_hold": {
+    "class": "additive",
+    "sha256": "b2452be1b5cddcd29d77dde96443d3cc839769369226c0fbf0dd03cadade0faf",
+    "review": "Adds one nullable, server-defaulted person compliance column. Existing people remain eligible for erasure unless an authoritative hold is explicitly active, and unknown or unavailable state is refused by the DSAR command."
   }
 }

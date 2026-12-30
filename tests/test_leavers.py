@@ -35,6 +35,27 @@ def test_anonymisation_requires_affiliation_with_the_session_department(h):
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Person, person['id']).display_name.startswith('Former staff member')
 
+
+def test_dsar_erasure_uses_authoritative_legal_hold_and_fails_closed(h):
+    person = h.configure('people', {'display_name': 'Synthetic DSAR leaver', 'active': False})['record']
+    reason = {'reason': 'Synthetic DSAR erasure'}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, person['id']).legal_hold = True
+    refused = h.command('admin', 'person.dsar.erase', reason, person['id'], person['revision'], status=409)
+    assert refused['error']['code'] == 'LEGAL_HOLD'
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, person['id']).legal_hold = None
+    refused = h.command('admin', 'person.dsar.erase', reason, person['id'], person['revision'], status=409)
+    assert refused['error']['code'] == 'LEGAL_HOLD_UNAVAILABLE'
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, person['id']).legal_hold = False
+    erased = h.command('admin', 'person.dsar.erase', reason, person['id'], person['revision'])
+    assert erased['record']['display_name'] == f"Former staff member {person['id'][:8]}"
+
+
 FIELDS = ("display_name", "title", "directory_section", "staff_number")
 CONTACT_VALUES = {
     "work_email": "leaver@example.test",

@@ -164,6 +164,8 @@ def compact_reply(result):
 
 
 _RECORD_EXCLUSIONS = {
+    # Legal-hold state is server-managed compliance metadata, never a person-facing field.
+    'people': ('legal_hold',),
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
     'organisations': ('paused_at', 'paused_reason', 'pause_billed'),

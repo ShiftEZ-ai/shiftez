@@ -1542,8 +1542,8 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     content_revision: Mapped[int] = mapped_column(Integer, default=1)
     created_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     last_edited_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
-    context_draft_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id"), index=True)
-    base_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id", use_alter=True))
+    context_draft_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    base_publication_id: Mapped[str | None] = mapped_column(String(36))
     validation: Mapped[dict | None] = mapped_column(JSON)
     submitted_fingerprint: Mapped[str | None] = mapped_column(String(64))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -1568,10 +1568,19 @@ class Workspace(InsertionOrdered, Record, DepartmentRecord, Base):
     return_note: Mapped[dict | None] = mapped_column(JSON)
     # "Replace from a date": this draft replaces that publication from its own first day; on publish the old one stays
     # in force only until then (Publication.effective_until).
-    replaces_publication_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id", use_alter=True))
+    replaces_publication_id: Mapped[str | None] = mapped_column(String(36))
     __table_args__ = (ForeignKeyConstraint(["organisation_id", "department_id"],
                                            ["departments.organisation_id", "departments.id"],
                                            name="fk_workspaces_organisation_department"),
+                     ForeignKeyConstraint(["organisation_id", "context_draft_id"],
+                                          ["workspaces.organisation_id", "workspaces.id"],
+                                          name="fk_workspaces_organisation_context_draft"),
+                     ForeignKeyConstraint(["organisation_id", "base_publication_id"],
+                                          ["publications.organisation_id", "publications.id"],
+                                          name="fk_workspaces_organisation_base_publication"),
+                     ForeignKeyConstraint(["organisation_id", "replaces_publication_id"],
+                                          ["publications.organisation_id", "publications.id"],
+                                          name="fk_workspaces_organisation_replaces_publication"),
                      Index("uq_workspaces_organisation_id_id", "organisation_id", "id", unique=True),
                      Index("ix_workspaces_archived_id", "archived_at", "id"),
                      Index("uq_workspaces_department_id_id", "department_id", "id", unique=True),
@@ -1951,7 +1960,7 @@ class Publication(Record, DepartmentRecord, Base):
     starts_on: Mapped[date] = mapped_column(Date, index=True)
     ends_on: Mapped[date] = mapped_column(Date)
     current: Mapped[bool] = mapped_column(Boolean, default=True)
-    supersedes_id: Mapped[str | None] = mapped_column(ForeignKey("publications.id"))
+    supersedes_id: Mapped[str | None] = mapped_column(String(36))
     calendar_lineage: Mapped[bool | None] = mapped_column(Boolean)
     published_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
     snapshot: Mapped[dict] = mapped_column(JSON)
@@ -1966,6 +1975,9 @@ class Publication(Record, DepartmentRecord, Base):
                      ForeignKeyConstraint(["organisation_id", "workspace_id"],
                                           ["workspaces.organisation_id", "workspaces.id"],
                                           name="fk_publications_organisation_workspace"),
+                     ForeignKeyConstraint(["organisation_id", "supersedes_id"],
+                                          ["publications.organisation_id", "publications.id"],
+                                          name="fk_publications_organisation_supersedes"),
                      Index("uq_publications_organisation_id_id", "organisation_id", "id", unique=True),
                      UniqueConstraint("department_id", "sequence"),
                      Index("ix_publication_current_period", "department_id", "current", "starts_on", "ends_on"),

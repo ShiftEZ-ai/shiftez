@@ -212,6 +212,15 @@ def child_rows_cannot_point_at_another_organisations_parent(h, first, second):
         # A draft replacing the other organisation's publication.
         denied(db, "UPDATE workspaces SET replaces_publication_id = :publication WHERE id = :id",
                {"publication": second["publication"], "id": first["draft"]})
+        # Every workspace/publication link carries the organisation key.  RLS alone is
+        # insufficient because the target row can be hidden while its globally unique id
+        # remains valid to a single-column foreign key.
+        denied(db, "UPDATE workspaces SET context_draft_id = :workspace WHERE id = :id",
+               {"workspace": second["draft"], "id": first["draft"]})
+        denied(db, "UPDATE workspaces SET base_publication_id = :publication WHERE id = :id",
+               {"publication": second["publication"], "id": first["draft"]})
+        denied(db, "UPDATE publications SET supersedes_id = :publication WHERE id = :id",
+               {"publication": second["publication"], "id": first["publication"]})
         # A publication naming a workspace of another department, in this organisation or the other one.
         for workspace in (first["sibling"], second["draft"]):
             denied(db, "INSERT INTO publications (id, revision, created_at, department_id, workspace_id, sequence, "

@@ -7,7 +7,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 from sqlalchemy import JSON, and_, column, func, or_, select, true, update
 from apps.api import models as m
-from apps.api.db import bind_organisation, liveness_write
+from apps.api.db import bind_organisation, liveness_write, organisation_engine
 from packages.contracts import schemas as s
 from apps.api.errors import require
 from apps.api.models import now as utc_now
@@ -81,8 +81,12 @@ def feed_command(db, actor, command):
 def _has_feed_access(db, feed):
     from apps.api.auth import current_roles
     identity = db.get(m.Identity, feed.identity_id)
-    return (identity is not None and not identity.disabled and identity.person_id == feed.person_id
-            and bool(current_roles(db, identity.id, feed.department_id)))
+    return (
+        identity is not None
+        and not identity.disabled
+        and identity.person_id == feed.person_id
+        and bool(current_roles(db, identity.id, feed.department_id))
+    )
 
 
 def authorize_feed(db, token):
@@ -117,33 +121,63 @@ def feed_calendar(db, feed, *, department, organisation):
                           events=feed_events(db, feed, since, department=department, organisation=organisation))
 
 
-def record_feed_use(engine, feed_id, organisation_id, *, observed_last_used_at=None):
-    """Best-effort, throttled usage telemetry that cannot fail or delay the feed response."""
+def record_feed_use(
+        engine, feed_id, organisation_id, *, observed_last_used_at=None):
+    """Best-effort telemetry that cannot fail or delay the feed response."""
     moment = utc_now()
     cutoff = moment - USAGE_INTERVAL
     if observed_last_used_at is not None and aware(observed_last_used_at) > cutoff:
         return
 
-    usage_engine = engine.execution_options(rota_organisation_id=organisation_id)
+    usage_engine = organisation_engine(engine, organisation_id)
 
     def touch(db):
-        current = db.get(m.CalendarFeed, feed_id)
+        bind_organisation(db, organisation_id)
+        if not pwa.system(db)[0].calendar_feeds_enabled:
+            return
+        row = db.execute(
+            select(m.CalendarFeed)
+            .join(m.Department, m.Department.id == m.CalendarFeed.department_id)
+            .join(m.Organisation, m.Organisation.id == m.Department.organisation_id)
+            .where(
+                m.CalendarFeed.id == feed_id,
+                m.CalendarFeed.revoked.is_(False),
+                m.Department.organisation_id == organisation_id,
+                m.Organisation.paused_at.is_(None),
+            )
+        ).first()
+        current = row[0] if row else None
         if current is None or not _has_feed_access(db, current):
             return
-        db.execute(update(m.CalendarFeed).execution_options(synchronize_session=False).where(
-            m.CalendarFeed.id == feed_id,
-            m.CalendarFeed.department_id == current.department_id,
-            m.CalendarFeed.identity_id == current.identity_id,
-            m.CalendarFeed.person_id == current.person_id,
-            m.CalendarFeed.revoked.is_(False),
-            or_(m.CalendarFeed.last_used_at.is_(None), m.CalendarFeed.last_used_at <= cutoff),
-        ).values(last_used_at=moment))
+        db.execute(
+            update(m.CalendarFeed)
+            .execution_options(synchronize_session=False)
+            .where(
+                m.CalendarFeed.id == feed_id,
+                m.CalendarFeed.department_id == current.department_id,
+                m.CalendarFeed.identity_id == current.identity_id,
+                m.CalendarFeed.person_id == current.person_id,
+                m.CalendarFeed.revoked.is_(False),
+                or_(
+                    m.CalendarFeed.last_used_at.is_(None),
+                    m.CalendarFeed.last_used_at <= cutoff,
+                ),
+            )
+            .values(last_used_at=moment)
+        )
 
     try:
-        liveness_write(usage_engine, touch, deadline=monotonic() + USAGE_WRITE_SECONDS,
-                       context={"route": "calendar.subscription", "phase": "usage"})
+        liveness_write(
+            usage_engine,
+            touch,
+            deadline=monotonic() + USAGE_WRITE_SECONDS,
+            context={"route": "calendar.subscription", "phase": "usage"},
+        )
     except Exception as exc:
-        log.warning("calendar_feed_usage_write_skipped", extra={"error_code": type(exc).__name__})
+        log.warning(
+            "calendar_feed_usage_write_skipped",
+            extra={"error_code": type(exc).__name__},
+        )
 
 
 def publication_calendars(db, pubs, person_id, zone):

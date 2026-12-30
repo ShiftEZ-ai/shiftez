@@ -74,16 +74,19 @@ def test_private_directory_reference_and_git_never_static_assets(h):
 
 
 def test_unexpected_calendar_failure_logs_route_template_without_private_token(h, monkeypatch, caplog):
-    def unavailable(db, token):
+    feed = h.command("staff", "calendar_feed.create", {})
+    token = feed["path"].removeprefix("/calendar/").removesuffix(".ics")
+
+    def unavailable(*args, **kwargs):
         raise RuntimeError('Synthetic calendar failure')
 
     monkeypatch.setattr('apps.api.services.calendar_feeds.feed_calendar', unavailable)
     with TestClient(h.app, base_url=h.settings.public_origin, raise_server_exceptions=False) as client:
-        response = client.get('/calendar/synthetic-private-calendar-token.ics')
+        response = client.get(feed["path"])
     assert response.status_code == 500
     event, = [r for r in caplog.records if r.name == 'rota.api' and r.message == 'unhandled_error']
     assert event.path == '/calendar/{token}.ics'
-    assert 'synthetic-private-calendar-token' not in caplog.text
+    assert token not in caplog.text
 
 
 @pytest.mark.parametrize("path,status,policy,expected", [

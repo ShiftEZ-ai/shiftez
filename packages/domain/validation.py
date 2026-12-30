@@ -2659,25 +2659,27 @@ def _validated_type_definition(authored, *, cache=None, canonical=None):
             entry = validated.get(id(canonical))
             if entry is not None and entry[0] is canonical:
                 if entry[2] is not None:
-                    raise entry[2]
+                    raise ValueError(entry[2])
                 return entry[1]
             try:
                 parsed = TypeDefinition.model_validate(canonical)
             except ValueError as exc:
-                validated[id(canonical)] = (canonical, None, exc)
+                # Cache the message string only; retaining a live Pydantic ValidationError keeps its inner
+                # Python ValueError traceback alive through Rust state that CPython's cyclic GC cannot break.
+                validated[id(canonical)] = (canonical, None, str(exc))
                 raise
             validated[id(canonical)] = (canonical, parsed, None)
             return parsed
         entry = validated.get(id(authored))
         if entry is not None and entry[0] is authored:
             if entry[2] is not None:
-                raise entry[2]
+                raise ValueError(entry[2])
             return entry[1]
         try:
             parsed = TypeDefinition.model_validate(authored)
         except ValueError as exc:
             if len(validated) < 4096:
-                validated[id(authored)] = (authored, None, exc)
+                validated[id(authored)] = (authored, None, str(exc))
             raise
         if len(validated) < 4096:
             validated[id(authored)] = (authored, parsed, None)

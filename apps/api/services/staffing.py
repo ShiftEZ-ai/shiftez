@@ -25,7 +25,6 @@ from packages.domain.candidate_evidence import (
     candidate_finding_key as _candidate_finding_key,
     candidate_status,
     new_candidate_findings as _new_candidate_findings,
-    quota_balance_finding as _quota_balance_finding,
     quota_finding as _quota_finding,
     quotas_complete as _quotas_complete,
     standalone_balance_finding as _standalone_balance_finding,

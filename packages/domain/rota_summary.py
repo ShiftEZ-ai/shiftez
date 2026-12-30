@@ -598,7 +598,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                                 if observation['code'] == 'SCOPED_COVERAGE_GAP' and source.get('name') else
                                 f'Nobody meets the eligibility requirements for {services} during {period}.'),
                             'person_unavailable': f'Eligible people are unavailable for {services} during {period}.',
-                            'capacity_short': f'Eligible people or session capacity cannot meet this rule’s required cover.',
+                            'capacity_short': 'Eligible people or session capacity cannot meet this rule’s required cover.',
                             'unfilled': f'Eligible people can cover {services}; plan their duties.'}.get(cause.get('code'))
                         if reason:
                             reason = f"{cause.get('eligible_people', 0)} eligible: {reason[0].lower()}{reason[1:]}"

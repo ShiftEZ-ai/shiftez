@@ -1986,7 +1986,7 @@ class FindingCauses:
             return result
 
         updated = [_apply_open_place_limits(row, self.shifts, _evaluate_place) for row in findings]
-        return updated if any(a is not b for a, b in zip(updated, findings)) else findings
+        return updated if any(a is not b for a, b in zip(updated, findings, strict=True)) else findings
 
     def allocation_order(self, detail, place, filled):
         """Explain an ALLOCATION_ORDER breach by its open earlier place, so every later place used before it shares one card."""

@@ -6,7 +6,7 @@ import uuid
 import pytest
 
 from packages.contracts.schemas import FindingCause, PolicyDefinition, TypeDefinition
-from packages.domain import candidate_evidence, finding_causes, validation
+from packages.domain import candidate_evidence, finding_causes
 from packages.domain.rota_summary import rota_summary, with_fix_list_context
 from packages.domain.validation import evaluate, finding_observations
 
@@ -247,7 +247,7 @@ def test_several_people_and_limits_grouped_in_deterministic_order():
 
 
 def test_mixed_case_at_least_one_free_keeps_existing_sentence():
-    p0, p1 = _uid('person-0'), _uid('person-1')
+    p0 = _uid('person-0')
     open_sid = _uid('shift-open-sat3')
     data = _snapshot(
         ('Clinician A', 'Clinician B'),
@@ -515,7 +515,6 @@ def test_api_parity_between_fix_list_and_fill_options_and_personal_fact_privacy(
     wk1_id = s_wk1['shifts'][0]['id']
     s_wk2 = create_shift(w, '2026-10-10T08:00:00+02:00', '2026-10-10T12:00:00+02:00', [p0])
     w = s_wk2['workspace']
-    wk2_id = s_wk2['shifts'][0]['id']
     s_open_reply = create_shift(w, '2026-10-17T08:00:00+02:00', '2026-10-17T12:00:00+02:00', [])
     w = s_open_reply['workspace']
     open_shift_id = s_open_reply['shifts'][0]['id']

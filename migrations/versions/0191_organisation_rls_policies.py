@@ -190,6 +190,20 @@ def upgrade():
             f"CREATE POLICY organisation_context ON {table} AS RESTRICTIVE FOR ALL "
             f"USING ({predicate}) WITH CHECK ({predicate})"
         )
+    # Sign-in starts before an organisation is known. These SELECT-only policies expose only the
+    # candidate identity's own grants and their parent rows, so authentication can bind a tenant
+    # without weakening the normal organisation_owner policies.
+    existing_sign_in = {row[0] for row in bind.execute(sa.text(
+        "SELECT tablename FROM pg_policies WHERE schemaname = current_schema() "
+        "AND policyname = 'organisation_sign_in'"
+    ))}
+    for table, predicate in SIGN_IN_POLICIES.items():
+        if table in existing_sign_in:
+            continue
+        op.execute(
+            f"CREATE POLICY organisation_sign_in ON {table} AS PERMISSIVE FOR SELECT "
+            f"USING ({predicate})"
+        )
 
 
 def downgrade():

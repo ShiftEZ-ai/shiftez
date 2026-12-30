@@ -920,6 +920,14 @@ def test_password_sign_in_and_session_lookup_keep_organisations_separate(pg, req
     with transaction(pg.app.state.engine, write=True) as db:
         other = second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
     runtime.seed["identities"].update(other["identities"])
+    with runtime.app.state.engine.connect() as db:
+        sign_in_policies = db.execute(text(
+            "SELECT tablename, permissive, cmd, COALESCE(qual, '') AS qual "
+            "FROM pg_policies WHERE schemaname = current_schema() "
+            "AND policyname = 'organisation_sign_in'"
+        )).mappings().all()
+    assert {row["tablename"] for row in sign_in_policies} == {"departments", "organisations", "role_bindings"}
+    assert all(row["permissive"] == "PERMISSIVE" and row["cmd"] == "SELECT" and row["qual"] for row in sign_in_policies)
     with TestClient(runtime.app, base_url=runtime.settings.public_origin) as client:
         client.headers["origin"] = runtime.settings.public_origin
         response = client.post("/auth/login", json={"username": "staff", "password": TEST_PASSWORD})

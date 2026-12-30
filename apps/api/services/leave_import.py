@@ -12,6 +12,7 @@ from packages.domain.leave_types import matching_type
 from packages.domain.time import aware, overlaps
 
 from . import availability, leave_types
+from .common import chunked_ids
 from .leave_disclosure import display
 from .score_check_parser import (
     EmptySpreadsheet, ScoreCheckParseError, SPREADSHEET_EXTENSIONS,
@@ -52,16 +53,20 @@ def findings(db, actor, items, *, list_overlaps=True):
     if not items:
         return []
     person_ids = {item.person_id for item in items}
-    people = set(db.scalars(select(m.Person.id).where(m.Person.id.in_(person_ids),
-        department_person(actor.organisation_id, actor.department_id))))
+    people = set()
+    for batch in chunked_ids(person_ids, db=db):
+        people.update(db.scalars(select(m.Person.id).where(m.Person.id.in_(batch),
+            department_person(actor.organisation_id, actor.department_id))))
     types = leave_types.catalogue(db, actor.department_id)
     type_by_id = {row['id']: row for row in types}
     starts, ends = min(item.start for item in items), max(item.end for item in items)
     A = m.Availability
-    rows = db.execute(select(A.id, A.revision, A.person_id, A.start, A.end, A.leave_type_id, A.leave_type,
-        A.retracted, availability._decision_time('availability').label('retracted_at')).where(
-        A.department_id == actor.department_id, A.person_id.in_(people), A.kind.in_(leave_types.LEAVE_KINDS),
-        A.start < ends, A.end > starts, availability.visible_record_clause()).order_by(A.start, A.id))
+    rows = []
+    for batch in chunked_ids(people, db=db):
+        rows.extend(db.execute(select(A.id, A.revision, A.person_id, A.start, A.end, A.leave_type_id, A.leave_type,
+            A.retracted, availability._decision_time('availability').label('retracted_at')).where(
+            A.department_id == actor.department_id, A.person_id.in_(batch), A.kind.in_(leave_types.LEAVE_KINDS),
+            A.start < ends, A.end > starts, availability.visible_record_clause()).order_by(A.start, A.id)))
     exact, previous, active = set(), {}, defaultdict(list)
     legacy_types = {}
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)

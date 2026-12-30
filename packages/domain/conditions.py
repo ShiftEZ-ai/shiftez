@@ -82,24 +82,28 @@ class EvaluationSnapshot(dict):
     def __reduce_ex__(self, protocol):
         return dict, (dict(self),)  # copy, deepcopy and pickle also give a plain dict
 
+    def share_answers(self, target):
+        """Share immutable-fact slot caches with another EvaluationSnapshot holding the same facts."""
+        target.has_current_safety = self.has_current_safety
+        target.avail_people = self.avail_people
+        target.away_rot_people = self.away_rot_people
+        target.session_selectors, target.scope_answers, target.session_kinds = (
+            self.session_selectors, self.scope_answers, self.session_kinds)
+        target.location_ancestors, target.scope_person_answers = (
+            self.location_ancestors, self.scope_person_answers)
+        target.universal_scopes, target.interval_meta, target.person_change_points = (
+            self.universal_scopes, self.interval_meta, self.person_change_points)
+        target.session_match_meta, target.session_sigs = self.session_match_meta, self.session_sigs
+        target.clock_boundaries, target.clock_matches, target.policy_meta = (
+            self.clock_boundaries, self.clock_matches, self.policy_meta)
+        return target
+
     def view(self, **private):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):
             raise ValueError('A view keeps the facts of its evaluation')
         view = snapshot_with_token(EvaluationSnapshot, {**self, **private}, self.fact_token)
-        view.has_current_safety = self.has_current_safety
-        view.avail_people = self.avail_people
-        view.away_rot_people = self.away_rot_people
-        view.session_selectors, view.scope_answers, view.session_kinds = (
-            self.session_selectors, self.scope_answers, self.session_kinds)
-        view.location_ancestors, view.scope_person_answers = (
-            self.location_ancestors, self.scope_person_answers)
-        view.universal_scopes, view.interval_meta, view.person_change_points = (
-            self.universal_scopes, self.interval_meta, self.person_change_points)
-        view.session_match_meta, view.session_sigs = self.session_match_meta, self.session_sigs
-        view.clock_boundaries, view.clock_matches, view.policy_meta = (
-            self.clock_boundaries, self.clock_matches, self.policy_meta)
-        return view
+        return self.share_answers(view)
 
 
 def beside_facts(data, private):

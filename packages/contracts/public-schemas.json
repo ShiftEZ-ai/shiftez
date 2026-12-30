@@ -31188,6 +31188,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -32883,6 +32894,76 @@
           "selected"
         ],
         "title": "LeadTierSummary",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -92927,6 +93008,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -93362,6 +93454,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -94599,6 +94761,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -95034,6 +95207,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -96712,6 +96955,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -97147,6 +97401,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {
@@ -98069,6 +98393,17 @@
             ],
             "default": null
           },
+          "limit_blocks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/OpenPlaceLimitBlocks"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "eligible_people_basis": {
             "anyOf": [
               {
@@ -98504,6 +98839,76 @@
           "availability"
         ],
         "title": "LeadPoolBreakdown",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlock": {
+        "additionalProperties": false,
+        "description": "How many eligible people one mandatory limit stops from covering an open place.\nPersonal-record limits omit name and rule_id so private record content is never exposed.",
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "personal": {
+            "default": false,
+            "title": "Personal",
+            "type": "boolean"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count"
+        ],
+        "title": "OpenPlaceLimitBlock",
+        "type": "object"
+      },
+      "OpenPlaceLimitBlocks": {
+        "additionalProperties": false,
+        "description": "Mandatory limits that stop every unassigned eligible person from taking an open place.",
+        "properties": {
+          "eligible_people": {
+            "minimum": 1,
+            "title": "Eligible People",
+            "type": "integer"
+          },
+          "limits": {
+            "items": {
+              "$ref": "#/$defs/OpenPlaceLimitBlock"
+            },
+            "minItems": 1,
+            "title": "Limits",
+            "type": "array"
+          }
+        },
+        "required": [
+          "eligible_people",
+          "limits"
+        ],
+        "title": "OpenPlaceLimitBlocks",
         "type": "object"
       },
       "OpposingMaximum": {

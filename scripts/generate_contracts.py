@@ -428,6 +428,7 @@ def render():
                  'PRINT_PAGE_PARTS', 'PRINT_PAGE_ASKED',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
                  'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS', 'PUBLISHED_CHANGE_DEFAULTS',
+                 'ABSENCE_OPEN_POINT_KINDS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ENDED_REASON = " + json.dumps(s.ENDED_REASON) + ";\n"

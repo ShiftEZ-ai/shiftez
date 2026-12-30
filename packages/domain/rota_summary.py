@@ -136,6 +136,7 @@ def fix_list_context(data):
             for participant in shift['participants']:
                 person_shifts.setdefault(participant['person_id'], set()).add(shift['id'])
     return {'sources': sources, 'people': {pid: p['display_name'] for pid, p in data['people'].items()},
+            'capabilities': {cid: cap['name'] for cid, cap in (data.get('capabilities') or {}).items()},
             'focus_ids': sorted(focus), 'person_shift_ids': {pid: sorted(ids) for pid, ids in person_shifts.items()},
             'sessions': sessions, 'timezone': data['organisation']['timezone'],
             'weekend_days': (data.get('department') or {}).get('weekend_days'),
@@ -170,7 +171,9 @@ def refresh_fix_list_context(context, data, scope):
 
 def cause_order(cause):
     """The one order of causes. Its last part is the cause's own identity, so no two causes ever tie."""
-    return cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']
+    from .published_problems import ABSENCE_OPEN_POINT_ORDER
+    return (cause['level'] != 'must', not cause['safety'],
+            ABSENCE_OPEN_POINT_ORDER.get(cause.get('absence_open'), 99), -cause['checks'], cause['id'])
 
 
 def matching_causes(causes, *, level=None, remediation_type=None, sort='priority'):
@@ -260,8 +263,21 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             finding_keys[i] = issue_key(findings[i]), public_finding_key(findings[i])
         return finding_keys[i]
     # A problem the published rota had already stops a change only where the department wants that (#4952).
-    from .published_problems import stops_change
-    marks = [next((key for key in ('already_published', 'from_absence') if f.get(key)), '') for f in findings]
+    # An absence-open point passes to approver confirmation when `absence_can_publish_uncovered` is on.
+    from .published_problems import ABSENCE_OPEN_POINT_ORDER, stops_change
+
+    def finding_mark(finding):
+        for key in ('already_published', 'from_absence'):
+            if finding.get(key):
+                return key
+        if not stops_change(check, finding):
+            kinds = [obs['absence_open'] for obs in finding_observations({'findings': [finding]})
+                     if obs.get('severity') == 'error' and obs.get('absence_open') in ABSENCE_OPEN_POINT_ORDER]
+            if kinds:
+                return 'absence_open:' + min(kinds, key=lambda k: ABSENCE_OPEN_POINT_ORDER[k])
+        return ''
+
+    marks = [finding_mark(f) for f in findings]
     passes = [bool(mark) and not stops_change(check, f) for mark, f in zip(marks, findings)]
     for i, finding in enumerate(findings):
         rows = list(finding_observations({'findings': [finding]}))
@@ -750,9 +766,12 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         if not versions:
             versions = [v for v in (row.get('policy_revision') for row in ordered_lines) if isinstance(v, int) and v >= 1]
         cause_rule_version = versions[0] if versions else None
+        mark = min(marks[i] for i in indices)
+        mark_fields = ({'absence_open': mark.split(':', 1)[1]} if mark.startswith('absence_open:')
+                       else {mark: True} if mark else {})
         causes.append({'id': cid, 'level': level, 'checks': checks,
             'who': list(who.values()), 'person_ids': sorted(pids), 'shift_ids': sorted(sids),
-            **({mark: True} if (mark := min(marks[i] for i in indices)) else {}),
+            **mark_fields,
             'safety': identity[4], 'new': cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False,
             'sentence': display_sentence,
             'meta': session_words(' · '.join(part for part in meta.split(' · ') if part)),

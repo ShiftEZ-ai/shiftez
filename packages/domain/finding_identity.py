@@ -16,7 +16,8 @@ def finding_substance(value):
     """
     if isinstance(value, dict):
         ignored = {'finding_key', 'evidence_state', 'rule_id', 'rule_version', 'remediation_type', 'line', 'line_id', 'rule_tier', 'message', 'key',
-                   'cause', 'fix_hints', 'proration', 'display', 'derived_findings', 'stood_on'}
+                   'cause', 'fix_hints', 'proration', 'display', 'derived_findings', 'stood_on',
+                   'already_published', 'from_absence', 'absence_open'}
         if value.get('code') == 'UNAVAILABLE':
             ignored |= {'classification', 'leave_shift_ids'}  # Optional leave explanation, not another absence.
         substance = {k: v for k, v in value.items() if k not in ignored}

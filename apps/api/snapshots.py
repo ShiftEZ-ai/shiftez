@@ -150,8 +150,8 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
             'names_default', 'person_label', 'properties', 'person_labels_enabled', 'honorifics', 'name_particles',
             'ignore_al_prefix', 'avoid_duplicate_codes', 'tags', 'rule_catalogue', 'whereabouts', 'times_of_day',
             'generation_controls', 'autoschedule_animation', 'print_min_scale', 'offline_duties_ttl_hours',
-            # Decides whether a finding stops a change, not what is found; each change keeps the value it was sent with.
-            'older_problems_stop')),
+            # Decide whether a finding stops a change or requires confirmation, not what is found; each change keeps the values it was sent with.
+            'older_problems_stop', 'absence_can_publish_uncovered')),
     }),
         SnapshotInputBaseline('captured', fields={
             'generation_defaults': ('score', 'auto'), 'wish_settings': ('score',), 'display_settings': ('display',),

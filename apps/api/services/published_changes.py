@@ -32,7 +32,7 @@ from packages.domain import leadership
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.participation import depends_on, hand_over, without
-from packages.domain.published_problems import stops_change
+from packages.domain.published_problems import ABSENCE_OPEN_POINT_ORDER, absence_open_points, stops_change
 from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
 from packages.domain.validation import STAFFING_RULE_KINDS, finding_observations
 
@@ -123,19 +123,46 @@ def publication_swap(workspace_id, publication_id):
                                           m.SwapRequest.publication_id == publication_id)
 
 
+def department_published_change_settings(db, department_id):
+    return published_change_settings(db.get(m.Department, department_id).display_settings)
+
+
 def department_older_problems_stop(db, department_id):
-    return published_change_settings(db.get(m.Department, department_id).display_settings)['older_problems_stop']
+    return department_published_change_settings(db, department_id)['older_problems_stop']
+
+
+def department_absence_can_publish_uncovered(db, department_id):
+    return department_published_change_settings(db, department_id)['absence_can_publish_uncovered']
+
+
+def published_change_settings_for(workspace, db=None):
+    """The department's settings for a published change (#4952): live while draft, pinned in `review_snapshot` from send through approval."""
+    snap = (workspace.review_snapshot or {}) if getattr(workspace, 'status', None) in {'submitted', 'approved'} else {}
+    resolved, missing = {}, []
+    for key in s.PUBLISHED_CHANGE_DEFAULTS:
+        brought = getattr(workspace, key, None)
+        if brought is not None:
+            resolved[key] = brought
+        elif (stored := snap.get(key)) is not None:
+            resolved[key] = stored
+        else:
+            missing.append(key)
+    if missing:
+        live = department_published_change_settings(db or object_session(workspace), workspace.department_id)
+        for key in missing:
+            resolved[key] = live[key]
+    return resolved
 
 
 def older_problems_stop(workspace, db=None):
     """Whether a mandatory problem the published rota had already stops this change. The one place that says so: the department's
     setting as it is now until the change is sent, which writes that value down (`lifecycle`), and from then on the written one."""
-    if (brought := getattr(workspace, 'older_problems_stop', None)) is not None:
-        return brought  # the stand-in of a list's projection (`check_projection`)
-    stored = (workspace.review_snapshot or {}).get('older_problems_stop') if workspace.status in {'submitted', 'approved'} else None
-    if stored is not None:
-        return stored
-    return department_older_problems_stop(db or object_session(workspace), workspace.department_id)
+    return published_change_settings_for(workspace, db)['older_problems_stop']
+
+
+def absence_can_publish_uncovered(workspace, db=None):
+    """Whether an absence alone can be sent before somebody covers it, with explicit approver confirmation of each open point (#4952)."""
+    return published_change_settings_for(workspace, db)['absence_can_publish_uncovered']
 
 
 def only_absences(db, workspace, data):
@@ -176,18 +203,31 @@ def only_absences(db, workspace, data):
     return left
 
 
-def with_older_problems_setting(workspace, check, stops=None):
-    """A check of a published change, read with the setting that holds for it now, and how many problems stop it then.
+def with_older_problems_setting(workspace, check, stops=None, *, absence_uncovered=None):
+    """A check of a published change, read with the settings that hold for it now, and how many problems stop it then.
 
-    An absence alone passes beside older problems: it makes none of them worse, and refusing it would hide it. `stops` is the
-    setting where the caller has read it already; what a stored check says of it is never asked."""
+    An absence alone passes beside older problems: it makes none of them worse, and follows `absence_can_publish_uncovered`
+    even when `older_problems_stop` is strict (#4952)."""
     if (check or {}).get('scope') != 'published_changes':
         return check
-    stops = (older_problems_stop(workspace) if stops is None else stops) and not check.get('only_absences')
-    if check.get('older_problems_stop') == stops and 'stopping_count' in check:
+    if stops is None or absence_uncovered is None:
+        settings = published_change_settings_for(workspace) if workspace is not None else {}
+        if stops is None:
+            stops = settings.get('older_problems_stop', False)
+        if absence_uncovered is None:
+            absence_uncovered = settings.get('absence_can_publish_uncovered', True)
+    only_abs = bool(check.get('only_absences'))
+    stops = bool(stops) and not only_abs
+    uncovered = bool(absence_uncovered) and only_abs
+    if (check.get('older_problems_stop') == stops
+            and check.get('absence_can_publish_uncovered') == uncovered
+            and 'stopping_count' in check):
         return check
-    check = {**check, 'older_problems_stop': stops}
+    check = {**check, 'older_problems_stop': stops, 'absence_can_publish_uncovered': uncovered}
     return {**check, 'stopping_count': sum(stops_change(check, f) for f in check.get('change_findings', check['findings']))}
+
+
+with_published_change_settings = with_older_problems_setting
 
 
 def stopping_problems(workspace, check):
@@ -755,6 +795,9 @@ def pending(db, actor, publication_id, *, settings=None):
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
     changes = public_changes(projected, validation, db=db, actor=actor, cache=cache)
+    open_points = public_absence_open_points(db, workspace, validation, publication=publication, actor=actor, cache=cache) if row else []
+    if open_points:
+        _attach_open_points(changes, open_points)
     if settings is not None and row and publication.current and workspace.archived_at is None and actor.permits('coordinator'):
         access = access_record(db, workspace)
         if (access['visibility'] == 'shared' and access['purpose'] != 'sandbox') or workspace.created_by == actor.identity_id:
@@ -762,8 +805,12 @@ def pending(db, actor, publication_id, *, settings=None):
             for change in changes:
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
+    uncovered = (absence_can_publish_uncovered(workspace, db) if row
+                 else department_absence_can_publish_uncovered(db, publication.department_id))
     return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
                                           'stopping': stopping(db, workspace, validation, actor=actor, cache=cache),
+                                          'absence_open_points': open_points,
+                                          'absence_can_publish_uncovered': uncovered,
                                           'urgent_route': urgent_route(db, workspace)})
 
 
@@ -909,12 +956,54 @@ def out_of_date(db, workspace, approved, now):
     return f"{what} {'Withdraw' if listed else 'Reopen as draft'}, check and send again."
 
 
+def _finding_priority(finding):
+    kind = finding.get('absence_open')
+    if kind in ABSENCE_OPEN_POINT_ORDER:
+        return ABSENCE_OPEN_POINT_ORDER[kind]
+    code = finding.get('code')
+    if code in {'SUPERVISION_PAIRING', 'SUPERVISION_GAP', 'SUPERVISOR_REQUIRED'}:
+        return 0
+    if code == 'LEAD_GAP':
+        return 1
+    if code in {'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP'}:
+        return 2
+    if code in {'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP'}:
+        return 3
+    return 99
+
+
+def public_absence_open_points(db, workspace, check, *, own_shifts=None, publication=None, actor=None, cache=None):
+    """Canonical absence-open points at the published session IDs the Schedule page opens (supervision first)."""
+    if not check or check.get('scope') != 'published_changes' or not check.get('only_absences'):
+        return []
+    if db is not None and actor is not None:
+        from .finding_privacy import redact_validation
+        check = redact_validation(db, actor, check, cache=cache)
+    raw_points = absence_open_points(check, workspace_id=workspace.id)
+    if not raw_points:
+        return []
+    own = {row['id']: row for row in (own_shifts if own_shifts is not None else workspace_shifts(db, workspace.id))}
+    pub = publication if publication is not None else db.get(m.Publication, workspace.base_publication_id)
+    issued = {new['id']: old['id'] for old, new in pairs(pub.snapshot['shifts'], own.values()) if old and new}
+    return absence_open_points(check, workspace_id=workspace.id, shift_id_map=issued)
+
+
+def _attach_open_points(changes, open_points):
+    for change in changes:
+        if change.get('status') != 'draft':
+            continue
+        sids = {change.get('shift_id'), *(s.get('id') for s in change.get('sessions') or ())} - {None}
+        matched = [p for p in open_points if p.get('shift_id') in sids or bool(set(p.get('shift_ids') or ()) & sids)]
+        if matched:
+            change['absence_open_points'] = matched
+
+
 def stopping(db, workspace, check, *, own_shifts=None, publication=None, actor=None, cache=None):
     """Every problem that stops these changes, also one of somebody they leave alone, at the published session the page can open."""
     if check and db is not None and actor is not None:
         from .finding_privacy import redact_validation
         check = redact_validation(db, actor, check, cache=cache)
-    found = stopping_problems(workspace, check) if check else []
+    found = sorted(stopping_problems(workspace, check) if check else [], key=_finding_priority)
     own, issued = {}, {}
     if any(f.get('shift_id') for f in found):
         own = {row['id']: row for row in (own_shifts if own_shifts is not None else workspace_shifts(db, workspace.id))}
@@ -986,7 +1075,9 @@ def public_changes(row, validation=None, *, db=None, actor=None, cache=None):
                      'overtime_left': overtime_left(change),
                      'joined': joined(change),
                      'can_edit': editable, 'can_undo': editable, 'can_resubmit': editable,
-                     'sessions': sessions, 'must_fix': [f for f in findings if stops_change(validation, f)], 'findings': findings})
+                     'sessions': sessions,
+                     'must_fix': sorted([f for f in findings if stops_change(validation, f)], key=_finding_priority),
+                     'findings': sorted(findings, key=_finding_priority)})
     return rows
 
 
@@ -1366,9 +1457,15 @@ def command(db, actor, command, settings):
                               known_own_shifts=after_rows, projected_shifts_out=projected_shifts)
     cache = {}
     projected_changes = public_changes(row, result['validation'], db=db, actor=actor, cache=cache)
+    open_points = public_absence_open_points(db, workspace, result['validation'], own_shifts=after_rows,
+                                             publication=publication, actor=actor, cache=cache)
+    if open_points:
+        _attach_open_points(projected_changes, open_points)
     return {**result, 'change': projected_changes[-1], 'changes': projected_changes,
             'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows,
                                  publication=publication, actor=actor, cache=cache),
+            'absence_open_points': open_points,
+            'absence_can_publish_uncovered': absence_can_publish_uncovered(workspace, db),
             **review_payload(db, workspace, actor, projected_shifts=projected_shifts,
                              publication=publication, change_list_row=row, issued_shifts=issued_shifts)}
 
@@ -1409,8 +1506,15 @@ def undo(db, actor, row, workspace, command, undone):
     result = planning.changed(db, actor, workspace, before, value.reason,
                               session_count=len(after_rows), known_own_shifts=after_rows)
     cache = {}
-    return {**result, 'changes': public_changes(row, result['validation'], db=db, actor=actor, cache=cache),
-            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows, actor=actor, cache=cache)}
+    projected_changes = public_changes(row, result['validation'], db=db, actor=actor, cache=cache)
+    open_points = public_absence_open_points(db, workspace, result['validation'], own_shifts=after_rows,
+                                             actor=actor, cache=cache)
+    if open_points:
+        _attach_open_points(projected_changes, open_points)
+    return {**result, 'changes': projected_changes,
+            'stopping': stopping(db, workspace, result['validation'], own_shifts=after_rows, actor=actor, cache=cache),
+            'absence_open_points': open_points,
+            'absence_can_publish_uncovered': absence_can_publish_uncovered(workspace, db)}
 
 
 def submit(db, actor, row, workspace, command, undone):

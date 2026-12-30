@@ -1855,6 +1855,42 @@ class BulkStaged(InsertionOrdered, Record, DepartmentRecord, Base):
                      Index("ix_bulk_staged_owner_status", "department_id", "owner_id", "status", "expires_at"))
 
 
+class BulkJob(InsertionOrdered, Record, DepartmentRecord, Base):
+    """Durable, department-scoped execution state for a chunk-safe bulk change."""
+    __tablename__ = "bulk_jobs"
+    organisation_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    idempotency_key: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(16), default="queued", server_default="queued")
+    total_items: Mapped[int] = mapped_column(Integer)
+    processed_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    changed_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    unchanged_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    failed_items: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    chunk_size: Mapped[int] = mapped_column(Integer)
+    current_chunk: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    total_chunks: Mapped[int] = mapped_column(Integer)
+    request_payload: Mapped[dict] = mapped_column(JSON)
+    result_summary: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    error_code: Mapped[str | None] = mapped_column(String(80))
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    worker_id: Mapped[str | None] = mapped_column(String(120))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (
+        ForeignKeyConstraint(["organisation_id", "department_id"],
+                             ["departments.organisation_id", "departments.id"],
+                             name="fk_bulk_jobs_department"),
+        CheckConstraint("status IN ('queued','running','completed','partial','failed','cancelled')"),
+        CheckConstraint("total_items >= 1 AND processed_items >= 0 AND changed_items >= 0 AND unchanged_items >= 0 AND failed_items >= 0"),
+        UniqueConstraint("department_id", "idempotency_key", name="uq_bulk_jobs_department_idempotency"),
+        Index("ix_bulk_jobs_department_status_created", "department_id", "status", "created_at"),
+        Index("ix_bulk_jobs_status_lease", "status", text("coalesce(heartbeat_at, started_at)")),
+    )
+
+
 class AuditEvent(InsertionOrdered, Record, DepartmentRecord, Base):
     __tablename__ = "audit_events"
     actor_id: Mapped[str] = mapped_column(ForeignKey("identities.id"))

@@ -6283,6 +6283,23 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"settings": effective, "limits": bulk_settings.guardrails(effective),
                     "department_revision": db.get(m.Department, actor.department_id).revision}
 
+    @app.get("/api/bulk/jobs")
+    def bulk_jobs_list(request: Request, offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
+        from .services import bulk_jobs
+        with transaction(engine) as db:
+            return bulk_jobs.list_jobs(db, actor_for(request, db), offset=offset, limit=limit)
+
+    @app.get("/api/bulk/jobs/{job_id}")
+    def bulk_job_detail(job_id: s.ID, request: Request):
+        from .services import bulk_jobs
+        with transaction(engine) as db:
+            return bulk_jobs.get_job(db, actor_for(request, db), job_id)
+
+    @app.post("/api/bulk/jobs/{job_id}/cancel")
+    def bulk_job_cancel(job_id: s.ID, request: Request):
+        from .services import bulk_jobs
+        return retry_write(engine, lambda db: bulk_jobs.cancel(db, actor_for(request, db, write=True), job_id))
+
     @app.get("/api/bulk/staged")
     def bulk_staged_list(request: Request, offset: int = Query(0, ge=0, le=s.BULK_RESOLVE_MAX),
                          limit: int | None = Query(None, ge=1, le=5_000)):

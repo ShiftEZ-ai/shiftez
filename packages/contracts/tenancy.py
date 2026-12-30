@@ -129,6 +129,7 @@ TABLES = {
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
     "bulk_staged": Table(DEPARTMENT, "payload"),
+    "bulk_jobs": Table(DEPARTMENT, "request_payload result_summary"),
     "calendar_feeds": Table(DEPARTMENT, "hidden_event_type_ids"),
     "capabilities": Table(DEPARTMENT),
     "capability_grants": Table(DEPARTMENT),

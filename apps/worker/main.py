@@ -4806,8 +4806,11 @@ def main():
                 if args.push_only:
                     worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 else:
-                    worked = process_one(engine, solver_workers=solver_workers, settings=settings, recover_owned=recover_owned,
-                                         recovered=recovered, stop=stop)
+                    from apps.api.services import bulk_jobs
+                    worked = bulk_jobs.process_one(engine, settings, WORKER_ID)
+                    if not worked:
+                        worked = process_one(engine, solver_workers=solver_workers, settings=settings, recover_owned=recover_owned,
+                                             recovered=recovered, stop=stop)
                 recover_owned = False
             except DatabaseWriteDeferred:
                 queued = {'job_id': None, 'queued_seconds': 0}

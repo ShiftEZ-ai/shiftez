@@ -7054,6 +7054,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-stale{display:flex;align-items:center;gap:var(--space-2)}
 .bulk-progress{display:grid;gap:var(--space-1-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .bulk-progress-bar{height:4px;border-radius:var(--radius-2xs);background:linear-gradient(90deg,var(--accent-soft) 0 30%,var(--accent) 30% 60%,var(--accent-soft) 60%) 0 0/200% 100%;animation:bulk-progress 1.2s linear infinite}
+.bulk-determinate progress{display:block;width:100%;height:8px;accent-color:var(--accent)}
 @keyframes bulk-progress{to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.bulk-progress-bar{animation:none;background:var(--accent)}}
 .ba{font-family:var(--mono);font-size:var(--text-xs)}

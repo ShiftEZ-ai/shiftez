@@ -12,7 +12,9 @@ from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, SESSION_SETUP_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_person_lines, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
-from .time import aware, dated_span, local_midnight, parse_date, zone_info
+from .time import (
+    aware, dated_span, local_midnight, parse_date, week_start_of, zone_info,
+)
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
@@ -1438,10 +1440,15 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                 metric_key = (key, pid, copy['department_id'], json.dumps(rule, sort_keys=True))
                 if metric_key not in count_cache:
                     selected, unknown = workload_selected(view, copy, pid, duties.get(pid, ()))
-                    windows = {window for _, _, lo, hi in selected for window in workload_windows(lo, hi, rule, zone, data['organisation'].get('week_start', 0))
-                               if overlaps(a, b, *window)}
+                    ws = week_start_of(data)
+                    windows = {
+                        window
+                        for _, _, lo, hi in selected
+                        for window in workload_windows(lo, hi, rule, zone, ws)
+                        if overlaps(a, b, *window)
+                    }
                     if not windows:
-                        windows = workload_windows(a, b, rule, zone, data['organisation'].get('week_start', 0))
+                        windows = workload_windows(a, b, rule, zone, ws)
                     for lo, hi in sorted(windows):
                         for group, actual in workload_actual(rule, selected, lo, hi, zone):
                             counts.append({'starts_on': lo.isoformat(), 'ends_on': hi.isoformat(), 'actual': round(actual, 4),

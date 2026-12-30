@@ -94,6 +94,24 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
 
 
+def test_a_refused_command_from_support_records_the_grant(inside):
+    h, _, _, grant, client = inside
+    response = client.post(
+        "/api/commands",
+        json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"},
+                                                          "reason": REASON}},
+        headers={"idempotency-key": "support-refusal-regression"},
+    )
+    assert response.status_code == 403 and response.json()["error"]["code"] == "SUPPORT_READ_ONLY"
+    correlation_id = response.json()["correlation_id"]
+    with transaction(h.app.state.engine) as db:
+        event = db.scalar(select(m.AuditEvent).where(
+            m.AuditEvent.correlation_id == correlation_id, m.AuditEvent.action == "command.refused"))
+        assert event is not None
+        assert event.support_grant_id == grant["id"]
+        assert event.outcome == "denied"
+
+
 def test_leaving_returns_to_the_operators_own_organisation(inside):
     h, organisation, admin, grant, client = inside
     assert client.post("/auth/refresh").status_code == 200

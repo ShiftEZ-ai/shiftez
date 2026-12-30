@@ -1504,7 +1504,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     def add_effective_state(key, person_id, failure):
         state = qualification_record_state(data, person_id, shift, failure)
         if state is not None:
-            effective_states.setdefault(key, {})[person_id] = state
+            effective_states.setdefault(key, {}).setdefault(person_id, state)
 
     people = data.get('people') or {}
     peers = _completeness_peers(data, active_shifts)

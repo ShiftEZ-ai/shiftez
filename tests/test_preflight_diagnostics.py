@@ -882,6 +882,17 @@ def test_record_completeness_asks_once_for_duties_that_share_an_answer(h, monkey
     for population_filter in (None, lambda shift, pid: (shift['id'], pid) in offered):
         expected, every_duty = issues(population_filter, one_by_one)
         found, once = issues(population_filter, grouped)
+        # Effective record states are part of the grouped answer. Keep this explicit so a
+        # future grouping change cannot silently choose a different duty's state per person.
+        expected_programme_states = [
+            (row['assignment_type_id'], row.get('effective_state_counts'), row.get('effective_state'))
+            for row in expected if row['code'] == 'PROGRAMME_MISSING'
+        ]
+        found_programme_states = [
+            (row['assignment_type_id'], row.get('effective_state_counts'), row.get('effective_state'))
+            for row in found if row['code'] == 'PROGRAMME_MISSING'
+        ]
+        assert found_programme_states == expected_programme_states
         assert found == expected and len({row['code'] for row in found}) >= 3
         assert once < every_duty
 

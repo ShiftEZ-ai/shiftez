@@ -12,6 +12,28 @@ ROOT = Path(__file__).resolve().parents[1]
 CSS = (ROOT / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
 
 
+def test_bulk_editor_has_server_paging_and_true_sheet_row_count():
+    sheet = (ROOT / 'apps/web/src/sheet.ts').read_text(encoding='utf-8')
+    bulk = (ROOT / 'apps/web/src/bulk.ts').read_text(encoding='utf-8')
+    assert 'limit=5000' not in sheet and 'limit:5000' not in bulk
+    assert "aria-rowcount':String((o.total??rows.length)+1)" in sheet
+    assert 'serverPage:{page,total,loading,onPage' in sheet
+    assert 'bulkSettingsCache' in bulk and 'bulk_page_size' in bulk
+
+
+def test_bulk_paste_is_chunked_and_review_has_headers_and_pages():
+    paste = (ROOT / 'apps/web/src/sheet_paste.ts').read_text(encoding='utf-8')
+    assert 'i+=500' in paste
+    assert "el('thead',{},el('tr',{},el('th',{scope:'col'},'Pasted row')" in paste
+    assert 'reviewPage*100' in paste
+
+
+def test_bulk_settings_validation_is_attached_to_max_items():
+    settings = (ROOT / 'apps/web/src/settings_pages.ts').read_text(encoding='utf-8')
+    assert 'maxItems.named as HTMLInputElement' in settings
+    assert 'At most the resolved rows limit' in settings
+
+
 def test_bulk_editor_css_uses_one_number_font_and_hides_empty_footer_status():
     """Sheet grid cells never switch to monospace; tabular numerals stay in the UI font and empty sheet status hides."""
     assert not re.search(r'\.sheet-grid[^{]*\.mono\b', CSS), 'sheet-grid must not apply monospace overrides to cells'
@@ -59,8 +81,10 @@ globalThis.fetch = async (path, init) => {
   const url = String(path);
   if (url.startsWith('/api/bulk/rows')) {
     const body = JSON.parse(init?.body || '{}');
-    const rows = dataByCollection[body?.selection?.collection] || [];
-    return reply({rows, count: rows.length});
+        const all = dataByCollection[body?.selection?.collection] || [];
+        const q = body?.selection?.where?.q || body?.q || '';
+        const rows = q ? all.filter(r => Object.values(r).some(v => String(v ?? '').toLowerCase().includes(q.toLowerCase()))) : all;
+        return reply({rows, count: rows.length, total: rows.length});
   }
   if (url.startsWith('/api/bulk/collections')) {
     return reply({collections: Object.fromEntries(Object.entries(dataByCollection).map(([k, v]) => [k, {count: v.length}]))});
